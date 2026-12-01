@@ -358,6 +358,90 @@ def test_save_replaces_existing_file_atomically(tmp_path: Path) -> None:
     assert load_config_file(path).appearance.theme == "light"
 
 
+def test_save_through_symlink_updates_target(tmp_path: Path) -> None:
+    """Сохранение по символической ссылке обновляет её цель, а не отвязывает ссылку."""
+    target = tmp_path / "real.json"
+    target.write_text("{}", encoding="utf-8")
+    link = tmp_path / "link.json"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("символические ссылки недоступны без специальных прав")
+
+    save_config_file(link, Config.from_mapping({"appearance": {"theme": "dark"}}))
+
+    assert link.is_symlink()
+    assert load_config_file(target).appearance.theme == "dark"
+    assert link.resolve() == target
+
+
+@pytest.mark.skipif(os.name != "posix", reason="режим прав POSIX не проверяется на Windows")
+def test_save_preserves_existing_file_mode(tmp_path: Path) -> None:
+    """Режим прав существующего файла сохраняется, доступ группы не пропадает."""
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o640)
+
+    save_config_file(path, Config.from_mapping({"appearance": {"theme": "dark"}}))
+
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_load_rejects_too_large_file(tmp_path: Path) -> None:
+    """Файл сверх предела размера отвергается до чтения и разбора."""
+    from anki_toolkit.core.config import MAX_CONFIG_BYTES
+
+    path = tmp_path / "config.json"
+    path.write_bytes(b"{}" + b" " * (MAX_CONFIG_BYTES + 1))
+
+    with pytest.raises(ConfigFileError) as captured:
+        load_config_file(path)
+
+    assert captured.value.kind == "invalid_json"
+
+
+def test_malformed_utf8_is_invalid_json(tmp_path: Path) -> None:
+    """Недоступный для декодирования UTF-8 — повреждённое содержимое, а не отказ доступа."""
+    path = tmp_path / "config.json"
+    path.write_bytes(b'{"appearance": {"theme": "\xff\xfe"}}')
+
+    with pytest.raises(ConfigFileError) as captured:
+        load_config_file(path)
+
+    assert captured.value.kind == "invalid_json"
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_json_constants_are_invalid_json(tmp_path: Path, constant: str) -> None:
+    """NaN и Infinity стандартный разбор допускает молча: файл отвергается как битый JSON."""
+    path = tmp_path / "config.json"
+    path.write_text(f'{{"display": {{"padding": {constant}}}}}', encoding="utf-8")
+
+    with pytest.raises(ConfigFileError) as captured:
+        load_config_file(path)
+
+    assert captured.value.kind == "invalid_json"
+
+
+def test_load_applies_overrides_before_validation(tmp_path: Path) -> None:
+    """Переопределение с более высоким приоритетом исправляет некорректное значение файла."""
+    path = write_json(tmp_path / "config.json", {"dictionaries": {"data_dir": "relative/dir"}})
+
+    loaded = load_config_file(
+        path, overrides={"dictionaries": {"data_dir": str(tmp_path / "data")}}
+    )
+
+    assert loaded.dictionaries.data_dir == str(tmp_path / "data")
+
+
+def test_save_reports_malformed_model_as_config_error(tmp_path: Path) -> None:
+    """Модель с секцией неверного типа отвергается документированной ошибкой, не AttributeError."""
+    broken = replace(default_config(), pitch_accent=None)
+
+    with pytest.raises(ConfigValueError):
+        save_config_file(tmp_path / "config.json", broken)
+
+
 def test_paths_with_spaces_and_unicode(tmp_path: Path) -> None:
     """Пути с пробелами и Unicode работают для data_dir и файла."""
     data_dir = tmp_path / "словари и данные"

@@ -93,7 +93,9 @@ uv run anki-toolkit config show -c ./config.json --json
 uv run anki-toolkit config show --data-dir "D:\словари и данные"
 ```
 
-Проверить конфигурацию без вывода её целиком:
+Проверить конфигурацию. Человеческий режим печатает только результат проверки и не выводит
+конфигурацию целиком; в режиме `--json` возвращается документ `{"valid": true, "config": {…}}`
+с полной эффективной конфигурацией:
 
 ```console
 uv run anki-toolkit config validate

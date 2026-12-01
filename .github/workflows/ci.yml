@@ -9,7 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Группа включает коммит head: повторный запуск старого коммита не должен отменять
+  # проверки текущего head (у обоих одинаковый ref pull request).
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -27,12 +29,14 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - name: Извлечение репозитория
-        uses: actions/checkout@v7
+        # Полный SHA вместо тега: подвижная ссылка на стороннее действие —
+        # исполняемый код, который может быть перенаправлен без нашего участия.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # Тег закреплён точно: у setup-uv нет подвижного мажорного тега v10,
-      # поэтому @v10 не разрешается и шаг «Set up job» завершается отказом.
+      # У setup-uv нет подвижного мажорного тега v10, поэтому закреплён
+      # проверенный полный SHA тега v10.4.0.
       - name: Установка uv (Python 3.13 из .python-version)
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 

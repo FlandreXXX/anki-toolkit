@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -23,6 +24,9 @@ from anki_toolkit.core.errors import (
 )
 
 SCHEMA_VERSION: int = 1
+
+# Предел размера файла конфигурации: защита от чтения гигантского файла целиком.
+MAX_CONFIG_BYTES: int = 1024 * 1024
 
 _COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 _THEMES = frozenset({"inherit", "light", "dark"})
@@ -165,14 +169,44 @@ def default_config() -> Config:
     return Config.from_mapping({})
 
 
-def load_config_file(path: Path) -> Config:
-    """Прочитать конфигурацию из файла. Ничего не создаёт и не изменяет."""
+def load_config_file(path: Path, *, overrides: Mapping[str, Any] | None = None) -> Config:
+    """Прочитать конфигурацию из файла. Ничего не создаёт и не изменяет.
+
+    ``overrides`` — значения с более высоким приоритетом, чем файл (явные флаги CLI).
+    Они накладываются на данные файла до валидации, поэтому корректное переопределение
+    исправляет некорректное значение нижнего приоритета, как и обещает порядок применения.
+    """
+    try:
+        # Размер проверяется до чтения: гигантский файл не должен исчерпывать память.
+        size = path.stat().st_size
+    except FileNotFoundError as error:
+        raise ConfigFileNotFoundError("файл конфигурации не найден", parameter=str(path)) from error
+    except OSError as error:
+        raise ConfigFileError(
+            f"файл конфигурации не читается ({error})",
+            kind="file_unreadable",
+            parameter=str(path),
+        ) from error
+    if size > MAX_CONFIG_BYTES:
+        raise ConfigFileError(
+            f"файл конфигурации больше {MAX_CONFIG_BYTES} байт",
+            kind="invalid_json",
+            parameter=str(path),
+        )
+
     try:
         # utf-8-sig: файл, сохранённый «Блокнотом» с BOM, остаётся читаемым.
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError as error:
         raise ConfigFileNotFoundError("файл конфигурации не найден", parameter=str(path)) from error
-    except (OSError, UnicodeDecodeError) as error:
+    except UnicodeDecodeError as error:
+        # Файл доступен, но его байты — не UTF-8: некорректное содержимое, а не отказ доступа.
+        raise ConfigFileError(
+            f"файл конфигурации содержит некорректный JSON ({error})",
+            kind="invalid_json",
+            parameter=str(path),
+        ) from error
+    except OSError as error:
         raise ConfigFileError(
             f"файл конфигурации не читается ({error})",
             kind="file_unreadable",
@@ -180,7 +214,11 @@ def load_config_file(path: Path) -> Config:
         ) from error
 
     try:
-        data = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+        data = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
     except _DuplicateKeyError as error:
         # Повторяющееся имя ключа неоднозначно: последнее значение молча вытеснило бы
         # предыдущее ещё до валидации, поэтому файл отклоняется целиком.
@@ -191,8 +229,8 @@ def load_config_file(path: Path) -> Config:
         ) from error
     except (ValueError, RecursionError) as error:
         # ValueError шире JSONDecodeError: предел длины целого в CPython срабатывает
-        # уже после разбора; RecursionError означает чрезмерную вложенность. Оба случая
-        # относятся к разбору файла и не должны обходить диагностику конфигурации.
+        # уже после разбора; RecursionError означает чрезмерную вложенность; NaN и Infinity
+        # отвергает parse_constant. Всё это относится к разбору файла.
         raise ConfigFileError(
             f"файл конфигурации содержит некорректный JSON ({error})",
             kind="invalid_json",
@@ -203,14 +241,27 @@ def load_config_file(path: Path) -> Config:
         raise ConfigValueError(
             "корневое значение файла должно быть JSON-объектом", parameter=str(path)
         )
+    if overrides is not None:
+        data = _merge(data, overrides)
     return Config.from_mapping(data, source=str(path))
 
 
 def save_config_file(path: Path, config: Config) -> None:
     """Атомарно записать конфигурацию: временный файл в том же каталоге, затем замена."""
     # Повторная валидация отсекает некорректную модель до любых операций с файлом.
-    payload = Config.from_mapping(config.to_mapping()).to_mapping()
+    # Обращение к секциям повреждённой модели падает раньше проверки, поэтому и этот
+    # отказ приводится к документированной иерархии, а не выходит как AttributeError.
+    try:
+        payload = Config.from_mapping(config.to_mapping()).to_mapping()
+    except (AttributeError, TypeError) as error:
+        raise ConfigValueError(f"модель конфигурации повреждена ({error})") from error
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+    # Символическая ссылка не заменяется сама: иначе её цель осталась бы со старыми
+    # настройками, а настроенный путь превратился бы в обычный файл.
+    if path.is_symlink():
+        path = path.resolve()
+    target_mode = _existing_mode(path)
 
     parent = path.parent
     handle: int | None = None
@@ -225,6 +276,10 @@ def save_config_file(path: Path, config: Config) -> None:
                 parameter=str(path),
             )
         handle, temp_path = tempfile.mkstemp(dir=parent, prefix=f".{path.name}.", suffix=".tmp")
+        # mkstemp создаёт файл с правами 0600; режим существующего файла сохраняется,
+        # иначе группа или другие процессы потеряли бы доступ к конфигурации.
+        if target_mode is not None:
+            Path(temp_path).chmod(target_mode)
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
             # Дескриптор передан потоку: закрывать его вручную больше не нужно.
             handle = None
@@ -233,6 +288,7 @@ def save_config_file(path: Path, config: Config) -> None:
             os.fsync(stream.fileno())
         Path(temp_path).replace(path)
         temp_path = None
+        _sync_directory(parent)
     except (OSError, UnicodeEncodeError, ValueError) as error:
         raise ConfigFileError(
             f"не удалось сохранить конфигурацию ({error})",
@@ -241,6 +297,30 @@ def save_config_file(path: Path, config: Config) -> None:
         ) from error
     finally:
         _release_temp_file(handle, temp_path)
+
+
+def _existing_mode(path: Path) -> int | None:
+    """Режим прав существующего файла; None — сохранять чужой режим нечего или нельзя."""
+    if os.name != "posix":
+        # В Windows os.chmod меняет только признак «только чтение»: копировать его
+        # в временный файл значило бы сломать собственную замену.
+        return None
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return None
+
+
+def _sync_directory(directory: Path) -> None:
+    """Синхронизировать запись каталога: без этого успешная замена теряется при сбое."""
+    if os.name != "posix":
+        # Каталог Windows не открывается дескриптором для fsync.
+        return
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _release_temp_file(handle: int | None, temp_path: str | None) -> None:
@@ -270,6 +350,11 @@ class _DuplicateKeyError(ValueError):
     def __init__(self, key: str) -> None:
         super().__init__(key)
         self.key = key
+
+
+def _reject_json_constant(name: str) -> Any:
+    """Отклонить NaN и Infinity: в JSON таких констант нет, и разбор файла уже неверен."""
+    raise ValueError(f"недопустимая константа JSON {name}")
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

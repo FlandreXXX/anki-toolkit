@@ -38,7 +38,16 @@ packages = ["src/anki_toolkit"]
 
 [tool.hatch.build.targets.sdist]
 # Только артефакты проекта: локальный агентский контекст и .serena в архив не попадают.
-only-include = ["src/anki_toolkit", "tests", "README.md", "LICENSE", "pyproject.toml", "uv.lock"]
+# docs/ входит, потому что README ссылается на эти файлы: без них ссылки в архиве мертвы.
+only-include = [
+  "src/anki_toolkit",
+  "tests",
+  "docs",
+  "README.md",
+  "LICENSE",
+  "pyproject.toml",
+  "uv.lock",
+]
 
 [tool.ruff]
 line-length = 100

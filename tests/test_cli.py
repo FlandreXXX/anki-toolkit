@@ -359,3 +359,54 @@ def test_missing_flag_value_exit_two(capsys: pytest.CaptureFixture[str]) -> None
     assert code == 2
     assert captured.out == ""
     assert "ошибка: аргумент -c/--config: ожидается одно значение" in captured.err
+
+
+def test_explicit_value_on_boolean_flag_is_localized(capsys: pytest.CaptureFixture[str]) -> None:
+    """Явное значение у булева флага сообщается по-русски, имя флага не переводится."""
+    code = main(["config", "show", "--json=false"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "ошибка: аргумент --json: явное значение 'false' не допускается" in captured.err
+
+
+def test_control_sequences_are_escaped_in_usage_errors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Управляющие символы в аргументах экранируются и не доходят до терминала."""
+    code = main(["config", "show", "--\x1b[2J"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "\x1b" not in captured.err
+    assert "\\x1b" in captured.err
+
+
+def test_control_sequences_are_escaped_in_config_errors(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Управляющие символы в ключе файла экранируются в человекочитаемой диагностике."""
+    path = write_json(tmp_path / "config.json", {"\x1b[2J": 1})
+
+    code = main(["config", "validate", "-c", str(path)])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "\x1b" not in captured.err
+    assert "\\x1b" in captured.err
+
+
+def test_cli_override_repairs_invalid_file_value(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Корректный --data-dir заменяет некорректный путь из файла, а не падает на нём."""
+    path = write_json(tmp_path / "config.json", {"dictionaries": {"data_dir": "relative/dir"}})
+    data_dir = tmp_path / "data"
+
+    code, document, err = run_json(
+        capsys, ["config", "show", "-c", str(path), "--data-dir", str(data_dir), "--json"]
+    )
+
+    assert code == 0
+    assert document["dictionaries"]["data_dir"] == str(data_dir)
+    assert err == ""

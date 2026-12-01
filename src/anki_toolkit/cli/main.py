@@ -36,7 +36,23 @@ _USAGE_MESSAGES = (
         "не указаны обязательные аргументы: {0}",
     ),
     (re.compile(r"unrecognized arguments: (.+)"), "неизвестные аргументы: {0}"),
+    # Явное значение у булева флага: --json=false.
+    (
+        re.compile(r"argument (.+): ignored explicit argument (.+)"),
+        "аргумент {0}: явное значение {1} не допускается",
+    ),
 )
+
+
+def _printable(text: str) -> str:
+    """Экранировать управляющие символы: недоверенный текст не должен управлять терминалом."""
+
+    def escape(char: str) -> str:
+        if char.isprintable():
+            return char
+        return f"\\x{ord(char):02x}" if ord(char) < 0x100 else f"\\u{ord(char):04x}"
+
+    return "".join(escape(char) for char in text)
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -58,7 +74,11 @@ class _ArgumentParser(argparse.ArgumentParser):
 
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
-        self.exit(EXIT_USAGE_ERROR, f"{self.prog}: ошибка: {_localize_usage_message(message)}\n")
+        # Текст ошибки содержит аргументы командной строки: в терминал он идёт экранированным.
+        self.exit(
+            EXIT_USAGE_ERROR,
+            f"{self.prog}: ошибка: {_printable(_localize_usage_message(message))}\n",
+        )
 
 
 def _localize_usage_message(message: str) -> str:
@@ -119,12 +139,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _resolve_config(args: argparse.Namespace) -> Config:
     """Прочитать файл (если задан) и наложить явные переопределения CLI."""
-    config = default_config() if args.config is None else load_config_file(args.config)
-    if args.data_dir is None:
-        return config
-    overrides = config.to_mapping()
-    overrides["dictionaries"]["data_dir"] = str(args.data_dir)
-    return Config.from_mapping(overrides, source="<cli>")
+    overrides = {} if args.data_dir is None else {"dictionaries": {"data_dir": str(args.data_dir)}}
+    if args.config is None:
+        return Config.from_mapping(default_config().to_mapping() | overrides, source="<cli>")
+    # Переопределение применяется до валидации: иначе корректный --data-dir не смог бы
+    # исправить некорректное значение файла, хотя приоритет у него выше.
+    return load_config_file(args.config, overrides=overrides)
 
 
 def _flatten(mapping: Mapping[str, Any], prefix: str = "") -> list[tuple[str, Any]]:
@@ -149,8 +169,10 @@ def _print_error(error: ConfigError, *, as_json: bool) -> None:
     if as_json:
         _print_json({"error": error.to_json()})
         return
-    detail = f" ({error.parameter})" if error.parameter else ""
-    sys.stderr.write(f"ошибка конфигурации{detail}: {error.message}\n")
+    # Сообщение и параметр содержат данные из файла и аргументов: в человеческом режиме
+    # они идут в терминал, поэтому управляющие символы экранируются.
+    detail = f" ({_printable(error.parameter)})" if error.parameter else ""
+    sys.stderr.write(f"ошибка конфигурации{detail}: {_printable(error.message)}\n")
 
 
 def _run(args: argparse.Namespace) -> int:
