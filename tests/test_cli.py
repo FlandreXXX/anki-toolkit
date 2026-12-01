@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +16,54 @@ from anki_toolkit.cli.main import main
 
 from .helpers import DEFAULT_JSON, write_json
 
+# Кодировка консоли раннера windows-latest: русский текст в неё не влезает.
+LEGACY_ENV = {"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+
+def run_cli_subprocess(argv: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Запустить CLI отдельным процессом с устаревшей кодировкой потоков."""
+    env = {**os.environ, **LEGACY_ENV}
+    return subprocess.run(
+        [sys.executable, "-m", "anki_toolkit", *argv],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        cwd=cwd,
+        check=False,
+    )
+
 
 def run_json(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, Any, str]:
     """Запустить CLI в JSON-режиме и вернуть код, разобранный документ и stderr."""
     code = main(argv)
     captured = capsys.readouterr()
     return code, json.loads(captured.out), captured.err
+
+
+def test_success_output_survives_cp1252_console(tmp_path: Path) -> None:
+    """Русский текст в stdout не падает при кодировке консоли cp1252."""
+    result = run_cli_subprocess(["config", "validate"], cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Traceback" not in result.stdout
+    assert result.stdout.strip() == "конфигурация корректна"
+
+
+def test_error_output_survives_cp1252_console(tmp_path: Path) -> None:
+    """Русский текст ошибки в stderr не падает при кодировке консоли cp1252."""
+    broken = tmp_path / "config.json"
+    broken.write_text("{битый json", encoding="utf-8")
+
+    result = run_cli_subprocess(["config", "show", "-c", str(broken)], cwd=tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Traceback" not in result.stdout
+    assert result.stderr.strip()
+    assert "ошибка конфигурации" in result.stderr
 
 
 def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:

@@ -136,8 +136,19 @@ def _run(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _configure_streams() -> None:
+    """Перевести stdout/stderr в UTF-8, чтобы русский текст не падал в cp1252-консоли."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        # errors="replace": урезанный поток не должен ронять CLI из-за одного символа.
+        reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Точка входа CLI; возвращает код выхода."""
+    _configure_streams()
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
