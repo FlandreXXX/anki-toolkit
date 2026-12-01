@@ -189,7 +189,9 @@ def load_config_file(path: Path) -> Config:
 
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as error:
+    except ValueError as error:
+        # ValueError шире JSONDecodeError: предел длины целого в CPython срабатывает
+        # уже после разбора и тоже означает непригодный JSON.
         raise ConfigFileError(
             f"файл конфигурации содержит некорректный JSON: {path} ({error})",
             kind="invalid_json",
@@ -210,16 +212,17 @@ def save_config_file(path: Path, config: Config) -> None:
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
     parent = path.parent
-    if not parent.is_dir():
-        raise ConfigFileError(
-            f"каталог конфигурации не существует: {parent}",
-            kind="file_unreadable",
-            parameter=str(path),
-        )
-
     handle: int | None = None
     temp_path: str | None = None
     try:
+        # Проверка внутри охраняемого блока: is_dir() пробрасывает отказ доступа
+        # к родительскому каталогу, а вызывающий ждёт ConfigFileError, не PermissionError.
+        if not parent.is_dir():
+            raise ConfigFileError(
+                f"каталог конфигурации не существует: {parent}",
+                kind="file_unreadable",
+                parameter=str(path),
+            )
         handle, temp_path = tempfile.mkstemp(dir=parent, prefix=f".{path.name}.", suffix=".tmp")
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
             # Дескриптор передан потоку: закрывать его вручную больше не нужно.

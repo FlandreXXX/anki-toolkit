@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -125,6 +126,19 @@ def test_broken_json_kind(tmp_path: Path) -> None:
     assert captured.value.parameter == str(path)
 
 
+def test_huge_integer_is_invalid_json(tmp_path: Path) -> None:
+    """Целое сверх предела CPython даёт invalid_json, а не необработанный ValueError."""
+    path = tmp_path / "config.json"
+    digits = sys.get_int_max_str_digits() + 1
+    path.write_text('{"schema_version": ' + "9" * digits + "}", encoding="utf-8")
+
+    with pytest.raises(ConfigFileError) as captured:
+        load_config_file(path)
+
+    assert captured.value.kind == "invalid_json"
+    assert captured.value.parameter == str(path)
+
+
 def test_root_not_object(tmp_path: Path) -> None:
     """Не объект в корне JSON — ошибка значения."""
     path = write_json(tmp_path / "config.json", [1, 2, 3])
@@ -198,6 +212,24 @@ def test_save_into_missing_dir_reports_unreadable(tmp_path: Path) -> None:
 
     assert captured.value.kind == "file_unreadable"
     assert not (tmp_path / "нет").exists()
+
+
+def test_save_reports_denied_parent_as_file_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Отказ доступа к родительскому каталогу даёт ConfigFileError, а не PermissionError."""
+    path = tmp_path / "config.json"
+
+    def deny(*_args: object, **_kwargs: object) -> bool:
+        raise PermissionError("нет доступа")
+
+    monkeypatch.setattr(Path, "is_dir", deny)
+
+    with pytest.raises(ConfigFileError) as captured:
+        save_config_file(path, default_config())
+
+    assert captured.value.kind == "file_unreadable"
+    assert not path.exists()
 
 
 def test_save_leaves_no_temp_files(tmp_path: Path) -> None:
