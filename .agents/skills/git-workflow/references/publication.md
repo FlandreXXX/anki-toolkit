@@ -8,6 +8,11 @@
 (например, Git Bash или дистрибутив WSL с доступом к рабочей копии); фактическую
 оболочку и доступность `git` устанавливай, а не предполагай.
 
+Подставляемые значения (имя удалённого репозитория, ветки, путь) передавай в
+кавычках, как в примерах ниже. Имя ссылки в Git может содержать `;`, `|`, `&`,
+`$(` и обратные кавычки, поэтому неквотированная подстановка такого имени
+исполняется оболочкой до вызова `git`.
+
 ## 1. Установить фактическое состояние рабочей копии
 
 Перед изменением состояния зафиксируй идентичность репозитория и текущее
@@ -25,7 +30,7 @@ git rev-parse HEAD
 удалённых ссылок слежения:
 
 ```bash
-git fetch <remote> --prune
+git fetch "<remote>" --prune
 ```
 
 Препятствием публикации являются два разных состояния, и путать их нельзя:
@@ -58,7 +63,7 @@ git fetch <remote> --prune
    по памяти:
 
    ```bash
-   git ls-remote --symref <remote> HEAD
+   git ls-remote --symref "<remote>" HEAD
    ```
 
    Локальная ссылка `refs/remotes/<remote>/HEAD` кэшируется и может быть
@@ -76,13 +81,14 @@ git fetch <remote> --prune
 назначение записи. До push установи по фактической конфигурации:
 
 ```bash
-git remote get-url <remote>
-git remote get-url --push <remote>
-git remote get-url --all --push <remote>
+git remote get-url "<remote>"
+git remote get-url --push "<remote>"
+git remote get-url --all --push "<remote>"
 git config --get-regexp '^url\..*\.(push)?insteadof$'
 git config --get push.followTags
 git config --get remote.pushDefault
-git config --get branch.<branch>.pushRemote
+git config --get "remote.<remote>.mirror"
+git config --get "branch.<branch>.pushRemote"
 ```
 
 Учитывай, что:
@@ -93,8 +99,13 @@ git config --get branch.<branch>.pushRemote
   чтения не подтверждает запись по другому адресу;
 - `url.<base>.pushInsteadOf` переписывает адрес только для записи, а
   `url.<base>.insteadOf` — для чтения и записи;
-- `push.followTags` и `remote.<name>.mirror`/`push` способны добавить к публикации
-  ссылки, которых задача не касается.
+- `push.followTags` способен добавить к публикации теги, которых задача не
+  касается, даже при явном refspec;
+- `remote.<name>.mirror=true` не расширяет публикацию при явном refspec: Git
+  отказывает с `--mirror can't be combined with refspecs`. Публикация при этом не
+  выполняется, но отказ приходит поздно и выглядит как ошибка команды, а не как
+  препятствие назначения. Поэтому включённый `mirror` проверяется заранее (§ 2) и
+  останавливает публикацию до push.
 
 Публикация не должна затрагивать дополнительные несогласованные ссылки и
 репозитории. Если эффективное место записи не сводится к однозначному адресу и
@@ -102,9 +113,13 @@ git config --get branch.<branch>.pushRemote
 останови зависимые операции и назови конкретное препятствие. Постусловие § 6
 относится к фактическому месту записи, установленному здесь.
 
+Включённый `remote.<name>.mirror` — отдельное препятствие: такая конфигурация
+описывает зеркало, а не публикацию одной ветки. Останови публикацию и сообщи это,
+не отключая настройку самовольно.
+
 Не меняй эти настройки ради удобства публикации: правка `pushurl`,
-`pushInsteadOf` и `push.followTags` — изменение конфигурации пользователя, а не
-часть процедуры.
+`pushInsteadOf`, `push.followTags` и `mirror` — изменение конфигурации
+пользователя, а не часть процедуры.
 
 ### Продолжение существующей задачи
 
@@ -151,7 +166,7 @@ git config --get branch.<branch>.pushRemote
 5. Подготовь индекс только по путям текущей рабочей задачи:
 
    ```bash
-   git add -- <путь> [<путь> ...]
+   git add -- "<путь>" ["<путь>" ...]
    ```
 
 6. Перечитай подготовленный diff и убедись, что в индекс попало ровно ожидаемое:
@@ -206,8 +221,8 @@ git config --get branch.<branch>.pushRemote
 
 Если удалённая ссылка расходится с локальным состоянием, порядок такой:
 
-1. получи удалённые коммиты и изучи их до любых действий: `git fetch <remote>`,
-   затем граф (`git log --graph --oneline <remote>/<branch>`) и фактическое
+1. получи удалённые коммиты и изучи их до любых действий: `git fetch "<remote>"`,
+   затем граф (`git log --graph --oneline "<remote>/<branch>"`) и фактическое
    изменение относительно общего предка (`git merge-base`, `git diff`);
 2. определи, что это за состояние. Чужие коммиты не перезаписываются. Расхождение,
    которое нельзя свести обычным путём текущей рабочей задачи, — это препятствие:
@@ -221,19 +236,20 @@ git config --get branch.<branch>.pushRemote
 не продолжай push, если ссылка изменилась между проверкой и push.
 
 ```bash
-git ls-remote --refs "$(git remote get-url --push <remote>)" refs/heads/<branch>
+git ls-remote --refs "$(git remote get-url --push "<remote>")" "refs/heads/<branch>"
 
 # первая публикация ветки: новый upstream
-git push --set-upstream <remote> refs/heads/<branch>:refs/heads/<branch>
+git push --set-upstream "<remote>" "refs/heads/<branch>:refs/heads/<branch>"
 
 # последующая публикация: явный удалённый репозиторий и refspec
-git push <remote> refs/heads/<branch>:refs/heads/<branch>
+git push "<remote>" "refs/heads/<branch>:refs/heads/<branch>"
 ```
 
 Явный refspec и `--set-upstream` с единственной целевой ссылкой сужают публикацию
-до одной ветки. Если конфигурация § 2 всё же добавляет другие ссылки
-(`push.followTags`, дополнительные push-адреса), публикация через неё не
-выполняется: это препятствие, а не повод отключить настройку самовольно.
+до одной ветки. `remote.<name>.mirror` заранее исключается в § 2. Если
+конфигурация § 2 всё же добавляет другие ссылки (`push.followTags`, дополнительные
+push-адреса), публикация через неё не выполняется: это препятствие, а не повод
+отключить настройку самовольно.
 
 Первая публикация рабочей ветки, у которой ещё нет upstream, — штатное состояние,
 а не препятствие. Для неё обязательны два условия, установленные **из фактического
@@ -263,7 +279,7 @@ Push выполняется без force: force-push требует отдель
 
 ```bash
 git rev-parse HEAD
-git ls-remote --refs "$(git remote get-url --push <remote>)" refs/heads/<branch>
+git ls-remote --refs "$(git remote get-url --push "<remote>")" "refs/heads/<branch>"
 ```
 
 Сравни полученные SHA по точному значению. `git ls-remote --refs` здесь
@@ -294,7 +310,7 @@ git ls-remote --refs "$(git remote get-url --push <remote>)" refs/heads/<branch>
 таймаут, обрыв соединения, неясный ответ, — порядок строго такой:
 
 1. Сначала установи фактическое удалённое состояние **чтением** адреса записи:
-   `git ls-remote --refs "$(git remote get-url --push <remote>)" refs/heads/<branch>`.
+   `git ls-remote --refs "$(git remote get-url --push "<remote>")" "refs/heads/<branch>"`.
 2. Не повторяй push вслепую.
 3. Повторяй изменение только тогда, когда доказано, что ожидаемое изменение не
    было доставлено.

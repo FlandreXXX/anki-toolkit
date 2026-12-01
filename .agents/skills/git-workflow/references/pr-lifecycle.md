@@ -215,9 +215,14 @@ PR — собственные каталоги в соответствующих
 завершённости работы.
 
 ```bash
-gh pr create --repo <owner/name> --draft --base <base> --head <branch> --title <title> --body-file <путь>
+gh pr create --repo <owner/name> --draft --base <base> --head <head> --title <title> --body-file <путь>
 gh pr edit <number> --repo <owner/name> --title <title> --body-file <путь>
 ```
+
+`<head>` — исходная ветка в форме, которую понимает `gh pr create`: имя ветки,
+если она находится в целевом репозитории, либо `<owner>:<branch>` с владельцем
+форка, если ветка задачи лежит в форке (§ 1). Голое имя ветки в этом случае не
+указывает форк.
 
 Интерфейс `gh` зависит от версии: флаги и способы передать описание проверяй по
 выводу `gh pr create --help` / `gh pr edit --help` фактически установленной версии, а
