@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Проверки (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            shell: bash
+          - os: windows-latest
+            shell: pwsh
+    steps:
+      - name: Извлечение репозитория
+        uses: actions/checkout@v7
+
+      - name: Установка uv (Python 3.13 из .python-version)
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      # Стоит первым: при рассинхроне падает именно этот шаг с понятным именем,
+      # а не uv sync. --check ничего не переписывает, в отличие от обычного uv lock.
+      - name: Проверка соответствия uv.lock файлу pyproject.toml
+        shell: ${{ matrix.shell }}
+        run: uv lock --check
+
+      - name: Синхронизация окружения из uv.lock
+        shell: ${{ matrix.shell }}
+        run: uv sync --locked
+
+      - name: Проверка форматирования (ruff format)
+        shell: ${{ matrix.shell }}
+        run: uv run ruff format --check
+
+      - name: Линт (ruff check)
+        shell: ${{ matrix.shell }}
+        run: uv run ruff check
+
+      - name: Проверка типов (pyright)
+        shell: ${{ matrix.shell }}
+        run: uv run pyright
+
+      - name: Тесты (pytest)
+        shell: ${{ matrix.shell }}
+        run: uv run pytest
+
+      - name: Сборка дистрибутивов (uv build)
+        shell: ${{ matrix.shell }}
+        run: uv build
+
+      - name: Чистое окружение вне проекта (uv venv)
+        shell: ${{ matrix.shell }}
+        run: uv venv --no-project "${{ runner.temp }}/verify-venv"
+
+      - name: Установка собранного колеса в чистое окружение (uv pip install)
+        shell: ${{ matrix.shell }}
+        run: uv pip install --python "${{ runner.temp }}/verify-venv" --no-index --find-links dist anki-toolkit
+
+      # Дальнейшие шаги выполняются из каталога вне репозитория: проверяется
+      # установленный пакет, а не исходники из рабочего каталога.
+      # Каждая команда — отдельный шаг, поэтому код возврата проверяется везде.
+      - name: CLI --version из каталога вне репозитория
+        shell: ${{ matrix.shell }}
+        working-directory: ${{ runner.temp }}
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" anki-toolkit --version
+
+      - name: CLI config show --json из каталога вне репозитория
+        shell: ${{ matrix.shell }}
+        working-directory: ${{ runner.temp }}
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" anki-toolkit config show --json > effective-config.json
+
+      - name: Разбор JSON эффективной конфигурации
+        shell: ${{ matrix.shell }}
+        working-directory: ${{ runner.temp }}
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); assert isinstance(d, dict) and d.get('schema_version') == 1, d; print('json ok', sorted(d))" effective-config.json
+
+      - name: CLI config validate из каталога вне репозитория
+        shell: ${{ matrix.shell }}
+        working-directory: ${{ runner.temp }}
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" anki-toolkit config validate

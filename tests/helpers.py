@@ -1,0 +1,29 @@
+"""Общие помощники тестов: не обращаются к сети, Anki и реальному профилю."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+DEFAULT_JSON: dict[str, Any] = {
+    "schema_version": 1,
+    "pitch_accent": {"enabled": True},
+    "dictionaries": {"data_dir": None, "check_for_updates": True},
+    "display": {
+        "high_tone_color": "#f06292",
+        "low_tone_color": "#42a5f5",
+        "outline_width": 1.0,
+        "corner_radius": 4.0,
+        "padding": 2.0,
+        "font_scale": 1.0,
+    },
+    "appearance": {"theme": "inherit"},
+}
+
+
+def write_json(path: Path, data: Any) -> Path:
+    """Записать данные как JSON с UTF-8 без BOM."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
