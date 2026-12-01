@@ -232,6 +232,31 @@ def test_unknown_non_string_key_raises_config_error() -> None:
 @pytest.mark.parametrize(
     "data",
     [
+        pytest.param({10**5000: 1}, id="root"),
+        pytest.param({"display": {10**5000: 1.0}}, id="display"),
+        pytest.param({"dictionaries": {10**5000: 1}}, id="dictionaries"),
+    ],
+)
+def test_unrepresentable_key_raises_typed_error(data: dict[Any, Any]) -> None:
+    """Ключ-целое сверх предела CPython даёт ConfigUnknownKeyError, а не ValueError."""
+    original = sys.get_int_max_str_digits()
+    try:
+        # Предел задаётся самим тестом: настройка интерпретатора может быть отключена (0).
+        sys.set_int_max_str_digits(640)
+        with pytest.raises(ConfigUnknownKeyError) as captured:
+            Config.from_mapping(cast("dict[str, Any]", data))
+    finally:
+        # Восстановление делает сценарий независимым от порядка тестов и окружения.
+        sys.set_int_max_str_digits(original)
+
+    assert captured.value.kind == "unknown_key"
+    assert captured.value.parameter is not None
+    assert str(captured.value)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
         pytest.param({"unknown": 1}, id="root"),
         pytest.param({"display": {"unknown": 1}}, id="display"),
         pytest.param({"pitch_accent": {"unknown": 1}}, id="pitch-accent"),

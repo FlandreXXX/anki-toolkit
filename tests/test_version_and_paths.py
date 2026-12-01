@@ -12,7 +12,7 @@ import pytest
 
 import anki_toolkit
 from anki_toolkit._version import __version__ as source_version
-from anki_toolkit.cli.main import installed_version, main
+from anki_toolkit.cli.main import main
 from anki_toolkit.core.paths import package_dir, resources_dir
 
 # SemVer 2.0.0 без предварительных версий и метаданных сборки: MAJOR.MINOR.PATCH.
@@ -39,21 +39,17 @@ def test_semver_rejects_non_normal_numbers(text: str) -> None:
     assert SEMVER_RE.fullmatch(text) is None
 
 
-def test_version_matches_metadata_and_source() -> None:
-    """--version, метаданные и __version__ совпадают."""
+def test_version_is_consistent_across_representations(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Исходник, пакет, метаданные и вывод CLI сообщают одну и ту же версию."""
     assert anki_toolkit.__version__ == source_version
     assert version("anki-toolkit") == source_version
-    assert installed_version() == source_version
 
-
-def test_cli_version_matches_metadata(capsys: pytest.CaptureFixture[str]) -> None:
-    """Печатаемая CLI версия согласована с метаданными и форматом SemVer."""
-    code = main(["--version"])
-
-    captured = capsys.readouterr()
-    assert code == 0
-    assert captured.out.strip() == f"anki-toolkit {version('anki-toolkit')}"
-    assert SEMVER_RE.fullmatch(captured.out.strip().removeprefix("anki-toolkit "))
+    assert main(["--version"]) == 0
+    printed = capsys.readouterr().out.strip()
+    assert printed == f"anki-toolkit {source_version}"
+    assert SEMVER_RE.fullmatch(printed.removeprefix("anki-toolkit "))
 
 
 def test_module_entry_point_reports_same_version() -> None:

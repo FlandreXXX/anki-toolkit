@@ -70,25 +70,18 @@ def _localize_usage_message(message: str) -> str:
     return message
 
 
-def installed_version() -> str:
-    """Версия работающего пакета.
-
-    Единственный источник — ``_version.py``. Согласованность метаданных установленного
-    дистрибутива проверяется на артефакте сборки, а не в рабочем пути CLI.
-    """
-    return __version__
-
-
 def build_parser() -> argparse.ArgumentParser:
     """Собрать разборщик аргументов."""
     parser = _ArgumentParser(
         prog="anki-toolkit",
         description="Инструменты для Anki: конфигурация.",
     )
+    # Версия берётся из единственного источника; согласованность метаданных
+    # установленного дистрибутива проверяется на артефакте сборки, а не здесь.
     parser.add_argument(
         "--version",
         action="version",
-        version=f"anki-toolkit {installed_version()}",
+        version=f"anki-toolkit {__version__}",
         help="показать версию и выйти",
     )
 

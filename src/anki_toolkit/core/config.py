@@ -300,19 +300,21 @@ def _merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, An
 
 def _reject_unknown(section: Mapping[str, Any], schema: Mapping[str, Any], *, prefix: str) -> None:
     """Неизвестный ключ на любом уровне — ошибка валидации."""
-    # key=str: ключи могут быть любого типа, сравнение не должно падать с TypeError.
-    unknown = sorted(set(section) - set(schema), key=str)
+    # key=_safe_text: ключи могут быть любого типа, и предельно большое целое не должно
+    # подменять типизированный отказ несовместимым ValueError при переводе в строку.
+    unknown = sorted(set(section) - set(schema), key=_safe_text)
     if unknown:
-        key = unknown[0]
+        key = _safe_text(unknown[0])
         raise ConfigUnknownKeyError(
             "неизвестный ключ конфигурации",
-            parameter=f"{prefix}.{key}" if prefix else str(key),
+            parameter=f"{prefix}.{key}" if prefix else key,
         )
-    # Обход вложенных секций: владелец допустимых ключей у каждого уровня — сама схема.
+    # Обход вложенных секций: владелец допустимых ключей у каждого уровня — сама схема,
+    # поэтому её ключи всегда строки и перевода с защитой не требуют.
     for key, allowed in schema.items():
         value = section.get(key)
         if isinstance(allowed, Mapping) and isinstance(value, Mapping):
-            _reject_unknown(value, allowed, prefix=f"{prefix}.{key}" if prefix else str(key))
+            _reject_unknown(value, allowed, prefix=f"{prefix}.{key}" if prefix else key)
 
 
 def _schema_version(data: Mapping[str, Any]) -> int:
@@ -324,16 +326,16 @@ def _schema_version(data: Mapping[str, Any]) -> int:
         raise ConfigValueError("версия схемы должна быть целым числом", parameter="schema_version")
     if version != SCHEMA_VERSION:
         raise ConfigSchemaVersionError(
-            f"версия схемы {_version_text(version)} не поддерживается, ожидается {SCHEMA_VERSION}",
+            f"версия схемы {_safe_text(version)} не поддерживается, ожидается {SCHEMA_VERSION}",
             parameter="schema_version",
         )
     return version
 
 
-def _version_text(version: int) -> str:
-    """Значение версии для диагностики: предельно большое целое не переводится в строку."""
+def _safe_text(value: object) -> str:
+    """Текст значения для диагностики: предельно большое целое не переводится в строку."""
     try:
-        return str(version)
+        return str(value)
     except ValueError:
         # Предел CPython на перевод целого в строку не должен подменять типизированный
         # отказ несовместимым ValueError: значение просто не показывается целиком.
