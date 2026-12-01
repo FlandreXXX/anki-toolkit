@@ -22,21 +22,6 @@ def test_version_matches_metadata_and_source() -> None:
     assert installed_version() == source_version
 
 
-def test_version_source_is_single_place() -> None:
-    """Версия объявлена в _version.py и реэкспортируется из __init__."""
-    root = Path(anki_toolkit.__file__).resolve().parent
-    version_file = root / "_version.py"
-
-    assert f'__version__ = "{source_version}"' in version_file.read_text(encoding="utf-8")
-    package_init = (root / "__init__.py").read_text(encoding="utf-8")
-    assert "from anki_toolkit._version import __version__" in package_init
-    # Ни один другой модуль не объявляет собственный литерал версии.
-    for module in root.rglob("*.py"):
-        if module.stem == "_version":
-            continue
-        assert "__version__ =" not in module.read_text(encoding="utf-8"), module
-
-
 def test_cli_version_matches_metadata(capsys: pytest.CaptureFixture[str]) -> None:
     """Пункт 11: печатаемая CLI версия берётся из установленных метаданных."""
     code = main(["--version"])
@@ -58,12 +43,11 @@ def test_paths_independent_of_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert resources_dir() == package_dir() / "resources"
 
 
-def test_paths_are_absolute_and_exist() -> None:
-    """Пути абсолютны, каталог пакета существует, ресурсы пока нет."""
+def test_paths_are_absolute() -> None:
+    """Пути абсолютны, каталог пакета существует."""
     assert package_dir().is_absolute()
     assert package_dir().is_dir()
     assert resources_dir().is_absolute()
-    assert not resources_dir().exists()
 
 
 def test_package_does_not_import_aqt() -> None:

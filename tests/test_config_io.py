@@ -47,6 +47,36 @@ def test_dict_and_file_give_same_model(tmp_path: Path) -> None:
     assert load_config_file(path) == Config.from_mapping(DEFAULT_JSON) == default_config()
 
 
+def test_file_with_bom_loads(tmp_path: Path) -> None:
+    """Файл, сохранённый «Блокнотом» с BOM, читается как обычный UTF-8."""
+    path = tmp_path / "config.json"
+    path.write_text('{"appearance": {"theme": "dark"}}', encoding="utf-8-sig")
+
+    loaded = load_config_file(path)
+
+    assert loaded.appearance.theme == "dark"
+    assert loaded == Config.from_mapping({"appearance": {"theme": "dark"}})
+
+
+def test_file_without_bom_still_loads(tmp_path: Path) -> None:
+    """Файл без BOM продолжает читаться, и сохранение не добавляет BOM."""
+    path = write_json(tmp_path / "config.json", DEFAULT_JSON)
+    assert not path.read_bytes().startswith(b"\xef\xbb\xbf")
+
+    assert load_config_file(path) == default_config()
+
+
+def test_save_writes_no_bom(tmp_path: Path) -> None:
+    """Сохранённый файл остаётся UTF-8 без BOM, даже если читался файл с BOM."""
+    path = tmp_path / "config.json"
+    path.write_text('{"appearance": {"theme": "dark"}}', encoding="utf-8-sig")
+
+    save_config_file(path, load_config_file(path))
+
+    assert not path.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert load_config_file(path).appearance.theme == "dark"
+
+
 def test_missing_file_raises_not_found(tmp_path: Path) -> None:
     """Пункт 8: отсутствующий файл отличается от нечитаемого и битого."""
     path = tmp_path / "нет.json"

@@ -174,7 +174,8 @@ def default_config() -> Config:
 def load_config_file(path: Path) -> Config:
     """Прочитать конфигурацию из файла. Ничего не создаёт и не изменяет."""
     try:
-        text = path.read_text(encoding="utf-8")
+        # utf-8-sig: файл, сохранённый «Блокнотом» с BOM, остаётся читаемым.
+        text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError as error:
         raise ConfigFileNotFoundError(
             f"файл конфигурации не найден: {path}", parameter=str(path)

@@ -49,12 +49,12 @@ src/anki_toolkit/
   __main__.py     # python -m anki_toolkit
   _version.py     # единственный источник версии
   core/
-    __init__.py
+    __init__.py   # только строка документации; реэкспортов и __all__ нет
     config.py     # модель, значения по умолчанию, слияние, валидация, load/save
     errors.py     # иерархия ConfigError
     paths.py      # контракт путей: пакет и ресурсы
   cli/
-    __init__.py
+    __init__.py   # только строка документации; реэкспортов и __all__ нет
     main.py       # argparse, main() -> int
 tests/
 .github/workflows/ci.yml
