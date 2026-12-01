@@ -113,6 +113,9 @@ Anki: [Anki Add-on Folders](https://addon-docs.ankiweb.net/addon-folders.html).
 
 - `requires-python = ">=3.13"`, разработка и CI — Python 3.13 (`.python-version` = `3.13`);
 - dev-инструменты зафиксированы точно: ruff 0.17.6, pyright 1.1.414, pytest 9.2.0;
+- сборочная зависимость зафиксирована точно: `hatchling==1.33.0` в `[build-system].requires`.
+  Это закрепляет инструмент изолированной сборки; полной побитовой воспроизводимости всех
+  транзитивных сборочных зависимостей фиксация одного Hatchling не даёт;
 - установленная настольная сборка Anki — 26.9.2 со встроенным Python 3.13.15
   (`%LOCALAPPDATA%\Programs\Anki\__install__.json`, версия `python313.dll`);
 - последний стабильный релиз Anki 26.09.4 разрабатывается на Python 3.13.18; предрелизы не

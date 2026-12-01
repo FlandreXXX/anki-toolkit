@@ -292,31 +292,70 @@ def test_error_message_does_not_repeat_parameter(
 
 
 def test_unknown_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
-    """Неизвестная команда даёт код 2 и не падает traceback."""
+    """Неизвестная команда даёт код 2, русское содержание ошибки и не падает traceback."""
     code = main([UNKNOWN_COMMAND])
 
     captured = capsys.readouterr()
     assert code == 2
+    assert captured.out == ""
     assert captured.err
     assert "Traceback" not in captured.err
-    assert "ошибка:" in captured.err
+    assert "ошибка: аргумент <команда>: недопустимое значение" in captured.err
+    # Форма перечисления вариантов зависит от версии argparse; проверяется содержание.
+    assert "допустимо:" in captured.err
+    assert "config" in captured.err.split("допустимо:", 1)[1]
+    assert UNKNOWN_COMMAND in captured.err
+
+
+def test_unknown_nested_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
+    """Неизвестное действие внутри команды проверяется по русскому содержанию ошибки."""
+    code = main(["config", UNKNOWN_COMMAND])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "ошибка: аргумент <действие>: недопустимое значение" in captured.err
+    choices = captured.err.split("допустимо:", 1)[1]
+    assert "show" in choices
+    assert "validate" in choices
     assert UNKNOWN_COMMAND in captured.err
 
 
 def test_missing_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
-    """Отсутствие команды — ошибка использования, код 2."""
+    """Отсутствие команды — ошибка использования с русским текстом, код 2."""
     code = main([])
 
     captured = capsys.readouterr()
     assert code == 2
-    assert captured.err
-    assert "ошибка:" in captured.err
+    assert captured.out == ""
+    assert "ошибка: не указаны обязательные аргументы: <команда>" in captured.err
 
 
 def test_missing_nested_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
-    """Отсутствие действия внутри команды — ошибка использования, код 2."""
+    """Отсутствие действия внутри команды — ошибка использования с русским текстом."""
     code = main(["config"])
 
     captured = capsys.readouterr()
     assert code == 2
-    assert "ошибка:" in captured.err
+    assert captured.out == ""
+    assert "ошибка: не указаны обязательные аргументы: <действие>" in captured.err
+
+
+def test_unknown_argument_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
+    """Неизвестный аргумент — русская диагностика с сохранением имени аргумента."""
+    code = main(["config", "show", "--nope"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "ошибка: неизвестные аргументы: --nope" in captured.err
+
+
+def test_missing_flag_value_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
+    """Пропущенное значение флага — русская диагностика с машинным именем флага."""
+    code = main(["config", "show", "-c"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "ошибка: аргумент -c/--config: ожидается одно значение" in captured.err

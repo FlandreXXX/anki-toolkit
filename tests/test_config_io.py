@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -142,21 +144,6 @@ def test_huge_integer_is_invalid_json(tmp_path: Path) -> None:
 
     assert captured.value.kind == "invalid_json"
     assert captured.value.parameter == str(path)
-
-
-def test_int_digit_limit_is_enforced_in_isolated_context(tmp_path: Path) -> None:
-    """Предел длины целого задаётся в тесте, а не берётся из настроек интерпретатора."""
-    path = tmp_path / "config.json"
-    path.write_text('{"schema_version": ' + "9" * 642 + "}", encoding="utf-8")
-    original = sys.get_int_max_str_digits()
-    try:
-        sys.set_int_max_str_digits(641)
-        with pytest.raises(ConfigFileError) as captured:
-            load_config_file(path)
-        assert captured.value.kind == "invalid_json"
-    finally:
-        # Восстановление состояния гарантирует независимость от порядка тестов.
-        sys.set_int_max_str_digits(original)
 
 
 def test_deeply_nested_json_is_invalid_json(tmp_path: Path) -> None:
@@ -313,13 +300,13 @@ def test_cleanup_failure_keeps_primary_error(
     assert "удаление запрещено" in cleanup_note
 
 
-def test_cleanup_attempts_unlink_after_close_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cleanup_attempts_unlink_after_close_failure(tmp_path: Path) -> None:
     """Отказ закрытия дескриптора не отменяет попытку удаления временного файла."""
     unlink_calls: list[Path] = []
+    opened: list[int] = []
 
-    def fail_fdopen(*_args: object, **_kwargs: object) -> None:
+    def fail_fdopen(fd: int, *_args: object, **_kwargs: object) -> None:
+        opened.append(fd)
         raise OSError("открытие потока не удалось")
 
     def fail_close(*_args: object, **_kwargs: object) -> None:
@@ -330,17 +317,27 @@ def test_cleanup_attempts_unlink_after_close_failure(
         # ОС законно отказывает в удалении, пока дескриптор не закрыт.
         raise OSError("временный файл занят")
 
-    monkeypatch.setattr("os.fdopen", fail_fdopen)
-    monkeypatch.setattr("os.close", fail_close)
-    monkeypatch.setattr(Path, "unlink", tracking_unlink)
-
-    with pytest.raises(ConfigFileError) as captured:
-        save_config_file(tmp_path / "config.json", default_config())
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("os.fdopen", fail_fdopen)
+            patch.setattr("os.close", fail_close)
+            patch.setattr(Path, "unlink", tracking_unlink)
+            with pytest.raises(ConfigFileError) as captured:
+                save_config_file(tmp_path / "config.json", default_config())
+    finally:
+        # Имитация снята, но восстановление функций не освобождает настоящий дескриптор
+        # и временный файл: оба принадлежат сценарию и закрываются явно.
+        for fd in opened:
+            with suppress(OSError):
+                os.close(fd)
+        for leftover in tmp_path.iterdir():
+            leftover.unlink()
 
     assert "открытие потока не удалось" in captured.value.message
     assert unlink_calls, "удаление временного файла не выполнялось"
     cleanup_note = "\n".join(getattr(captured.value, "__notes__", []))
     assert "закрытие запрещено" in cleanup_note
+    assert not list(tmp_path.iterdir())
 
 
 def test_save_leaves_no_temp_files(tmp_path: Path) -> None:

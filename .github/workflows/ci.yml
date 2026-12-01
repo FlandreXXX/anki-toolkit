@@ -68,20 +68,26 @@ jobs:
       # Дальнейшие шаги выполняются из каталога вне репозитория: проверяется
       # установленный пакет, а не исходники из рабочего каталога.
       # Каждый шаг — отдельная команда, поэтому ненулевой код возврата роняет шаг.
-      - name: CLI --version из каталога вне репозитория
+      # Сверяются четыре представления одной версии: канонический исходник сборки,
+      # установленный модуль, метаданные дистрибутива и вывод обеих точек входа CLI.
+      # Источник читается по явному абсолютному пути из рабочей копии, а импорт идёт
+      # из чистого окружения при чужом рабочем каталоге, поэтому подмены нет.
+      # `-X utf8` переводит потоки интерпретатора в UTF-8: русское сообщение об отказе
+      # не должно падать в cp1252-консоли windows-latest вместо показа причины.
+      - name: Согласованность версии установленного колеса
         working-directory: ${{ runner.temp }}
-        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" anki-toolkit --version
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "import ast,pathlib,re,subprocess,sys; from importlib.metadata import version; from anki_toolkit import __version__; text=(pathlib.Path(sys.argv[1])/'src/anki_toolkit/_version.py').read_text(encoding='utf-8'); source=ast.literal_eval(re.search(r'__version__ = (.+)', text).group(1)); assert __version__==source, ('исходник не совпал с установленным модулем', source, __version__); assert version('anki-toolkit')==source, ('исходник не совпал с метаданными', source, version('anki-toolkit')); scripts=pathlib.Path(sys.executable).parent; entry=str(scripts/('anki-toolkit.exe' if sys.platform=='win32' else 'anki-toolkit')); runs=[subprocess.run([sys.executable,'-m','anki_toolkit','--version'],capture_output=True,text=True,encoding='utf-8'), subprocess.run([entry,'--version'],capture_output=True,text=True,encoding='utf-8')]; assert all(r.returncode==0 for r in runs), [r.stderr for r in runs]; shown=[r.stdout.strip() for r in runs]; assert shown==['anki-toolkit '+source]*2, ('точки входа сообщают другую версию', shown)" "${{ github.workspace }}"
 
       # Один и тот же запуск на всех ОС: без перенаправления вывода и без путей
       # к исполняемому файлу. Запуск через интерпретатор чистого venv, разбор
       # JSON и проверка кода возврата — внутри Python. Сквозной цикл
       # «вывод CLI → файл → проверка CLI» подтверждает разбор, а не наличие поля.
       # Двоеточие с пробелом внутри однострочной команды недопустимо: YAML
-      # разбирает его как ключ и отбрасывает весь workflow. Вывод этой проверки
-      # остаётся ASCII: консоль windows-latest работает в cp1252 и падает на кириллице.
+      # разбирает его как ключ и отбрасывает весь workflow. Собственный stdout
+      # шага пуст, а `-X utf8` не даёт диагностике упасть в cp1252-консоли.
       - name: CLI config show --json из каталога вне репозитория
         working-directory: ${{ runner.temp }}
-        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -c "import json,pathlib,subprocess,sys; from anki_toolkit import SCHEMA_VERSION; base=[sys.executable,'-m','anki_toolkit']; first=subprocess.run(base+['config','show','--json'],capture_output=True,text=True,encoding='utf-8'); second=subprocess.run(base+['config','show','--json'],capture_output=True,text=True,encoding='utf-8'); assert first.returncode==0, first.stderr; d=json.loads(first.stdout); assert isinstance(d,dict), d; assert d==json.loads(second.stdout), 'output is not reproducible'; assert d['schema_version']==SCHEMA_VERSION, d['schema_version']; path=pathlib.Path('shown.json'); path.write_text(first.stdout,encoding='utf-8'); check=subprocess.run(base+['config','validate','-c',str(path),'--json'],capture_output=True,text=True,encoding='utf-8'); assert check.returncode==0, check.stderr; assert json.loads(check.stdout)['valid'] is True; print('json ok, parsed, reproducible and valid, keys:', sorted(d))"
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "import json,pathlib,subprocess,sys; from anki_toolkit import SCHEMA_VERSION; base=[sys.executable,'-m','anki_toolkit']; first=subprocess.run(base+['config','show','--json'],capture_output=True,text=True,encoding='utf-8'); second=subprocess.run(base+['config','show','--json'],capture_output=True,text=True,encoding='utf-8'); assert first.returncode==0, first.stderr; d=json.loads(first.stdout); assert isinstance(d,dict), d; assert d==json.loads(second.stdout), 'вывод не воспроизводится'; assert d['schema_version']==SCHEMA_VERSION, d['schema_version']; path=pathlib.Path('shown.json'); path.write_text(first.stdout,encoding='utf-8'); check=subprocess.run(base+['config','validate','-c',str(path),'--json'],capture_output=True,text=True,encoding='utf-8'); assert check.returncode==0, check.stderr; assert json.loads(check.stdout)['valid'] is True"
 
       - name: CLI config validate из каталога вне репозитория
         working-directory: ${{ runner.temp }}

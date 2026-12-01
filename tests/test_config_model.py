@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import sys
+from collections.abc import Mapping
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, cast
 
 import pytest
@@ -245,22 +246,36 @@ def test_unknown_key_rejected(data: dict[str, Any]) -> None:
     assert captured.value.parameter is not None
 
 
-def test_allowed_keys_follow_the_single_schema(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Допустимые ключи заданы только схемой: новый ключ не требует второго списка."""
+def test_allowed_keys_follow_the_single_schema() -> None:
+    """Допустимые ключи заданы только схемой: второго списка ключей нет."""
     assert Config.from_mapping(DEFAULT_MAPPING).to_mapping() == DEFAULT_JSON
 
     with pytest.raises(ConfigUnknownKeyError) as captured:
         Config.from_mapping({"display": {"added_key": 1.0}})
     assert captured.value.parameter == "display.added_key"
 
-    # Расширение схемы в одном месте снимает ошибку неизвестного ключа: отдельного
-    # набора допустимых ключей, который пришлось бы править параллельно, нет.
-    display = {**DEFAULT_MAPPING["display"], "added_key": 1.0}
-    extended = MappingProxyType({**DEFAULT_MAPPING, "display": MappingProxyType(display)})
-    monkeypatch.setattr("anki_toolkit.core.config.DEFAULT_MAPPING", extended)
+    # Известный параметр не теряется при преобразованиях: схема, модель и сериализация
+    # остаются согласованными, поэтому поддерживаемое значение проходит насквозь.
+    config = Config.from_mapping({"display": {"padding": 10.0}})
+    assert config.display.padding == 10.0
+    assert config.to_mapping()["display"] == DEFAULT_JSON["display"] | {"padding": 10.0}
 
-    config = Config.from_mapping({"display": {"added_key": 1.0}})
-    assert config.display.padding == DEFAULT_JSON["display"]["padding"]
+
+def test_schema_keys_match_model_serialization() -> None:
+    """Ключи схемы совпадают с ключами сериализованной модели на каждом уровне.
+
+    Это и есть гарантия отсутствия второго списка ключей: расширение схемы без правки
+    модели, валидации и `to_mapping()` ломает проверку, а не проходит незаметно.
+    """
+    assert _key_tree(DEFAULT_MAPPING) == _key_tree(default_config().to_mapping())
+
+
+def _key_tree(mapping: Mapping[str, Any]) -> Any:
+    """Дерево имён ключей: лист — имя параметра, вложенный объект — его секция."""
+    return {
+        key: _key_tree(value) if isinstance(value, Mapping) else None
+        for key, value in mapping.items()
+    }
 
 
 def test_schema_version_type_checked() -> None:
@@ -269,6 +284,23 @@ def test_schema_version_type_checked() -> None:
         Config.from_mapping({"schema_version": "1"})
 
     assert captured.value.parameter == "schema_version"
+
+
+def test_unrepresentable_schema_version_raises_typed_error() -> None:
+    """Целое, не переводимое в строку, даёт штатную ошибку версии, а не ValueError."""
+    original = sys.get_int_max_str_digits()
+    try:
+        # Предел задаётся самим тестом: настройка интерпретатора может быть отключена (0).
+        sys.set_int_max_str_digits(640)
+        with pytest.raises(ConfigSchemaVersionError) as captured:
+            Config.from_mapping({"schema_version": 10**5000})
+    finally:
+        # Восстановление делает сценарий независимым от порядка тестов и окружения.
+        sys.set_int_max_str_digits(original)
+
+    assert captured.value.kind == "schema_version_unsupported"
+    assert captured.value.parameter == "schema_version"
+    assert str(captured.value)
 
 
 def test_data_dir_accepts_absolute_path(tmp_path: Path) -> None:

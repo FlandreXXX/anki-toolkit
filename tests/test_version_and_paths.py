@@ -16,7 +16,8 @@ from anki_toolkit.cli.main import installed_version, main
 from anki_toolkit.core.paths import package_dir, resources_dir
 
 # SemVer 2.0.0 без предварительных версий и метаданных сборки: MAJOR.MINOR.PATCH.
-SEMVER_RE = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
+# Только ASCII-цифры: ``\d`` в Python допускает Unicode-цифры и пропускает 0.1.1١.
+SEMVER_RE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
 def test_version_is_semver() -> None:
@@ -24,33 +25,24 @@ def test_version_is_semver() -> None:
     assert SEMVER_RE.fullmatch(source_version), source_version
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("0.1.1\u0661", id="unicode-digit"),
+        pytest.param("0.1.1\uff11", id="fullwidth-digit"),
+        pytest.param("0.01.1", id="leading-zero-minor"),
+        pytest.param("1.0", id="two-parts"),
+    ],
+)
+def test_semver_rejects_non_normal_numbers(text: str) -> None:
+    """Проверка формата отвергает Unicode-цифры, ведущие нули и неполный номер."""
+    assert SEMVER_RE.fullmatch(text) is None
+
+
 def test_version_matches_metadata_and_source() -> None:
     """--version, метаданные и __version__ совпадают."""
     assert anki_toolkit.__version__ == source_version
     assert version("anki-toolkit") == source_version
-    assert installed_version() == source_version
-
-
-def test_installed_version_ignores_foreign_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Устаревшие метаданные другого экземпляра не подменяют версию исходников."""
-    monkeypatch.setattr("anki_toolkit.cli.main.version", lambda _name: "0.0.1")
-
-    assert installed_version() == source_version
-
-
-def test_installed_version_falls_back_without_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Без метаданных установленного дистрибутива версия берётся из исходников."""
-    from importlib.metadata import PackageNotFoundError
-
-    def missing(_name: str) -> str:
-        raise PackageNotFoundError
-
-    monkeypatch.setattr("anki_toolkit.cli.main.version", missing)
-
     assert installed_version() == source_version
 
 

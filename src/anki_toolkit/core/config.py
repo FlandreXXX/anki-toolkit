@@ -324,10 +324,20 @@ def _schema_version(data: Mapping[str, Any]) -> int:
         raise ConfigValueError("версия схемы должна быть целым числом", parameter="schema_version")
     if version != SCHEMA_VERSION:
         raise ConfigSchemaVersionError(
-            f"версия схемы {version} не поддерживается, ожидается {SCHEMA_VERSION}",
+            f"версия схемы {_version_text(version)} не поддерживается, ожидается {SCHEMA_VERSION}",
             parameter="schema_version",
         )
     return version
+
+
+def _version_text(version: int) -> str:
+    """Значение версии для диагностики: предельно большое целое не переводится в строку."""
+    try:
+        return str(version)
+    except ValueError:
+        # Предел CPython на перевод целого в строку не должен подменять типизированный
+        # отказ несовместимым ValueError: значение просто не показывается целиком.
+        return "с непредставимым значением"
 
 
 def _section(data: Mapping[str, Any], name: str) -> Mapping[str, Any]:

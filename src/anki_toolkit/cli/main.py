@@ -7,7 +7,6 @@ import json
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -72,16 +71,12 @@ def _localize_usage_message(message: str) -> str:
 
 
 def installed_version() -> str:
-    """Версия установленных метаданных, если она совпадает с версией исходников."""
-    try:
-        installed = version("anki-toolkit")
-    except PackageNotFoundError:
-        return __version__
-    # Чужие или устаревшие метаданные другого экземпляра не должны подменять версию
-    # работающего кода: единственный источник — ``_version.py``.
-    if installed != __version__:
-        return __version__
-    return installed
+    """Версия работающего пакета.
+
+    Единственный источник — ``_version.py``. Согласованность метаданных установленного
+    дистрибутива проверяется на артефакте сборки, а не в рабочем пути CLI.
+    """
+    return __version__
 
 
 def build_parser() -> argparse.ArgumentParser:
