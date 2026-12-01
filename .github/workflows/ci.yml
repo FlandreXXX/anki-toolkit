@@ -9,10 +9,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Группа включает коммит head: повторный запуск старого коммита не должен отменять
-  # проверки текущего head (у обоих одинаковый ref pull request).
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Обычный новый прогон вытесняет предыдущий. Повторный запуск использует ту же ссылку
+  # pull request и исходный коммит, поэтому он не вправе снимать проверки текущего head:
+  # отмена остаётся только за первой попыткой (run_attempt).
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
 
 jobs:
   checks:
