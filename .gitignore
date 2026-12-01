@@ -15,3 +15,7 @@ build/
 .pyright/
 .coverage
 htmlcov/
+
+# Артефакты macOS: служебный индекс Finder и метаданные файлов.
+.DS_Store
+._*

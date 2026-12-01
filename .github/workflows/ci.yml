@@ -18,12 +18,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     # shell намеренно не задаётся: ключ shell и defaults.run.shell не принимают
     # выражения, а жёсткая строка сломала бы одну из ОС. Используется умолчание
-    # раннера (bash на ubuntu-latest, pwsh на windows-latest), поэтому все
-    # команды ниже обязаны быть переносимыми.
+    # раннера (bash на ubuntu-latest, pwsh на windows-latest, bash на macos-latest),
+    # поэтому все команды ниже обязаны быть переносимыми. На macOS это bash 3.2,
+    # так что команды не должны использовать возможности bash 4+.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - name: Извлечение репозитория
         uses: actions/checkout@v7
