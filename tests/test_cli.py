@@ -14,10 +14,13 @@ import pytest
 from anki_toolkit import __version__, default_config
 from anki_toolkit.cli.main import main
 
-from .helpers import DEFAULT_JSON, write_json
+from .helpers import DEFAULT_JSON, unsupported_version, write_json
 
-# Кодировка консоли раннера windows-latest: русский текст в неё не влезает.
+# Кодировка консоли в CI на windows-latest: русский текст в неё не влезает.
 LEGACY_ENV = {"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+# Идентификатор, которого нет и не будет среди команд продукта.
+UNKNOWN_COMMAND = "no-such-command"
 
 
 def run_cli_subprocess(argv: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -67,7 +70,7 @@ def test_error_output_survives_cp1252_console(tmp_path: Path) -> None:
 
 
 def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 11/12: --version печатает имя и версию без traceback."""
+    """--version печатает имя и версию без traceback."""
     code = main(["--version"])
 
     captured = capsys.readouterr()
@@ -75,29 +78,52 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     assert captured.out.strip() == f"anki-toolkit {__version__}"
 
 
-def test_help_flag(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 12: --help работает и упоминает реальные команды."""
-    code = main(["--help"])
+def test_help_flag_lists_working_commands(capsys: pytest.CaptureFixture[str]) -> None:
+    """--help работает во всех уровнях и перечисляет действующие команды."""
+    assert main(["--help"]) == 0
+    top_level = capsys.readouterr().out
+    assert main(["config", "--help"]) == 0
+    config_help = capsys.readouterr().out
 
-    captured = capsys.readouterr()
-    assert code == 0
-    assert "config" in captured.out
-    assert "dictionary" not in captured.out
+    assert "config" in top_level
+    assert "использование:" in top_level
+    assert "usage:" not in top_level
+    # Проверяются именно действующие команды; запрета на будущие в справке нет.
+    assert "show" in config_help
+    assert "validate" in config_help
+
+
+def test_help_is_localized_without_translated_identifiers(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Справка русскоязычная, но машинные имена флагов и команд не переводятся."""
+    main(["--help"])
+    top_level = capsys.readouterr().out
+    main(["config", "show", "--help"])
+    show_help = capsys.readouterr().out
+
+    assert "--version" in top_level
+    assert "--help" in top_level
+    assert "--json" in show_help
+    assert "--data-dir" in show_help
+    assert "показать эту справку и выйти" in show_help
+    assert "show this help message and exit" not in show_help
 
 
 def test_show_defaults_human(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 12: config show печатает dotted.key = value."""
+    """config show печатает «имя параметра = значение» со значениями в форме JSON."""
     code = main(["config", "show"])
 
     captured = capsys.readouterr()
     assert code == 0
     assert "dictionaries.data_dir = null" in captured.out
     assert 'appearance.theme = "inherit"' in captured.out
+    assert "display.outline_width = 1.0" in captured.out
     assert captured.err == ""
 
 
 def test_show_defaults_json(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 12: config show --json — ровно один JSON-документ в stdout."""
+    """config show --json — ровно один JSON-документ в stdout."""
     code, document, err = run_json(capsys, ["config", "show", "--json"])
 
     assert code == 0
@@ -106,7 +132,7 @@ def test_show_defaults_json(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_show_from_file(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    """Пункт 12: config show -c читает явный файл."""
+    """config show -c читает явный файл."""
     path = write_json(tmp_path / "config.json", DEFAULT_JSON | {"appearance": {"theme": "dark"}})
 
     code, document, err = run_json(capsys, ["config", "show", "-c", str(path), "--json"])
@@ -117,13 +143,42 @@ def test_show_from_file(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> N
 
 
 def test_data_dir_override(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    """Пункт 12: --data-dir переопределяет dictionaries.data_dir."""
+    """--data-dir переопределяет dictionaries.data_dir, включая пути с пробелами."""
     data_dir = tmp_path / "словари и данные"
 
     code, document, _ = run_json(capsys, ["config", "show", "--data-dir", str(data_dir), "--json"])
 
     assert code == 0
     assert document["dictionaries"]["data_dir"] == str(data_dir)
+
+
+def test_data_dir_override_wins_over_file(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Явный --data-dir побеждает значение из файла, соседние параметры сохраняются."""
+    from_file = tmp_path / "из файла"
+    from_cli = tmp_path / "из cli"
+    path = write_json(
+        tmp_path / "config.json",
+        DEFAULT_JSON
+        | {
+            "dictionaries": {"data_dir": str(from_file), "check_for_updates": False},
+            "appearance": {"theme": "dark"},
+        },
+    )
+    before = path.read_bytes()
+
+    code, document, err = run_json(
+        capsys, ["config", "show", "-c", str(path), "--data-dir", str(from_cli), "--json"]
+    )
+
+    assert code == 0
+    assert document["dictionaries"]["data_dir"] == str(from_cli)
+    assert document["dictionaries"]["check_for_updates"] is False
+    assert document["appearance"]["theme"] == "dark"
+    assert document["display"] == DEFAULT_JSON["display"]
+    assert err == ""
+    assert path.read_bytes() == before
 
 
 def test_data_dir_override_rejects_relative(capsys: pytest.CaptureFixture[str]) -> None:
@@ -135,7 +190,7 @@ def test_data_dir_override_rejects_relative(capsys: pytest.CaptureFixture[str]) 
 
 
 def test_validate_success_json(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 12: config validate --json возвращает valid и конфигурацию."""
+    """config validate --json возвращает valid и конфигурацию."""
     code, document, err = run_json(capsys, ["config", "validate", "--json"])
 
     assert code == 0
@@ -144,7 +199,7 @@ def test_validate_success_json(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_validate_success_human(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 12: в человеческом режиме печатается сообщение об успехе."""
+    """В человеческом режиме печатается сообщение об успехе."""
     code = main(["config", "validate"])
 
     captured = capsys.readouterr()
@@ -153,7 +208,7 @@ def test_validate_success_human(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_validate_error_exit_one(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    """Пункт 12: config validate на битом файле даёт код 1 и объяснение."""
+    """config validate на битом файле даёт код 1 и объяснение."""
     path = tmp_path / "config.json"
     path.write_text("{битый json", encoding="utf-8")
 
@@ -167,8 +222,10 @@ def test_validate_error_exit_one(capsys: pytest.CaptureFixture[str], tmp_path: P
 
 
 def test_validate_error_json_document(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    """Пункт 12: ошибка в JSON-режиме — единственный документ в stdout."""
-    path = write_json(tmp_path / "config.json", DEFAULT_JSON | {"schema_version": 2})
+    """Ошибка в JSON-режиме — единственный документ в stdout."""
+    path = write_json(
+        tmp_path / "config.json", DEFAULT_JSON | {"schema_version": unsupported_version()}
+    )
 
     code, document, err = run_json(capsys, ["config", "validate", "-c", str(path), "--json"])
 
@@ -179,8 +236,38 @@ def test_validate_error_json_document(capsys: pytest.CaptureFixture[str], tmp_pa
     assert err == ""
 
 
+def test_duplicate_key_error_survives_json_mode(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Повторяющийся ключ даёт один документ ошибки, а не traceback."""
+    path = tmp_path / "config.json"
+    path.write_text('{"display": {"padding": 2, "padding": 1}}', encoding="utf-8")
+
+    code, document, err = run_json(capsys, ["config", "validate", "-c", str(path), "--json"])
+
+    assert code == 1
+    assert document["error"]["kind"] == "invalid_json"
+    assert document["error"]["parameter"] == str(path)
+    assert "padding" in document["error"]["message"]
+    assert err == ""
+
+
+def test_deeply_nested_error_survives_json_mode(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Чрезмерная вложенность даёт документ ошибки, а не traceback."""
+    path = tmp_path / "config.json"
+    path.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+
+    code, document, err = run_json(capsys, ["config", "validate", "-c", str(path), "--json"])
+
+    assert code == 1
+    assert document["error"]["kind"] == "invalid_json"
+    assert err == ""
+
+
 def test_missing_config_file_exit_one(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    """Пункт 12: отсутствующий файл — код 1 и причина в stderr."""
+    """Отсутствующий файл — код 1 и причина в stderr."""
     path = tmp_path / "нет.json"
 
     code = main(["config", "show", "-c", str(path)])
@@ -191,20 +278,45 @@ def test_missing_config_file_exit_one(capsys: pytest.CaptureFixture[str], tmp_pa
     assert "Traceback" not in captured.err
 
 
+def test_error_message_does_not_repeat_parameter(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """В человекочитаемом сообщении имя параметра появляется ровно один раз."""
+    path = write_json(tmp_path / "config.json", DEFAULT_JSON | {"display": {"padding": 99.0}})
+
+    code = main(["config", "validate", "-c", str(path)])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.err.count("display.padding") == 1
+
+
 def test_unknown_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 12: ошибка использования даёт код 2 и не падает traceback."""
-    code = main(["dictionary", "show"])
+    """Неизвестная команда даёт код 2 и не падает traceback."""
+    code = main([UNKNOWN_COMMAND])
 
     captured = capsys.readouterr()
     assert code == 2
     assert captured.err
     assert "Traceback" not in captured.err
+    assert "ошибка:" in captured.err
+    assert UNKNOWN_COMMAND in captured.err
 
 
 def test_missing_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
-    """Пункт 12: отсутствие команды — ошибка использования, код 2."""
+    """Отсутствие команды — ошибка использования, код 2."""
     code = main([])
 
     captured = capsys.readouterr()
     assert code == 2
     assert captured.err
+    assert "ошибка:" in captured.err
+
+
+def test_missing_nested_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
+    """Отсутствие действия внутри команды — ошибка использования, код 2."""
+    code = main(["config"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "ошибка:" in captured.err

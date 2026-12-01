@@ -3,26 +3,29 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
 
 import pytest
 
 from anki_toolkit import SCHEMA_VERSION, Config, default_config
+from anki_toolkit.core.config import DEFAULT_MAPPING
 from anki_toolkit.core.errors import (
     ConfigSchemaVersionError,
     ConfigUnknownKeyError,
     ConfigValueError,
 )
 
-from .helpers import DEFAULT_JSON
+from .helpers import DEFAULT_JSON, unsupported_version
 
 
 def test_default_config_is_valid_and_serializes() -> None:
-    """Пункт 1: значения по умолчанию валидны и сериализуются."""
+    """Значения по умолчанию валидны и сериализуются в документированный формат."""
     config = default_config()
 
-    assert config.schema_version == SCHEMA_VERSION == 1
+    assert config.schema_version == SCHEMA_VERSION
     assert config.to_mapping() == DEFAULT_JSON
     assert json.loads(json.dumps(config.to_mapping())) == DEFAULT_JSON
 
@@ -36,8 +39,20 @@ def test_to_mapping_returns_fresh_copy() -> None:
     assert default_config().to_mapping() == DEFAULT_JSON
 
 
+def test_default_mapping_is_protected_from_mutation() -> None:
+    """Канонические значения по умолчанию нельзя изменить, включая вложенные секции."""
+    with pytest.raises(TypeError):
+        cast("dict[str, Any]", DEFAULT_MAPPING)["display"] = {}
+    with pytest.raises(TypeError):
+        cast("dict[str, Any]", DEFAULT_MAPPING["display"])["padding"] = 99.0
+    with pytest.raises(TypeError):
+        del cast("dict[str, Any]", DEFAULT_MAPPING["appearance"])["theme"]
+
+    assert default_config().to_mapping() == DEFAULT_JSON
+
+
 def test_partial_override_keeps_other_settings() -> None:
-    """Пункт 2: частичное переопределение сохраняет остальные настройки."""
+    """Частичное переопределение сохраняет остальные настройки."""
     config = Config.from_mapping({"pitch_accent": {"enabled": False}})
 
     assert config.pitch_accent.enabled is False
@@ -92,12 +107,6 @@ def test_colors_are_normalized_to_lowercase() -> None:
             "display.high_tone_color",
             id="color-bad-hex",
         ),
-        pytest.param({"display": {"outline_width": -0.1}}, "display.outline_width", id="low-width"),
-        pytest.param({"display": {"outline_width": 8.1}}, "display.outline_width", id="high-width"),
-        pytest.param({"display": {"corner_radius": 24.5}}, "display.corner_radius", id="radius"),
-        pytest.param({"display": {"padding": 33.0}}, "display.padding", id="padding"),
-        pytest.param({"display": {"font_scale": 0.4}}, "display.font_scale", id="font-low"),
-        pytest.param({"display": {"font_scale": 3.5}}, "display.font_scale", id="font-high"),
         pytest.param({"appearance": {"theme": "solarized"}}, "appearance.theme", id="theme"),
         pytest.param({"appearance": {"theme": 1}}, "appearance.theme", id="theme-type"),
         pytest.param({"dictionaries": {"data_dir": 5}}, "dictionaries.data_dir", id="dir-type"),
@@ -110,7 +119,7 @@ def test_colors_are_normalized_to_lowercase() -> None:
     ],
 )
 def test_invalid_values_report_parameter(data: dict[str, Any], parameter: str) -> None:
-    """Пункт 5: неверное значение даёт ошибку с именем параметра."""
+    """Неверное значение даёт ошибку с именем параметра."""
     with pytest.raises(ConfigValueError) as captured:
         Config.from_mapping(data)
 
@@ -121,11 +130,33 @@ def test_invalid_values_report_parameter(data: dict[str, Any], parameter: str) -
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_non_finite_numbers_rejected(value: float) -> None:
-    """Пункт 5: NaN и бесконечность отвергаются."""
+    """NaN и бесконечность отвергаются."""
     with pytest.raises(ConfigValueError) as captured:
         Config.from_mapping({"display": {"outline_width": value}})
 
     assert captured.value.parameter == "display.outline_width"
+
+
+@pytest.mark.parametrize(
+    ("parameter", "low", "high"),
+    [
+        ("outline_width", 0.0, 8.0),
+        ("corner_radius", 0.0, 24.0),
+        ("padding", 0.0, 32.0),
+        ("font_scale", 0.5, 3.0),
+    ],
+)
+def test_range_boundaries(parameter: str, low: float, high: float) -> None:
+    """Границы диапазона включены, ближайшие значения за ними отвергаются."""
+    for value in (low, high):
+        config = Config.from_mapping({"display": {parameter: value}})
+        assert getattr(config.display, parameter) == value
+
+    for value in (math.nextafter(low, -math.inf), math.nextafter(high, math.inf)):
+        with pytest.raises(ConfigValueError) as captured:
+            Config.from_mapping({"display": {parameter: value}})
+        assert captured.value.kind == "invalid_value"
+        assert captured.value.parameter == f"display.{parameter}"
 
 
 @pytest.mark.parametrize(
@@ -162,21 +193,31 @@ def test_lone_high_surrogate_in_data_dir_rejected() -> None:
     assert captured.value.parameter == "dictionaries.data_dir"
 
 
-def test_schema_version_checked_before_unknown_keys() -> None:
-    """Версия схемы проверяется первой: файл v2 с новыми ключами даёт версию, не ключ."""
+def test_current_schema_version_is_accepted() -> None:
+    """Текущая версия схемы принимается и сохраняется в модели."""
+    config = Config.from_mapping({"schema_version": SCHEMA_VERSION})
+
+    assert config.schema_version == SCHEMA_VERSION
+    assert config.to_mapping() == DEFAULT_JSON
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({"schema_version": unsupported_version()}, id="only-version"),
+        pytest.param(
+            {"schema_version": unsupported_version(), "renderer": {"x": 1}},
+            id="with-unknown-keys",
+        ),
+    ],
+)
+def test_unsupported_schema_version_rejected_before_keys(data: dict[str, Any]) -> None:
+    """Версия проверяется первой: неподдерживаемая схема даёт ошибку версии, а не ключа."""
     with pytest.raises(ConfigSchemaVersionError) as captured:
-        Config.from_mapping({"schema_version": 2, "renderer": {"x": 1}})
+        Config.from_mapping(data)
 
     assert captured.value.kind == "schema_version_unsupported"
     assert captured.value.parameter == "schema_version"
-
-
-def test_schema_version_two_without_new_keys() -> None:
-    """Версия 2 без новых ключей даёт ту же ошибку версии."""
-    with pytest.raises(ConfigSchemaVersionError) as captured:
-        Config.from_mapping({"schema_version": 2})
-
-    assert captured.value.kind == "schema_version_unsupported"
 
 
 def test_unknown_non_string_key_raises_config_error() -> None:
@@ -196,7 +237,7 @@ def test_unknown_non_string_key_raises_config_error() -> None:
     ],
 )
 def test_unknown_key_rejected(data: dict[str, Any]) -> None:
-    """Пункт 6: неизвестный ключ в корне и во вложенной секции — ошибка."""
+    """Неизвестный ключ в корне и во вложенной секции — ошибка."""
     with pytest.raises(ConfigUnknownKeyError) as captured:
         Config.from_mapping(data)
 
@@ -204,13 +245,22 @@ def test_unknown_key_rejected(data: dict[str, Any]) -> None:
     assert captured.value.parameter is not None
 
 
-def test_schema_version_two_rejected() -> None:
-    """Пункт 7: другая версия схемы даёт ConfigSchemaVersionError."""
-    with pytest.raises(ConfigSchemaVersionError) as captured:
-        Config.from_mapping({"schema_version": 2})
+def test_allowed_keys_follow_the_single_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Допустимые ключи заданы только схемой: новый ключ не требует второго списка."""
+    assert Config.from_mapping(DEFAULT_MAPPING).to_mapping() == DEFAULT_JSON
 
-    assert captured.value.kind == "schema_version_unsupported"
-    assert captured.value.parameter == "schema_version"
+    with pytest.raises(ConfigUnknownKeyError) as captured:
+        Config.from_mapping({"display": {"added_key": 1.0}})
+    assert captured.value.parameter == "display.added_key"
+
+    # Расширение схемы в одном месте снимает ошибку неизвестного ключа: отдельного
+    # набора допустимых ключей, который пришлось бы править параллельно, нет.
+    display = {**DEFAULT_MAPPING["display"], "added_key": 1.0}
+    extended = MappingProxyType({**DEFAULT_MAPPING, "display": MappingProxyType(display)})
+    monkeypatch.setattr("anki_toolkit.core.config.DEFAULT_MAPPING", extended)
+
+    config = Config.from_mapping({"display": {"added_key": 1.0}})
+    assert config.display.padding == DEFAULT_JSON["display"]["padding"]
 
 
 def test_schema_version_type_checked() -> None:

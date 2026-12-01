@@ -18,11 +18,11 @@ from anki_toolkit.core.errors import (
     ConfigValueError,
 )
 
-from .helpers import DEFAULT_JSON, write_json
+from .helpers import DEFAULT_JSON, unsupported_version, write_json
 
 
 def test_roundtrip_save_then_load(tmp_path: Path) -> None:
-    """Пункт 4: save → load сохраняет смысл, файл — валидный JSON."""
+    """save → load сохраняет смысл, файл — валидный JSON."""
     path = tmp_path / "config.json"
     original = Config.from_mapping(
         {
@@ -42,7 +42,7 @@ def test_roundtrip_save_then_load(tmp_path: Path) -> None:
 
 
 def test_dict_and_file_give_same_model(tmp_path: Path) -> None:
-    """Пункт 3: словарь и JSON-файл с теми же значениями дают одинаковую модель."""
+    """Словарь и JSON-файл с теми же значениями дают одинаковую модель."""
     path = write_json(tmp_path / "config.json", DEFAULT_JSON)
 
     assert load_config_file(path) == Config.from_mapping(DEFAULT_JSON) == default_config()
@@ -79,7 +79,7 @@ def test_save_writes_no_bom(tmp_path: Path) -> None:
 
 
 def test_missing_file_raises_not_found(tmp_path: Path) -> None:
-    """Пункт 8: отсутствующий файл отличается от нечитаемого и битого."""
+    """Отсутствующий файл отличается от нечитаемого и битого."""
     path = tmp_path / "нет.json"
 
     with pytest.raises(ConfigFileNotFoundError) as captured:
@@ -100,7 +100,7 @@ def test_load_does_not_create_parent_dirs(tmp_path: Path) -> None:
 
 
 def test_unreadable_file_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Пункт 8: ошибка доступа даёт kind file_unreadable."""
+    """Ошибка доступа даёт kind file_unreadable."""
     path = write_json(tmp_path / "config.json", DEFAULT_JSON)
 
     def deny(*_args: object, **_kwargs: object) -> str:
@@ -115,7 +115,7 @@ def test_unreadable_file_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_broken_json_kind(tmp_path: Path) -> None:
-    """Пункт 8: битый JSON даёт kind invalid_json."""
+    """Битый JSON даёт kind invalid_json."""
     path = tmp_path / "config.json"
     path.write_text('{"schema_version": 1,,}', encoding="utf-8")
 
@@ -129,14 +129,83 @@ def test_broken_json_kind(tmp_path: Path) -> None:
 def test_huge_integer_is_invalid_json(tmp_path: Path) -> None:
     """Целое сверх предела CPython даёт invalid_json, а не необработанный ValueError."""
     path = tmp_path / "config.json"
-    digits = sys.get_int_max_str_digits() + 1
-    path.write_text('{"schema_version": ' + "9" * digits + "}", encoding="utf-8")
+    path.write_text('{"schema_version": ' + "9" * 642 + "}", encoding="utf-8")
+    original = sys.get_int_max_str_digits()
+    try:
+        # Предел задаётся самим тестом: значение из окружения может быть отключено (0).
+        sys.set_int_max_str_digits(641)
+        with pytest.raises(ConfigFileError) as captured:
+            load_config_file(path)
+    finally:
+        # Восстановление состояния делает сценарий независимым от порядка тестов.
+        sys.set_int_max_str_digits(original)
+
+    assert captured.value.kind == "invalid_json"
+    assert captured.value.parameter == str(path)
+
+
+def test_int_digit_limit_is_enforced_in_isolated_context(tmp_path: Path) -> None:
+    """Предел длины целого задаётся в тесте, а не берётся из настроек интерпретатора."""
+    path = tmp_path / "config.json"
+    path.write_text('{"schema_version": ' + "9" * 642 + "}", encoding="utf-8")
+    original = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(641)
+        with pytest.raises(ConfigFileError) as captured:
+            load_config_file(path)
+        assert captured.value.kind == "invalid_json"
+    finally:
+        # Восстановление состояния гарантирует независимость от порядка тестов.
+        sys.set_int_max_str_digits(original)
+
+
+def test_deeply_nested_json_is_invalid_json(tmp_path: Path) -> None:
+    """Чрезмерная вложенность даёт invalid_json, а не необработанный RecursionError."""
+    path = tmp_path / "config.json"
+    path.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
 
     with pytest.raises(ConfigFileError) as captured:
         load_config_file(path)
 
     assert captured.value.kind == "invalid_json"
     assert captured.value.parameter == str(path)
+    assert path.read_text(encoding="utf-8") == "[" * 20000 + "]" * 20000
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param('{"display": {"padding": 2, "padding": 1}}', id="nested"),
+        pytest.param('{"appearance": {"theme": "dark"}, "appearance": {}}', id="root-section"),
+        pytest.param(
+            '{"display": {"high_tone_color": "#f06292", "high_tone_color": 5}}', id="bad-last"
+        ),
+    ],
+)
+def test_duplicate_keys_are_rejected(tmp_path: Path, document: str) -> None:
+    """Повторяющееся имя ключа на любом уровне отклоняется, файл остаётся нетронутым."""
+    path = tmp_path / "config.json"
+    path.write_text(document, encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(ConfigFileError) as captured:
+        load_config_file(path)
+
+    assert captured.value.kind == "invalid_json"
+    assert captured.value.parameter == str(path)
+    assert "повторяющийся ключ" in captured.value.message
+    assert path.read_bytes() == before
+
+
+def test_duplicate_key_reports_name(tmp_path: Path) -> None:
+    """Диагностика повторяющегося ключа называет само имя."""
+    path = tmp_path / "config.json"
+    path.write_text('{"display": {"padding": 2, "padding": 1}}', encoding="utf-8")
+
+    with pytest.raises(ConfigFileError) as captured:
+        load_config_file(path)
+
+    assert "padding" in captured.value.message
 
 
 def test_root_not_object(tmp_path: Path) -> None:
@@ -149,22 +218,11 @@ def test_root_not_object(tmp_path: Path) -> None:
     assert captured.value.kind == "invalid_value"
 
 
-def test_schema_version_error_leaves_file_untouched(tmp_path: Path) -> None:
-    """Пункт 7: версия схемы 2 не изменяет файл и существующие данные."""
-    path = write_json(tmp_path / "config.json", DEFAULT_JSON | {"schema_version": 2})
-    before = path.read_bytes()
-
-    with pytest.raises(ConfigSchemaVersionError):
-        load_config_file(path)
-
-    assert path.read_bytes() == before
-
-
-def test_schema_version_two_file_with_new_keys(tmp_path: Path) -> None:
-    """Файл схемы v2 с новыми ключами даёт ошибку версии, а не неизвестного ключа."""
+def test_unsupported_schema_version_leaves_file_untouched(tmp_path: Path) -> None:
+    """Неподдерживаемая версия схемы не изменяет файл, а проверяется до ключей."""
     path = write_json(
         tmp_path / "config.json",
-        DEFAULT_JSON | {"schema_version": 2, "renderer": {"scale": 2}},
+        DEFAULT_JSON | {"schema_version": unsupported_version(), "renderer": {"scale": 2}},
     )
     before = path.read_bytes()
 
@@ -177,7 +235,7 @@ def test_schema_version_two_file_with_new_keys(tmp_path: Path) -> None:
 
 
 def test_save_failure_keeps_previous_content(tmp_path: Path) -> None:
-    """Пункт 9: неудачная запись не портит ранее сохранённый файл."""
+    """Неудачная запись не портит ранее сохранённый файл."""
     path = write_json(tmp_path / "config.json", DEFAULT_JSON)
     before = path.read_bytes()
 
@@ -232,6 +290,59 @@ def test_save_reports_denied_parent_as_file_unreadable(
     assert not path.exists()
 
 
+def test_cleanup_failure_keeps_primary_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Отказ удаления временного файла не подменяет первичную причину и виден в ней."""
+
+    def fail_replace(*_args: object, **_kwargs: object) -> None:
+        raise OSError("замена запрещена")
+
+    def fail_unlink(*_args: object, **_kwargs: object) -> None:
+        raise OSError("удаление запрещено")
+
+    monkeypatch.setattr("os.replace", fail_replace)
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+
+    with pytest.raises(ConfigFileError) as captured:
+        save_config_file(tmp_path / "config.json", default_config())
+
+    assert captured.value.kind == "file_unreadable"
+    assert "замена запрещена" in captured.value.message
+    cleanup_note = "\n".join(getattr(captured.value, "__notes__", []))
+    assert "удаление запрещено" in cleanup_note
+
+
+def test_cleanup_attempts_unlink_after_close_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Отказ закрытия дескриптора не отменяет попытку удаления временного файла."""
+    unlink_calls: list[Path] = []
+
+    def fail_fdopen(*_args: object, **_kwargs: object) -> None:
+        raise OSError("открытие потока не удалось")
+
+    def fail_close(*_args: object, **_kwargs: object) -> None:
+        raise OSError("закрытие запрещено")
+
+    def tracking_unlink(self: Path, missing_ok: bool = False) -> None:
+        unlink_calls.append(self)
+        # ОС законно отказывает в удалении, пока дескриптор не закрыт.
+        raise OSError("временный файл занят")
+
+    monkeypatch.setattr("os.fdopen", fail_fdopen)
+    monkeypatch.setattr("os.close", fail_close)
+    monkeypatch.setattr(Path, "unlink", tracking_unlink)
+
+    with pytest.raises(ConfigFileError) as captured:
+        save_config_file(tmp_path / "config.json", default_config())
+
+    assert "открытие потока не удалось" in captured.value.message
+    assert unlink_calls, "удаление временного файла не выполнялось"
+    cleanup_note = "\n".join(getattr(captured.value, "__notes__", []))
+    assert "закрытие запрещено" in cleanup_note
+
+
 def test_save_leaves_no_temp_files(tmp_path: Path) -> None:
     """После успешного сохранения временных файлов не остаётся."""
     path = tmp_path / "config.json"
@@ -251,7 +362,7 @@ def test_save_replaces_existing_file_atomically(tmp_path: Path) -> None:
 
 
 def test_paths_with_spaces_and_unicode(tmp_path: Path) -> None:
-    """Пункт 10: пути с пробелами и Unicode работают для data_dir и файла."""
+    """Пути с пробелами и Unicode работают для data_dir и файла."""
     data_dir = tmp_path / "словари и данные"
     data_dir.mkdir()
     config_dir = tmp_path / "кон фиг"
@@ -267,10 +378,10 @@ def test_paths_with_spaces_and_unicode(tmp_path: Path) -> None:
 
 
 def test_save_validates_before_writing(tmp_path: Path) -> None:
-    """Пункт 9: некорректная модель не доходит до файла, прежние данные целы."""
+    """Некорректная модель не доходит до файла, прежние данные целы."""
     path = write_json(tmp_path / "config.json", DEFAULT_JSON)
     before = path.read_bytes()
-    broken = replace(default_config(), schema_version=2)
+    broken = replace(default_config(), schema_version=unsupported_version())
 
     with pytest.raises(ConfigSchemaVersionError):
         save_config_file(path, broken)

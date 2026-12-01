@@ -6,6 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from anki_toolkit import SCHEMA_VERSION
+
+# Независимый эталон документированного формата: сознательно повторяет
+# docs/configuration.md, а не берётся из производственной конфигурации.
 DEFAULT_JSON: dict[str, Any] = {
     "schema_version": 1,
     "pitch_accent": {"enabled": True},
@@ -27,3 +31,8 @@ def write_json(path: Path, data: Any) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return path
+
+
+def unsupported_version() -> int:
+    """Версия схемы, гарантированно не поддерживаемая текущей политикой."""
+    return SCHEMA_VERSION + 1

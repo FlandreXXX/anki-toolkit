@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from anki_toolkit._version import __version__
 from anki_toolkit.core.config import Config, default_config, load_config_file
@@ -16,21 +17,78 @@ from anki_toolkit.core.errors import ConfigError
 
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
+EXIT_USAGE_ERROR = 2
+
+# Сообщения argparse приходят на английском; ниже — только те, что CLI реально порождает.
+_USAGE_MESSAGES = (
+    (re.compile(r"argument (.+): expected one argument"), "аргумент {0}: ожидается одно значение"),
+    (re.compile(r"expected one argument"), "ожидается одно значение"),
+    (
+        re.compile(r"argument (.+): expected at most one argument"),
+        "аргумент {0}: ожидается не более одного значения",
+    ),
+    (re.compile(r"expected at most one argument"), "ожидается не более одного значения"),
+    (
+        re.compile(r"argument (.+): invalid choice: (.+) \(choose from (.+)\)"),
+        "аргумент {0}: недопустимое значение {1} (допустимо: {2})",
+    ),
+    (
+        re.compile(r"the following arguments are required: (.+)"),
+        "не указаны обязательные аргументы: {0}",
+    ),
+    (re.compile(r"unrecognized arguments: (.+)"), "неизвестные аргументы: {0}"),
+)
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Разборщик с русской справкой и русской диагностикой использования."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        # Справка добавляется вручную: стандартный ключ argparse описывается по-английски.
+        kwargs.setdefault("add_help", False)
+        super().__init__(**kwargs)
+        self._positionals.title = "позиции"
+        self._optionals.title = "ключи"
+        self.add_argument("-h", "--help", action="help", help="показать эту справку и выйти")
+
+    def format_usage(self) -> str:
+        return super().format_usage().replace("usage: ", "использование: ", 1)
+
+    def format_help(self) -> str:
+        return super().format_help().replace("usage: ", "использование: ", 1)
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE_ERROR, f"{self.prog}: ошибка: {_localize_usage_message(message)}\n")
+
+
+def _localize_usage_message(message: str) -> str:
+    """Перевести стандартное сообщение argparse, сохранив машинные значения внутри него."""
+    for pattern, template in _USAGE_MESSAGES:
+        matched = pattern.fullmatch(message)
+        if matched:
+            return template.format(*matched.groups())
+    return message
 
 
 def installed_version() -> str:
-    """Версия установленных метаданных с запасным значением из дерева исходников."""
+    """Версия установленных метаданных, если она совпадает с версией исходников."""
     try:
-        return version("anki-toolkit")
+        installed = version("anki-toolkit")
     except PackageNotFoundError:
         return __version__
+    # Чужие или устаревшие метаданные другого экземпляра не должны подменять версию
+    # работающего кода: единственный источник — ``_version.py``.
+    if installed != __version__:
+        return __version__
+    return installed
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Собрать разборщик аргументов."""
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="anki-toolkit",
-        description="Инструменты для Anki: конфигурация и будущие компоненты.",
+        description="Инструменты для Anki: конфигурация.",
     )
     parser.add_argument(
         "--version",
@@ -82,7 +140,7 @@ def _resolve_config(args: argparse.Namespace) -> Config:
 
 
 def _flatten(mapping: Mapping[str, Any], prefix: str = "") -> list[tuple[str, Any]]:
-    """Плоский список пар ``dotted.key`` → значение в порядке схемы."""
+    """Плоский список пар «имя параметра → значение» в порядке схемы."""
     items: list[tuple[str, Any]] = []
     for key, value in mapping.items():
         name = f"{prefix}.{key}" if prefix else key
@@ -93,18 +151,13 @@ def _flatten(mapping: Mapping[str, Any], prefix: str = "") -> list[tuple[str, An
     return items
 
 
-def _format_value(value: Any) -> str:
-    """Человекочитаемое значение: ``null`` для отсутствия, иначе JSON-форма."""
-    return "null" if value is None else json.dumps(value, ensure_ascii=False)
-
-
 def _print_json(document: Mapping[str, Any]) -> None:
     """Единственный JSON-документ в stdout, без служебного текста."""
     sys.stdout.write(json.dumps(document, ensure_ascii=False, indent=2) + "\n")
 
 
 def _print_error(error: ConfigError, *, as_json: bool) -> None:
-    """Ошибка всегда в stderr; в JSON-режиме в stdout уходит только документ ошибки."""
+    """В JSON-режиме документ ошибки уходит в stdout, иначе сообщение печатается в stderr."""
     if as_json:
         _print_json({"error": error.to_json()})
         return
@@ -126,7 +179,7 @@ def _run(args: argparse.Namespace) -> int:
             _print_json(config.to_mapping())
         else:
             for name, value in _flatten(config.to_mapping()):
-                sys.stdout.write(f"{name} = {_format_value(value)}\n")
+                sys.stdout.write(f"{name} = {json.dumps(value, ensure_ascii=False)}\n")
         return EXIT_OK
 
     if as_json:

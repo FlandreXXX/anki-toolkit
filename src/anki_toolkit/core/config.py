@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from anki_toolkit.core.errors import (
-    ConfigError,
     ConfigFileError,
     ConfigFileNotFoundError,
     ConfigSchemaVersionError,
@@ -26,35 +26,28 @@ SCHEMA_VERSION: int = 1
 
 _COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 _THEMES = frozenset({"inherit", "light", "dark"})
-_ROOT_KEYS = frozenset({"schema_version", "pitch_accent", "dictionaries", "display", "appearance"})
-_PITCH_ACCENT_KEYS = frozenset({"enabled"})
-_DICTIONARIES_KEYS = frozenset({"data_dir", "check_for_updates"})
-_DISPLAY_KEYS = frozenset(
+
+# Единственный владелец схемы: состав ключей и значения по умолчанию заданы здесь один раз,
+# поэтому проверка неизвестных ключей и слияние опираются на эту же структуру. Вложенные
+# словари защищены от изменения: mappingproxy не даёт изменить канонические значения.
+DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
     {
-        "high_tone_color",
-        "low_tone_color",
-        "outline_width",
-        "corner_radius",
-        "padding",
-        "font_scale",
+        "schema_version": SCHEMA_VERSION,
+        "pitch_accent": MappingProxyType({"enabled": True}),
+        "dictionaries": MappingProxyType({"data_dir": None, "check_for_updates": True}),
+        "display": MappingProxyType(
+            {
+                "high_tone_color": "#f06292",
+                "low_tone_color": "#42a5f5",
+                "outline_width": 1.0,
+                "corner_radius": 4.0,
+                "padding": 2.0,
+                "font_scale": 1.0,
+            }
+        ),
+        "appearance": MappingProxyType({"theme": "inherit"}),
     }
 )
-_APPEARANCE_KEYS = frozenset({"theme"})
-
-DEFAULT_MAPPING: Mapping[str, Any] = {
-    "schema_version": SCHEMA_VERSION,
-    "pitch_accent": {"enabled": True},
-    "dictionaries": {"data_dir": None, "check_for_updates": True},
-    "display": {
-        "high_tone_color": "#f06292",
-        "low_tone_color": "#42a5f5",
-        "outline_width": 1.0,
-        "corner_radius": 4.0,
-        "padding": 2.0,
-        "font_scale": 1.0,
-    },
-    "appearance": {"theme": "inherit"},
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +86,12 @@ class AppearanceConfig:
 
 @dataclass(frozen=True, slots=True)
 class Config:
-    """Полная валидная конфигурация."""
+    """Полная конфигурация.
+
+    Валидность гарантируется на границе ``from_mapping()``: именно она проверяет данные и
+    возвращает модель. Прямое конструирование и ``dataclasses.replace()`` проверку не
+    выполняют, поэтому собранная в обход модели конфигурация отклоняется при сохранении.
+    """
 
     schema_version: int
     pitch_accent: PitchAccentConfig
@@ -109,16 +107,12 @@ class Config:
         # Версия проверяется первой: файл чужой схемы почти наверняка несёт новые ключи.
         version = _schema_version(data)
         merged = _merge(DEFAULT_MAPPING, data)
-        _reject_unknown(merged, _ROOT_KEYS, prefix="")
+        _reject_unknown(merged, DEFAULT_MAPPING, prefix="")
 
         pitch_accent = _section(merged, "pitch_accent")
-        _reject_unknown(pitch_accent, _PITCH_ACCENT_KEYS, prefix="pitch_accent")
         dictionaries = _section(merged, "dictionaries")
-        _reject_unknown(dictionaries, _DICTIONARIES_KEYS, prefix="dictionaries")
         display = _section(merged, "display")
-        _reject_unknown(display, _DISPLAY_KEYS, prefix="display")
         appearance = _section(merged, "appearance")
-        _reject_unknown(appearance, _APPEARANCE_KEYS, prefix="appearance")
 
         return cls(
             schema_version=version,
@@ -177,30 +171,37 @@ def load_config_file(path: Path) -> Config:
         # utf-8-sig: файл, сохранённый «Блокнотом» с BOM, остаётся читаемым.
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError as error:
-        raise ConfigFileNotFoundError(
-            f"файл конфигурации не найден: {path}", parameter=str(path)
-        ) from error
+        raise ConfigFileNotFoundError("файл конфигурации не найден", parameter=str(path)) from error
     except (OSError, UnicodeDecodeError) as error:
         raise ConfigFileError(
-            f"файл конфигурации не читается: {path} ({error})",
+            f"файл конфигурации не читается ({error})",
             kind="file_unreadable",
             parameter=str(path),
         ) from error
 
     try:
-        data = json.loads(text)
-    except ValueError as error:
-        # ValueError шире JSONDecodeError: предел длины целого в CPython срабатывает
-        # уже после разбора и тоже означает непригодный JSON.
+        data = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+    except _DuplicateKeyError as error:
+        # Повторяющееся имя ключа неоднозначно: последнее значение молча вытеснило бы
+        # предыдущее ещё до валидации, поэтому файл отклоняется целиком.
         raise ConfigFileError(
-            f"файл конфигурации содержит некорректный JSON: {path} ({error})",
+            f"файл конфигурации содержит повторяющийся ключ: {error.key}",
+            kind="invalid_json",
+            parameter=str(path),
+        ) from error
+    except (ValueError, RecursionError) as error:
+        # ValueError шире JSONDecodeError: предел длины целого в CPython срабатывает
+        # уже после разбора; RecursionError означает чрезмерную вложенность. Оба случая
+        # относятся к разбору файла и не должны обходить диагностику конфигурации.
+        raise ConfigFileError(
+            f"файл конфигурации содержит некорректный JSON ({error})",
             kind="invalid_json",
             parameter=str(path),
         ) from error
 
     if not isinstance(data, dict):
         raise ConfigValueError(
-            f"корневое значение файла {path} должно быть JSON-объектом", parameter=str(path)
+            "корневое значение файла должно быть JSON-объектом", parameter=str(path)
         )
     return Config.from_mapping(data, source=str(path))
 
@@ -234,22 +235,60 @@ def save_config_file(path: Path, config: Config) -> None:
         temp_path = None
     except (OSError, UnicodeEncodeError, ValueError) as error:
         raise ConfigFileError(
-            f"не удалось сохранить конфигурацию: {path} ({error})",
+            f"не удалось сохранить конфигурацию ({error})",
             kind="file_unreadable",
             parameter=str(path),
         ) from error
     finally:
-        if handle is not None:
-            # fdopen не состоялся — дескриптор остался наш, иначе файл не удалить.
+        _release_temp_file(handle, temp_path)
+
+
+def _release_temp_file(handle: int | None, temp_path: str | None) -> None:
+    """Освободить дескриптор и временный файл, не скрывая первичную причину отказа."""
+    failures: list[str] = []
+    if handle is not None:
+        # fdopen не состоялся — дескриптор остался наш, иначе файл не удалить.
+        try:
             os.close(handle)
-        if temp_path is not None:
+        except OSError as error:
+            failures.append(f"дескриптор не закрыт ({error})")
+    if temp_path is not None:
+        # Удаление выполняется независимо от исхода закрытия дескриптора.
+        try:
             Path(temp_path).unlink(missing_ok=True)
+        except OSError as error:
+            failures.append(f"временный файл не удалён ({error})")
+    primary = sys.exc_info()[1]
+    if failures and primary is not None:
+        # Примечание сохраняет диагностику очистки, не подменяя исходное исключение.
+        primary.add_note("отказ очистки: " + "; ".join(failures))
+
+
+class _DuplicateKeyError(ValueError):
+    """Повторяющееся имя ключа в JSON-объекте."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.key = key
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Собрать объект, отклоняя повторяющиеся имена ключей на любом уровне."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKeyError(key)
+        result[key] = value
+    return result
 
 
 def _merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
     """Рекурсивно наложить переопределения на базовые значения."""
     # Копия нужна, чтобы вложенные словари не разделялись между вызовами.
-    result: dict[str, Any] = copy.deepcopy(dict(base))
+    result: dict[str, Any] = {
+        key: _merge(value, {}) if isinstance(value, Mapping) else value
+        for key, value in base.items()
+    }
     for key, value in override.items():
         current = result.get(key)
         if isinstance(current, Mapping) and isinstance(value, Mapping):
@@ -259,14 +298,21 @@ def _merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, An
     return result
 
 
-def _reject_unknown(section: Mapping[str, Any], allowed: frozenset[str], *, prefix: str) -> None:
+def _reject_unknown(section: Mapping[str, Any], schema: Mapping[str, Any], *, prefix: str) -> None:
     """Неизвестный ключ на любом уровне — ошибка валидации."""
     # key=str: ключи могут быть любого типа, сравнение не должно падать с TypeError.
-    unknown = sorted(set(section) - allowed, key=str)
+    unknown = sorted(set(section) - set(schema), key=str)
     if unknown:
         key = unknown[0]
-        name = f"{prefix}.{key}" if prefix else str(key)
-        raise ConfigUnknownKeyError(f"неизвестный ключ конфигурации: {name}", parameter=name)
+        raise ConfigUnknownKeyError(
+            "неизвестный ключ конфигурации",
+            parameter=f"{prefix}.{key}" if prefix else str(key),
+        )
+    # Обход вложенных секций: владелец допустимых ключей у каждого уровня — сама схема.
+    for key, allowed in schema.items():
+        value = section.get(key)
+        if isinstance(allowed, Mapping) and isinstance(value, Mapping):
+            _reject_unknown(value, allowed, prefix=f"{prefix}.{key}" if prefix else str(key))
 
 
 def _schema_version(data: Mapping[str, Any]) -> int:
@@ -287,7 +333,7 @@ def _schema_version(data: Mapping[str, Any]) -> int:
 def _section(data: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     value = data[name]
     if not isinstance(value, Mapping):
-        raise ConfigValueError(f"секция должна быть объектом: {name}", parameter=name)
+        raise ConfigValueError("секция должна быть объектом", parameter=name)
     return value
 
 
@@ -359,7 +405,6 @@ __all__ = [
     "SCHEMA_VERSION",
     "AppearanceConfig",
     "Config",
-    "ConfigError",
     "DictionariesConfig",
     "DisplayConfig",
     "PitchAccentConfig",
