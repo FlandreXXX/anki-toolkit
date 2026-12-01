@@ -28,8 +28,10 @@ jobs:
       - name: Извлечение репозитория
         uses: actions/checkout@v7
 
+      # Тег закреплён точно: у setup-uv нет подвижного мажорного тега v10,
+      # поэтому @v10 не резолвится и job падает на «Set up job».
       - name: Установка uv (Python 3.13 из .python-version)
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
 
