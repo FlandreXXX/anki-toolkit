@@ -67,8 +67,14 @@ jobs:
       - name: Чистое окружение вне проекта (uv venv)
         run: uv venv --no-project "${{ runner.temp }}/verify-venv"
 
-      - name: Установка собранного колеса в чистое окружение (uv pip install)
-        run: uv pip install --python "${{ runner.temp }}/verify-venv" --no-index --find-links dist anki-toolkit
+      - name: Экспорт зафиксированных зависимостей времени исполнения
+        run: uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "${{ runner.temp }}/verify-requirements.txt"
+
+      - name: Установка зафиксированных зависимостей в чистое окружение
+        run: uv pip sync --python "${{ runner.temp }}/verify-venv" --require-hashes "${{ runner.temp }}/verify-requirements.txt"
+
+      - name: Установка только что собранного колеса в чистое окружение
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "import pathlib,subprocess,sys; wheel,=pathlib.Path('dist').glob('anki_toolkit-*.whl'); subprocess.check_call(['uv','pip','install','--python',sys.executable,'--no-index','--no-cache','--no-deps',str(wheel)])"
 
       # Дальнейшие шаги выполняются из каталога вне репозитория: проверяется
       # установленный пакет, а не исходники из рабочего каталога.
@@ -97,3 +103,7 @@ jobs:
       - name: CLI config validate из каталога вне репозитория
         working-directory: ${{ runner.temp }}
         run: uv run --no-project --python "${{ runner.temp }}/verify-venv" anki-toolkit config validate
+
+      - name: Каталог и схемы из установленного колеса
+        working-directory: ${{ runner.temp }}
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "import json,pathlib,subprocess,sys,zipfile; cli=[sys.executable,'-m','anki_toolkit','dictionary']; catalog=json.loads(subprocess.check_output(cli+['catalog','--json'],encoding='utf-8')); assert catalog['sources'][0]['id']=='kanjium'; p=pathlib.Path('проверка словаря.zip'); z=zipfile.ZipFile(p,'w'); z.writestr('index.json',json.dumps(dict(title='Проверка',format=3,revision='x'))); z.writestr('term_meta_bank_1.json',json.dumps([['語','pitch',dict(reading='ご',pitches=[dict(position=0)])]])); z.close(); result=json.loads(subprocess.check_output(cli+['verify','--archive',str(p),'--json'],encoding='utf-8')); assert result['archive']['statistics']['variants']==1"

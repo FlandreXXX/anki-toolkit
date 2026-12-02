@@ -9,7 +9,7 @@ description = "Инструменты для Anki: конфигурация, т�
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = ["jsonschema>=4.26.0,<5"]
 keywords = ["anki", "flashcards", "dictionary", "pitch-accent"]
 classifiers = [
   "Development Status :: 3 - Alpha",

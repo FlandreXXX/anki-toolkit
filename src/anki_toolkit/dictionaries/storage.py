@@ -1,0 +1,470 @@
+"""Транзакционное хранилище исходных ZIP и производного индекса SQLite."""
+
+import json
+import re
+import sqlite3
+import unicodedata
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from tempfile import TemporaryFile
+from typing import IO, Any
+
+from .archive import CHUNK, MAX_ARCHIVE, Record
+from .model import (
+    ArchiveIndex,
+    ArchiveReport,
+    DictionaryError,
+    ErrorKind,
+    Installation,
+    LookupResult,
+    Match,
+    Operation,
+    Source,
+    Statistics,
+)
+
+SCHEMA_VERSION = 1
+BUSY_TIMEOUT = 2.0
+ARCHIVES_NAME = "archives.sqlite3"
+INDEX_NAME = "index.sqlite3"
+_APPLICATION_ID = 0x414E4B49
+_INDEX_PATH = re.compile(r"index(?:-[a-f0-9]{32})?\.sqlite3")
+_ARCHIVES_SCHEMA = (
+    """CREATE TABLE settings (
+         singleton INTEGER PRIMARY KEY CHECK (singleton = 1), index_file TEXT NOT NULL
+       )""",
+    f"INSERT INTO settings VALUES (1, '{INDEX_NAME}')",
+    """CREATE TABLE sources (
+         key INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, token TEXT NOT NULL,
+         priority INTEGER NOT NULL, manifest TEXT NOT NULL
+       )""",
+    """CREATE TABLE archives (
+         source INTEGER PRIMARY KEY REFERENCES sources(key) ON DELETE CASCADE,
+         data BLOB NOT NULL, sha256 TEXT NOT NULL
+       )""",
+)
+_INDEX_SCHEMA = (
+    """CREATE TABLE indexed.sources (
+         id TEXT PRIMARY KEY, token TEXT NOT NULL
+       ) WITHOUT ROWID""",
+    """CREATE TABLE indexed.entries (
+         id INTEGER PRIMARY KEY, source TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+         ordinal INTEGER NOT NULL, term TEXT NOT NULL, reading TEXT NOT NULL,
+         term_key TEXT NOT NULL, reading_key TEXT NOT NULL, UNIQUE (source, ordinal)
+       )""",
+    """CREATE INDEX indexed.lookup_pair ON entries(term_key, reading_key)""",
+    """CREATE TABLE indexed.variants (
+         entry INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+         ordinal INTEGER NOT NULL, pitch TEXT NOT NULL, PRIMARY KEY (entry, ordinal)
+       ) WITHOUT ROWID""",
+)
+
+
+def failure(error: sqlite3.Error) -> DictionaryError:
+    code = getattr(error, "sqlite_errorcode", sqlite3.SQLITE_ERROR) & 0xFF
+    if code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+        return DictionaryError(ErrorKind.BUSY, "Словарное хранилище занято.")
+    if code in {
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_NOTADB,
+        sqlite3.SQLITE_ERROR,
+        sqlite3.SQLITE_CONSTRAINT,
+    }:
+        return DictionaryError(ErrorKind.STORAGE_CORRUPT, f"Нарушена целостность SQLite: {error}")
+    return DictionaryError(ErrorKind.STORAGE_UNAVAILABLE, f"Хранилище SQLite недоступно: {error}")
+
+
+def _missing(path: Path) -> bool:
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    except OSError as error:
+        raise DictionaryError(
+            ErrorKind.STORAGE_UNAVAILABLE, "Не удалось открыть хранилище.", str(path)
+        ) from error
+    return False
+
+
+def _check_schema(db: sqlite3.Connection, schema: str, initial: tuple[str, ...] = ()) -> None:
+    version = db.execute(f"PRAGMA {schema}.user_version").fetchone()[0]
+    application = db.execute(f"PRAGMA {schema}.application_id").fetchone()[0]
+    if (
+        version == 0
+        and application == 0
+        and initial
+        and not db.execute(f"SELECT 1 FROM {schema}.sqlite_schema LIMIT 1").fetchone()
+    ):
+        for statement in initial:
+            db.execute(statement)
+        db.execute(f"PRAGMA {schema}.application_id = {_APPLICATION_ID}")
+        db.execute(f"PRAGMA {schema}.user_version = {SCHEMA_VERSION}")
+    elif version != SCHEMA_VERSION or application != _APPLICATION_ID:
+        if (
+            schema == "indexed"
+            and version == 0
+            and application == 0
+            and not db.execute("SELECT 1 FROM indexed.sqlite_schema LIMIT 1").fetchone()
+        ):
+            raise DictionaryError(ErrorKind.STORAGE_CORRUPT, "Файл индекса пуст или повреждён.")
+        raise DictionaryError(
+            ErrorKind.SCHEMA_UNSUPPORTED,
+            f"Неподдерживаемая схема SQLite ({schema}, версия {version}).",
+        )
+
+
+def _rollback_journal(db: sqlite3.Connection, schema: str) -> None:
+    mode = db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0]
+    if mode != "delete":
+        raise DictionaryError(
+            ErrorKind.SCHEMA_UNSUPPORTED,
+            f"Для {schema} требуется rollback journal в режиме DELETE.",
+        )
+    db.execute(f"PRAGMA {schema}.synchronous = EXTRA")
+
+
+class Storage:
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+
+    @contextmanager
+    def connect(self, *, create: bool = False) -> Iterator[sqlite3.Connection]:
+        path = self.path
+        if path is None:
+            raise DictionaryError(ErrorKind.NOT_CONFIGURED, "Задайте dictionaries.data_dir.")
+        if not path.is_absolute():
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Каталог данных должен быть абсолютным.")
+        archives = path / ARCHIVES_NAME
+        try:
+            if create:
+                path.mkdir(parents=True, exist_ok=True)
+            elif _missing(archives):
+                raise DictionaryError(ErrorKind.STORAGE_MISSING, "Хранилище ещё не создано.")
+            mode = "rwc" if create else "rw"
+            connection = sqlite3.connect(
+                f"{archives.as_uri()}?mode={mode}",
+                uri=True,
+                timeout=BUSY_TIMEOUT,
+                autocommit=True,
+            )
+            with closing(connection) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys = ON")
+                db.execute("PRAGMA trusted_schema = OFF")
+                _rollback_journal(db, "main")
+                if create:
+                    with transaction(db, write=True):
+                        _check_schema(db, "main", _ARCHIVES_SCHEMA)
+                else:
+                    _check_schema(db, "main")
+                yield db
+        except sqlite3.Error as error:
+            raise failure(error) from error
+        except OSError as error:
+            raise DictionaryError(
+                ErrorKind.STORAGE_UNAVAILABLE, "Не удалось открыть каталог данных.", str(path)
+            ) from error
+
+    def attach(
+        self, db: sqlite3.Connection, *, create: bool = False, name: str | None = None
+    ) -> str:
+        assert self.path is not None
+        name = index_name(db) if name is None else name
+        path = self.path / name
+        if not create and _missing(path):
+            raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Файл поискового индекса отсутствует.")
+        mode = "rwc" if create else "rw"
+        try:
+            db.execute("ATTACH DATABASE ? AS indexed", (f"{path.as_uri()}?mode={mode}",))
+            _rollback_journal(db, "indexed")
+        except sqlite3.Error as error:
+            raise failure(error) from error
+        return name
+
+
+def index_name(db: sqlite3.Connection) -> str:
+    row = db.execute("SELECT index_file FROM main.settings WHERE singleton = 1").fetchone()
+    if row is None or not isinstance(row[0], str) or not _INDEX_PATH.fullmatch(row[0]):
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Некорректная ссылка на индекс.")
+    return row[0]
+
+
+@contextmanager
+def transaction(
+    db: sqlite3.Connection,
+    *,
+    write: bool = False,
+    index: str | None = None,
+    initialize_index: bool = False,
+) -> Iterator[None]:
+    db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+    try:
+        if index is not None:
+            if index_name(db) != index:
+                raise DictionaryError(ErrorKind.CONFLICT, "Индекс изменился во время операции.")
+            _check_schema(db, "indexed", _INDEX_SCHEMA if initialize_index else ())
+        yield
+        db.execute("COMMIT")
+    finally:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+
+
+def prepare_index(db: sqlite3.Connection) -> None:
+    _check_schema(db, "indexed", _INDEX_SCHEMA)
+
+
+def json_text(value: Any) -> str:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Stored:
+    key: int
+    token: str
+    installation: Installation
+
+
+def _stored(row: sqlite3.Row) -> Stored:
+    try:
+        manifest = json.loads(row["manifest"])
+        source = Source(**manifest["source"])
+        report = manifest["archive"]
+        archive = ArchiveReport(
+            ArchiveIndex(**report["index"]),
+            report["sha256"],
+            report["size"],
+            report["unpacked_size"],
+            report["members"],
+            Statistics(**report["statistics"]),
+            tuple(tuple(tag) for tag in report["tag_definitions"]),
+        )
+        if source.id != row["id"]:
+            raise ValueError("ID в метаданных не совпадает с ID источника")
+        installation = Installation(
+            source,
+            archive,
+            manifest["publication"],
+            manifest["imported_at"],
+            row["priority"],
+            "installed",
+        )
+    except (ValueError, KeyError, TypeError) as error:
+        raise DictionaryError(
+            ErrorKind.METADATA_MISMATCH, "Повреждены сведения об установленном словаре.", row["id"]
+        ) from error
+    return Stored(row["key"], row["token"], installation)
+
+
+def installations(db: sqlite3.Connection) -> tuple[Stored, ...]:
+    return tuple(
+        _stored(row) for row in db.execute("SELECT * FROM main.sources ORDER BY priority, id")
+    )
+
+
+def find(db: sqlite3.Connection, source_id: str) -> Stored | None:
+    row = db.execute("SELECT * FROM main.sources WHERE id = ?", (source_id,)).fetchone()
+    return None if row is None else _stored(row)
+
+
+def require(db: sqlite3.Connection, source_id: str) -> Stored:
+    if current := find(db, source_id):
+        return current
+    raise DictionaryError(ErrorKind.UNKNOWN_SOURCE, "Источник не установлен.", source_id)
+
+
+def save(
+    db: sqlite3.Connection,
+    current: Stored | None,
+    token: str,
+    installation: Installation,
+    stream: IO[bytes],
+    operation: Operation,
+) -> None:
+    serialized = asdict(installation)
+    serialized.pop("priority")
+    serialized.pop("state")
+    serialized.pop("issue")
+    manifest = json_text(serialized)
+    if current is None:
+        key = db.execute(
+            "INSERT INTO main.sources(id, token, priority, manifest) VALUES (?, ?, ?, ?) "
+            "RETURNING key",
+            (installation.source.id, token, installation.priority, manifest),
+        ).fetchone()[0]
+    else:
+        key = current.key
+        db.execute(
+            "UPDATE main.sources SET token = ?, manifest = ? WHERE key = ?", (token, manifest, key)
+        )
+    db.execute(
+        "INSERT INTO main.archives(source, data, sha256) VALUES (?, zeroblob(?), ?) "
+        "ON CONFLICT(source) DO UPDATE SET data = excluded.data, sha256 = excluded.sha256",
+        (key, installation.archive.size, installation.archive.sha256),
+    )
+    with db.blobopen("archives", "data", key) as blob:
+        stream.seek(0)
+        while chunk := stream.read(CHUNK):
+            operation.check()
+            blob.write(chunk)
+
+
+@contextmanager
+def archive_copy(
+    db: sqlite3.Connection, source: Stored, operation: Operation
+) -> Iterator[IO[bytes]]:
+    try:
+        row = db.execute(
+            "SELECT sha256 FROM main.archives WHERE source = ?", (source.key,)
+        ).fetchone()
+        if row is None:
+            raise DictionaryError(
+                ErrorKind.ARCHIVE_MISSING,
+                "Исходный ZIP отсутствует.",
+                source.installation.source.id,
+            )
+        if row[0] != source.installation.archive.sha256:
+            raise DictionaryError(
+                ErrorKind.METADATA_MISMATCH,
+                "SHA-256 архива и метаданных расходятся.",
+                source.installation.source.id,
+            )
+        with TemporaryFile("w+b") as output:
+            with db.blobopen("archives", "data", source.key, readonly=True) as blob:
+                if len(blob) > MAX_ARCHIVE:
+                    raise DictionaryError(
+                        ErrorKind.ARCHIVE_CORRUPT, "Размер исходного ZIP превышен."
+                    )
+                while chunk := blob.read(CHUNK):
+                    operation.check()
+                    output.write(chunk)
+            yield output
+    except OSError as error:
+        raise DictionaryError(
+            ErrorKind.STORAGE_UNAVAILABLE, "Не удалось подготовить копию исходного ZIP."
+        ) from error
+
+
+def priorities(db: sqlite3.Connection, ids: tuple[str, ...]) -> None:
+    installed = {row[0] for row in db.execute("SELECT id FROM main.sources")}
+    if len(set(ids)) != len(ids) or set(ids) != installed:
+        raise DictionaryError(
+            ErrorKind.INVALID_INPUT, "Укажите каждый установленный ID ровно один раз."
+        )
+    db.executemany("UPDATE main.sources SET priority = ? WHERE id = ?", enumerate(ids))
+
+
+def _width(text: str) -> str:
+    return unicodedata.normalize(
+        "NFC",
+        re.sub(r"[\uff61-\uff9f]+", lambda match: unicodedata.normalize("NFKC", match[0]), text),
+    )
+
+
+def keys(term: str, reading: str) -> tuple[str, str]:
+    return _width(term), unicodedata.normalize(
+        "NFC", unicodedata.normalize("NFD", _width(reading)).translate(_READING_TRANSLATION)
+    )
+
+
+_READING_TRANSLATION = str.maketrans(
+    {chr(code): chr(code - 0x60) for code in (*range(0x30A1, 0x30F7), 0x30FD, 0x30FE)}
+)
+
+
+class IndexWriter:
+    def __init__(self, db: sqlite3.Connection, source_id: str, token: str) -> None:
+        self.db = db
+        self.source_id = source_id
+        self.ordinal = 0
+        db.execute("DELETE FROM indexed.sources WHERE id = ?", (source_id,))
+        db.execute("INSERT INTO indexed.sources VALUES (?, ?)", (source_id, token))
+
+    def add(self, record: Record) -> None:
+        term, reading, pitches = record
+        entry = self.db.execute(
+            "INSERT INTO indexed.entries(source, ordinal, term, reading, term_key, reading_key) "
+            "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+            (self.source_id, self.ordinal, term, reading, *keys(term, reading)),
+        ).fetchone()[0]
+        self.db.executemany(
+            "INSERT INTO indexed.variants VALUES (?, ?, ?)",
+            ((entry, order, json_text(pitch)) for order, pitch in enumerate(pitches)),
+        )
+        self.ordinal += 1
+
+
+def markers(db: sqlite3.Connection) -> dict[str, str]:
+    return dict(db.execute("SELECT id, token FROM indexed.sources"))
+
+
+def verify_index(db: sqlite3.Connection, source: Stored) -> sqlite3.Cursor:
+    if (
+        db.execute("PRAGMA indexed.integrity_check").fetchone()[0] != "ok"
+        or db.execute("PRAGMA indexed.foreign_key_check").fetchone() is not None
+    ):
+        raise DictionaryError(
+            ErrorKind.STORAGE_CORRUPT, "Проверка целостности индекса не пройдена."
+        )
+    source_id = source.installation.source.id
+    if markers(db).get(source_id) != source.token:
+        raise DictionaryError(
+            ErrorKind.INDEX_MISMATCH, "Индекс относится к другой ревизии.", source_id
+        )
+    return db.execute(
+        """SELECT e.ordinal, e.term, e.reading, e.term_key, e.reading_key, v.ordinal, v.pitch
+           FROM indexed.entries e LEFT JOIN indexed.variants v ON v.entry = e.id
+           WHERE e.source = ? ORDER BY e.ordinal, v.ordinal""",
+        (source_id,),
+    )
+
+
+LOOKUP_SQL = """SELECT e.term, e.reading, v.pitch, s.id, s.manifest, s.priority,
+                       e.ordinal, v.ordinal
+                FROM indexed.entries e
+                JOIN indexed.variants v ON v.entry = e.id
+                JOIN indexed.sources i ON i.id = e.source
+                JOIN main.sources s ON s.id = i.id AND s.token = i.token
+                WHERE e.term_key = ? AND e.reading_key = ?
+                ORDER BY s.priority, s.id, e.ordinal, v.ordinal"""
+
+
+def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupResult:
+    if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
+        return LookupResult("no_dictionary")
+    if db.execute(
+        """SELECT 1 FROM main.sources s LEFT JOIN indexed.sources i ON i.id = s.id
+           WHERE i.token IS NULL OR i.token != s.token LIMIT 1"""
+    ).fetchone():
+        raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется восстановить поисковый индекс.")
+    try:
+        matches = tuple(
+            Match(
+                term,
+                reading,
+                json.loads(pitch),
+                source_id,
+                json.loads(manifest)["archive"]["index"]["revision"],
+                priority,
+                ordinal,
+                variant,
+            )
+            for term, reading, pitch, source_id, manifest, priority, ordinal, variant in db.execute(
+                LOOKUP_SQL, (term_key, reading_key)
+            )
+        )
+    except (ValueError, TypeError, KeyError) as error:
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
+    if matches:
+        return LookupResult("match", matches)
+    if db.execute(
+        """SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
+           WHERE e.term_key = ? LIMIT 1""",
+        (term_key,),
+    ).fetchone():
+        return LookupResult("reading_mismatch")
+    return LookupResult("not_found")

@@ -4,9 +4,9 @@
 Назначение — добавлять к карточкам предметную информацию, которую Anki сам по себе не
 показывает; первый запланированный модуль — японский тональный акцент (pitch accent).
 
-Сейчас реализован только фундамент: типизированная модель конфигурации, её загрузка,
-валидация и атомарное сохранение, а также CLI, которое эту модель показывает и проверяет.
-Никакой предметной логики, словарей и интерфейса Anki в проекте ещё нет.
+Пакет предоставляет типизированную конфигурацию и локальные японские словари тонального
+акцента. Словари можно устанавливать, обновлять и использовать для поиска через CLI
+без Anki.
 
 ## Что готово и что нет
 
@@ -17,21 +17,20 @@
   параметра, иерархия ошибок с машинным `kind`, чтение и атомарная запись JSON-файла;
 - контракт путей пакета и его ресурсов;
 - CLI `anki-toolkit` с командами `config show` и `config validate`;
+- словарный сервис и CLI `dictionary` с импортом Yomitan v3, каталогом Kanjium,
+  локальным поиском по SQLite, управлением приоритетами, обновлением и восстановлением;
 - модульные тесты и проверки стиля/типов/тестов в CI.
 
 Ещё **не** реализовано (перечислено, чтобы не создавать ложных ожиданий):
 
-- импорт словарей Yomitan и Kanjium;
-- схема SQLite для словарей;
 - выбор акцента и сегментация мор;
 - HTML/SVG-рендер тонального акцента;
 - регистрация фильтра Anki и Qt-окно настроек;
-- обновление словарей;
 - упаковка `.ankiaddon` и публикация релиза;
 - поддержка Anki Mobile.
 
 **Адаптер Anki ещё не написан.** Отдельного слоя, который связывает ядро с Anki, в
-репозитории нет: каталоги `dictionaries/`, `modules/pitch_accent/`, `renderer/`,
+репозитории нет: каталоги `modules/pitch_accent/`, `renderer/`,
 `adapters/anki/`, `resources/` намеренно не созданы. Ядро не импортирует `aqt` и Qt, и этот
 запрет распространяется на весь код пакета, кроме будущего адаптера Anki. Подробнее о
 границах — [docs/architecture.md](docs/architecture.md).
@@ -41,7 +40,8 @@
 - Python 3.13 или новее (`requires-python = ">=3.13"`); разработка и CI идут на Python 3.13;
 - [uv](https://docs.astral.sh/uv/) 0.13 или новее.
 
-Anki, `aqt`, Qt и сеть для работы ядра и CLI не нужны.
+Anki, `aqt` и Qt для работы ядра и CLI не нужны. Сеть используется при скачивании
+и явной проверке обновлений.
 
 Конкретные версии инструментов и сборки Anki, а также основания выбора Python 3.13
 зафиксированы в одном месте — [docs/architecture.md](docs/architecture.md), раздел «Среда и
@@ -83,6 +83,34 @@ uv run python -m anki_toolkit --version
 
 `--version` печатает версию из единственного источника в пакете; конкретный номер
 показывает сама команда. Пакет можно запускать и как модуль: `python -m anki_toolkit`.
+
+### Полный цикл работы со словарём
+
+Пример для PowerShell использует отдельный пустой каталог с абсолютным путём.
+Поиск и проверка установленного словаря продолжают работать после отключения сети.
+На `check-updates` и `update` понадобится HTTPS. Вторая команда применяет новую
+публикацию, если она доступна, и подтверждает неизменность текущей в остальных
+успешных случаях.
+
+```powershell
+$dictDir = Join-Path (Get-Location).Path '.словарный пример'
+uv run anki-toolkit dictionary catalog
+uv run anki-toolkit dictionary install kanjium --data-dir $dictDir --json
+uv run anki-toolkit dictionary list --data-dir $dictDir
+uv run anki-toolkit dictionary verify --id kanjium --data-dir $dictDir
+uv run anki-toolkit dictionary lookup --term 眉毛 --reading まゆげ --data-dir $dictDir --json
+uv run anki-toolkit dictionary check-updates kanjium --data-dir $dictDir
+uv run anki-toolkit dictionary update kanjium --data-dir $dictDir
+uv run anki-toolkit dictionary lookup --term 文句 --reading もんく --data-dir $dictDir --json
+uv run anki-toolkit dictionary rebuild kanjium --data-dir $dictDir
+uv run anki-toolkit dictionary priority kanjium --data-dir $dictDir
+uv run anki-toolkit dictionary remove kanjium --data-dir $dictDir
+```
+
+Для собственного ZIP используйте `dictionary verify --archive ARCHIVE` и
+`dictionary import ARCHIVE --id ID --data-dir PATH`. Используйте выданный или
+явно заданный ID для ручной замены. Команды, машинные статусы, формат, лицензии
+и восстановление описаны в [документации словарей](docs/dictionaries.md).
 
 Показать эффективную конфигурацию (встроенные значения по умолчанию, если файл не задан):
 
