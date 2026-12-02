@@ -1,0 +1,101 @@
+"""Регрессия: режим журналирования, synchronous и закреплённая публикация Kanjium."""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
+from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
+
+from .dictionary_fixtures import archive, index, pitch
+
+KANJIUM_SHA256 = "f89db29fd2cdec90fe6965d4ef1d92bfb59e201fc7b2f7b39f49a6cda2e99871"
+EXTRA = 3  # PRAGMA synchronous = EXTRA
+
+
+def _active(root: Path) -> str:
+    with closing(sqlite3.connect(root / ARCHIVES_NAME)) as db:
+        return db.execute("SELECT index_file FROM settings").fetchone()[0]
+
+
+def test_both_databases_use_rollback_journal_and_extra_synchronous(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    for source, position in (("one", 0), ("two", 2)):
+        service.import_archive(
+            archive(tmp_path / f"{source}.zip", index("A"), [pitch(position)]), source_id=source
+        )
+    # Значения читаются на соединении сервиса, то есть после его собственной настройки.
+    with service._storage.connect() as db:  # pyright: ignore[reportPrivateUsage]
+        assert db.execute("PRAGMA main.journal_mode").fetchone()[0] == "delete"
+        assert db.execute("PRAGMA main.synchronous").fetchone()[0] == EXTRA
+        assert db.execute("PRAGMA main.foreign_keys").fetchone()[0] == 1
+        # Индекс присоединяется тем же кодом, которым пользуются операции сервиса.
+        assert service._storage.attach(db) == _active(root)  # pyright: ignore[reportPrivateUsage]
+        assert db.execute("PRAGMA indexed.journal_mode").fetchone()[0] == "delete"
+        assert db.execute("PRAGMA indexed.synchronous").fetchone()[0] == EXTRA
+        assert db.execute("PRAGMA indexed.foreign_keys").fetchone()[0] == 1
+    # Ссылка на индекс остаётся прежней: настройка не переключает файлы.
+    assert _active(root) == INDEX_NAME
+
+
+def test_main_database_in_wal_is_rejected_on_open(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="one")
+    with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
+        assert db.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    # Несовместимый режим не преобразуется молча: отказ на границе открытия.
+    with pytest.raises(DictionaryError) as failure:
+        service.list()
+    assert failure.value.kind == ErrorKind.SCHEMA_UNSUPPORTED
+
+
+def test_index_database_in_wal_is_reported_not_converted(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="one")
+    with closing(sqlite3.connect(root / _active(root), autocommit=True)) as db:
+        assert db.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    # Несовместимый режим не преобразуется молча: диагностируется при присоединении.
+    (installed,) = service.list()
+    assert (installed.state, installed.issue) == ("index_unavailable", ErrorKind.SCHEMA_UNSUPPORTED)
+    with pytest.raises(DictionaryError) as failure:
+        service.lookup("文句", "もんく")
+    assert failure.value.kind == ErrorKind.SCHEMA_UNSUPPORTED
+    # Режим остался прежним: сервис его не переписал.
+    with closing(sqlite3.connect(root / _active(root))) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_pinned_kanjium_rejects_conflicting_published_digest() -> None:
+    """Совпадающий опубликованный digest принимается, противоречащий — отклоняется."""
+    from anki_toolkit.dictionaries.service import _github_release
+
+    source = DictionaryService.catalog()[0]
+    endpoint = "/toasted-nutbread/yomichan-pitch-accent-dictionary/releases/download/1.0.0/"
+    asset = source.asset
+    assert asset is not None
+
+    def document(digest: str | None) -> dict[str, Any]:
+        return {
+            "draft": False,
+            "prerelease": False,
+            "tag_name": "1.0.0",
+            "assets": [
+                {
+                    "name": asset,
+                    "digest": digest,
+                    "browser_download_url": "https://github.com" + endpoint + asset,
+                }
+            ],
+        }
+
+    agreed = _github_release(source, document("sha256:" + KANJIUM_SHA256))
+    assert (agreed.revision, agreed.digest) == ("pitch1", KANJIUM_SHA256)
+    with pytest.raises(DictionaryError) as failure:
+        _github_release(source, document("sha256:" + "0" * 64))
+    assert failure.value.kind == ErrorKind.INTEGRITY

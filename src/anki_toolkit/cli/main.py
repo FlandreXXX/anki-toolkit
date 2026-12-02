@@ -1,4 +1,4 @@
-"""CLI ``anki-toolkit``: показ и проверка конфигурации."""
+"""CLI ``anki-toolkit``: конфигурация и локальные словари."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from typing import Any, NoReturn
 from anki_toolkit._version import __version__
 from anki_toolkit.core.config import Config, default_config, load_config_file
 from anki_toolkit.core.errors import ConfigError
+
+from . import dictionary
 
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
@@ -36,6 +38,14 @@ _USAGE_MESSAGES = (
         "не указаны обязательные аргументы: {0}",
     ),
     (re.compile(r"unrecognized arguments: (.+)"), "неизвестные аргументы: {0}"),
+    (
+        re.compile(r"one of the arguments (.+) is required"),
+        "требуется один из аргументов: {0}",
+    ),
+    (
+        re.compile(r"argument (.+): not allowed with argument (.+)"),
+        "аргумент {0} несовместим с аргументом {1}",
+    ),
     # Явное значение у булева флага: --json=false.
     (
         re.compile(r"argument (.+): ignored explicit argument (.+)"),
@@ -94,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Собрать разборщик аргументов."""
     parser = _ArgumentParser(
         prog="anki-toolkit",
-        description="Инструменты для Anki: конфигурация.",
+        description="Инструменты для Anki: конфигурация и локальные словари.",
     )
     # Версия берётся из единственного источника; согласованность метаданных
     # установленного дистрибутива проверяется на артефакте сборки, а не здесь.
@@ -116,25 +126,22 @@ def build_parser() -> argparse.ArgumentParser:
         ("validate", "проверить конфигурацию"),
     ):
         command = config_commands.add_parser(name, help=help_text)
-        command.add_argument(
-            "-c",
-            "--config",
-            type=Path,
-            metavar="PATH",
-            help="явный локальный файл конфигурации",
-        )
-        command.add_argument(
-            "--data-dir",
-            type=Path,
-            metavar="PATH",
-            help="переопределить dictionaries.data_dir",
-        )
-        command.add_argument(
-            "--json",
-            action="store_true",
-            help="вывести один JSON-документ в stdout",
-        )
+        _add_common_options(command)
+    dictionary.add_commands(
+        commands.add_parser("dictionary", help="работа с локальными словарями"),
+        _add_common_options,
+    )
     return parser
+
+
+def _add_common_options(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "-c", "--config", type=Path, metavar="PATH", help="явный локальный файл конфигурации"
+    )
+    command.add_argument(
+        "--data-dir", type=Path, metavar="PATH", help="переопределить dictionaries.data_dir"
+    )
+    command.add_argument("--json", action="store_true", help="вывести один JSON-документ в stdout")
 
 
 def _resolve_config(args: argparse.Namespace) -> Config:
@@ -183,6 +190,19 @@ def _run(args: argparse.Namespace) -> int:
     except ConfigError as error:
         _print_error(error, as_json=as_json)
         return EXIT_CONFIG_ERROR
+
+    if args.command == "dictionary":
+        code, result = dictionary.run(args, config.dictionaries)
+        if as_json:
+            sys.stdout.write(json.dumps(result, ensure_ascii=True, indent=2) + "\n")
+        elif "error" in result:
+            error = result["error"]
+            detail = f" ({_printable(error['location'])})" if error["location"] else ""
+            sys.stderr.write(f"ошибка словаря{detail}: {_printable(error['message'])}\n")
+        else:
+            for line in json.dumps(result, ensure_ascii=False, indent=2).split("\n"):
+                sys.stdout.write(_printable(line) + "\n")
+        return code
 
     if args.config_command == "show":
         if as_json:
