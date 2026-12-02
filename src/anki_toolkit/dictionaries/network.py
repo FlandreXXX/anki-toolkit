@@ -191,15 +191,16 @@ class PublicTransport:
         # Единый абсолютный предел: ожидание ограничено сверху, а не суммой тайм-аутов
         # отдельных блокирующих операций. По истечении срока сокет закрывается,
         # поэтому медленная передача заголовков не продлевает операцию.
-        while not finished.wait(_POLL):
-            try:
+        # Любое прерывание, включая KeyboardInterrupt, сначала снимает передачу,
+        # иначе рабочий поток продолжит писать в target после отмены команды.
+        try:
+            while not finished.wait(_POLL):
                 operation.check()
-            except DictionaryError:
-                _abort(live, finished, thread)
-                raise
-            if time.monotonic() - started > DEADLINE:
-                _abort(live, finished, thread)
-                raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.")
+                if time.monotonic() - started > DEADLINE:
+                    raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.")
+        except BaseException:
+            _abort(live, finished, thread)
+            raise
         if failure:
             raise failure[0]
         _budget(started)
@@ -224,6 +225,8 @@ class PublicTransport:
                     if sock is None:
                         raise OSError("Соединение не установлено.")
                     live[:] = [sock]
+                    # Отмена во время рукопожатия: сокет уже опубликован, запрос не отправляем.
+                    operation.check()
                     sock.settimeout(_budget(started))
                     connection.request(
                         "GET",

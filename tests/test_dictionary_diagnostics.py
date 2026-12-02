@@ -1,6 +1,8 @@
 """Русскоязычная безопасная диагностика и устойчивость выбора ветви схемы."""
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -10,6 +12,7 @@ import pytest
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.archive import _first_error, _validator
+from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
 
 from .dictionary_fixtures import archive, index, pitch
 
@@ -32,6 +35,12 @@ def _zip(path: Path, header: Any, rows: Any) -> Path:
             {"title": "С", "revision": "A", "format": 3, "tagMeta": [LEAKING_URL]},
             [pitch(0)],
             "index.json/tagMeta",
+        ),
+        # Ключ открытой карты недоверен так же, как значение: в путь идёт только имя поля схемы.
+        (
+            {"title": "С", "revision": "A", "format": 3, "tagMeta": {MARKER: {"category": 7}}},
+            [pitch(0)],
+            "index.json/tagMeta/*/category",
         ),
         (LEAKING_URL, [pitch(0)], "index.json"),
         (
@@ -121,9 +130,20 @@ def test_exit_codes_share_one_classification_source() -> None:
 
 
 def test_index_zip_revision_is_checked_against_metadata(tmp_path: Path) -> None:
-    service = DictionaryService(tmp_path / "data")
+    root = tmp_path / "data"
+    service = DictionaryService(root)
     service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="demo")
     # Испорченное значение схемы в сохранённом ZIP не маскируется общим сообщением.
     broken = _zip(tmp_path / "raw.zip", {"title": "X"}, [pitch(0)])
     assert broken.exists()
     assert _validator("index") is not None
+    # Меняется только сохранённая ревизия: байты ZIP и хеш остаются прежними.
+    with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
+        manifest = json.loads(
+            db.execute("SELECT manifest FROM sources WHERE id = 'demo'").fetchone()[0]
+        )
+        manifest["archive"]["index"]["revision"] = "Z"
+        db.execute("UPDATE sources SET manifest = ? WHERE id = 'demo'", (json.dumps(manifest),))
+    with pytest.raises(DictionaryError) as failure:
+        service.verify("demo")
+    assert failure.value.kind == ErrorKind.METADATA_MISMATCH

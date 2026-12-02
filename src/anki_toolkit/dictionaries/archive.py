@@ -110,8 +110,13 @@ def read_json(data: bytes, location: str) -> Any:
 
 
 @cache
+def _schema(name: str) -> Any:
+    return json.loads(files(__package__).joinpath("schemas", f"{name}.json").read_bytes())
+
+
+@cache
 def _validator(name: str) -> Any:
-    schema = json.loads(files(__package__).joinpath("schemas", f"{name}.json").read_bytes())
+    schema = _schema(name)
     Draft7Validator.check_schema(schema)
     _local_references(schema)
     checker = Draft7Validator.TYPE_CHECKER.redefine(
@@ -138,10 +143,34 @@ def _plain(text: str) -> str:
     return "".join(char if char.isprintable() else "?" for char in text)
 
 
+@cache
+def _names(name: str) -> frozenset[str]:
+    """Имена полей схемы: всё остальное в пути ошибки — недоверенный ключ данных."""
+    result: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            result.update(value.get("properties") or ())
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(_schema(name))
+    return frozenset(result)
+
+
 def _validate(name: str, value: Any, location: str) -> None:
     error = _first_error(name, value)
     if error is not None:
-        path = "/".join(_plain(str(part)) for part in error.absolute_path)
+        # В путь идут имена полей схемы и индексы массива: ключ открытой карты (tagMeta
+        # и подобных) недоверен и в диагностику не попадает.
+        names = _names(name)
+        path = "/".join(
+            str(part) if isinstance(part, int) or part in names else "*"
+            for part in error.absolute_path
+        )
         # Сообщение jsonschema содержит само недоверенное значение: в диагностику идут
         # только правило, путь и технический код, а исходная причина остаётся в цепочке.
         raise _invalid(

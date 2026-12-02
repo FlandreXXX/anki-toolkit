@@ -518,26 +518,31 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
         return LookupResult("no_dictionary")
     # Обе стороны: и отсутствующий маркер источника, и лишний маркер удалённого.
     check_markers(db)
+    # Манифест разбирается один раз на источник: строк вариантов у него может быть много.
+    revisions: dict[str, str] = {}
+    matches: list[Match] = []
     try:
-        matches = tuple(
-            Match(
-                term,
-                reading,
-                json.loads(pitch),
-                source_id,
-                json.loads(manifest)["archive"]["index"]["revision"],
-                priority,
-                ordinal,
-                variant,
+        for term, reading, pitch, source_id, manifest, priority, ordinal, variant in db.execute(
+            LOOKUP_SQL, (term_key, reading_key)
+        ):
+            if source_id not in revisions:
+                revisions[source_id] = json.loads(manifest)["archive"]["index"]["revision"]
+            matches.append(
+                Match(
+                    term,
+                    reading,
+                    json.loads(pitch),
+                    source_id,
+                    revisions[source_id],
+                    priority,
+                    ordinal,
+                    variant,
+                )
             )
-            for term, reading, pitch, source_id, manifest, priority, ordinal, variant in db.execute(
-                LOOKUP_SQL, (term_key, reading_key)
-            )
-        )
     except (ValueError, TypeError, KeyError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
     if matches:
-        return LookupResult("match", matches)
+        return LookupResult("match", tuple(matches))
     if db.execute(
         """SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
            WHERE e.term_key = ? LIMIT 1""",

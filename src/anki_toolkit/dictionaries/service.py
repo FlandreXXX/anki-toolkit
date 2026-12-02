@@ -329,6 +329,7 @@ class DictionaryService:
 
     def _index(self, db: sqlite3.Connection, *, create: bool) -> str:
         """Присоединить активный индекс; при первичной установке повреждённый файл сохраняется."""
+        corrupt = storage.index_name(db)
         try:
             return self._storage.attach(db, create=create)
         except DictionaryError as error:
@@ -336,9 +337,9 @@ class DictionaryService:
                 raise
             # Повреждённый файл остаётся для диагностики, а первичная установка получает
             # рабочий индекс под новым именем: открытый SQLite-файл не подменяется поверх старого.
-            return self._replace_index(db)
+            return self._replace_index(db, corrupt)
 
-    def _replace_index(self, db: sqlite3.Connection) -> str:
+    def _replace_index(self, db: sqlite3.Connection, corrupt: str) -> str:
         new_name = f"index-{uuid4().hex}.sqlite3"
         assert self._storage.path is not None
         new_path = self._storage.path / new_name
@@ -346,6 +347,15 @@ class DictionaryService:
         try:
             self._storage.attach(db, create=True, name=new_name)
             with storage.transaction(db, write=True):
+                # Первичная установка восстанавливает пустое хранилище: конкурентный
+                # импорт, успевший опубликовать свой индекс или источник, не перезаписывается.
+                if (
+                    storage.index_name(db) != corrupt
+                    or db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone()
+                ):
+                    raise DictionaryError(
+                        ErrorKind.CONFLICT, "Индекс или источники изменились во время операции."
+                    )
                 storage.prepare_index(db)
                 db.execute(
                     "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)
@@ -354,6 +364,9 @@ class DictionaryService:
             return new_name
         finally:
             if not published:
+                # Файл открыт присоединённой базой: без DETACH Windows не даёт его удалить.
+                with suppress(sqlite3.Error):
+                    db.execute("DETACH DATABASE indexed")
                 new_path.unlink(missing_ok=True)
 
     @staticmethod
@@ -678,13 +691,26 @@ class DictionaryService:
         *,
         operation: Operation = _DEFAULT_OPERATION,
     ) -> tuple[UpdateCheck, ...]:
+        if source_id is not None:
+            current = self._snapshot(source_id)
+            assert current is not None
+            return (self._check(current.installation, operation)[0],)
         with self._storage.connect() as db:
-            snapshots = (
-                storage.installations(db)
-                if source_id is None
-                else (storage.require(db, _id(source_id)),)
-            )
-        return tuple(self._check(row.installation, operation)[0] for row in snapshots)
+            ids = [
+                row[0] for row in db.execute("SELECT id FROM main.sources ORDER BY priority, id")
+            ]
+        return tuple(self._grouped(item, operation) for item in ids)
+
+    def _grouped(self, source_id: str, operation: Operation) -> UpdateCheck:
+        """Проверка одного источника в групповом режиме: его отказ не прерывает остальные."""
+        try:
+            current = self._snapshot(source_id)
+            assert current is not None
+            return self._check(current.installation, operation)[0]
+        except DictionaryError as error:
+            if error.kind == ErrorKind.CANCELLED:
+                raise
+            return UpdateCheck(source_id, None, None, None, None, "unknown", error.to_json())
 
     def _check(
         self, installed: Installation, operation: Operation

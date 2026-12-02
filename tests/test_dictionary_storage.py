@@ -9,7 +9,13 @@ from threading import Event
 
 import pytest
 
-from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind, Operation
+from anki_toolkit.dictionaries import (
+    DictionaryError,
+    DictionaryService,
+    ErrorKind,
+    Operation,
+    storage,
+)
 from anki_toolkit.dictionaries.model import Progress
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, BUSY_TIMEOUT, INDEX_NAME, LOOKUP_SQL
 
@@ -92,6 +98,12 @@ def test_search_priority_and_addressed_removal(tmp_path: Path) -> None:
 
     with closing(sqlite3.connect(data / ARCHIVES_NAME)) as db:
         db.execute("ATTACH DATABASE ? AS indexed", (str(data / INDEX_NAME),))
+        # Проверяются столбцы самого индекса: план запроса называет только его имя,
+        # поэтому индекс из одного term_key прошёл бы проверку по плану.
+        assert [row[2] for row in db.execute("PRAGMA indexed.index_info(lookup_pair)")] == [
+            "term_key",
+            "reading_key",
+        ]
         plan = list(db.execute("EXPLAIN QUERY PLAN " + LOOKUP_SQL, ("文句", "もんく")))
         assert any(
             all(item in row[3] for item in ("lookup_pair", "term_key=?", "reading_key=?"))
@@ -208,6 +220,37 @@ def test_recovers_physically_corrupt_index_from_verified_archives(tmp_path: Path
         service.rebuild("one")
     assert failure.value.kind == ErrorKind.SCHEMA_UNSUPPORTED
     assert sorted(p.name for p in root.iterdir()) == sorted((ARCHIVES_NAME, INDEX_NAME, active))
+
+
+def test_lookup_decodes_each_source_manifest_once(tmp_path: Path) -> None:
+    """Манифест разбирается один раз на источник, а не на каждую строку варианта."""
+    service = DictionaryService(tmp_path / "data")
+    service.import_archive(
+        archive(
+            tmp_path / "a.zip",
+            index("A"),
+            [pitch(0), pitch(1), pitch(2)],
+        ),
+        source_id="demo",
+    )
+    decoded: list[str] = []
+    original = storage.json.loads
+
+    def counting(value: str, *args: object, **kwargs: object):
+        document = original(value, *args, **kwargs)
+        if isinstance(document, dict) and "archive" in document:
+            decoded.append(value)
+        return document
+
+    storage.json.loads = counting  # type: ignore[assignment]
+    try:
+        matches = service.lookup("文句", "もんく").matches
+    finally:
+        storage.json.loads = original  # type: ignore[assignment]
+    assert len(matches) == 3
+    assert len(decoded) == 1
+    # Порядок записей сохраняется.
+    assert [row.record_order for row in matches] == [0, 1, 2]
 
 
 def test_conflicting_writers_and_parallel_reader(tmp_path: Path) -> None:
@@ -355,6 +398,35 @@ def test_installs_into_empty_storage_with_unusable_index(tmp_path: Path, damage:
     reopened = DictionaryService(root)
     assert [match.pitch["position"] for match in reopened.lookup("文句", "もんく").matches] == [1]
     assert reopened.verify("two").state == "installed"
+
+
+@pytest.mark.parametrize("concurrent", ["index", "source"])
+def test_empty_store_recovery_does_not_overwrite_a_concurrent_switch(
+    tmp_path: Path, concurrent: str
+) -> None:
+    """Восстановление пустого хранилища сверяет ссылку на индекс и состав источников."""
+    rival_index = f"index-{'ab' * 16}.sqlite3"
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="one")
+    service.remove("one")
+    # Повреждённый индекс пустого хранилища восстанавливается только при неизменном состоянии.
+    (root / INDEX_NAME).write_bytes(b"physically damaged index")
+    with service._storage.connect() as db:  # pyright: ignore[reportPrivateUsage]
+        corrupt = storage.index_name(db)
+        with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as rival:
+            rival.execute("UPDATE settings SET index_file = ?", (rival_index,))
+            if concurrent == "source":
+                rival.execute(
+                    "INSERT INTO sources(id, token, priority, manifest) VALUES (?, ?, 0, ?)",
+                    ("rival", "token", "{}"),
+                )
+        with pytest.raises(DictionaryError) as failure:
+            service._replace_index(db, corrupt)  # pyright: ignore[reportPrivateUsage]
+        assert failure.value.kind == ErrorKind.CONFLICT
+        # Ссылка на индекс не переписана восстановлением.
+        assert storage.index_name(db) == rival_index
+    assert not (root / rival_index).exists()
 
 
 def test_explicit_replacement_restores_a_damaged_saved_copy(tmp_path: Path) -> None:

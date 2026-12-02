@@ -1,12 +1,14 @@
 import http.client
 import json
 import socket
+import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, current_thread, main_thread
 from typing import Any
 
 import pytest
@@ -19,6 +21,7 @@ from anki_toolkit.dictionaries import (
     network,
 )
 from anki_toolkit.dictionaries.model import Progress
+from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
 
 from .dictionary_fixtures import archive, index, pitch
 
@@ -62,6 +65,26 @@ def publication_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Re
 
 def _json(document: dict[str, Any]) -> Response:
     return 200, json.dumps(document).encode(), {}
+
+
+def test_grouped_update_check_isolates_a_broken_source(tmp_path: Path) -> None:
+    """Отказ одного источника не прерывает групповую проверку остальных."""
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="broken")
+    service.import_archive(archive(tmp_path / "b.zip", index("B"), [pitch(1)]), source_id="local")
+    with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
+        db.execute("UPDATE sources SET manifest = ? WHERE id = 'broken'", ("{broken",))
+    checks = service.check_updates()
+    assert [(item.source_id, item.status) for item in checks] == [
+        ("broken", "unknown"),
+        ("local", "unsupported"),
+    ]
+    assert checks[0].error is not None and checks[0].error["kind"] == "metadata_mismatch"
+    # Явно выбранный источник по-прежнему сообщает типизированную ошибку.
+    with pytest.raises(DictionaryError) as failure:
+        service.check_updates("broken")
+    assert failure.value.kind == ErrorKind.METADATA_MISMATCH
 
 
 def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, Response]) -> None:
@@ -275,6 +298,79 @@ def test_fetch_stops_waiting_for_stalled_dns(monkeypatch: pytest.MonkeyPatch, ca
     finally:
         release.set()
         assert completed.wait(5)
+
+
+def test_fetch_aborts_transfer_when_interrupted() -> None:
+    """Ctrl+C приходит в главный поток: передача снимается до выхода из fetch."""
+    aborted: list[int] = []
+    original = network._abort
+
+    class _Interrupt:
+        def check(self) -> None:
+            if current_thread() is main_thread():
+                raise KeyboardInterrupt
+
+        def report(self, _event: Progress) -> None:
+            pass
+
+    def track(live: list[socket.socket], finished: Event, thread: Thread) -> None:
+        aborted.append(1)
+        original(live, finished, thread)
+
+    network._abort = track
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            network.PublicTransport().fetch(
+                "https://dictionary.example/",
+                BytesIO(),
+                10,
+                _Interrupt(),  # type: ignore[arg-type]
+            )
+    finally:
+        network._abort = original
+    assert aborted
+
+
+def test_cancelled_handshake_never_sends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отмена во время рукопожатия: сокет уже опубликован, но GET не отправляется."""
+    cancelled, sent = Event(), []
+
+    class _Socket:
+        def settimeout(self, _timeout: float) -> None:
+            pass
+
+        def shutdown(self, _how: int) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class _Connection:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            self.sock = _Socket()
+
+        def connect(self) -> None:
+            cancelled.set()
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            sent.append(1)
+
+        def getresponse(self) -> Any:
+            raise AssertionError("Запрос отправлен после отмены.")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(network, "_PublicHTTPS", _Connection)
+    with pytest.raises(DictionaryError) as failure:
+        network.PublicTransport().fetch(
+            "https://dictionary.example/",
+            BytesIO(),
+            10,
+            Operation(cancelled=cancelled.is_set),
+        )
+    assert failure.value.kind == ErrorKind.CANCELLED
+    assert not sent
 
 
 def test_stream_limit_without_content_length() -> None:
