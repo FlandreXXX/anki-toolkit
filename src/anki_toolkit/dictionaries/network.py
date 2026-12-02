@@ -2,16 +2,18 @@
 
 import errno
 import http.client
+import json
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import time
 from collections.abc import Buffer, Callable
-from concurrent.futures import Future, wait
 from contextlib import closing
 from ipaddress import ip_address
 from select import select
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore
 from typing import IO, Protocol, cast
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -23,6 +25,10 @@ DEADLINE = 60.0
 REDIRECTS = 5
 _POLL = 0.05
 _DNS_SLOTS = BoundedSemaphore(4)
+_DNS_QUERY = """
+import json, socket, sys
+print(json.dumps(socket.getaddrinfo(sys.argv[1], int(sys.argv[2]), type=socket.SOCK_STREAM)))
+"""
 _CONNECT_PENDING = {
     errno.EALREADY,
     errno.EINPROGRESS,
@@ -101,32 +107,44 @@ def _resolve(host: str, port: int, deadline: float, operation: Operation) -> lis
     operation.check()
     if not _DNS_SLOTS.acquire(blocking=False):
         raise OSError("Исчерпан лимит одновременных запросов DNS.")
-    result: Future[list[_AddressInfo]] = Future()
-
-    def resolve() -> None:
-        if not result.set_running_or_notify_cancel():
-            return
-        try:
-            result.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
-        except BaseException as error:
-            result.set_exception(error)
-        finally:
-            _DNS_SLOTS.release()
-
-    # Системное разрешение DNS-имени может пережить отмену, удерживая свой слот до завершения.
+    # Системный getaddrinfo нельзя переносимо прервать в потоке.
     try:
-        Thread(target=resolve, daemon=True).start()
-        while True:
-            operation.check()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Истекло время разрешения DNS.")
-            if wait((result,), timeout=min(remaining, _POLL)).done:
+        with subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _DNS_QUERY, host, str(port)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as process:
+            try:
+                while True:
+                    operation.check()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Истекло время разрешения DNS.")
+                    try:
+                        output, _ = process.communicate(timeout=min(remaining, _POLL))
+                    except subprocess.TimeoutExpired:
+                        continue
+                    break
                 operation.check()
-                return result.result()
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Истекло время разрешения DNS.")
+                if process.returncode:
+                    raise OSError("Системному резолверу не удалось получить адреса.")
+                return cast(
+                    "list[_AddressInfo]",
+                    [
+                        (family, kind, proto, name, tuple(address))
+                        for family, kind, proto, name, address in json.loads(output)
+                    ],
+                )
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    process.communicate()
     finally:
-        if result.cancel():
-            _DNS_SLOTS.release()
+        _DNS_SLOTS.release()
 
 
 def _connect(

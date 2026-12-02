@@ -4,13 +4,14 @@ import json
 import socket
 import sqlite3
 import ssl
+import subprocess
 from collections.abc import Iterator
 from contextlib import closing
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from threading import Event, Thread, current_thread, main_thread
+from threading import Event, Thread
 from time import monotonic
 from typing import IO, Any
 
@@ -195,6 +196,8 @@ def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, 
     assert stalled.check.status == "unknown" and stalled.result is None
     assert stalled.check.error is not None
     assert stalled.check.error["kind"] == ErrorKind.METADATA_MISMATCH
+    publication_server["/pitch.zip"] = 200, a.read_bytes(), {}
+    assert service.update("network", replace_same_revision=True) == stalled
     assert service.lookup("文句", "もんく").matches[0].revision == "B"
 
 
@@ -373,7 +376,7 @@ def test_rejects_nonpublic_urls_before_connecting(url: str) -> None:
 
 
 def test_dns_private_address_never_reaches_socket(monkeypatch: pytest.MonkeyPatch) -> None:
-    def resolve(host: str, port: int, **_options: Any):
+    def resolve(host: str, port: int, *_args: Any):
         assert host == "dictionary.example."
         return [
             (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("1.1.1.1", port)),
@@ -383,77 +386,74 @@ def test_dns_private_address_never_reaches_socket(monkeypatch: pytest.MonkeyPatc
     def forbidden(*_args: Any, **_kwargs: Any):
         pytest.fail("Соединение с непроверенным DNS-ответом.")
 
-    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(network, "_resolve", resolve)
     monkeypatch.setattr(socket, "socket", forbidden)
     with pytest.raises(DictionaryError) as failure:
         network._connect_public("dictionary.example", 443, 1, Operation())
     assert failure.value.kind == ErrorKind.UNSAFE_URL
 
 
+@pytest.fixture
+def stalled_dns(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[Any]]:
+    processes: list[subprocess.Popen[Any]] = []
+    popen = subprocess.Popen
+
+    def start(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        process = popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(network, "_DNS_QUERY", "import time; time.sleep(30)")
+    monkeypatch.setattr(subprocess, "Popen", start)
+    return processes
+
+
 @pytest.mark.parametrize("cancel", [False, True])
-def test_fetch_stops_waiting_for_stalled_dns(monkeypatch: pytest.MonkeyPatch, cancel: bool) -> None:
-    started, release, completed = Event(), Event(), Event()
-
-    def resolve(*_args: Any, **_kwargs: Any):
-        started.set()
-        try:
-            release.wait(5)
-        finally:
-            completed.set()
-        raise socket.gaierror()
-
-    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+def test_fetch_stops_waiting_for_stalled_dns(
+    monkeypatch: pytest.MonkeyPatch, stalled_dns: list[subprocess.Popen[Any]], cancel: bool
+) -> None:
     monkeypatch.setattr(network, "TIMEOUT", 2 if cancel else 0.2)
-    operation = Operation(cancelled=started.is_set if cancel else None)
-    try:
+    for attempt in range(1, 6):
+        operation = Operation(
+            cancelled=(lambda expected=attempt: len(stalled_dns) >= expected) if cancel else None
+        )
         with pytest.raises(DictionaryError) as failure:
             network.PublicTransport().fetch("https://dictionary.example/", BytesIO(), 10, operation)
         assert failure.value.kind == (ErrorKind.CANCELLED if cancel else ErrorKind.NETWORK)
-        assert started.is_set() and not completed.is_set()
-    finally:
-        release.set()
-        assert completed.wait(5)
+        assert len(stalled_dns) == attempt
+        assert stalled_dns[-1].returncode is not None
 
 
-def test_fetch_aborts_transfer_when_interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_aborts_transfer_when_interrupted(
+    monkeypatch: pytest.MonkeyPatch, stalled_dns: list[subprocess.Popen[Any]]
+) -> None:
     """Ctrl+C прерывает ожидание DNS и завершает передачу до выхода из fetch."""
-    dns_started, release_dns, dns_finished = (Event() for _ in range(3))
-    connections: list[object] = []
-
-    def resolve(*_args: Any, **_kwargs: Any):
-        dns_started.set()
-        try:
-            release_dns.wait(5)
-            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("1.1.1.1", 443))]
-        finally:
-            dns_finished.set()
 
     def interrupt() -> bool:
-        if current_thread() is main_thread() and dns_started.is_set():
+        if stalled_dns:
             raise KeyboardInterrupt
         return False
 
-    def connect(*args: Any) -> Any:
-        connections.append(args)
-        raise AssertionError("Соединение после прерывания.")
+    def connect(*_args: Any) -> Any:
+        pytest.fail("Соединение после прерывания.")
 
-    monkeypatch.setattr(socket, "getaddrinfo", resolve)
     monkeypatch.setattr(socket, "socket", connect)
     monkeypatch.setattr(network, "TIMEOUT", 1.5)
     target = BytesIO()
     started = monotonic()
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            network.PublicTransport().fetch(
-                "https://dictionary.example/", target, 10, Operation(cancelled=interrupt)
-            )
-        assert monotonic() - started < 1
-        assert dns_started.is_set() and not dns_finished.is_set()
-        assert not target.getvalue()
-    finally:
-        release_dns.set()
-        assert dns_finished.wait(5)
-    assert not connections
+    with pytest.raises(KeyboardInterrupt):
+        network.PublicTransport().fetch(
+            "https://dictionary.example/", target, 10, Operation(cancelled=interrupt)
+        )
+    assert monotonic() - started < 1
+    assert len(stalled_dns) == 1 and stalled_dns[0].returncode is not None
+    assert not target.getvalue()
+
+
+def test_dns_worker_returns_socket_addresses() -> None:
+    host = "127.0.0.1"
+    expected = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    assert network._resolve(host, 443, monotonic() + 5, Operation()) == expected
 
 
 def test_cancelled_handshake_never_sends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -512,8 +512,8 @@ def test_cancelled_tcp_closes_pending_socket(monkeypatch: pytest.MonkeyPatch) ->
         return [], [], []
 
     monkeypatch.setattr(
-        socket,
-        "getaddrinfo",
+        network,
+        "_resolve",
         lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("1.1.1.1", 443))],
     )
     monkeypatch.setattr(socket, "socket", lambda *_args: Socket())
@@ -545,6 +545,7 @@ def test_fetch_stops_during_http_exchange(
     monkeypatch.setattr(network, "TIMEOUT", 4)
     clock = network.time
     arrived = Event()
+    waiting_for_body = Event()
 
     class Clock:
         @staticmethod
@@ -555,6 +556,8 @@ def test_fetch_stops_during_http_exchange(
         try:
             received = socket.socket.recv_into(sock, buffer, size or 0, flags)
         except BlockingIOError as error:
+            if waiting_for_body.is_set():
+                ready.set()
             raise ssl.SSLWantReadError from error
         if stage == "boundary" and received:
             arrived.set()
@@ -589,12 +592,12 @@ def test_fetch_stops_during_http_exchange(
 
     target = BytesIO()
 
-    def cancel_body(event: Progress) -> None:
+    def track_body(event: Progress) -> None:
         if event.completed == 1:
-            ready.set()
+            waiting_for_body.set()
 
     operation = Operation(
-        progress=cancel_body if stage == "body" else None,
+        progress=track_body if stage == "body" else None,
         cancelled=(arrived if stage == "boundary" else ready).is_set if cancel else None,
     )
     server = Thread(target=serve)
@@ -620,6 +623,8 @@ def test_fetch_stops_during_http_exchange(
         )
         assert closed == [b""] * len(requests)
         assert target.getvalue() == (b"x" if stage == "body" else b"")
+        if stage == "body":
+            assert ready.is_set()
         if stage == "boundary":
             assert arrived.is_set()
     finally:

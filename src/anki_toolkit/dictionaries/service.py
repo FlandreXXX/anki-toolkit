@@ -3,7 +3,7 @@
 import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -363,29 +363,12 @@ class DictionaryService:
     @contextmanager
     def _replace_index(self, db: sqlite3.Connection, corrupt: str) -> Iterator[None]:
         # Повреждённый файл остаётся для диагностики. Новый индекс и источник публикуются вместе.
-        new_name = f"index-{uuid4().hex}.sqlite3"
-        assert self._storage.path is not None
-        new_path = self._storage.path / new_name
-        published = False
-        try:
-            self._storage.attach(db, create=True, name=new_name)
-            with storage.transaction(db, write=True):
-                self._require_empty(db, corrupt)
-                storage.prepare_index(db)
-                db.execute(
-                    "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)
-                )
-                yield
-            published = True
-        finally:
-            if not published:
-                # Прерывание сразу после COMMIT не должно удалить уже опубликованный файл.
-                with suppress(sqlite3.Error, DictionaryError):
-                    if storage.index_name(db) != new_name:
-                        # Windows не разрешает удалить файл, пока база присоединена.
-                        if any(row[1] == "indexed" for row in db.execute("PRAGMA database_list")):
-                            db.execute("DETACH DATABASE indexed")
-                        new_path.unlink(missing_ok=True)
+        new_name = self._storage.attach_replacement(db, corrupt)
+        with storage.transaction(db, write=True):
+            self._require_empty(db, corrupt)
+            storage.prepare_index(db)
+            db.execute("UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,))
+            yield
 
     @staticmethod
     def _build(
@@ -560,36 +543,21 @@ class DictionaryService:
         # Нечитаемый файл сохраняется. Новый индекс публикуется через ссылку в хранилище ZIP.
         with self._storage.connect() as db:
             previous = storage.index_name(db)
-            current = storage.require(db, source_id)
-            new_name = f"index-{uuid4().hex}.sqlite3"
-            assert self._storage.path is not None
-            new_path = self._storage.path / new_name
-            published = False
-            try:
-                self._storage.attach(db, create=True, name=new_name)
-                with storage.transaction(db, write=True):
-                    if storage.index_name(db) != previous:
-                        raise DictionaryError(
-                            ErrorKind.CONFLICT, "Индекс изменился во время операции."
-                        )
-                    current = storage.require(db, source_id)
-                    storage.prepare_index(db)
-                    others = (row for row in storage.installations(db) if row.key != current.key)
-                    for row in chain((current,), others):
-                        self._reindex(db, row, operation)
-                    db.execute(
-                        "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)
-                    )
-                    operation.check()
-                published = True
-                return ImportResult("rebuilt", current.installation)
-            finally:
-                if not published:
-                    # Отмена сразу после COMMIT может оставить новый файл активным.
-                    db.close()
-                    with suppress(DictionaryError, OSError), self._storage.connect() as control:
-                        if storage.index_name(control) == previous:
-                            new_path.unlink(missing_ok=True)
+            storage.require(db, source_id)
+            new_name = self._storage.attach_replacement(db, previous)
+            with storage.transaction(db, write=True):
+                if storage.index_name(db) != previous:
+                    raise DictionaryError(ErrorKind.CONFLICT, "Индекс изменился во время операции.")
+                current = storage.require(db, source_id)
+                storage.prepare_index(db)
+                others = (row for row in storage.installations(db) if row.key != current.key)
+                for row in chain((current,), others):
+                    self._reindex(db, row, operation)
+                db.execute(
+                    "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)
+                )
+                operation.check()
+            return ImportResult("rebuilt", current.installation)
 
     def _metadata(self, url: str, operation: Operation) -> bytes:
         with TemporaryFile("w+b") as output:

@@ -7,6 +7,7 @@ import unicodedata
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any, Literal
@@ -225,6 +226,11 @@ class Storage:
         except sqlite3.Error as error:
             raise failure(error) from error
         return name
+
+    def attach_replacement(self, db: sqlite3.Connection, previous: str) -> str:
+        # Повторные попытки используют один файл, а SQLite откатывает прерванную запись.
+        candidate = sha256(previous.encode("ascii")).hexdigest()[:32]
+        return self.attach(db, create=True, name=f"index-{candidate}.sqlite3")
 
 
 def index_name(db: sqlite3.Connection) -> str:

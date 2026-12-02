@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -220,6 +222,36 @@ def test_recovers_physically_corrupt_index_from_verified_archives(tmp_path: Path
         service.rebuild("one")
     assert failure.value.kind == ErrorKind.SCHEMA_UNSUPPORTED
     assert sorted(p.name for p in root.iterdir()) == sorted((ARCHIVES_NAME, INDEX_NAME, active))
+
+
+def test_repeated_interrupted_rebuild_reuses_candidate(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch()]), source_id="demo")
+    damaged = root / INDEX_NAME
+    damaged.write_bytes(b"damaged index")
+    rebuild = """
+import os
+import sys
+from pathlib import Path
+from anki_toolkit.dictionaries import DictionaryService, Operation
+
+def interrupt(progress):
+    if progress.phase == "rebuild":
+        os._exit(42)
+
+DictionaryService(Path(sys.argv[1])).rebuild("demo", operation=Operation(progress=interrupt))
+"""
+    for _ in range(2):
+        run = subprocess.run([sys.executable, "-c", rebuild, str(root)], timeout=15, check=False)
+        assert run.returncode == 42
+        assert len(list(root.glob("index-*.sqlite3"))) == 1
+        assert service.list()[0].issue == ErrorKind.STORAGE_CORRUPT
+
+    assert service.rebuild("demo").status == "rebuilt"
+    assert service.verify("demo").source.id == "demo"
+    assert len(list(root.glob("index-*.sqlite3"))) == 1
+    assert damaged.read_bytes() == b"damaged index"
 
 
 def test_lookup_decodes_each_source_manifest_once(tmp_path: Path) -> None:
@@ -520,7 +552,8 @@ def test_import_purges_restored_index_after_last_source_removed(
     assert failure.value.kind == ErrorKind.CANCELLED
     assert service.priority() == ()
     assert _active_index(root) == INDEX_NAME and active.read_bytes() == saved
-    assert list(root.glob("index-*.sqlite3")) == []
+    candidates = list(root.glob("index-*.sqlite3"))
+    assert len(candidates) == int(corrupt)
 
     service.import_archive(second, source_id="two")
 
@@ -532,6 +565,7 @@ def test_import_purges_restored_index_after_last_source_removed(
     assert _index_rows(root, "SELECT source FROM indexed.entries") == [("two",)]
     assert _index_rows(root, "SELECT COUNT(*) FROM indexed.variants") == [(1,)]
     if corrupt:
+        assert _active_index(root) == candidates[0].name
         assert active.read_bytes() == saved
 
 
