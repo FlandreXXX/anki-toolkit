@@ -104,9 +104,9 @@ class _PublicHTTPS(http.client.HTTPSConnection):
     def connect(self) -> None:
         transport = _connect_public(self.host, self.port, TIMEOUT)
         try:
-            self.sock = ssl.create_default_context().wrap_socket(
-                transport, server_hostname=self.host
-            )
+            context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.sock = context.wrap_socket(transport, server_hostname=self.host)
         except BaseException:
             transport.close()
             raise
