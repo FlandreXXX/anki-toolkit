@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any, Literal
 
-from .archive import CHUNK, MAX_ARCHIVE, Record, read_json
+from .archive import CHUNK, MAX_ARCHIVE, Record, parse_stored_pitch, read_json
 from .model import (
     SOURCE_ID,
     ArchiveIndex,
@@ -617,12 +617,16 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
             LOOKUP_SQL, (term_key, reading_key)
         ):
             if source_id not in revisions:
-                revisions[source_id] = json.loads(manifest)["archive"]["index"]["revision"]
+                revision = json.loads(manifest)["archive"]["index"]["revision"]
+                if not isinstance(revision, str) or not revision.strip():
+                    raise ValueError("Некорректная ревизия словаря.")
+                revision.encode("utf-8")
+                revisions[source_id] = revision
             matches.append(
                 Match(
                     term,
                     reading,
-                    json.loads(pitch),
+                    parse_stored_pitch(pitch),
                     source_id,
                     revisions[source_id],
                     priority,
@@ -630,7 +634,7 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
                     variant,
                 )
             )
-    except (ValueError, TypeError, KeyError) as error:
+    except (ValueError, TypeError, KeyError, RecursionError, DictionaryError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
     if matches:
         return LookupResult("match", tuple(matches))

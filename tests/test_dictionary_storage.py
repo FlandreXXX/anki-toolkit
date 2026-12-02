@@ -285,6 +285,36 @@ def test_lookup_decodes_each_source_manifest_once(tmp_path: Path) -> None:
     assert [row.record_order for row in matches] == [0, 1, 2]
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("revision", 123),
+        ("revision", ""),
+        ("pitch", {}),
+        ("pitch", {"position": True}),
+        ("pitch", {"position": "HL\n"}),
+        ("pitch", {"position": 0, "nasal": [False]}),
+        ("pitch", {"position": 0, "tags": [123]}),
+    ],
+)
+def test_lookup_rejects_malformed_stored_values(tmp_path: Path, field: str, value: object) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch()]))
+    if field == "revision":
+        _edit(
+            root / ARCHIVES_NAME,
+            "UPDATE sources SET manifest = json_set(manifest, '$.archive.index.revision', json(?))",
+            json.dumps(value),
+        )
+    else:
+        _edit(root / INDEX_NAME, "UPDATE variants SET pitch = ?", json.dumps(value))
+
+    with pytest.raises(DictionaryError) as failure:
+        service.lookup("文句", "もんく")
+    assert failure.value.kind == ErrorKind.METADATA_MISMATCH
+
+
 def test_conflicting_writers_and_parallel_reader(tmp_path: Path) -> None:
     service = DictionaryService(tmp_path / "data")
     a = archive(tmp_path / "a.zip", index("A"), [pitch(0)])

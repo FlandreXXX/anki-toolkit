@@ -1,12 +1,15 @@
 import struct
+import zipfile
 import zlib
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import pytest
 
-from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind, Operation
 from anki_toolkit.dictionaries import archive as parser
 
 from .dictionary_fixtures import archive, index, pitch
@@ -153,6 +156,35 @@ def test_invalid_zip_members(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(parser, "MAX_ARCHIVE", 32)
     with pytest.raises(DictionaryError, match="размер ZIP"):
         service.verify_archive(path)
+
+
+@pytest.mark.parametrize("zip64", [False, True])
+def test_zip_comment_keeps_original_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, zip64: bool
+) -> None:
+    with monkeypatch.context() as settings:
+        if zip64:
+            settings.setattr(zipfile, "ZIP64_LIMIT", 128)
+        path = archive(tmp_path / "comment.zip", index("A"), [pitch()])
+        with ZipFile(path, "a") as zipped:
+            zipped.comment = b"Comment with PK\x05\x06 bytes"
+
+    service = DictionaryService(tmp_path / "data")
+    assert (b"PK\x06\x06" in path.read_bytes()) == zip64
+    report = service.verify_archive(path)
+    assert report.sha256 == sha256(path.read_bytes()).hexdigest()
+    assert service.import_archive(path, source_id="demo").installation.archive == report
+    assert service.verify("demo").archive == report
+
+
+def test_directory_preflight_requires_exact_member_count(tmp_path: Path) -> None:
+    path = archive(tmp_path / "dictionary.zip", index("A"), [pitch()])
+    data = path.read_bytes()
+    end = data.rindex(b"PK\x05\x06")
+    _, _, _, _, count, length, _, _ = parser._END.unpack_from(data, end)
+    parser._check_members(BytesIO(data), end, length, count, Operation())
+    with pytest.raises(DictionaryError, match="Число объектов"):
+        parser._check_members(BytesIO(data), end, length, count - 1, Operation())
 
 
 def test_zip_actual_decompression_limit_uses_stream(

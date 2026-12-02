@@ -105,11 +105,18 @@ def _require_public(address: str) -> None:
 
 
 def _resolve(host: str, port: int, deadline: float, operation: Operation) -> list[_AddressInfo]:
-    operation.check()
-    if not _DNS_SLOTS.acquire(blocking=False):
-        raise OSError("Исчерпан лимит одновременных запросов DNS.")
+    while True:
+        operation.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Истекло время ожидания свободного слота DNS.")
+        if _DNS_SLOTS.acquire(timeout=min(remaining, _POLL)):
+            break
     # Системный getaddrinfo нельзя переносимо прервать в потоке.
     try:
+        operation.check()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Истекло время ожидания свободного слота DNS.")
         # Относительный argv[0] указывает CPython каталог для поиска стандартной библиотеки.
         with subprocess.Popen(
             ["./python", "-I", "-S", "-c", _DNS_QUERY, host, str(port)],

@@ -44,6 +44,7 @@ MAX_DIRECTORY = 2 * 1024**2
 MAX_TAG_BYTES = 4 * 1024**2
 MAX_INDEX_ROWS = 1_000_000
 _LOCAL_HEADER = struct.Struct("<4s5H3I2H")
+_CENTRAL_HEADER = struct.Struct("<4s24x3H12x")
 _END = struct.Struct("<4s4H2IH")
 _END64 = struct.Struct("<4sQ2H2I4Q")
 _BANK = re.compile(r"(term_meta|tag|term|kanji_meta|kanji)_bank_([1-9][0-9]{0,8})\.json")
@@ -204,6 +205,28 @@ def _first_error(name: str, value: Any) -> Any:
     return error
 
 
+@cache
+def _pitch_validator() -> Any:
+    bank = "term-meta-bank-v3"
+    branches = _schema(bank)["items"]["oneOf"]
+    fields = next(branch["items"] for branch in branches if branch["items"][1]["const"] == "pitch")
+    return _validator(bank).evolve(schema=fields[2]["properties"]["pitches"]["items"])
+
+
+def _valid_position(pitch: Pitch) -> bool:
+    position = pitch["position"]
+    return not isinstance(position, str) or re.fullmatch("[HL]+", position) is not None
+
+
+def parse_stored_pitch(data: str) -> Pitch:
+    if not isinstance(data, str):
+        raise _invalid("Акцент в индексе должен храниться как текст.")
+    value = read_json(data.encode("utf-8"), "индекс")
+    if not _pitch_validator().is_valid(value) or not _valid_position(value):
+        raise _invalid("Некорректный акцент в индексе.")
+    return cast(Pitch, value)
+
+
 def parse_index(
     data: bytes, location: str = "index.json", *, fallback_url: str | None = None
 ) -> ArchiveIndex:
@@ -291,17 +314,39 @@ def _member_name(info: ZipInfo) -> str:
     return unicodedata.normalize("NFC", name.removesuffix("/")).casefold()
 
 
-def _check_directory(stream: IO[bytes], size: int) -> int:
+def _check_members(
+    stream: IO[bytes], directory_end: int, length: int, count: int, operation: Operation
+) -> None:
+    stream.seek(directory_end - length)
+    for _ in range(count):
+        operation.check()
+        if directory_end - stream.tell() < _CENTRAL_HEADER.size:
+            raise _invalid("Оборван заголовок центрального каталога ZIP.")
+        magic, name, extra, comment = _CENTRAL_HEADER.unpack(stream.read(_CENTRAL_HEADER.size))
+        if magic != b"PK\x01\x02" or name + extra + comment > directory_end - stream.tell():
+            raise _invalid("Некорректная запись центрального каталога ZIP.")
+        stream.seek(name + extra + comment, 1)
+    if stream.tell() != directory_end:
+        raise _invalid("Число объектов в центральном каталоге ZIP не совпадает.")
+
+
+def _check_directory(stream: IO[bytes], size: int, operation: Operation) -> tuple[int, int]:
     # Ограничиваем центральный каталог до выделения памяти под список объектов архива.
     start = max(0, size - (65535 + _END.size + 20 + _END64.size))
     stream.seek(start)
     tail = stream.read()
-    offset = tail.rfind(b"PK\x05\x06")
-    if offset < 0 or len(tail) - offset < _END.size:
-        raise _invalid("Отсутствует центральный каталог ZIP.")
-    _, disk, directory_disk, local, count, length, _, comment = _END.unpack_from(tail, offset)
-    if len(tail) - offset != _END.size + comment:
-        raise _invalid("Некорректный конец центрального каталога ZIP.")
+    end = len(tail)
+    while (offset := tail.rfind(b"PK\x05\x06", 0, end)) >= 0:
+        if len(tail) - offset >= _END.size:
+            _, disk, directory_disk, local, count, length, _, comment = _END.unpack_from(
+                tail, offset
+            )
+            if len(tail) - offset == _END.size + comment:
+                break
+        end = offset
+    else:
+        raise _invalid("Отсутствует корректный конец центрального каталога ZIP.")
+    archive_end = start + offset + _END.size
     if offset >= 20 and tail[offset - 20 : offset - 16] == b"PK\x06\x07":
         zip64_position = offset - 20 - _END64.size
         if zip64_position < 0:
@@ -316,7 +361,31 @@ def _check_directory(stream: IO[bytes], size: int) -> int:
         raise _invalid("Некорректное размещение центрального каталога ZIP.")
     if count > MAX_MEMBERS or length > MAX_DIRECTORY:
         raise _invalid("Слишком много объектов или слишком большой центральный каталог ZIP.")
-    return count
+    _check_members(stream, start + offset, length, count, operation)
+    return count, archive_end
+
+
+class _ZipView:
+    """Доступ к ZIP без необязательного комментария после проверенной записи конца."""
+
+    def __init__(self, stream: IO[bytes], end: int) -> None:
+        self.stream = stream
+        self.end = end
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = max(0, self.end - self.tell())
+        return self.stream.read(remaining if size < 0 else min(size, remaining))
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if whence == 2:
+            offset, whence = self.end + offset, 0
+        return self.stream.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self.stream.tell()
+
+    def seekable(self) -> bool:
+        return self.stream.seekable()
 
 
 class Archive:
@@ -460,10 +529,8 @@ class Archive:
                         raise _invalid(
                             "Непригодное написание, чтение или набор акцентов.", location
                         )
-                    for pitch in pitches:
-                        position = pitch["position"]
-                        if isinstance(position, str) and not re.fullmatch("[HL]+", position):
-                            raise _invalid("Позиция должна состоять только из H и L.", location)
+                    if not all(map(_valid_position, pitches)):
+                        raise _invalid("Позиция должна состоять только из H и L.", location)
                     records += 1
                     variants += len(pitches)
                     if row_limit is not None and records + variants > row_limit:
@@ -504,8 +571,11 @@ def open_archive(stream: IO[bytes], operation: Operation) -> Iterator[Archive]:
         size = stream.tell()
         if size > MAX_ARCHIVE:
             raise _invalid("Превышен допустимый размер ZIP.")
-        count = _check_directory(stream, size)
-        with ZipFile(stream) as zipped:
+        count, archive_end = _check_directory(stream, size, operation)
+        # zipfile ищет сигнатуру конца повторно и может принять за неё байты комментария.
+        with ZipFile(
+            stream if archive_end == size else cast("IO[bytes]", _ZipView(stream, archive_end))
+        ) as zipped:
             if len(zipped.infolist()) != count:
                 raise _invalid("Число объектов в центральном каталоге ZIP не совпадает.")
             yield Archive(stream, zipped, operation)

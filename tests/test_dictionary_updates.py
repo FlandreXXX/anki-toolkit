@@ -6,12 +6,13 @@ import sqlite3
 import ssl
 import subprocess
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from threading import Event, Thread
+from threading import BoundedSemaphore, Event, Thread
 from time import monotonic
 from typing import IO, Any
 
@@ -199,6 +200,15 @@ def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, 
     publication_server["/pitch.zip"] = 200, a.read_bytes(), {}
     assert service.update("network", replace_same_revision=True) == stalled
     assert service.lookup("文句", "もんく").matches[0].revision == "B"
+    # Как в Yomitan, сведения о канале берутся из установленного ZIP.
+    publication_server["/index.json"] = _json(index("C"))
+    assert service.check_updates("network")[0].status == "available"
+    publication_server["/index.json"] = _json(
+        index("C", remote=True) | {"indexUrl": "https://different.example/index.json"}
+    )
+    check = service.check_updates("network")[0]
+    assert check.status == "unknown" and check.error is not None
+    assert check.error["kind"] == ErrorKind.METADATA_MISMATCH
 
 
 def test_update_failures_preserve_installed_set(
@@ -457,6 +467,42 @@ def test_dns_worker_returns_socket_addresses_without_python_on_path(
     host = "127.0.0.1"
     expected = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     assert network._resolve(host, 443, monotonic() + 5, Operation()) == expected
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_saturated_dns_waits_for_slot_or_cancellation(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    slots = BoundedSemaphore(1)
+    waiting, cancelled = Event(), Event()
+    acquire = slots.acquire
+
+    def wait_for_slot(blocking: bool = True, timeout: float | None = None) -> bool:
+        assert blocking and timeout is not None
+        waiting.set()
+        return acquire(blocking, timeout)
+
+    monkeypatch.setattr(slots, "acquire", wait_for_slot)
+    monkeypatch.setattr(network, "_DNS_SLOTS", slots)
+    host = "127.0.0.1"
+    expected = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    with ThreadPoolExecutor() as executor:
+        assert acquire()
+        future = executor.submit(
+            network._resolve, host, 443, monotonic() + 5, Operation(cancelled=cancelled.is_set)
+        )
+        try:
+            assert waiting.wait(2)
+            assert not future.done()
+            if cancel:
+                cancelled.set()
+                with pytest.raises(DictionaryError) as failure:
+                    future.result(timeout=2)
+                assert failure.value.kind == ErrorKind.CANCELLED
+        finally:
+            slots.release()
+        if not cancel:
+            assert future.result(timeout=2) == expected
 
 
 def test_cancelled_handshake_never_sends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
