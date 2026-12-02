@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import IO, Any
+from typing import IO, Any, Literal
 
 from .archive import CHUNK, MAX_ARCHIVE, Record
 from .model import (
@@ -62,6 +62,41 @@ _INDEX_SCHEMA = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _SchemaQueries:
+    user_version: str
+    application_id: str
+    has_objects: str
+    set_application_id: str
+    set_user_version: str
+    journal_mode: str
+    set_synchronous: str
+
+
+type _SchemaName = Literal["main", "indexed"]
+
+_SCHEMA_QUERIES: dict[_SchemaName, _SchemaQueries] = {
+    "main": _SchemaQueries(
+        user_version="PRAGMA main.user_version",
+        application_id="PRAGMA main.application_id",
+        has_objects="SELECT 1 FROM main.sqlite_schema LIMIT 1",
+        set_application_id=f"PRAGMA main.application_id = {_APPLICATION_ID}",
+        set_user_version=f"PRAGMA main.user_version = {SCHEMA_VERSION}",
+        journal_mode="PRAGMA main.journal_mode",
+        set_synchronous="PRAGMA main.synchronous = EXTRA",
+    ),
+    "indexed": _SchemaQueries(
+        user_version="PRAGMA indexed.user_version",
+        application_id="PRAGMA indexed.application_id",
+        has_objects="SELECT 1 FROM indexed.sqlite_schema LIMIT 1",
+        set_application_id=f"PRAGMA indexed.application_id = {_APPLICATION_ID}",
+        set_user_version=f"PRAGMA indexed.user_version = {SCHEMA_VERSION}",
+        journal_mode="PRAGMA indexed.journal_mode",
+        set_synchronous="PRAGMA indexed.synchronous = EXTRA",
+    ),
+}
+
+
 def failure(error: sqlite3.Error) -> DictionaryError:
     code = getattr(error, "sqlite_errorcode", sqlite3.SQLITE_ERROR) & 0xFF
     if code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
@@ -88,25 +123,28 @@ def _missing(path: Path) -> bool:
     return False
 
 
-def _check_schema(db: sqlite3.Connection, schema: str, initial: tuple[str, ...] = ()) -> None:
-    version = db.execute(f"PRAGMA {schema}.user_version").fetchone()[0]
-    application = db.execute(f"PRAGMA {schema}.application_id").fetchone()[0]
+def _check_schema(
+    db: sqlite3.Connection, schema: _SchemaName, initial: tuple[str, ...] = ()
+) -> None:
+    queries = _SCHEMA_QUERIES[schema]
+    version = db.execute(queries.user_version).fetchone()[0]
+    application = db.execute(queries.application_id).fetchone()[0]
     if (
         version == 0
         and application == 0
         and initial
-        and not db.execute(f"SELECT 1 FROM {schema}.sqlite_schema LIMIT 1").fetchone()
+        and not db.execute(queries.has_objects).fetchone()
     ):
         for statement in initial:
             db.execute(statement)
-        db.execute(f"PRAGMA {schema}.application_id = {_APPLICATION_ID}")
-        db.execute(f"PRAGMA {schema}.user_version = {SCHEMA_VERSION}")
+        db.execute(queries.set_application_id)
+        db.execute(queries.set_user_version)
     elif version != SCHEMA_VERSION or application != _APPLICATION_ID:
         if (
             schema == "indexed"
             and version == 0
             and application == 0
-            and not db.execute("SELECT 1 FROM indexed.sqlite_schema LIMIT 1").fetchone()
+            and not db.execute(queries.has_objects).fetchone()
         ):
             raise DictionaryError(ErrorKind.STORAGE_CORRUPT, "Файл индекса пуст или повреждён.")
         raise DictionaryError(
@@ -115,14 +153,15 @@ def _check_schema(db: sqlite3.Connection, schema: str, initial: tuple[str, ...] 
         )
 
 
-def _rollback_journal(db: sqlite3.Connection, schema: str) -> None:
-    mode = db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0]
+def _rollback_journal(db: sqlite3.Connection, schema: _SchemaName) -> None:
+    queries = _SCHEMA_QUERIES[schema]
+    mode = db.execute(queries.journal_mode).fetchone()[0]
     if mode != "delete":
         raise DictionaryError(
             ErrorKind.SCHEMA_UNSUPPORTED,
             f"Для {schema} требуется rollback journal в режиме DELETE.",
         )
-    db.execute(f"PRAGMA {schema}.synchronous = EXTRA")
+    db.execute(queries.set_synchronous)
 
 
 class Storage:
