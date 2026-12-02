@@ -300,10 +300,15 @@ def test_fetch_stops_waiting_for_stalled_dns(monkeypatch: pytest.MonkeyPatch, ca
         assert completed.wait(5)
 
 
-def test_fetch_aborts_transfer_when_interrupted() -> None:
+def test_fetch_aborts_transfer_when_interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ctrl+C приходит в главный поток: передача снимается до выхода из fetch."""
     aborted: list[int] = []
     original = network._abort
+    blocked = Event()
+
+    def track(live: list[socket.socket], finished: Event, thread: Thread) -> None:
+        aborted.append(1)
+        original(live, finished, thread)
 
     class _Interrupt:
         def check(self) -> None:
@@ -313,11 +318,9 @@ def test_fetch_aborts_transfer_when_interrupted() -> None:
         def report(self, _event: Progress) -> None:
             pass
 
-    def track(live: list[socket.socket], finished: Event, thread: Thread) -> None:
-        aborted.append(1)
-        original(live, finished, thread)
-
-    network._abort = track
+    # Рабочий поток остаётся занят: без правки он не может быть снят при Ctrl+C.
+    monkeypatch.setattr(network.PublicTransport, "_transfer", lambda *_args: blocked.wait(10))
+    monkeypatch.setattr(network, "_abort", track)
     try:
         with pytest.raises(KeyboardInterrupt):
             network.PublicTransport().fetch(
@@ -327,7 +330,8 @@ def test_fetch_aborts_transfer_when_interrupted() -> None:
                 _Interrupt(),  # type: ignore[arg-type]
             )
     finally:
-        network._abort = original
+        monkeypatch.setattr(network, "_abort", original)
+        blocked.set()
     assert aborted
 
 
