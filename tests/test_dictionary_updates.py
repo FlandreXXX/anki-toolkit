@@ -450,7 +450,10 @@ def test_fetch_aborts_transfer_when_interrupted(
     assert not target.getvalue()
 
 
-def test_dns_worker_returns_socket_addresses() -> None:
+def test_dns_worker_returns_socket_addresses_without_python_on_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
     host = "127.0.0.1"
     expected = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     assert network._resolve(host, 443, monotonic() + 5, Operation()) == expected

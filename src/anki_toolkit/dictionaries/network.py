@@ -12,6 +12,7 @@ import time
 from collections.abc import Buffer, Callable
 from contextlib import closing
 from ipaddress import ip_address
+from pathlib import Path
 from select import select
 from threading import BoundedSemaphore
 from typing import IO, Protocol, cast
@@ -109,8 +110,12 @@ def _resolve(host: str, port: int, deadline: float, operation: Operation) -> lis
         raise OSError("Исчерпан лимит одновременных запросов DNS.")
     # Системный getaddrinfo нельзя переносимо прервать в потоке.
     try:
+        # Относительный argv[0] указывает CPython каталог для поиска стандартной библиотеки.
         with subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", _DNS_QUERY, host, str(port)],
+            ["./python", "-I", "-S", "-c", _DNS_QUERY, host, str(port)],
+            executable=sys.executable,
+            cwd=Path(sys.executable).resolve().parent,
+            shell=False,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
