@@ -143,34 +143,31 @@ def _plain(text: str) -> str:
     return "".join(char if char.isprintable() else "?" for char in text)
 
 
-@cache
-def _names(name: str) -> frozenset[str]:
-    """Имена полей схемы: всё остальное в пути ошибки — недоверенный ключ данных."""
-    result: set[str] = set()
-
-    def walk(value: Any) -> None:
-        if isinstance(value, dict):
-            result.update(value.get("properties") or ())
-            for item in value.values():
-                walk(item)
-        elif isinstance(value, list):
-            for item in value:
-                walk(item)
-
-    walk(_schema(name))
-    return frozenset(result)
+def _location(error: Any) -> list[str]:
+    """Путь ошибки без недоверенных ключей: схема показывает, какое звено взято из данных."""
+    steps = list(error.absolute_schema_path)
+    shown: list[str] = []
+    taken = 0
+    position = 0
+    while position < len(steps) and taken < len(error.absolute_path):
+        step = steps[position]
+        # Номер подсхемы у ветви oneOf/anyOf/allOf или у `items`-списка не является звеном пути.
+        numbered = position + 1 < len(steps) and isinstance(steps[position + 1], int)
+        if step in {"properties", "items"}:
+            shown.append(_plain(str(error.absolute_path[taken])))
+            taken += 1
+        elif step in {"additionalProperties", "patternProperties"}:
+            # Ключ открытой карты задают данные, а не схема.
+            shown.append("*")
+            taken += 1
+        position += 2 if numbered else 1
+    return shown
 
 
 def _validate(name: str, value: Any, location: str) -> None:
     error = _first_error(name, value)
     if error is not None:
-        # В путь идут имена полей схемы и индексы массива: ключ открытой карты (tagMeta
-        # и подобных) недоверен и в диагностику не попадает.
-        names = _names(name)
-        path = "/".join(
-            str(part) if isinstance(part, int) or part in names else "*"
-            for part in error.absolute_path
-        )
+        path = "/".join(_location(error))
         # Сообщение jsonschema содержит само недоверенное значение: в диагностику идут
         # только правило, путь и технический код, а исходная причина остаётся в цепочке.
         raise _invalid(

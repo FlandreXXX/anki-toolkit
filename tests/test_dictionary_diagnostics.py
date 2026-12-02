@@ -42,6 +42,12 @@ def _zip(path: Path, header: Any, rows: Any) -> Path:
             [pitch(0)],
             "index.json/tagMeta/*/category",
         ),
+        # Ключ, совпадающий с именем поля схемы, всё равно остаётся ключом данных.
+        (
+            {"title": "С", "revision": "A", "format": 3, "tagMeta": {"category": {"category": 7}}},
+            [pitch(0)],
+            "index.json/tagMeta/*/category",
+        ),
         (LEAKING_URL, [pitch(0)], "index.json"),
         (
             {"title": "С", "revision": "A", "format": 3},
