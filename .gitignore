@@ -1,3 +1,21 @@
 # Локальные артефакты задач (планы, отчёты, свидетельства, материалы CodeRabbit).
 # Постоянные инструкции здесь не живут: .agents/ и AGENTS.md отслеживаются.
 /.codex/local/
+
+# Локальные окружения, кэши и продукты сборки Python/uv.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.pyright/
+.coverage
+htmlcov/
+
+# Артефакты macOS: служебный индекс Finder и метаданные файлов.
+.DS_Store
+._*
