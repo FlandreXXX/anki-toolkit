@@ -3,15 +3,17 @@
 import json
 import sqlite3
 from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
+from jsonschema import Draft7Validator
 
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
-from anki_toolkit.dictionaries.archive import _first_error, _validator
+from anki_toolkit.dictionaries import archive as archive_module
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
 
 from .dictionary_fixtures import archive, index, pitch
@@ -79,18 +81,44 @@ def test_untrusted_values_do_not_reach_user_facing_messages(
     assert error.__cause__ is not None
 
 
-def test_schema_diagnostic_follows_the_declared_kind_not_the_branch_number() -> None:
+def test_schema_diagnostic_follows_the_declared_kind_not_the_branch_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Ветвь oneOf определяется по типу записи, поэтому порядок вариантов не важен."""
-    cases = {
-        "pitch": ([["文句", "pitch", {"reading": "もんく", "pitches": [{"position": -1}]}]], 4),
-        "freq": ([["文句", "freq", {"value": "много"}]], 2),
-        "ipa": ([["文句", "ipa", {"value": 5}]], 2),
-    }
-    for kind, (value, depth) in cases.items():
-        error = _first_error("term-meta-bank-v3", value)
-        assert error.validator != "const", kind
-        assert len(error.absolute_path) >= depth, (kind, list(error.absolute_path))
-        assert list(error.absolute_path)[-1:] != [1], kind
+    name = "term-meta-bank-v3"
+    original = archive_module._validator
+    schema = deepcopy(original(name).schema)
+    branches = schema["items"]["oneOf"]
+    branches[:] = branches[1:] + branches[:1]
+    reordered = Draft7Validator(schema)
+    monkeypatch.setattr(
+        archive_module, "_validator", lambda key: reordered if key == name else original(key)
+    )
+
+    cases = (
+        (
+            "pitch",
+            {"reading": "もんく", "pitches": [{"position": -1}]},
+            "2/pitches/0/position",
+            "oneOf",
+        ),
+        ("freq", {"reading": "もんく", "frequency": [LEAKING_URL]}, "2", "oneOf"),
+        (
+            "ipa",
+            {"reading": "もんく", "transcriptions": [{"ipa": 7}]},
+            "2/transcriptions/0/ipa",
+            "type",
+        ),
+    )
+    service = DictionaryService(tmp_path / "data")
+    for kind, data, path, rule in cases:
+        source = _zip(tmp_path / f"{kind}.zip", index("A"), [[LEAKING_URL, kind, data]])
+        with pytest.raises(DictionaryError) as failure:
+            service.verify_archive(source)
+        assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
+        assert failure.value.location == f"term_meta_bank_1.json/0/{path}"
+        assert failure.value.message == f"Нарушена схема Yomitan: {rule}."
+        assert MARKER not in str(failure.value)
 
 
 def test_cli_reports_safe_russian_diagnostics(
@@ -125,24 +153,43 @@ def test_sqlite_failure_messages_are_russian(tmp_path: Path) -> None:
 
 def test_exit_codes_share_one_classification_source() -> None:
     """Коды завершения выводятся из ErrorKind, а не из повторённого списка строк."""
-    from anki_toolkit.cli.dictionary import EXIT_INVALID, EXIT_UNAVAILABLE, _error_code
+    from anki_toolkit.cli.dictionary import _error_code
 
-    assert _error_code(ErrorKind.INVALID_ARCHIVE) == EXIT_INVALID
-    assert _error_code(ErrorKind.CONFLICT) == EXIT_INVALID
-    assert _error_code(ErrorKind.BUSY) == EXIT_UNAVAILABLE
-    assert _error_code(ErrorKind.CANCELLED) == EXIT_UNAVAILABLE
-    assert _error_code(None) == EXIT_UNAVAILABLE
-    assert _error_code("не существует") == EXIT_UNAVAILABLE
+    expected = {
+        4: {
+            "not_configured",
+            "storage_missing",
+            "storage_unavailable",
+            "busy",
+            "archive_missing",
+            "network",
+            "unknown_source",
+            "cancelled",
+        },
+        5: {
+            "invalid_archive",
+            "archive_corrupt",
+            "storage_corrupt",
+            "schema_unsupported",
+            "metadata_mismatch",
+            "index_mismatch",
+            "unsafe_url",
+            "integrity",
+            "conflict",
+            "invalid_input",
+        },
+    }
+    assert {kind.value: _error_code(kind.value) for kind in ErrorKind} == {
+        kind: code for code, kinds in expected.items() for kind in kinds
+    }
+    assert _error_code(None) == 4
+    assert _error_code("не существует") == 4
 
 
 def test_index_zip_revision_is_checked_against_metadata(tmp_path: Path) -> None:
     root = tmp_path / "data"
     service = DictionaryService(root)
     service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="demo")
-    # Испорченное значение схемы в сохранённом ZIP не маскируется общим сообщением.
-    broken = _zip(tmp_path / "raw.zip", {"title": "X"}, [pitch(0)])
-    assert broken.exists()
-    assert _validator("index") is not None
     # Меняется только сохранённая ревизия: байты ZIP и хеш остаются прежними.
     with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
         manifest = json.loads(

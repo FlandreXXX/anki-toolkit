@@ -292,7 +292,7 @@ def _member_name(info: ZipInfo) -> str:
 
 
 def _check_directory(stream: IO[bytes], size: int) -> int:
-    # Ограничиваем центральный каталог до того, как ZipFile выделит память под список членов.
+    # Ограничиваем центральный каталог до выделения памяти под список объектов архива.
     start = max(0, size - (65535 + _END.size + 20 + _END64.size))
     stream.seek(start)
     tail = stream.read()

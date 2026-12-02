@@ -141,21 +141,17 @@ def _error_code(kind: str | None) -> int:
         category = ErrorKind(kind)
     except ValueError:
         return EXIT_UNAVAILABLE
-    return EXIT_INVALID if category in _INVALID_KINDS else EXIT_UNAVAILABLE
-
-
-# Единственный источник классификации: всё, что не перечислено здесь, требует отдельного кода 4.
-_INVALID_KINDS = frozenset(
-    {
-        "invalid_archive",
-        "archive_corrupt",
-        "storage_corrupt",
-        "schema_unsupported",
-        "metadata_mismatch",
-        "index_mismatch",
-        "unsafe_url",
-        "integrity",
-        "conflict",
-        "invalid_input",
-    }
-)
+    if category in {
+        ErrorKind.INVALID_ARCHIVE,
+        ErrorKind.ARCHIVE_CORRUPT,
+        ErrorKind.STORAGE_CORRUPT,
+        ErrorKind.SCHEMA_UNSUPPORTED,
+        ErrorKind.METADATA_MISMATCH,
+        ErrorKind.INDEX_MISMATCH,
+        ErrorKind.UNSAFE_URL,
+        ErrorKind.INTEGRITY,
+        ErrorKind.CONFLICT,
+        ErrorKind.INVALID_INPUT,
+    }:
+        return EXIT_INVALID
+    return EXIT_UNAVAILABLE

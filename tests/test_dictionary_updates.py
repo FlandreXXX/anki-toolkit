@@ -1,7 +1,9 @@
+import errno
 import http.client
 import json
 import socket
 import sqlite3
+import ssl
 from collections.abc import Iterator
 from contextlib import closing
 from hashlib import sha256
@@ -9,7 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from threading import Event, Thread, current_thread, main_thread
-from typing import Any
+from time import monotonic
+from typing import IO, Any
 
 import pytest
 
@@ -50,9 +53,15 @@ def publication_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Re
         thread.start()
 
         def loopback(
-            _host: str, _port: int, *, timeout: float, operation: Operation
+            _host: str,
+            _port: int,
+            *,
+            started: float,
+            operation: Operation,
         ) -> http.client.HTTPConnection:
-            return http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=timeout)
+            return http.client.HTTPConnection(
+                "127.0.0.1", server.server_port, timeout=network._budget(started)
+            )
 
         # Меняется только соединение теста. Маршруты, ограничения и редиректы обрабатывает сервис.
         monkeypatch.setattr(network, "_PublicHTTPS", loopback)
@@ -67,14 +76,47 @@ def _json(document: dict[str, Any]) -> Response:
     return 200, json.dumps(document).encode(), {}
 
 
-def test_grouped_update_check_isolates_a_broken_source(tmp_path: Path) -> None:
+def test_update_check_reads_channel_from_verified_zip(tmp_path: Path) -> None:
+    requests: list[str] = []
+
+    class Transport:
+        def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None:
+            requests.append(url)
+            raise DictionaryError(ErrorKind.NETWORK, "Контрольный запрос.")
+
+    root = tmp_path / "data"
+    service = DictionaryService(root, _transport=Transport())
+    service.import_archive(
+        archive(tmp_path / "a.zip", index("A", remote=True), [pitch(0)]), source_id="demo"
+    )
+    with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
+        (raw,) = db.execute("SELECT manifest FROM sources WHERE id = 'demo'").fetchone()
+        manifest = json.loads(raw)
+        url = "https://other.example/index.json"
+        manifest["source"]["index_url"] = manifest["archive"]["index"]["index_url"] = url
+        db.execute("UPDATE sources SET manifest = ? WHERE id = 'demo'", (json.dumps(manifest),))
+    with pytest.raises(DictionaryError, match=r"index\.json") as failure:
+        service.check_updates("demo")
+    assert failure.value.kind == ErrorKind.METADATA_MISMATCH
+    assert not requests
+
+
+@pytest.mark.parametrize("revision", [7, "другая ревизия", None])
+def test_grouped_update_check_isolates_a_broken_source(tmp_path: Path, revision: object) -> None:
     """Отказ одного источника не прерывает групповую проверку остальных."""
     root = tmp_path / "data"
     service = DictionaryService(root)
     service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="broken")
     service.import_archive(archive(tmp_path / "b.zip", index("B"), [pitch(1)]), source_id="local")
     with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
-        db.execute("UPDATE sources SET manifest = ? WHERE id = 'broken'", ("{broken",))
+        (raw,) = db.execute("SELECT manifest FROM sources WHERE id = 'broken'").fetchone()
+        if revision is None:
+            broken = "{broken"
+        else:
+            manifest = json.loads(raw)
+            manifest["archive"]["index"]["revision"] = revision
+            broken = json.dumps(manifest)
+        db.execute("UPDATE sources SET manifest = ? WHERE id = 'broken'", (broken,))
     checks = service.check_updates()
     assert [(item.source_id, item.status) for item in checks] == [
         ("broken", "unknown"),
@@ -85,6 +127,29 @@ def test_grouped_update_check_isolates_a_broken_source(tmp_path: Path) -> None:
     with pytest.raises(DictionaryError) as failure:
         service.check_updates("broken")
     assert failure.value.kind == ErrorKind.METADATA_MISMATCH
+    with pytest.raises(DictionaryError) as failure:
+        service.check_updates(operation=Operation(cancelled=lambda: True))
+    assert failure.value.kind == ErrorKind.CANCELLED
+
+
+def test_grouped_update_propagates_cancellation_from_transport(tmp_path: Path) -> None:
+    cancelled = Event()
+    requests: list[str] = []
+
+    class Transport:
+        def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None:
+            requests.append(url)
+            cancelled.set()
+            operation.check()
+
+    service = DictionaryService(tmp_path / "data", _transport=Transport())
+    source = archive(tmp_path / "a.zip", index("A", remote=True), [pitch(0)])
+    for source_id in ("first", "second"):
+        service.import_archive(source, source_id=source_id)
+    with pytest.raises(DictionaryError) as failure:
+        service.check_updates(operation=Operation(cancelled=cancelled.is_set))
+    assert failure.value.kind == ErrorKind.CANCELLED
+    assert requests == ["https://dictionary.example/index.json"]
 
 
 def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, Response]) -> None:
@@ -125,9 +190,11 @@ def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, 
     assert failure.value.kind == ErrorKind.CONFLICT
     assert service.update("network", replace_same_revision=True).result is not None
     assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 3}
-    publication_server["/index.json"] = _json(index("A"))
+    publication_server["/index.json"] = _json(index("A", remote=True))
     stalled = service.update("network")
     assert stalled.check.status == "unknown" and stalled.result is None
+    assert stalled.check.error is not None
+    assert stalled.check.error["kind"] == ErrorKind.METADATA_MISMATCH
     assert service.lookup("文句", "もんく").matches[0].revision == "B"
 
 
@@ -238,6 +305,54 @@ def test_github_release_channel_distinguishes_publication_from_revision(
     assert service.verify(source.id).publication == "2.0.1"
 
 
+def test_pinned_kanjium_release_contract(
+    tmp_path: Path, publication_server: dict[str, Response]
+) -> None:
+    service = DictionaryService(tmp_path / "data")
+    source = service.catalog()[0]
+    assert source.index_url is not None and source.asset is not None
+    endpoint = source.index_url.removeprefix("https://api.github.com")
+    asset = (
+        f"/toasted-nutbread/yomichan-pitch-accent-dictionary/releases/download/1.0.0/{source.asset}"
+    )
+    bytes_ = archive(
+        tmp_path / "kanjium.zip", index("pitch1", title=source.title), [pitch(0)]
+    ).read_bytes()
+
+    def publish(digest: str | None) -> None:
+        publication_server[endpoint] = _json(
+            {
+                "draft": False,
+                "prerelease": False,
+                "tag_name": "1.0.0",
+                "assets": [
+                    {
+                        "name": source.asset,
+                        "digest": digest,
+                        "browser_download_url": "https://github.com" + asset,
+                    }
+                ],
+            }
+        )
+        publication_server[asset] = (200, bytes_, {})
+
+    # GitHub не опубликовал digest: действует закреплённый SHA-256, поэтому байты,
+    # не совпадающие с ним, не публикуются даже при верной ревизии и заголовке.
+    publish(None)
+    with pytest.raises(DictionaryError) as failure:
+        service.install(source.id)
+    assert failure.value.kind == ErrorKind.INTEGRITY
+    # Противоречащий опубликованный digest отклоняется до скачивания ZIP.
+    publish("sha256:" + "0" * 64)
+    with pytest.raises(DictionaryError) as failure:
+        service.install(source.id)
+    assert failure.value.kind == ErrorKind.INTEGRITY
+    # Отказ не публикует частичный результат: установленного набора нет.
+    with pytest.raises(DictionaryError) as failure:
+        service.verify(source.id)
+    assert failure.value.kind == ErrorKind.STORAGE_MISSING
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -301,85 +416,221 @@ def test_fetch_stops_waiting_for_stalled_dns(monkeypatch: pytest.MonkeyPatch, ca
 
 
 def test_fetch_aborts_transfer_when_interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ctrl+C приходит в главный поток: передача снимается до выхода из fetch."""
-    aborted: list[int] = []
-    original = network._abort
-    blocked = Event()
+    """Ctrl+C прерывает ожидание DNS и завершает передачу до выхода из fetch."""
+    dns_started, release_dns, dns_finished = (Event() for _ in range(3))
+    connections: list[object] = []
 
-    def track(live: list[socket.socket], finished: Event, thread: Thread) -> None:
-        aborted.append(1)
-        original(live, finished, thread)
+    def resolve(*_args: Any, **_kwargs: Any):
+        dns_started.set()
+        try:
+            release_dns.wait(5)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("1.1.1.1", 443))]
+        finally:
+            dns_finished.set()
 
-    class _Interrupt:
-        def check(self) -> None:
-            if current_thread() is main_thread():
-                raise KeyboardInterrupt
+    def interrupt() -> bool:
+        if current_thread() is main_thread() and dns_started.is_set():
+            raise KeyboardInterrupt
+        return False
 
-        def report(self, _event: Progress) -> None:
-            pass
+    def connect(*args: Any) -> Any:
+        connections.append(args)
+        raise AssertionError("Соединение после прерывания.")
 
-    # Рабочий поток остаётся занят: без правки он не может быть снят при Ctrl+C.
-    monkeypatch.setattr(network.PublicTransport, "_transfer", lambda *_args: blocked.wait(10))
-    monkeypatch.setattr(network, "_abort", track)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "socket", connect)
+    monkeypatch.setattr(network, "TIMEOUT", 1.5)
+    target = BytesIO()
+    started = monotonic()
     try:
         with pytest.raises(KeyboardInterrupt):
             network.PublicTransport().fetch(
-                "https://dictionary.example/",
-                BytesIO(),
-                10,
-                _Interrupt(),  # type: ignore[arg-type]
+                "https://dictionary.example/", target, 10, Operation(cancelled=interrupt)
             )
+        assert monotonic() - started < 1
+        assert dns_started.is_set() and not dns_finished.is_set()
+        assert not target.getvalue()
     finally:
-        monkeypatch.setattr(network, "_abort", original)
-        blocked.set()
-    assert aborted
+        release_dns.set()
+        assert dns_finished.wait(5)
+    assert not connections
 
 
 def test_cancelled_handshake_never_sends_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Отмена во время рукопожатия: сокет уже опубликован, но GET не отправляется."""
-    cancelled, sent = Event(), []
+    """Клиент отправляет TLS ClientHello, затем ждёт ответа до отмены."""
+    client, server = socket.socketpair()
+    hello = Event()
+    received = bytearray()
+    monkeypatch.setattr(network, "_connect_public", lambda *_args: client)
 
-    class _Socket:
-        def settimeout(self, _timeout: float) -> None:
-            pass
+    def await_client() -> None:
+        while chunk := server.recv(4096):
+            received.extend(chunk)
+            hello.set()
 
-        def shutdown(self, _how: int) -> None:
-            pass
+    target = BytesIO()
+    with client, server:
+        client.settimeout(4)
+        server.settimeout(4)
+        watcher = Thread(target=await_client)
+        watcher.start()
+        started = monotonic()
+        try:
+            with pytest.raises(DictionaryError) as failure:
+                network.PublicTransport().fetch(
+                    "https://dictionary.example/", target, 10, Operation(cancelled=hello.is_set)
+                )
+            assert monotonic() - started < 2
+            assert client.fileno() == -1
+            watcher.join(2)
+            assert not watcher.is_alive() and received.startswith(b"\x16\x03")
+        finally:
+            if watcher.is_alive():
+                server.shutdown(socket.SHUT_RDWR)
+                watcher.join(2)
+    assert failure.value.kind == ErrorKind.CANCELLED
+    assert not target.getvalue() and b"GET " not in received
+
+
+def test_cancelled_tcp_closes_pending_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    waiting = Event()
+    closed = Event()
+
+    class Socket:
+        def setblocking(self, enabled: bool) -> None:
+            assert not enabled
+
+        def connect_ex(self, address: tuple[str, int]) -> int:
+            assert address == ("1.1.1.1", 443)
+            return errno.EINPROGRESS
 
         def close(self) -> None:
-            pass
+            closed.set()
 
-    class _Connection:
-        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
-            self.sock = _Socket()
+    def select(*_args: Any) -> tuple[list[object], list[object], list[object]]:
+        waiting.set()
+        return [], [], []
 
-        def connect(self) -> None:
-            cancelled.set()
-
-        def request(self, *_args: Any, **_kwargs: Any) -> None:
-            sent.append(1)
-
-        def getresponse(self) -> Any:
-            raise AssertionError("Запрос отправлен после отмены.")
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr(network, "_PublicHTTPS", _Connection)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("1.1.1.1", 443))],
+    )
+    monkeypatch.setattr(socket, "socket", lambda *_args: Socket())
+    monkeypatch.setattr(network, "select", select)
+    target = BytesIO()
     with pytest.raises(DictionaryError) as failure:
         network.PublicTransport().fetch(
-            "https://dictionary.example/",
-            BytesIO(),
-            10,
-            Operation(cancelled=cancelled.is_set),
+            "https://dictionary.example/", target, 10, Operation(cancelled=waiting.is_set)
         )
     assert failure.value.kind == ErrorKind.CANCELLED
-    assert not sent
+    assert closed.is_set() and not target.getvalue()
+
+
+@pytest.mark.parametrize("stage", ["headers", "body", "redirect", "boundary"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_fetch_stops_during_http_exchange(
+    monkeypatch: pytest.MonkeyPatch, stage: str, cancel: bool
+) -> None:
+    """Проверяется HTTP-обмен и ожидание сокета. Шифрование заменено прозрачным слоем."""
+    peers = [socket.socketpair() for _ in range(2 if stage == "redirect" else 1)]
+    ready = Event()
+    requests: list[bytes] = []
+    closed: list[bytes] = []
+    calls = iter(client for client, _ in peers)
+    monkeypatch.setattr(network, "_connect_public", lambda *_args: next(calls))
+    monkeypatch.setattr(ssl.SSLSocket, "do_handshake", lambda self: None)
+    monkeypatch.setattr(ssl.SSLSocket, "send", socket.socket.send)
+    monkeypatch.setattr(network, "DEADLINE", 0.6)
+    monkeypatch.setattr(network, "TIMEOUT", 4)
+    clock = network.time
+    arrived = Event()
+
+    class Clock:
+        @staticmethod
+        def monotonic() -> float:
+            return clock.monotonic() + (0.6 if arrived.is_set() and not cancel else 0)
+
+    def recv_into(sock: socket.socket, buffer: Any, size: int | None, flags: int) -> int:
+        try:
+            received = socket.socket.recv_into(sock, buffer, size or 0, flags)
+        except BlockingIOError as error:
+            raise ssl.SSLWantReadError from error
+        if stage == "boundary" and received:
+            arrived.set()
+        return received
+
+    monkeypatch.setattr(ssl.SSLSocket, "recv_into", recv_into)
+    if stage == "boundary":
+        monkeypatch.setattr(network, "time", Clock())
+
+    def serve() -> None:
+        for number, (_, peer) in enumerate(peers):
+            with peer, peer.makefile("rb") as stream:
+                request = stream.readline()
+                if not request:
+                    return
+                requests.append(request)
+                while stream.readline() not in {b"", b"\r\n"}:
+                    pass
+                if stage == "redirect" and number == 0:
+                    # Первый переход расходует часть общего бюджета.
+                    Event().wait(0.35)
+                    peer.sendall(
+                        b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"
+                    )
+                elif stage == "body":
+                    peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx")
+                elif stage == "boundary":
+                    peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+                else:
+                    ready.set()
+                closed.append(stream.read(1))
+
+    target = BytesIO()
+
+    def cancel_body(event: Progress) -> None:
+        if event.completed == 1:
+            ready.set()
+
+    operation = Operation(
+        progress=cancel_body if stage == "body" else None,
+        cancelled=(arrived if stage == "boundary" else ready).is_set if cancel else None,
+    )
+    server = Thread(target=serve)
+    server.start()
+    start = monotonic()
+    try:
+        with pytest.raises(DictionaryError) as failure:
+            network.PublicTransport().fetch(
+                "https://dictionary.example/start",
+                target,
+                10,
+                operation,
+            )
+        elapsed = monotonic() - start
+        assert failure.value.kind == (ErrorKind.CANCELLED if cancel else ErrorKind.NETWORK)
+        if not cancel and stage != "boundary":
+            assert elapsed >= 0.55
+        assert elapsed < 0.85
+        server.join(1)
+        assert not server.is_alive()
+        assert requests == [b"GET /start HTTP/1.1\r\n"] + (
+            [b"GET /next HTTP/1.1\r\n"] if stage == "redirect" else []
+        )
+        assert closed == [b""] * len(requests)
+        assert target.getvalue() == (b"x" if stage == "body" else b"")
+        if stage == "boundary":
+            assert arrived.is_set()
+    finally:
+        for client, peer in peers:
+            client.close()
+            if server.is_alive() and peer.fileno() != -1:
+                peer.shutdown(socket.SHUT_RDWR)
+        server.join(1)
 
 
 def test_stream_limit_without_content_length() -> None:
-    from time import monotonic
-
     sender, receiver = socket.socketpair()
     with sender, receiver, http.client.HTTPResponse(receiver) as response:
         sender.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + b"x" * 50)

@@ -26,6 +26,7 @@ from .archive import (
     stage_file,
 )
 from .model import (
+    SOURCE_ID,
     ArchiveIndex,
     ArchiveReport,
     DictionaryError,
@@ -60,7 +61,6 @@ _KANJIUM_INITIAL = (
 _KANJIUM_DOWNLOAD_ROOT = (
     "https://github.com/toasted-nutbread/yomichan-pitch-accent-dictionary/releases/download/"
 )
-_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 _SHA = re.compile(r"[a-fA-F0-9]{64}")
 _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
@@ -76,7 +76,7 @@ class _Release:
 
 
 def _id(source_id: str) -> str:
-    if not _ID.fullmatch(source_id):
+    if not SOURCE_ID.fullmatch(source_id):
         raise DictionaryError(ErrorKind.INVALID_INPUT, "Недопустимый ID словаря.", source_id)
     return source_id
 
@@ -96,13 +96,21 @@ def _consistent(source: Source, index: ArchiveIndex) -> None:
     """Сверить сохранённый источник с ZIP: каждое поле принадлежит своему владельцу."""
     if source.title != index.title:
         raise _mismatch("Название источника расходится с ZIP.")
+    if source.channel == "github_release" or source.id == _KANJIUM.id:
+        if source != _KANJIUM:
+            raise _mismatch("Канал GitHub-релиза закреплён за источником каталога.")
+        return
+    if (source.origin, source.license, source.attribution) != (
+        index.url,
+        index.license,
+        index.attribution,
+    ):
+        raise _mismatch("Происхождение, лицензия или атрибуция источника расходятся с ZIP.")
     if source.channel == "yomitan":
         if not index.updatable or index.index_url != source.index_url:
             raise _mismatch("Канал обновления источника расходится с ZIP.")
     elif source.channel == "local" and index.updatable:
         raise _mismatch("Локальный источник не может быть обновляемым.")
-    elif source.channel == "github_release" and source != _KANJIUM:
-        raise _mismatch("Канал GitHub-релиза закреплён за источником каталога.")
 
 
 def _catalog(source: Source) -> None:
@@ -273,51 +281,48 @@ class DictionaryService:
         operation: Operation,
     ) -> ImportResult:
         operation.check()
-        with self._storage.connect(create=True) as db:
-            has_sources = db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone() is not None
-            index = self._index(db, create=not has_sources)
-            with storage.transaction(db, write=True, index=index, initialize_index=not has_sources):
-                current = storage.find(db, source.id)
-                if (current.token if current else None) != expected:
+        with self._storage.connect(create=True) as db, self._index_for_publish(db):
+            current = storage.find(db, source.id)
+            if (current.token if current else None) != expected:
+                raise DictionaryError(
+                    ErrorKind.CONFLICT, "Источник изменился во время операции.", source.id
+                )
+            if current is not None:
+                old = current.installation
+                if old.archive.sha256 == archive.digest and old.publication == publication:
+                    try:
+                        return self._unchanged(db, current, operation)
+                    except DictionaryError as error:
+                        # Повреждённая сохранённая копия не выдаётся за unchanged: без
+                        # --replace это отказ, с ним исходный ZIP восстанавливает копию.
+                        if error.kind != ErrorKind.ARCHIVE_CORRUPT or not allow_change:
+                            raise
+                elif not allow_change:
                     raise DictionaryError(
-                        ErrorKind.CONFLICT, "Источник изменился во время операции.", source.id
+                        ErrorKind.CONFLICT,
+                        "Для замены установленного содержимого требуется явное подтверждение.",
+                        source.id,
                     )
-                if current is not None:
-                    old = current.installation
-                    if old.archive.sha256 == archive.digest and old.publication == publication:
-                        try:
-                            return self._unchanged(db, current, operation)
-                        except DictionaryError as error:
-                            # Повреждённая сохранённая копия не выдаётся за unchanged: без
-                            # --replace это отказ, с ним исходный ZIP восстанавливает копию.
-                            if error.kind != ErrorKind.ARCHIVE_CORRUPT or not allow_change:
-                                raise
-                    elif not allow_change:
-                        raise DictionaryError(
-                            ErrorKind.CONFLICT,
-                            "Для замены установленного содержимого требуется явное подтверждение.",
-                            source.id,
-                        )
-                priority = (
-                    current.installation.priority
-                    if current
-                    else db.execute(
-                        "SELECT COALESCE(MAX(priority), -1) + 1 FROM main.sources"
-                    ).fetchone()[0]
-                )
-                token = uuid4().hex
-                report = self._build(db, archive, source.id, token, operation, "import")
-                installation = Installation(
-                    source,
-                    report,
-                    publication,
-                    datetime.now(UTC).isoformat(),
-                    priority,
-                    "installed",
-                )
-                storage.save(db, current, token, installation, stream, operation)
-                operation.check()
-                return ImportResult("installed", installation)
+            priority = (
+                current.installation.priority
+                if current
+                else db.execute(
+                    "SELECT COALESCE(MAX(priority), -1) + 1 FROM main.sources"
+                ).fetchone()[0]
+            )
+            token = uuid4().hex
+            report = self._build(db, archive, source.id, token, operation, "import")
+            installation = Installation(
+                source,
+                report,
+                publication,
+                datetime.now(UTC).isoformat(),
+                priority,
+                "installed",
+            )
+            storage.save(db, current, token, installation, stream, operation)
+            operation.check()
+            return ImportResult("installed", installation)
 
     def _unchanged(
         self, db: sqlite3.Connection, current: storage.Stored, operation: Operation
@@ -327,19 +332,37 @@ class DictionaryService:
         with self._verified_zip(db, current, operation):
             return ImportResult("unchanged", current.installation)
 
-    def _index(self, db: sqlite3.Connection, *, create: bool) -> str:
-        """Присоединить активный индекс; при первичной установке повреждённый файл сохраняется."""
-        corrupt = storage.index_name(db)
+    @contextmanager
+    def _index_for_publish(self, db: sqlite3.Connection) -> Iterator[None]:
+        """Открыть транзакцию публикации, при необходимости заменив активный индекс."""
+        create = db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone() is None
+        expected = storage.index_name(db)
         try:
-            return self._storage.attach(db, create=create)
+            index = self._storage.attach(db, create=create, name=expected)
         except DictionaryError as error:
             if error.kind != ErrorKind.STORAGE_CORRUPT or not create:
                 raise
-            # Повреждённый файл остаётся для диагностики, а первичная установка получает
-            # рабочий индекс под новым именем: открытый SQLite-файл не подменяется поверх старого.
-            return self._replace_index(db, corrupt)
+            with self._replace_index(db, expected):
+                yield
+        else:
+            with storage.transaction(db, write=True, index=index, initialize_index=create):
+                if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
+                    self._purge(db)
+                yield
 
-    def _replace_index(self, db: sqlite3.Connection, corrupt: str) -> str:
+    @staticmethod
+    def _require_empty(db: sqlite3.Connection, expected: str) -> None:
+        if (
+            storage.index_name(db) != expected
+            or db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone()
+        ):
+            raise DictionaryError(
+                ErrorKind.CONFLICT, "Индекс или источники изменились во время операции."
+            )
+
+    @contextmanager
+    def _replace_index(self, db: sqlite3.Connection, corrupt: str) -> Iterator[None]:
+        # Повреждённый файл остаётся для диагностики. Новый индекс и источник публикуются вместе.
         new_name = f"index-{uuid4().hex}.sqlite3"
         assert self._storage.path is not None
         new_path = self._storage.path / new_name
@@ -347,27 +370,22 @@ class DictionaryService:
         try:
             self._storage.attach(db, create=True, name=new_name)
             with storage.transaction(db, write=True):
-                # Первичная установка восстанавливает пустое хранилище: конкурентный
-                # импорт, успевший опубликовать свой индекс или источник, не перезаписывается.
-                if (
-                    storage.index_name(db) != corrupt
-                    or db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone()
-                ):
-                    raise DictionaryError(
-                        ErrorKind.CONFLICT, "Индекс или источники изменились во время операции."
-                    )
+                self._require_empty(db, corrupt)
                 storage.prepare_index(db)
                 db.execute(
                     "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)
                 )
+                yield
             published = True
-            return new_name
         finally:
             if not published:
-                # Файл открыт присоединённой базой: без DETACH Windows не даёт его удалить.
-                with suppress(sqlite3.Error):
-                    db.execute("DETACH DATABASE indexed")
-                new_path.unlink(missing_ok=True)
+                # Прерывание сразу после COMMIT не должно удалить уже опубликованный файл.
+                with suppress(sqlite3.Error, DictionaryError):
+                    if storage.index_name(db) != new_name:
+                        # Windows не разрешает удалить файл, пока база присоединена.
+                        if any(row[1] == "indexed" for row in db.execute("PRAGMA database_list")):
+                            db.execute("DETACH DATABASE indexed")
+                        new_path.unlink(missing_ok=True)
 
     @staticmethod
     def _build(
@@ -691,9 +709,9 @@ class DictionaryService:
         *,
         operation: Operation = _DEFAULT_OPERATION,
     ) -> tuple[UpdateCheck, ...]:
+        operation.check()
         if source_id is not None:
-            current = self._snapshot(source_id)
-            assert current is not None
+            current = self._update_snapshot(source_id, operation)
             return (self._check(current.installation, operation)[0],)
         with self._storage.connect() as db:
             ids = [
@@ -704,22 +722,26 @@ class DictionaryService:
     def _grouped(self, source_id: str, operation: Operation) -> UpdateCheck:
         """Проверка одного источника в групповом режиме: его отказ не прерывает остальные."""
         try:
-            current = self._snapshot(source_id)
-            assert current is not None
+            current = self._update_snapshot(source_id, operation)
             return self._check(current.installation, operation)[0]
         except DictionaryError as error:
             if error.kind == ErrorKind.CANCELLED:
                 raise
             return UpdateCheck(source_id, None, None, None, None, "unknown", error.to_json())
 
+    def _update_snapshot(self, source_id: str, operation: Operation) -> storage.Stored:
+        operation.check()
+        _id(source_id)
+        with self._storage.connect() as db, storage.transaction(db):
+            current = storage.require(db, source_id)
+            with self._verified_zip(db, current, operation):
+                return current
+
     def _check(
         self, installed: Installation, operation: Operation
     ) -> tuple[UpdateCheck, _Release | None]:
         operation.check()
         source, revision = installed.source, installed.archive.index.revision
-        # Сохранённые поля источника сверяются между собой до сетевой операции: подмена
-        # канала или адреса не должна ни приводить к запросу по чужому адресу, ни скрываться.
-        _consistent(source, installed.archive.index)
         if source.channel == "local":
             return UpdateCheck(
                 source.id, revision, installed.publication, None, None, "unsupported"
@@ -792,8 +814,7 @@ class DictionaryService:
         replace_same_revision: bool = False,
         operation: Operation = _DEFAULT_OPERATION,
     ) -> UpdateResult:
-        current = self._snapshot(source_id)
-        assert current is not None
+        current = self._update_snapshot(source_id, operation)
         check, release = self._check(current.installation, operation)
         if release is None or (check.status == "unknown" and not replace_same_revision):
             return UpdateResult(check, None)

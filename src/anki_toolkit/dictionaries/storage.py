@@ -11,8 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any, Literal
 
-from .archive import CHUNK, MAX_ARCHIVE, Record
+from .archive import CHUNK, MAX_ARCHIVE, Record, read_json
 from .model import (
+    SOURCE_ID,
     ArchiveIndex,
     ArchiveReport,
     DictionaryError,
@@ -23,6 +24,7 @@ from .model import (
     Operation,
     Source,
     Statistics,
+    Tag,
 )
 
 SCHEMA_VERSION = 1
@@ -31,6 +33,7 @@ ARCHIVES_NAME = "archives.sqlite3"
 INDEX_NAME = "index.sqlite3"
 _APPLICATION_ID = 0x414E4B49
 _INDEX_PATH = re.compile(r"index(?:-[a-f0-9]{32})?\.sqlite3")
+_SHA256 = re.compile(r"[a-f0-9]{64}")
 _ARCHIVES_SCHEMA = (
     """CREATE TABLE settings (
          singleton INTEGER PRIMARY KEY CHECK (singleton = 1), index_file TEXT NOT NULL
@@ -271,29 +274,42 @@ class Stored:
 
 def _stored(row: sqlite3.Row) -> Stored:
     try:
-        manifest = json.loads(row["manifest"])
+        raw = row["manifest"]
+        if not isinstance(raw, str):
+            raise ValueError("метаданные должны быть текстом")
+        manifest = read_json(raw.encode("utf-8"), "manifest")
         source = _source(manifest["source"])
         report = manifest["archive"]
         archive = ArchiveReport(
-            ArchiveIndex(**report["index"]),
+            _archive_index(report["index"]),
             report["sha256"],
             report["size"],
             report["unpacked_size"],
             report["members"],
             Statistics(**report["statistics"]),
-            tuple(tuple(tag) for tag in report["tag_definitions"]),
+            _tags(report["tag_definitions"]),
         )
+        _check_report(archive)
         if source.id != row["id"]:
             raise ValueError("ID в метаданных не совпадает с ID источника")
+        publication = manifest["publication"]
+        if source.channel == "github_release":
+            if not isinstance(publication, str) or not publication.strip():
+                raise ValueError("некорректная публикация")
+        elif publication is not None:
+            raise ValueError("публикация указана для другого канала")
+        imported_at, priority = manifest["imported_at"], row["priority"]
+        if not isinstance(imported_at, str) or not imported_at.strip() or not _count(priority):
+            raise ValueError("некорректная дата импорта или приоритет")
         installation = Installation(
             source,
             archive,
-            manifest["publication"],
-            manifest["imported_at"],
-            row["priority"],
+            publication,
+            imported_at,
+            priority,
             "installed",
         )
-    except (ValueError, KeyError, TypeError) as error:
+    except (ValueError, KeyError, TypeError, DictionaryError) as error:
         raise DictionaryError(
             ErrorKind.METADATA_MISMATCH, "Повреждены сведения об установленном словаре.", row["id"]
         ) from error
@@ -308,9 +324,13 @@ def _source(value: Any) -> Source:
     if not isinstance(value, dict):
         raise ValueError("сведения об источнике не являются объектом")
     source = Source(**value)
-    if source.channel not in _CHANNELS or source.format != 3 or source.capability != "pitch":
+    if (
+        source.channel not in _CHANNELS
+        or not _format_v3(source.format)
+        or source.capability != "pitch"
+    ):
         raise ValueError("недопустимый канал, формат или предметная возможность источника")
-    if not isinstance(source.id, str) or not source.id:
+    if not isinstance(source.id, str) or not SOURCE_ID.fullmatch(source.id):
         raise ValueError("некорректный ID источника")
     if not isinstance(source.title, str) or not source.title.strip():
         raise ValueError("некорректное название источника")
@@ -320,7 +340,72 @@ def _source(value: Any) -> Source:
     # Локальный источник не имеет канала обновления, остальные не могут без него работать.
     if (source.channel == "local") != (source.index_url is None):
         raise ValueError("канал источника и адрес индекса расходятся")
+    if (source.channel == "github_release") != (source.asset is not None):
+        raise ValueError("канал источника и файл публикации расходятся")
     return source
+
+
+def _format_v3(value: object) -> bool:
+    return type(value) is int and value == 3
+
+
+def _archive_index(value: Any) -> ArchiveIndex:
+    index = ArchiveIndex(**value)
+    if not _format_v3(index.format) or not isinstance(index.updatable, bool):
+        raise ValueError("некорректный формат или признак канала ZIP")
+    if any(not isinstance(item, str) or not item.strip() for item in (index.title, index.revision)):
+        raise ValueError("некорректное название или ревизия ZIP")
+    for name in (
+        "author",
+        "url",
+        "description",
+        "attribution",
+        "license",
+        "index_url",
+        "download_url",
+    ):
+        if (item := getattr(index, name)) is not None and not isinstance(item, str):
+            raise ValueError(f"некорректное поле ZIP: {name}")
+    return index
+
+
+def _count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _check_report(report: ArchiveReport) -> None:
+    if not isinstance(report.sha256, str) or not _SHA256.fullmatch(report.sha256):
+        raise ValueError("некорректный SHA-256")
+    stats = report.statistics
+    counts = (
+        report.size,
+        report.unpacked_size,
+        report.members,
+        stats.records_read,
+        stats.records_imported,
+        stats.variants,
+        stats.tags,
+    )
+    if not all(map(_count, counts)) or not isinstance(stats.skipped, dict):
+        raise ValueError("некорректная статистика ZIP")
+    if not all(map(_count, stats.skipped.values())):
+        raise ValueError("некорректное число пропущенных записей")
+
+
+def _tags(value: Any) -> tuple[Tag, ...]:
+    if not isinstance(value, list):
+        raise ValueError("некорректный список тегов")
+    tags: list[Tag] = []
+    for tag in value:
+        if not isinstance(tag, list):
+            raise ValueError("некорректный тег")
+        name, category, order, notes, score = tag
+        if not all(isinstance(item, str) for item in (name, category, notes)) or not all(
+            type(item) in {int, float} for item in (order, score)
+        ):
+            raise ValueError("некорректные поля тега")
+        tags.append((name, category, order, notes, score))
+    return tuple(tags)
 
 
 def installations(db: sqlite3.Connection) -> tuple[Stored, ...]:

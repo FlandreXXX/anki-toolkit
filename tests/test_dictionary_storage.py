@@ -415,17 +415,24 @@ def test_empty_store_recovery_does_not_overwrite_a_concurrent_switch(
     with service._storage.connect() as db:  # pyright: ignore[reportPrivateUsage]
         corrupt = storage.index_name(db)
         with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as rival:
-            rival.execute("UPDATE settings SET index_file = ?", (rival_index,))
-            if concurrent == "source":
+            if concurrent == "index":
+                rival.execute("UPDATE settings SET index_file = ?", (rival_index,))
+            else:
                 rival.execute(
                     "INSERT INTO sources(id, token, priority, manifest) VALUES (?, ?, 0, ?)",
                     ("rival", "token", "{}"),
                 )
-        with pytest.raises(DictionaryError) as failure:
-            service._replace_index(db, corrupt)  # pyright: ignore[reportPrivateUsage]
+        with (
+            pytest.raises(DictionaryError) as failure,
+            service._replace_index(db, corrupt),  # pyright: ignore[reportPrivateUsage]
+        ):
+            pytest.fail("Устаревшее восстановление получило право записи.")
         assert failure.value.kind == ErrorKind.CONFLICT
         # Ссылка на индекс не переписана восстановлением.
-        assert storage.index_name(db) == rival_index
+        assert storage.index_name(db) == (rival_index if concurrent == "index" else corrupt)
+        assert [tuple(row) for row in db.execute("SELECT id FROM sources")] == (
+            [] if concurrent == "index" else [("rival",)]
+        )
     assert not (root / rival_index).exists()
 
 
@@ -437,7 +444,11 @@ def test_explicit_replacement_restores_a_damaged_saved_copy(tmp_path: Path) -> N
     service.import_archive(original, source_id="demo")
     service.import_archive(neighbour, source_id="second")
     service.priority(("second", "demo"))
-    _edit(root / ARCHIVES_NAME, "UPDATE archives SET data = ? WHERE source = 1", b"broken payload")
+    _edit(
+        root / ARCHIVES_NAME,
+        "UPDATE archives SET data = ? WHERE source = (SELECT key FROM sources WHERE id = 'demo')",
+        b"broken payload",
+    )
     # Обычный повторный импорт не выдаёт испорченную копию за unchanged.
     with pytest.raises(DictionaryError) as failure:
         service.import_archive(original, source_id="demo")
@@ -479,6 +490,49 @@ def test_removal_cleans_residual_index_entries_after_unavailable_index(tmp_path:
     assert _index_rows(root, "SELECT COUNT(*) FROM indexed.entries")[0][0] == 1
     assert [match.source_id for match in service.lookup("文句", "もんく").matches] == ["two"]
     assert service.verify("two").state == "installed"
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_import_purges_restored_index_after_last_source_removed(
+    tmp_path: Path, corrupt: bool
+) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="one")
+    active = root / INDEX_NAME
+    stashed = active.replace(tmp_path / "saved-index.sqlite3")
+    service.remove("one")
+    stashed.replace(active)
+    if corrupt:
+        active.write_bytes(b"physically damaged index")
+    saved = active.read_bytes()
+    second = archive(tmp_path / "b.zip", index("B"), [pitch(2)])
+    cancelled = Event()
+
+    def cancel(event: Progress) -> None:
+        if event.phase == "import":
+            cancelled.set()
+
+    with pytest.raises(DictionaryError) as failure:
+        service.import_archive(
+            second, source_id="two", operation=Operation(cancel, cancelled.is_set)
+        )
+    assert failure.value.kind == ErrorKind.CANCELLED
+    assert service.priority() == ()
+    assert _active_index(root) == INDEX_NAME and active.read_bytes() == saved
+    assert list(root.glob("index-*.sqlite3")) == []
+
+    service.import_archive(second, source_id="two")
+
+    reopened = DictionaryService(root)
+    assert [item.source.id for item in reopened.list() if item.state == "installed"] == ["two"]
+    assert reopened.verify("two").state == "installed"
+    assert [item.pitch for item in reopened.lookup("文句", "もんく").matches] == [{"position": 2}]
+    assert _index_rows(root, "SELECT id FROM indexed.sources") == [("two",)]
+    assert _index_rows(root, "SELECT source FROM indexed.entries") == [("two",)]
+    assert _index_rows(root, "SELECT COUNT(*) FROM indexed.variants") == [(1,)]
+    if corrupt:
+        assert active.read_bytes() == saved
 
 
 def test_rebuild_restores_broken_foreign_keys(tmp_path: Path) -> None:
@@ -533,7 +587,12 @@ def test_full_regeneration_refuses_without_a_usable_archive(tmp_path: Path) -> N
         ("index_url", "https://evil.example/index.json"),
         ("channel", "bogus"),
         ("format", 9),
+        ("format", 3.0),
         ("title", ""),
+        ("origin", "https://other.example/"),
+        ("license", "другая лицензия"),
+        ("attribution", "другой автор"),
+        ("asset", "other.zip"),
     ],
 )
 def test_detects_tampered_source_metadata(tmp_path: Path, field: str, value: object) -> None:

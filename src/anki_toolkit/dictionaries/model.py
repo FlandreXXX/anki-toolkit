@@ -1,10 +1,13 @@
 """Контракты локальной словарной подсистемы."""
 
+import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Required, TypedDict
+
+SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 
 
 class ErrorKind(StrEnum):

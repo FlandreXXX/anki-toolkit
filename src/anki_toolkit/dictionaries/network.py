@@ -1,15 +1,18 @@
 """Ограниченная загрузка метаданных и архивов по HTTPS."""
 
+import errno
 import http.client
 import re
 import socket
 import ssl
 import time
+from collections.abc import Buffer, Callable
 from concurrent.futures import Future, wait
-from contextlib import closing, suppress
+from contextlib import closing
 from ipaddress import ip_address
-from threading import BoundedSemaphore, Event, Thread
-from typing import IO, Protocol
+from select import select
+from threading import BoundedSemaphore, Thread
+from typing import IO, Protocol, cast
 from urllib.parse import quote, urljoin, urlsplit
 
 from .archive import CHUNK
@@ -20,13 +23,20 @@ DEADLINE = 60.0
 REDIRECTS = 5
 _POLL = 0.05
 _DNS_SLOTS = BoundedSemaphore(4)
+_CONNECT_PENDING = {
+    errno.EALREADY,
+    errno.EINPROGRESS,
+    errno.EWOULDBLOCK,
+    getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK),
+}
 
+type _SocketAddress = tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes]
 type _AddressInfo = tuple[
     socket.AddressFamily,
     socket.SocketKind,
     int,
     str,
-    tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes],
+    _SocketAddress,
 ]
 
 
@@ -53,7 +63,7 @@ def _https_parts(url: str) -> tuple[str, int, str]:
         ):
             raise _unsafe()
         host = parsed.hostname.encode("idna").decode("ascii").removesuffix(".")
-        # Не разрешаем одноуровневые имена, к которым резолвер может прибавить локальный суффикс.
+        # При разрешении одноуровневого имени DNS может подставить локальный суффикс.
         if "." not in host and ":" not in host:
             raise _unsafe()
         path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
@@ -94,6 +104,8 @@ def _resolve(host: str, port: int, deadline: float, operation: Operation) -> lis
     result: Future[list[_AddressInfo]] = Future()
 
     def resolve() -> None:
+        if not result.set_running_or_notify_cancel():
+            return
         try:
             result.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
         except BaseException as error:
@@ -101,20 +113,45 @@ def _resolve(host: str, port: int, deadline: float, operation: Operation) -> lis
         finally:
             _DNS_SLOTS.release()
 
-    # Системный резолвер может пережить отмену. Слот остаётся занят до его завершения.
+    # Системное разрешение DNS-имени может пережить отмену, удерживая свой слот до завершения.
     try:
         Thread(target=resolve, daemon=True).start()
-    except BaseException:
-        _DNS_SLOTS.release()
-        raise
-    while True:
-        operation.check()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Истекло время разрешения DNS.")
-        if wait((result,), timeout=min(remaining, _POLL)).done:
+        while True:
             operation.check()
-            return result.result()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Истекло время разрешения DNS.")
+            if wait((result,), timeout=min(remaining, _POLL)).done:
+                operation.check()
+                return result.result()
+    finally:
+        if result.cancel():
+            _DNS_SLOTS.release()
+
+
+def _connect(
+    sock: socket.socket, address: _SocketAddress, deadline: float, operation: Operation
+) -> None:
+    sock.setblocking(False)
+    result = sock.connect_ex(address)
+    if result in _CONNECT_PENDING:
+        # shutdown не прерывает незавершённое подключение переносимым образом.
+        while True:
+            operation.check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Истекло время подключения.")
+            _, ready, failed = select([], [sock], [sock], min(remaining, _POLL))
+            if ready or failed:
+                result = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                break
+    if result:
+        raise OSError(result, "Не удалось подключиться к адресу.")
+    operation.check()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Истекло время подключения.")
+    sock.settimeout(remaining)
 
 
 def _connect_public(host: str, port: int, timeout: float, operation: Operation) -> socket.socket:
@@ -131,36 +168,20 @@ def _connect_public(host: str, port: int, timeout: float, operation: Operation) 
     last_error: OSError | None = None
     for family, kind, protocol, _, address in addresses:
         operation.check()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if time.monotonic() >= deadline:
             raise TimeoutError("Истекло время подключения.")
         sock = socket.socket(family, kind, protocol)
         try:
-            sock.settimeout(remaining)
-            sock.connect(address)
+            _connect(sock, address, deadline, operation)
         except OSError as error:
             last_error = error
             sock.close()
+        except BaseException:
+            sock.close()
+            raise
         else:
             return sock
     raise last_error or OSError("DNS не вернул адресов")
-
-
-class _PublicHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host: str, port: int, *, timeout: float, operation: Operation) -> None:
-        super().__init__(host, port, timeout=timeout)
-        self._connect_timeout = timeout
-        self._operation = operation
-
-    def connect(self) -> None:
-        transport = _connect_public(self.host, self.port, self._connect_timeout, self._operation)
-        try:
-            context = ssl.create_default_context()
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            self.sock = context.wrap_socket(transport, server_hostname=self.host)
-        except BaseException:
-            transport.close()
-            raise
 
 
 def _budget(started: float) -> float:
@@ -171,69 +192,94 @@ def _budget(started: float) -> float:
     return min(TIMEOUT, remaining)
 
 
+class _TimedTLS(ssl.SSLSocket):
+    """Неблокирующий TLS с ожиданием, ограниченным для http.client и его буфера чтения."""
+
+    _started: float
+    _operation: Operation
+
+    def handshake(self, started: float, operation: Operation) -> None:
+        self._started = started
+        self._operation = operation
+        self.setblocking(False)
+        self._retry(self.do_handshake, time.monotonic() + _budget(started))
+
+    def _retry[T](self, step: Callable[[], T], deadline: float) -> T:
+        while True:
+            self._operation.check()
+            _budget(self._started)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Истекло время операции TLS.")
+            try:
+                return step()
+            except ssl.SSLWantReadError:
+                select([self], [], [], min(_POLL, remaining))
+            except ssl.SSLWantWriteError:
+                select([], [self], [], min(_POLL, remaining))
+
+    def recv_into(self, buffer: Buffer, nbytes: int | None = None, flags: int = 0) -> int:
+        # HTTPResponse читает через socket.makefile(), который вызывает именно recv_into().
+        receive = super().recv_into
+        return self._retry(
+            lambda: receive(buffer, nbytes, flags), time.monotonic() + _budget(self._started)
+        )
+
+    def sendall(self, data: Buffer, flags: int = 0) -> None:
+        deadline = time.monotonic() + _budget(self._started)
+        send = self.send
+        with memoryview(data).cast("B") as view:
+            sent = 0
+            while sent < len(view):
+                sent += self._retry(lambda offset=sent: send(view[offset:], flags), deadline)
+
+
+class _PublicHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int, *, started: float, operation: Operation) -> None:
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.sslsocket_class = _TimedTLS
+        super().__init__(host, port, context=context)
+        self._tls_context = context
+        self._started = started
+        self._operation = operation
+
+    def connect(self) -> None:
+        with closing(
+            _connect_public(self.host, self.port, _budget(self._started), self._operation)
+        ) as transport:
+            sock = cast(
+                _TimedTLS,
+                self._tls_context.wrap_socket(
+                    transport, server_hostname=self.host, do_handshake_on_connect=False
+                ),
+            )
+            self.sock = sock
+            sock.handshake(self._started, self._operation)
+
+
 class PublicTransport:
     def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None:
         started = time.monotonic()
-        live: list[socket.socket] = []
-        failure: list[BaseException] = []
-        finished = Event()
-
-        def transfer() -> None:
-            try:
-                self._transfer(url, target, limit, started, operation, live)
-            except BaseException as error:
-                failure.append(error)
-            finally:
-                finished.set()
-
-        thread = Thread(target=transfer, daemon=True)
-        thread.start()
-        # Единый абсолютный предел: ожидание ограничено сверху, а не суммой тайм-аутов
-        # отдельных блокирующих операций. По истечении срока сокет закрывается,
-        # поэтому медленная передача заголовков не продлевает операцию.
-        # Любое прерывание, включая KeyboardInterrupt, сначала снимает передачу,
-        # иначе рабочий поток продолжит писать в target после отмены команды.
-        try:
-            while not finished.wait(_POLL):
-                operation.check()
-                if time.monotonic() - started > DEADLINE:
-                    raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.")
-        except BaseException:
-            _abort(live, finished, thread)
-            raise
-        if failure:
-            raise failure[0]
-        _budget(started)
-
-    def _transfer(
-        self,
-        url: str,
-        target: IO[bytes],
-        limit: int,
-        started: float,
-        operation: Operation,
-        live: list[socket.socket],
-    ) -> None:
         try:
             for hop in range(REDIRECTS + 1):
                 operation.check()
+                _budget(started)
                 host, port, path = _https_parts(url)
-                connection = _PublicHTTPS(host, port, timeout=_budget(started), operation=operation)
-                with closing(connection):
+                with closing(
+                    _PublicHTTPS(host, port, started=started, operation=operation)
+                ) as connection:
                     connection.connect()
-                    sock = connection.sock
-                    if sock is None:
-                        raise OSError("Соединение не установлено.")
-                    live[:] = [sock]
-                    # Отмена во время рукопожатия: сокет уже опубликован, запрос не отправляем.
                     operation.check()
-                    sock.settimeout(_budget(started))
+                    _budget(started)
                     connection.request(
                         "GET",
                         path,
                         headers={"User-Agent": "anki-toolkit", "Accept-Encoding": "identity"},
                     )
                     with connection.getresponse() as response:
+                        operation.check()
+                        _budget(started)
                         if response.status in {301, 302, 303, 307, 308}:
                             location = response.getheader("Location")
                             if not location or hop == REDIRECTS:
@@ -252,22 +298,13 @@ class PublicTransport:
                                 ErrorKind.NETWORK, f"Сервер вернул HTTP {response.status}."
                             )
                         _receive(response, target, limit, started, operation)
-                        return
+                break
+            operation.check()
+            _budget(started)
         except (OSError, http.client.HTTPException, UnicodeError) as error:
             raise DictionaryError(
                 ErrorKind.NETWORK, "Не удалось получить ответ по HTTPS."
             ) from error
-
-
-def _abort(live: list[socket.socket], finished: Event, thread: Thread) -> None:
-    """Снять блокирующее чтение и дождаться завершения рабочего потока."""
-    for sock in live:
-        with suppress(OSError):
-            sock.shutdown(socket.SHUT_RDWR)
-        with suppress(OSError):
-            sock.close()
-    finished.wait(TIMEOUT)
-    thread.join(_POLL)
 
 
 def _receive(
@@ -292,6 +329,8 @@ def _receive(
         operation.report(Progress("download", received, expected, "bytes"))
         _budget(started)
         data = response.read1(min(CHUNK, limit - received + 1))
+        operation.check()
+        _budget(started)
         if not data:
             break
         received += len(data)
