@@ -92,6 +92,30 @@ def _channel(index: ArchiveIndex) -> None:
         validate_url(index.download_url)
 
 
+def _consistent(source: Source, index: ArchiveIndex) -> None:
+    """Сверить сохранённый источник с ZIP: каждое поле принадлежит своему владельцу."""
+    if source.title != index.title:
+        raise _mismatch("Название источника расходится с ZIP.")
+    if source.channel == "yomitan":
+        if not index.updatable or index.index_url != source.index_url:
+            raise _mismatch("Канал обновления источника расходится с ZIP.")
+    elif source.channel == "local" and index.updatable:
+        raise _mismatch("Локальный источник не может быть обновляемым.")
+    elif source.channel == "github_release" and source != _KANJIUM:
+        raise _mismatch("Канал GitHub-релиза закреплён за источником каталога.")
+
+
+def _catalog(source: Source) -> None:
+    """Проверить сохранённый источник перед сетевой операцией по его полям."""
+    if source.channel == "github_release":
+        if source != _KANJIUM:
+            raise _mismatch("Канал GitHub-релиза закреплён за источником каталога.")
+    elif source.channel == "yomitan" and source.index_url is None:
+        raise _mismatch("У обновляемого источника отсутствует адрес индекса.")
+    if (url := source.index_url) is not None:
+        validate_url(url)
+
+
 def _source(archive: Archive, source_id: str | None) -> Source:
     index = archive.index
     _channel(index)
@@ -137,7 +161,15 @@ class DictionaryService:
             try:
                 index = self._storage.attach(db)
                 with storage.transaction(db, index=index):
-                    return self._listed(db, storage.markers(db))
+                    markers = storage.markers(db)
+                    # Лишний маркер означает удалённый источник в активном индексе.
+                    if set(markers) != {
+                        row[0] for row in db.execute("SELECT id FROM main.sources")
+                    }:
+                        raise DictionaryError(
+                            ErrorKind.INDEX_MISMATCH, "Требуется восстановить поисковый индекс."
+                        )
+                    return self._listed(db, markers)
             except (DictionaryError, sqlite3.Error) as failure:
                 error = (
                     failure if isinstance(failure, DictionaryError) else storage.failure(failure)
@@ -193,21 +225,29 @@ class DictionaryService:
         replace_existing: bool = False,
         operation: Operation = _DEFAULT_OPERATION,
     ) -> ImportResult:
-        expected = self._snapshot(source_id, allow_missing=True) if source_id is not None else None
+        # Токены снимаются до чтения ZIP: при автоматическом ID он станет известен только
+        # после разбора index.json, и поздний снимок узаконил бы конкурентную публикацию.
+        expected = self._tokens()
         with stage_file(path, operation) as stream, open_archive(stream, operation) as archive:
             source = _source(archive, source_id)
-            current = (
-                self._snapshot(source.id, allow_missing=True) if source_id is None else expected
-            )
             return self._publish(
                 stream,
                 archive,
                 source,
-                current,
+                expected.get(source.id),
                 publication=_KANJIUM_INITIAL[0] if source.id == _KANJIUM.id else None,
                 allow_change=replace_existing,
                 operation=operation,
             )
+
+    def _tokens(self) -> dict[str, str]:
+        try:
+            with self._storage.connect() as db:
+                return dict(db.execute("SELECT id, token FROM main.sources"))
+        except DictionaryError as error:
+            if error.kind == ErrorKind.STORAGE_MISSING:
+                return {}
+            raise
 
     def _snapshot(self, source_id: str, *, allow_missing: bool = False) -> storage.Stored | None:
         _id(source_id)
@@ -226,7 +266,7 @@ class DictionaryService:
         stream: IO[bytes],
         archive: Archive,
         source: Source,
-        expected: storage.Stored | None,
+        expected: str | None,
         *,
         publication: str | None,
         allow_change: bool,
@@ -235,19 +275,24 @@ class DictionaryService:
         operation.check()
         with self._storage.connect(create=True) as db:
             has_sources = db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone() is not None
-            index = self._storage.attach(db, create=not has_sources)
+            index = self._index(db, create=not has_sources)
             with storage.transaction(db, write=True, index=index, initialize_index=not has_sources):
                 current = storage.find(db, source.id)
-                if (current.token if current else None) != (expected.token if expected else None):
+                if (current.token if current else None) != expected:
                     raise DictionaryError(
                         ErrorKind.CONFLICT, "Источник изменился во время операции.", source.id
                     )
                 if current is not None:
                     old = current.installation
-                    same_archive = old.archive.sha256 == archive.digest
-                    if same_archive and old.publication == publication:
-                        return self._unchanged(db, current, operation)
-                    if not allow_change:
+                    if old.archive.sha256 == archive.digest and old.publication == publication:
+                        try:
+                            return self._unchanged(db, current, operation)
+                        except DictionaryError as error:
+                            # Повреждённая сохранённая копия не выдаётся за unchanged: без
+                            # --replace это отказ, с ним исходный ZIP восстанавливает копию.
+                            if error.kind != ErrorKind.ARCHIVE_CORRUPT or not allow_change:
+                                raise
+                    elif not allow_change:
                         raise DictionaryError(
                             ErrorKind.CONFLICT,
                             "Для замены установленного содержимого требуется явное подтверждение.",
@@ -281,6 +326,35 @@ class DictionaryService:
             raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
         with self._verified_zip(db, current, operation):
             return ImportResult("unchanged", current.installation)
+
+    def _index(self, db: sqlite3.Connection, *, create: bool) -> str:
+        """Присоединить активный индекс; при первичной установке повреждённый файл сохраняется."""
+        try:
+            return self._storage.attach(db, create=create)
+        except DictionaryError as error:
+            if error.kind != ErrorKind.STORAGE_CORRUPT or not create:
+                raise
+            # Повреждённый файл остаётся для диагностики, а первичная установка получает
+            # рабочий индекс под новым именем: открытый SQLite-файл не подменяется поверх старого.
+            return self._replace_index(db)
+
+    def _replace_index(self, db: sqlite3.Connection) -> str:
+        new_name = f"index-{uuid4().hex}.sqlite3"
+        assert self._storage.path is not None
+        new_path = self._storage.path / new_name
+        published = False
+        try:
+            self._storage.attach(db, create=True, name=new_name)
+            with storage.transaction(db, write=True):
+                storage.prepare_index(db)
+                db.execute(
+                    "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)
+                )
+            published = True
+            return new_name
+        finally:
+            if not published:
+                new_path.unlink(missing_ok=True)
 
     @staticmethod
     def _build(
@@ -345,6 +419,17 @@ class DictionaryService:
             db.execute("DELETE FROM main.sources WHERE id = ?", (source_id,))
             return current.installation
 
+    def _purge(self, db: sqlite3.Connection) -> None:
+        """Убрать из индекса записи источников, которых нет в основной базе.
+
+        Резервное удаление не может обновить недоступный индекс, поэтому устаревшие
+        записи не считаются согласованным состоянием и снимаются операцией восстановления.
+        """
+        orphans = set(storage.markers(db)) - set(
+            row[0] for row in db.execute("SELECT id FROM main.sources")
+        )
+        db.executemany("DELETE FROM indexed.sources WHERE id = ?", ((item,) for item in orphans))
+
     @staticmethod
     @contextmanager
     def _verified_zip(
@@ -363,6 +448,7 @@ class DictionaryService:
                     )
                 if archive.size != expected.size or archive.index != expected.index:
                     raise _mismatch("index.json не совпадает с сохранёнными метаданными.")
+                _consistent(current.installation.source, archive.index)
                 yield archive
         except DictionaryError as error:
             if error.kind == ErrorKind.INVALID_ARCHIVE:
@@ -419,8 +505,9 @@ class DictionaryService:
                 index = self._storage.attach(db)
                 with storage.transaction(db, write=True, index=index):
                     current = storage.require(db, source_id)
-                    if db.execute("PRAGMA indexed.integrity_check").fetchone()[0] != "ok":
-                        raise DictionaryError(ErrorKind.STORAGE_CORRUPT, "Повреждён файл индекса.")
+                    # Те же критерии, что у verify: страницы и внешние ключи.
+                    self._purge(db)
+                    storage.check_index(db)
                     self._reindex(db, current, operation)
                     return ImportResult("rebuilt", current.installation)
         except DictionaryError as error:
@@ -483,6 +570,7 @@ class DictionaryService:
         self, source: Source, operation: Operation, *, fallback_url: str | None = None
     ) -> _Release:
         assert source.index_url is not None
+        _catalog(source)
         try:
             body = self._metadata(source.index_url, operation)
             document = read_json(body, "внешний индекс")
@@ -574,7 +662,7 @@ class DictionaryService:
                         output,
                         archive,
                         _source(archive, source.id) if source.channel == "yomitan" else source,
-                        current,
+                        current.token if current else None,
                         publication=release.publication,
                         allow_change=allow_change,
                         operation=operation,
@@ -603,6 +691,9 @@ class DictionaryService:
     ) -> tuple[UpdateCheck, _Release | None]:
         operation.check()
         source, revision = installed.source, installed.archive.index.revision
+        # Сохранённые поля источника сверяются между собой до сетевой операции: подмена
+        # канала или адреса не должна ни приводить к запросу по чужому адресу, ни скрываться.
+        _consistent(source, installed.archive.index)
         if source.channel == "local":
             return UpdateCheck(
                 source.id, revision, installed.publication, None, None, "unsupported"

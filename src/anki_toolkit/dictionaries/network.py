@@ -6,9 +6,9 @@ import socket
 import ssl
 import time
 from concurrent.futures import Future, wait
-from contextlib import closing
+from contextlib import closing, suppress
 from ipaddress import ip_address
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore, Event, Thread
 from typing import IO, Protocol
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -18,6 +18,7 @@ from .model import DictionaryError, ErrorKind, Operation, Progress
 TIMEOUT = 8.0
 DEADLINE = 60.0
 REDIRECTS = 5
+_POLL = 0.05
 _DNS_SLOTS = BoundedSemaphore(4)
 
 type _AddressInfo = tuple[
@@ -111,7 +112,7 @@ def _resolve(host: str, port: int, deadline: float, operation: Operation) -> lis
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Истекло время разрешения DNS.")
-        if wait((result,), timeout=min(remaining, 0.05)).done:
+        if wait((result,), timeout=min(remaining, _POLL)).done:
             operation.check()
             return result.result()
 
@@ -162,19 +163,68 @@ class _PublicHTTPS(http.client.HTTPSConnection):
             raise
 
 
+def _budget(started: float) -> float:
+    """Оставшееся время операции; истёкший бюджет не превращается в бесконечное ожидание."""
+    remaining = DEADLINE - (time.monotonic() - started)
+    if remaining <= 0:
+        raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.")
+    return min(TIMEOUT, remaining)
+
+
 class PublicTransport:
     def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None:
         started = time.monotonic()
+        live: list[socket.socket] = []
+        failure: list[BaseException] = []
+        finished = Event()
+
+        def transfer() -> None:
+            try:
+                self._transfer(url, target, limit, started, operation, live)
+            except BaseException as error:
+                failure.append(error)
+            finally:
+                finished.set()
+
+        thread = Thread(target=transfer, daemon=True)
+        thread.start()
+        # Единый абсолютный предел: ожидание ограничено сверху, а не суммой тайм-аутов
+        # отдельных блокирующих операций. По истечении срока сокет закрывается,
+        # поэтому медленная передача заголовков не продлевает операцию.
+        while not finished.wait(_POLL):
+            try:
+                operation.check()
+            except DictionaryError:
+                _abort(live, finished, thread)
+                raise
+            if time.monotonic() - started > DEADLINE:
+                _abort(live, finished, thread)
+                raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.")
+        if failure:
+            raise failure[0]
+        _budget(started)
+
+    def _transfer(
+        self,
+        url: str,
+        target: IO[bytes],
+        limit: int,
+        started: float,
+        operation: Operation,
+        live: list[socket.socket],
+    ) -> None:
         try:
             for hop in range(REDIRECTS + 1):
                 operation.check()
                 host, port, path = _https_parts(url)
-                timeout = min(TIMEOUT, DEADLINE - (time.monotonic() - started))
-                if timeout <= 0:
-                    raise TimeoutError("Истекло время загрузки.")
-                with closing(
-                    _PublicHTTPS(host, port, timeout=timeout, operation=operation)
-                ) as connection:
+                connection = _PublicHTTPS(host, port, timeout=_budget(started), operation=operation)
+                with closing(connection):
+                    connection.connect()
+                    sock = connection.sock
+                    if sock is None:
+                        raise OSError("Соединение не установлено.")
+                    live[:] = [sock]
+                    sock.settimeout(_budget(started))
                     connection.request(
                         "GET",
                         path,
@@ -206,6 +256,17 @@ class PublicTransport:
             ) from error
 
 
+def _abort(live: list[socket.socket], finished: Event, thread: Thread) -> None:
+    """Снять блокирующее чтение и дождаться завершения рабочего потока."""
+    for sock in live:
+        with suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+        with suppress(OSError):
+            sock.close()
+    finished.wait(TIMEOUT)
+    thread.join(_POLL)
+
+
 def _receive(
     response: http.client.HTTPResponse,
     target: IO[bytes],
@@ -226,8 +287,7 @@ def _receive(
     received = 0
     while True:
         operation.report(Progress("download", received, expected, "bytes"))
-        if time.monotonic() - started > DEADLINE:
-            raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.")
+        _budget(started)
         data = response.read1(min(CHUNK, limit - received + 1))
         if not data:
             break
@@ -240,5 +300,8 @@ def _receive(
             raise DictionaryError(
                 ErrorKind.STORAGE_UNAVAILABLE, "Не удалось сохранить полученные данные."
             ) from error
+    # Успех после истечения срока недопустим: проверка идёт и после последнего чтения.
+    operation.check()
+    _budget(started)
     if expected is not None and received != expected:
         raise DictionaryError(ErrorKind.NETWORK, "Получен неполный ответ.")

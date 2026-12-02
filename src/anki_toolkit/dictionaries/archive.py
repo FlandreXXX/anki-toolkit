@@ -104,7 +104,8 @@ def read_json(data: bytes, location: str) -> Any:
         )
         _check_unicode(result)
     except (ValueError, RecursionError) as error:
-        raise _invalid(f"Некорректный UTF-8/JSON: {error}", location) from error
+        # Сообщение json содержит недоверенный фрагмент; техническая причина — в цепочке.
+        raise _invalid("Некорректный UTF-8 или JSON.", location) from error
     return result
 
 
@@ -132,29 +133,49 @@ def _local_references(value: Any) -> None:
             _local_references(item)
 
 
+def _plain(text: str) -> str:
+    """Убрать управляющие символы из недоверенного текста: сообщение идёт в терминал."""
+    return "".join(char if char.isprintable() else "?" for char in text)
+
+
 def _validate(name: str, value: Any, location: str) -> None:
-    error = next(_validator(name).iter_errors(value), None)
+    error = _first_error(name, value)
     if error is not None:
-        if error.context and isinstance(error.instance, list) and len(error.instance) >= 2:
-            kind = error.instance[1]
-            branches = {"freq": 0, "pitch": 1, "ipa": 2}
-            if isinstance(kind, str) and kind in branches:
-                error = next(
-                    (
-                        item
-                        for item in error.context
-                        if item.relative_schema_path[0] == branches[kind]
-                        and list(item.absolute_path)[-1:] != [1]
-                    ),
-                    error,
-                )
-        path = "/".join(str(part) for part in error.absolute_path)
-        # Значение может быть большим банком, поэтому в диагностике важны путь и правило.
-        message = error.message if len(error.message) <= 240 else str(error.validator)
+        path = "/".join(_plain(str(part)) for part in error.absolute_path)
+        # Сообщение jsonschema содержит само недоверенное значение: в диагностику идут
+        # только правило, путь и технический код, а исходная причина остаётся в цепочке.
         raise _invalid(
-            f"Нарушена схема Yomitan ({error.validator}): {message}",
+            f"Нарушена схема Yomitan: {_plain(str(error.validator))}.",
             f"{location}/{path}" if path else location,
-        )
+        ) from error
+
+
+def _first_error(name: str, value: Any) -> Any:
+    error = next(_validator(name).iter_errors(value), None)
+    if error is None or not error.context or not isinstance(error.instance, list):
+        return error
+    if len(error.instance) < 2 or not isinstance(error.instance[1], str):
+        return error
+    # Ветвь oneOf совпавшего типа не сообщает о нарушении `const`, а остальные сообщают.
+    # Ветвь опознаётся именно по этому признаку, а не по номеру в закреплённой схеме:
+    # при другом порядке вариантов причина отказа не станет чужой.
+    rejected = {
+        item.relative_schema_path[0]
+        for item in error.context
+        if item.validator == "const" and list(item.absolute_path)[-1:] == [1]
+    }
+    branches = {item.relative_schema_path[0] for item in error.context} - rejected
+    branch = min(branches, default=None)
+    if branch is not None:
+        concrete = [
+            item
+            for item in error.context
+            if item.relative_schema_path[0] == branch
+            and not (item.validator == "const" and list(item.absolute_path)[-1:] == [1])
+        ]
+        if concrete:
+            return max(concrete, key=lambda item: len(item.absolute_path))
+    return error
 
 
 def parse_index(
@@ -463,4 +484,4 @@ def open_archive(stream: IO[bytes], operation: Operation) -> Iterator[Archive]:
                 raise _invalid("Число объектов в центральном каталоге ZIP не совпадает.")
             yield Archive(stream, zipped, operation)
     except (BadZipFile, UnicodeError, struct.error, zlib.error, NotImplementedError) as error:
-        raise _invalid(f"Повреждён или не поддерживается ZIP: {error}") from error
+        raise _invalid("Повреждён или не поддерживается ZIP.") from error

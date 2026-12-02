@@ -98,6 +98,7 @@ _SCHEMA_QUERIES: dict[_SchemaName, _SchemaQueries] = {
 
 
 def failure(error: sqlite3.Error) -> DictionaryError:
+    # Текст SQLite англоязычен: причина остаётся в цепочке исключений, а сообщение — русское.
     code = getattr(error, "sqlite_errorcode", sqlite3.SQLITE_ERROR) & 0xFF
     if code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
         return DictionaryError(ErrorKind.BUSY, "Словарное хранилище занято.")
@@ -107,8 +108,8 @@ def failure(error: sqlite3.Error) -> DictionaryError:
         sqlite3.SQLITE_ERROR,
         sqlite3.SQLITE_CONSTRAINT,
     }:
-        return DictionaryError(ErrorKind.STORAGE_CORRUPT, f"Нарушена целостность SQLite: {error}")
-    return DictionaryError(ErrorKind.STORAGE_UNAVAILABLE, f"Хранилище SQLite недоступно: {error}")
+        return DictionaryError(ErrorKind.STORAGE_CORRUPT, "Нарушена целостность SQLite.")
+    return DictionaryError(ErrorKind.STORAGE_UNAVAILABLE, "Хранилище SQLite недоступно.")
 
 
 def _missing(path: Path) -> bool:
@@ -159,7 +160,7 @@ def _rollback_journal(db: sqlite3.Connection, schema: _SchemaName) -> None:
     if mode != "delete":
         raise DictionaryError(
             ErrorKind.SCHEMA_UNSUPPORTED,
-            f"Для {schema} требуется rollback journal в режиме DELETE.",
+            f"Для {schema} требуется журнал отката в режиме DELETE.",
         )
     db.execute(queries.set_synchronous)
 
@@ -271,7 +272,7 @@ class Stored:
 def _stored(row: sqlite3.Row) -> Stored:
     try:
         manifest = json.loads(row["manifest"])
-        source = Source(**manifest["source"])
+        source = _source(manifest["source"])
         report = manifest["archive"]
         archive = ArchiveReport(
             ArchiveIndex(**report["index"]),
@@ -297,6 +298,29 @@ def _stored(row: sqlite3.Row) -> Stored:
             ErrorKind.METADATA_MISMATCH, "Повреждены сведения об установленном словаре.", row["id"]
         ) from error
     return Stored(row["key"], row["token"], installation)
+
+
+_CHANNELS = {"local", "yomitan", "github_release"}
+
+
+def _source(value: Any) -> Source:
+    """Проверить сохранённые сведения об источнике: типы, допустимые значения и канал."""
+    if not isinstance(value, dict):
+        raise ValueError("сведения об источнике не являются объектом")
+    source = Source(**value)
+    if source.channel not in _CHANNELS or source.format != 3 or source.capability != "pitch":
+        raise ValueError("недопустимый канал, формат или предметная возможность источника")
+    if not isinstance(source.id, str) or not source.id:
+        raise ValueError("некорректный ID источника")
+    if not isinstance(source.title, str) or not source.title.strip():
+        raise ValueError("некорректное название источника")
+    for name in ("origin", "license", "index_url", "asset", "attribution"):
+        if (item := getattr(source, name)) is not None and not isinstance(item, str):
+            raise ValueError(f"некорректное поле {name}")
+    # Локальный источник не имеет канала обновления, остальные не могут без него работать.
+    if (source.channel == "local") != (source.index_url is None):
+        raise ValueError("канал источника и адрес индекса расходятся")
+    return source
 
 
 def installations(db: sqlite3.Connection) -> tuple[Stored, ...]:
@@ -441,7 +465,8 @@ def markers(db: sqlite3.Connection) -> dict[str, str]:
     return dict(db.execute("SELECT id, token FROM indexed.sources"))
 
 
-def verify_index(db: sqlite3.Connection, source: Stored) -> sqlite3.Cursor:
+def check_index(db: sqlite3.Connection) -> None:
+    """Единая проверка целостности активного индекса: страницы и внешние ключи."""
     if (
         db.execute("PRAGMA indexed.integrity_check").fetchone()[0] != "ok"
         or db.execute("PRAGMA indexed.foreign_key_check").fetchone() is not None
@@ -449,6 +474,22 @@ def verify_index(db: sqlite3.Connection, source: Stored) -> sqlite3.Cursor:
         raise DictionaryError(
             ErrorKind.STORAGE_CORRUPT, "Проверка целостности индекса не пройдена."
         )
+
+
+def check_markers(db: sqlite3.Connection) -> None:
+    """Сверка маркеров в обе стороны: индекс не должен удерживать удалённые источники."""
+    installed = dict(db.execute("SELECT id, token FROM main.sources"))
+    indexed = markers(db)
+    if any(indexed.get(source_id) != token for source_id, token in installed.items()) or set(
+        indexed
+    ) != set(installed):
+        raise DictionaryError(
+            ErrorKind.INDEX_MISMATCH, "Индекс активного хранилища расходится с источниками."
+        )
+
+
+def verify_index(db: sqlite3.Connection, source: Stored) -> sqlite3.Cursor:
+    check_index(db)
     source_id = source.installation.source.id
     if markers(db).get(source_id) != source.token:
         raise DictionaryError(
@@ -475,11 +516,8 @@ LOOKUP_SQL = """SELECT e.term, e.reading, v.pitch, s.id, s.manifest, s.priority,
 def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupResult:
     if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
         return LookupResult("no_dictionary")
-    if db.execute(
-        """SELECT 1 FROM main.sources s LEFT JOIN indexed.sources i ON i.id = s.id
-           WHERE i.token IS NULL OR i.token != s.token LIMIT 1"""
-    ).fetchone():
-        raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется восстановить поисковый индекс.")
+    # Обе стороны: и отсутствующий маркер источника, и лишний маркер удалённого.
+    check_markers(db)
     try:
         matches = tuple(
             Match(

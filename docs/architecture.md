@@ -160,8 +160,9 @@ Anki: [Anki Add-on Folders](https://addon-docs.ankiweb.net/addon-folders.html).
 - словарный сервис с открытым CLI `dictionary`, атомарными операциями над SQLite
   и локальным поиском японских акцентов. [Контракт словарной подсистемы](dictionaries.md);
 - CI на Windows, Linux и macOS: формат, линт, типы, тесты, сборка дистрибутивов и проверка
-  CLI из чистого окружения и из каталога вне репозитория. На macOS проверяется Apple Silicon
-  (`macos-26-arm64`); Intel-сборки macOS в матрицу не входят.
+  CLI из чистого окружения и из каталога вне репозитория. Матрица
+  (`.github/workflows/ci.yml`) использует `ubuntu-latest`, `windows-latest` и `macos-latest`;
+  конкретные образы и архитектуры этих ссылок задаёт GitHub, а не репозиторий.
 
 ## Версионирование
 

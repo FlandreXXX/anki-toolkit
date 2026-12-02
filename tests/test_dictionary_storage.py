@@ -21,6 +21,19 @@ def _edit(path: Path, sql: str, *parameters: object) -> None:
         db.execute(sql, parameters)
 
 
+def _active_index(root: Path) -> str:
+    """Имя активного файла индекса: ссылка в основной базе, а не предположение."""
+    with closing(sqlite3.connect(root / ARCHIVES_NAME)) as db:
+        return db.execute("SELECT index_file FROM settings").fetchone()[0]
+
+
+def _index_rows(root: Path, sql: str) -> list[tuple[object, ...]]:
+    """Прямой запрос по активному индексу: имя берётся из ссылки хранилища."""
+    with closing(sqlite3.connect(root / ARCHIVES_NAME)) as db:
+        db.execute("ATTACH DATABASE ? AS indexed", (str(root / _active_index(root)),))
+        return list(db.execute(sql))
+
+
 def test_search_priority_and_addressed_removal(tmp_path: Path) -> None:
     data = tmp_path / "данные и словари"
     service = DictionaryService(data)
@@ -108,7 +121,14 @@ def test_archive_and_index_issues_and_targeted_rebuild(tmp_path: Path) -> None:
     service.import_archive(one, source_id="one")
     service.import_archive(two, source_id="two")
     index_db, archive_db = root / INDEX_NAME, root / ARCHIVES_NAME
-    _edit(index_db, "UPDATE variants SET pitch = ? WHERE entry = 1", '{"position":4}')
+    # Повреждаемая запись адресуется предметно: источником и его порядком, а не суррогатным ключом.
+    _edit(
+        index_db,
+        "UPDATE variants SET pitch = ? WHERE entry IN "
+        "(SELECT id FROM entries WHERE source = ? AND ordinal = 0)",
+        '{"position":4}',
+        "one",
+    )
     with pytest.raises(DictionaryError) as failure:
         service.verify("one")
     assert failure.value.kind == ErrorKind.INDEX_MISMATCH
@@ -291,3 +311,185 @@ def test_stale_writer_cannot_replace_newer_snapshot(tmp_path: Path) -> None:
         )
     assert failure.value.kind == ErrorKind.CONFLICT
     assert service.verify("demo").archive.index.revision == "C"
+
+
+def test_automatic_id_also_rejects_a_stale_snapshot(tmp_path: Path) -> None:
+    """ID обновляемого Yomitan определяется после разбора ZIP, но снимок снимается раньше."""
+    service = DictionaryService(tmp_path / "data")
+    a = archive(tmp_path / "a.zip", index("A", remote=True), [pitch(0)])
+    b = archive(tmp_path / "b.zip", index("B", remote=True), [pitch(1)])
+    c = archive(tmp_path / "c.zip", index("C", remote=True), [pitch(2)])
+    installed = service.import_archive(a).installation
+    assert installed.source.id.startswith("yomitan-")
+    published = False
+
+    def interrupt_staging(progress: Progress) -> None:
+        nonlocal published
+        if progress.unit == "bytes" and not published:
+            service.import_archive(c, replace_existing=True)
+            published = True
+
+    with pytest.raises(DictionaryError) as failure:
+        service.import_archive(b, replace_existing=True, operation=Operation(interrupt_staging))
+    assert failure.value.kind == ErrorKind.CONFLICT
+    assert service.verify(installed.source.id).archive.index.revision == "C"
+
+
+@pytest.mark.parametrize("damage", ["corrupt_file", "missing", "empty"])
+def test_installs_into_empty_storage_with_unusable_index(tmp_path: Path, damage: str) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="one")
+    active = root / INDEX_NAME
+    if damage == "corrupt_file":
+        active.write_bytes(b"physically damaged index")
+    elif damage == "missing":
+        active.unlink()
+    else:
+        active.write_bytes(b"")
+    service.remove("one")
+    assert service.priority() == ()
+    replacement = archive(tmp_path / "b.zip", index("B"), [pitch(1)])
+    installed = DictionaryService(root).import_archive(replacement, source_id="two").installation
+    assert installed.source.id == "two"
+    reopened = DictionaryService(root)
+    assert [match.pitch["position"] for match in reopened.lookup("文句", "もんく").matches] == [1]
+    assert reopened.verify("two").state == "installed"
+
+
+def test_explicit_replacement_restores_a_damaged_saved_copy(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    original = archive(tmp_path / "a.zip", index("A"), [pitch(0)])
+    neighbour = archive(tmp_path / "b.zip", index("B"), [pitch(2)])
+    service.import_archive(original, source_id="demo")
+    service.import_archive(neighbour, source_id="second")
+    service.priority(("second", "demo"))
+    _edit(root / ARCHIVES_NAME, "UPDATE archives SET data = ? WHERE source = 1", b"broken payload")
+    # Обычный повторный импорт не выдаёт испорченную копию за unchanged.
+    with pytest.raises(DictionaryError) as failure:
+        service.import_archive(original, source_id="demo")
+    assert failure.value.kind == ErrorKind.ARCHIVE_CORRUPT
+    restored = service.import_archive(original, source_id="demo", replace_existing=True)
+    assert restored.status == "installed"
+    assert restored.installation.source.id == "demo"
+    assert service.priority() == ("second", "demo")
+    assert service.verify("demo").archive.sha256 == sha256(original.read_bytes()).hexdigest()
+    assert [match.source_id for match in service.lookup("文句", "もんく").matches] == [
+        "second",
+        "demo",
+    ]
+    # Исправная идентичная установка остаётся unchanged.
+    assert service.import_archive(original, source_id="demo").status == "unchanged"
+
+
+def test_removal_cleans_residual_index_entries_after_unavailable_index(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    for source, position in (("one", 0), ("two", 2)):
+        service.import_archive(
+            archive(tmp_path / f"{source}.zip", index("A"), [pitch(position)]), source_id=source
+        )
+    active = root / INDEX_NAME
+    stashed = tmp_path / "stashed-index.sqlite3"
+    active.replace(stashed)
+    try:
+        service.remove("one")
+    finally:
+        stashed.replace(active)
+    # Устаревший маркер не признаётся согласованным состоянием.
+    assert service.list()[0].state == "index_missing"
+    with pytest.raises(DictionaryError) as failure:
+        service.lookup("文句", "もんく")
+    assert failure.value.kind == ErrorKind.INDEX_MISMATCH
+    assert service.rebuild("two").status == "rebuilt"
+    assert [row[0] for row in _index_rows(root, "SELECT id FROM indexed.sources")] == ["two"]
+    assert _index_rows(root, "SELECT COUNT(*) FROM indexed.entries")[0][0] == 1
+    assert [match.source_id for match in service.lookup("文句", "もんく").matches] == ["two"]
+    assert service.verify("two").state == "installed"
+
+
+def test_rebuild_restores_broken_foreign_keys(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="demo")
+    index_db = root / INDEX_NAME
+    with closing(sqlite3.connect(index_db, autocommit=True)) as db:
+        db.execute("PRAGMA foreign_keys = OFF")
+        db.execute(
+            "INSERT INTO variants(entry, ordinal, pitch) VALUES (?, ?, ?)",
+            (999_999, 0, '{"position":9}'),
+        )
+        # integrity_check такие ссылки не проверяет, а verify обязан.
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.execute("PRAGMA foreign_key_check").fetchone() is not None
+    with pytest.raises(DictionaryError) as failure:
+        service.verify("demo")
+    assert failure.value.kind == ErrorKind.STORAGE_CORRUPT
+    assert service.rebuild("demo").status == "rebuilt"
+    assert _index_rows(root, "SELECT COUNT(*) FROM indexed.variants")[0][0] == 1
+    assert _index_rows(root, "PRAGMA indexed.foreign_key_check") == []
+    assert service.verify("demo").state == "installed"
+    assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 0}
+
+
+def test_full_regeneration_refuses_without_a_usable_archive(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    for source, position in (("one", 0), ("two", 2)):
+        service.import_archive(
+            archive(tmp_path / f"{source}.zip", index("A"), [pitch(position)]), source_id=source
+        )
+    with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
+        neighbour = db.execute("SELECT key FROM sources WHERE id = 'two'").fetchone()[0]
+        db.execute("DELETE FROM archives WHERE source = ?", (neighbour,))
+    (root / INDEX_NAME).write_bytes(b"damaged index")
+    with pytest.raises(DictionaryError) as failure:
+        service.rebuild("one")
+    assert failure.value.kind == ErrorKind.ARCHIVE_MISSING
+    # Недоступный архив другого источника не уничтожает оставшиеся данные.
+    assert service.priority() == ("one", "two")
+    assert (root / INDEX_NAME).read_bytes() == b"damaged index"
+    with pytest.raises(DictionaryError) as failure:
+        service.rebuild("two")
+    assert failure.value.kind == ErrorKind.ARCHIVE_MISSING
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("index_url", "https://evil.example/index.json"),
+        ("channel", "bogus"),
+        ("format", 9),
+        ("title", ""),
+    ],
+)
+def test_detects_tampered_source_metadata(tmp_path: Path, field: str, value: object) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    original = archive(tmp_path / "a.zip", index("A", remote=True), [pitch(0)])
+    service.import_archive(original, source_id="demo")
+    with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
+        manifest = json.loads(
+            db.execute("SELECT manifest FROM sources WHERE id = 'demo'").fetchone()[0]
+        )
+        manifest["source"][field] = value
+        db.execute("UPDATE sources SET manifest = ? WHERE id = 'demo'", (json.dumps(manifest),))
+    with pytest.raises(DictionaryError) as failure:
+        service.verify("demo")
+    assert failure.value.kind == ErrorKind.METADATA_MISMATCH
+    # Сетевая операция не закрепляет подмену: диагностируется отказ, а не чужой адрес.
+    with pytest.raises(DictionaryError) as failure:
+        service.check_updates("demo")
+    assert failure.value.kind == ErrorKind.METADATA_MISMATCH
+
+
+def test_local_and_catalog_metadata_are_accepted(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    local = archive(tmp_path / "local.zip", index("A"), [pitch(0)])
+    custom = service.import_archive(local, source_id="my-dictionary").installation
+    assert custom.source.id == "my-dictionary"
+    assert service.verify("my-dictionary") == custom
+    assert service.check_updates("my-dictionary")[0].status == "unsupported"
+    catalogued = DictionaryService.catalog()[0]
+    assert catalogued.channel == "github_release" and catalogued.index_url is not None

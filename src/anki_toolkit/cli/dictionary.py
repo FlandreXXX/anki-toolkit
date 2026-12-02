@@ -134,7 +134,19 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
 
 
 def _error_code(kind: str | None) -> int:
-    if kind in {
+    """Код завершения по машинному `kind`; документированные значения 0–5 не меняются."""
+    from anki_toolkit.dictionaries import ErrorKind
+
+    try:
+        category = ErrorKind(kind)
+    except ValueError:
+        return EXIT_UNAVAILABLE
+    return EXIT_INVALID if category in _INVALID_KINDS else EXIT_UNAVAILABLE
+
+
+# Единственный источник классификации: всё, что не перечислено здесь, требует отдельного кода 4.
+_INVALID_KINDS = frozenset(
+    {
         "invalid_archive",
         "archive_corrupt",
         "storage_corrupt",
@@ -145,6 +157,5 @@ def _error_code(kind: str | None) -> int:
         "integrity",
         "conflict",
         "invalid_input",
-    }:
-        return EXIT_INVALID
-    return EXIT_UNAVAILABLE
+    }
+)
