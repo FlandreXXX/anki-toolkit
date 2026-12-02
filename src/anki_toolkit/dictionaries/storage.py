@@ -12,6 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any, Literal
 
+from anki_toolkit.core.text import normalize_kana_width
+
 from .archive import CHUNK, MAX_ARCHIVE, Record, parse_stored_pitch, read_json
 from .model import (
     SOURCE_ID,
@@ -512,16 +514,10 @@ def priorities(db: sqlite3.Connection, ids: tuple[str, ...]) -> None:
     db.executemany("UPDATE main.sources SET priority = ? WHERE id = ?", enumerate(ids))
 
 
-def _width(text: str) -> str:
-    return unicodedata.normalize(
-        "NFC",
-        re.sub(r"[\uff61-\uff9f]+", lambda match: unicodedata.normalize("NFKC", match[0]), text),
-    )
-
-
 def keys(term: str, reading: str) -> tuple[str, str]:
-    return _width(term), unicodedata.normalize(
-        "NFC", unicodedata.normalize("NFD", _width(reading)).translate(_READING_TRANSLATION)
+    return normalize_kana_width(term), unicodedata.normalize(
+        "NFC",
+        unicodedata.normalize("NFD", normalize_kana_width(reading)).translate(_READING_TRANSLATION),
     )
 
 

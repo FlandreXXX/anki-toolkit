@@ -36,7 +36,7 @@
 | Параметр | Тип | Правило | По умолчанию |
 | --- | --- | --- | --- |
 | `schema_version` | int | поддерживается текущая версия схемы (`1`) | `1` |
-| `pitch_accent.enabled` | bool | строго `true`/`false` | `true` |
+| `pitch_accent.enabled` | bool | строго `true`/`false`; явная команда [`pitch analyze`](pitch-accent.md) доступна при обоих значениях | `true` |
 | `dictionaries.data_dir` | null или str | `null` — не настроен; строка — абсолютный путь, без символа NUL и без пустой строки; существование каталога не требуется | `null` |
 | `dictionaries.check_for_updates` | bool | строго `true`/`false` | `true` |
 | `display.high_tone_color` | str | `#` и шесть шестнадцатеричных цифр (`#[0-9a-fA-F]{6}`), приводится к нижнему регистру | `#f06292` |

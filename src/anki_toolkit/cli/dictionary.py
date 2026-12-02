@@ -111,13 +111,13 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
             case "check-updates":
                 checks = service.check_updates(args.id)
                 code = max(
-                    (_error_code(item.error["kind"]) for item in checks if item.error), default=0
+                    (error_code(item.error["kind"]) for item in checks if item.error), default=0
                 )
                 return code, {"updates": [asdict(item) for item in checks]}
             case "update":
                 updated = service.update(args.id, replace_same_revision=args.replace)
                 error = updated.check.error
-                code = _error_code(error["kind"]) if error and updated.result is None else 0
+                code = error_code(error["kind"]) if error and updated.result is None else 0
                 return code, _public(updated)
             case "rebuild":
                 return 0, _public(service.rebuild(args.id))
@@ -130,10 +130,10 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
         error = DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
         return EXIT_UNAVAILABLE, {"error": error.to_json()}
     except DictionaryError as error:
-        return _error_code(error.kind), {"error": error.to_json()}
+        return error_code(error.kind), {"error": error.to_json()}
 
 
-def _error_code(kind: str | None) -> int:
+def error_code(kind: str | None) -> int:
     """Код завершения по машинному `kind`; документированные значения 0–5 не меняются."""
     from anki_toolkit.dictionaries import ErrorKind
 
