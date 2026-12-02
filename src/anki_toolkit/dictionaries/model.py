@@ -80,13 +80,15 @@ class Pitch(TypedDict, total=False):
 
 
 type Tag = tuple[str, str, int | float, str, int | float]
+type SourceFormat = Literal[3, "jmdict", "user"]
+type Capability = Literal["pitch", "readings", "meanings"]
 
 
 @dataclass(frozen=True, slots=True)
 class ArchiveIndex:
     title: str
     revision: str
-    format: Literal[3]
+    format: SourceFormat
     author: str | None
     url: str | None
     description: str | None
@@ -123,12 +125,13 @@ class Source:
     title: str
     origin: str | None
     license: str | None
-    channel: Literal["local", "yomitan", "github_release"]
+    channel: Literal["local", "yomitan", "github_release", "edrdg"]
     index_url: str | None = None
     asset: str | None = None
-    format: Literal[3] = 3
-    capability: Literal["pitch"] = "pitch"
+    format: SourceFormat = 3
+    capability: Literal["pitch", "readings"] = "pitch"
     attribution: str | None = None
+    capabilities: tuple[Capability, ...] = ("pitch",)
 
 
 @dataclass(frozen=True, slots=True)

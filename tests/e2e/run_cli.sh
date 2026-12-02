@@ -1,20 +1,16 @@
 #!/bin/sh
-# Установленное колесо и повторные вызовы в контейнере без сети.
+# Анализ нативно импортированных входов через установленное колесо вне дерева исходников.
 set -eu
 
 wheel=$1
 wheelhouse=$2
 requirements=$3
-archive=$4
-destination=$5
-reports=$6
+kanjium=$4
+jmdict=$5
+inputs=$6
+reports=$7
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-data="$scratch/dictionary"
-if [ -e "$destination" ]; then
-    echo "Каталог результата словарного импорта уже существует: $destination" >&2
-    exit 1
-fi
 
 cd "$scratch"
 python -m venv venv
@@ -22,49 +18,41 @@ venv/bin/python -m pip install --no-index --find-links "$wheelhouse" --require-h
 venv/bin/python -m pip install --no-index --no-deps "$wheel"
 cli="$scratch/venv/bin/anki-toolkit"
 "$cli" --version
-"$cli" dictionary import "$archive" --data-dir "$data" --json > "$reports/docker-dictionary-import.json"
+"$cli" dictionary import "$kanjium" --data-dir "$scratch/dictionary" --json > "$reports/cli-kanjium.json"
+"$cli" dictionary import "$jmdict" --data-dir "$scratch/dictionary" --json > "$reports/cli-jmdict.json"
+"$cli" dictionary verify --id kanjium --data-dir "$scratch/dictionary" --json > "$reports/cli-verify-kanjium.json"
+"$cli" dictionary verify --id jmdict --data-dir "$scratch/dictionary" --json > "$reports/cli-verify-jmdict.json"
 
-check() {
-    name=$1
-    expected=$2
-    value=$3
-    code=0
-    "$cli" pitch analyze "$value" --data-dir "$data" --json > "$reports/docker-cli-$name.json" || code=$?
-    if [ "$code" -ne "$expected" ]; then
-        cat "$reports/docker-cli-$name.json"
-        echo "Неожиданный код завершения для $name: $code вместо $expected." >&2
-        exit 1
-    fi
-}
-
-check match 0 'おじょうさん{お嬢さん}'
-check not-found 3 'こうおつへいてい{甲乙丙丁甲乙丙丁}'
-check wrong-reading 3 'ぬ{お嬢さん}'
-check invalid-input 5 'おじょうさん'
-check repeated 0 'おじょうさん{お嬢さん}'
-cmp "$reports/docker-cli-match.json" "$reports/docker-cli-repeated.json"
-venv/bin/python -m anki_toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir "$data" \
-    > "$reports/docker-cli-human.txt"
-"$cli" dictionary verify --id kanjium --data-dir "$data" --json > "$reports/docker-dictionary-verify.json"
-cp -a "$data" "$destination"
-venv/bin/python - "$reports" <<'PY'
+venv/bin/python - "$inputs" "$reports" "$scratch/dictionary" "$wheel" <<'PY'
+import contextlib
+import io
 import json
-import sqlite3
 import sys
+from hashlib import file_digest
 from pathlib import Path
 
-import anki_toolkit
+from anki_toolkit import __version__
+from anki_toolkit.cli.main import main
 
-reports = Path(sys.argv[1])
-for stem, expected in {
-    "match": "found", "not-found": "not_found",
-    "wrong-reading": "reading_mismatch", "invalid-input": "invalid_input",
-}.items():
-    document = json.loads((reports / f"docker-cli-{stem}.json").read_text())
-    assert document["schema_version"] == 1 and document["status"] == expected
+inputs, output, data, wheel = map(Path, sys.argv[1:])
+deck = json.loads(inputs.read_text(encoding="utf-8"))
 
-print(json.dumps({
-    "product": anki_toolkit.__version__, "site": anki_toolkit.__file__,
-    "python": sys.version, "sqlite": sqlite3.sqlite_version,
-}))
+def analyze(value):
+    with contextlib.redirect_stdout(io.StringIO()) as stream:
+        code = main(["pitch", "analyze", value, "--data-dir", str(data), "--json"])
+    return {"code": code, "analysis": json.loads(stream.getvalue())}
+
+with wheel.open("rb") as stream:
+    digest = file_digest(stream, "sha256").hexdigest()
+results = {
+    "product": __version__,
+    "apkg_sha256": deck["apkg_sha256"],
+    "wheel_sha256": digest,
+    "results": [item | (analyze(item["input"]) if item["input"] is not None
+                       else {"analysis": None, "code": None}) for item in deck["entries"]],
+    "edge": [analyze(value) for value in deck["edge_inputs"]],
+}
+(output / "cli-results.json").write_text(
+    json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+)
 PY

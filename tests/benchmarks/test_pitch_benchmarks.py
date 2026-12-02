@@ -10,6 +10,7 @@ from pytest_benchmark.fixture import BenchmarkFixture
 from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.modules.pitch_accent import (
     analyze,
+    analyze_request,
     interpret,
     parse_input,
     segment_morae,
@@ -76,22 +77,32 @@ def test_batch(benchmark: BenchmarkFixture, service: DictionaryService) -> None:
 def test_deck(benchmark: BenchmarkFixture, pytestconfig: pytest.Config, tmp_path: Path) -> None:
     source: Path | None = pytestconfig.getoption("--pitch-benchmark-archive")
     deck: Path | None = pytestconfig.getoption("--pitch-benchmark-deck")
-    if source is None or deck is None:
-        pytest.skip("Нужны --pitch-benchmark-archive и --pitch-benchmark-deck.")
+    jmdict: Path | None = pytestconfig.getoption("--pitch-benchmark-jmdict")
+    if source is None or deck is None or jmdict is None:
+        pytest.skip(
+            "Нужны --pitch-benchmark-archive, --pitch-benchmark-deck и --pitch-benchmark-jmdict."
+        )
     payload = deck.read_bytes()
-    values = [item["input"] for item in json.loads(payload)["resolved"]]
+    reference = json.loads(payload)
+    values = [item["input"] for item in reference["entries"] if item["input"] is not None]
     assert values
     dictionary = DictionaryService(tmp_path / "dictionary")
     installed = dictionary.import_archive(source).installation
-    expected = [analyze(value, dictionary) for value in values]
+    lexical = dictionary.import_archive(jmdict).installation
+    expected = [analyze_request(value, dictionary) for value in values]
     assert any(result.status == "found" for result in expected)
     benchmark.extra_info.update(
         mode="reused_service_warm_lookup",
         sample_size=len(values),
         sample_sha256=sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest(),
         archive_sha256=installed.archive.sha256,
+        jmdict_sha256=lexical.archive.sha256,
+        jmdict_revision=lexical.archive.index.revision,
+        apkg_sha256=reference["apkg_sha256"],
         revision=installed.archive.index.revision,
         publication=installed.publication,
     )
-    measured = benchmark(lambda: [analyze(value, dictionary) for value in values])
+    measured = benchmark.pedantic(
+        lambda: [analyze_request(value, dictionary) for value in values], rounds=5
+    )
     assert measured == expected

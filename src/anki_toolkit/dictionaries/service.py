@@ -2,29 +2,32 @@
 
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
+from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import IO, Literal
+from typing import IO, Literal, Protocol
 from uuid import uuid4
 
-from . import storage
+from anki_toolkit.core.text import normalize_kana_width
+
+from . import jmdict, storage, user
 from .archive import (
     MAX_ARCHIVE,
     MAX_INDEX,
     MAX_INDEX_ROWS,
-    Archive,
     Record,
     open_archive,
     parse_index,
     read_json,
     stage_file,
 )
+from .lexical import LexicalEntry, ReadingLookup, spelling_keys
 from .model import (
     SOURCE_ID,
     ArchiveIndex,
@@ -37,6 +40,7 @@ from .model import (
     Operation,
     Progress,
     Source,
+    SourceFormat,
     UpdateCheck,
     UpdateResult,
     usable_text,
@@ -64,6 +68,35 @@ _KANJIUM_DOWNLOAD_ROOT = (
 _SHA = re.compile(r"[a-fA-F0-9]{64}")
 _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
+_CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
+
+type _Record = Record | LexicalEntry
+
+
+class _Archive(Protocol):
+    index: ArchiveIndex
+    digest: str
+    size: int
+
+    def scan(
+        self, consume: Callable[[_Record], None] | None = None, *, row_limit: int | None = None
+    ) -> ArchiveReport: ...
+
+
+@contextmanager
+def _open_source(
+    stream: IO[bytes], operation: Operation, format: SourceFormat | None = None
+) -> Iterator[_Archive]:
+    stream.seek(0)
+    header = stream.read(128).removeprefix(b"\xef\xbb\xbf").lstrip()
+    stream.seek(0)
+    if format == "user":
+        yield user.UserArchive(stream, operation)
+    elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
+        yield jmdict.JMdictArchive(stream, operation)
+    else:
+        with open_archive(stream, operation) as archive:
+            yield archive
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,9 +126,17 @@ def _channel(index: ArchiveIndex) -> None:
 
 
 def _consistent(source: Source, index: ArchiveIndex) -> None:
-    """Сверить сохранённый источник с ZIP: каждое поле принадлежит своему владельцу."""
-    if source.title != index.title:
-        raise _mismatch("Название источника расходится с ZIP.")
+    """Сверить сохранённый источник с исходными данными."""
+    if source.title != index.title or source.format != index.format:
+        raise _mismatch("Название или формат источника расходятся с исходными данными.")
+    if source.format == "jmdict":
+        if source != _lexical_source(source.id):
+            raise _mismatch("Метаданные источника расходятся с описанием JMdict.")
+        return
+    if source.format == "user":
+        if source != user.SOURCE:
+            raise _mismatch("Метаданные пользовательского словаря расходятся с источником.")
+        return
     if source.channel == "github_release" or source.id == _KANJIUM.id:
         if source != _KANJIUM:
             raise _mismatch("Канал GitHub-релиза закреплён за источником каталога.")
@@ -124,8 +165,18 @@ def _catalog(source: Source) -> None:
         validate_url(url)
 
 
-def _source(archive: Archive, source_id: str | None) -> Source:
+def _lexical_source(source_id: str) -> Source:
+    if source_id == jmdict.CATALOG.id:
+        return jmdict.CATALOG
+    if source_id in {_KANJIUM.id, "user"}:
+        raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
+    return replace(jmdict.CATALOG, id=_id(source_id), channel="local", index_url=None)
+
+
+def _source(archive: _Archive, source_id: str | None) -> Source:
     index = archive.index
+    if index.format == "jmdict":
+        return _lexical_source(jmdict.CATALOG.id if source_id is None else source_id)
     _channel(index)
     if source_id in {None, _KANJIUM.id} and archive.digest == _KANJIUM_INITIAL[2]:
         return _KANJIUM
@@ -136,10 +187,8 @@ def _source(archive: Archive, source_id: str | None) -> Source:
             if index_url is not None
             else "local-" + archive.digest[:32]
         )
-    if _id(source_id) == _KANJIUM.id:
-        raise DictionaryError(
-            ErrorKind.CONFLICT, "ID kanjium зарезервирован за источником каталога."
-        )
+    if _id(source_id) in {*_CATALOG, "user"}:
+        raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
     return Source(
         source_id,
         index.title,
@@ -160,7 +209,7 @@ class DictionaryService:
 
     @staticmethod
     def catalog() -> tuple[Source, ...]:
-        return (_KANJIUM,)
+        return tuple(_CATALOG.values())
 
     def list(self) -> tuple[Installation, ...]:
         with self._storage.connect() as db:
@@ -221,7 +270,7 @@ class DictionaryService:
     def verify_archive(
         self, path: Path, *, operation: Operation = _DEFAULT_OPERATION
     ) -> ArchiveReport:
-        with stage_file(path, operation) as stream, open_archive(stream, operation) as archive:
+        with stage_file(path, operation) as stream, _open_source(stream, operation) as archive:
             _channel(archive.index)
             return archive.scan(row_limit=MAX_INDEX_ROWS)
 
@@ -236,7 +285,7 @@ class DictionaryService:
         # Токены снимаются до чтения ZIP: при автоматическом ID он станет известен только
         # после разбора index.json, и поздний снимок узаконил бы конкурентную публикацию.
         expected = self._tokens()
-        with stage_file(path, operation) as stream, open_archive(stream, operation) as archive:
+        with stage_file(path, operation) as stream, _open_source(stream, operation) as archive:
             source = _source(archive, source_id)
             return self._publish(
                 stream,
@@ -272,7 +321,7 @@ class DictionaryService:
     def _publish(
         self,
         stream: IO[bytes],
-        archive: Archive,
+        archive: _Archive,
         source: Source,
         expected: str | None,
         *,
@@ -289,6 +338,10 @@ class DictionaryService:
                 )
             if current is not None:
                 old = current.installation
+                if old.source.format != source.format:
+                    raise DictionaryError(
+                        ErrorKind.CONFLICT, "ID уже занят источником другого формата.", source.id
+                    )
                 if old.archive.sha256 == archive.digest and old.publication == publication:
                     try:
                         return self._unchanged(db, current, operation)
@@ -329,7 +382,7 @@ class DictionaryService:
     ) -> ImportResult:
         if storage.markers(db).get(current.installation.source.id) != current.token:
             raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
-        with self._verified_zip(db, current, operation):
+        with self._verified_archive(db, current, operation):
             return ImportResult("unchanged", current.installation)
 
     @contextmanager
@@ -373,7 +426,7 @@ class DictionaryService:
     @staticmethod
     def _build(
         db: sqlite3.Connection,
-        archive: Archive,
+        archive: _Archive,
         source_id: str,
         token: str,
         operation: Operation,
@@ -381,8 +434,11 @@ class DictionaryService:
     ) -> ArchiveReport:
         writer = storage.IndexWriter(db, source_id, token)
 
-        def consume(record: Record) -> None:
-            writer.add(record)
+        def consume(record: _Record) -> None:
+            if isinstance(record, dict):
+                writer.add_lexical(record)
+            else:
+                writer.add(record)
             if writer.ordinal % 512 == 0:
                 operation.report(Progress(phase, writer.ordinal, unit="records"))
 
@@ -399,6 +455,81 @@ class DictionaryService:
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
                 return storage.lookup(db, *storage.keys(term, reading))
+
+    def lookup_readings(self, term: str) -> ReadingLookup:
+        if not usable_text(term):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите непустое написание.")
+        with self._storage.connect() as db:
+            if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
+                return ReadingLookup("no_dictionary")
+            index = self._storage.attach(db)
+            with storage.transaction(db, index=index):
+                return storage.lookup_readings(db, normalize_kana_width(term))
+
+    def _user_snapshot(self) -> tuple[storage.Stored | None, tuple[user.UserEntry, ...]]:
+        try:
+            with self._storage.connect() as db, storage.transaction(db):
+                current = storage.find(db, user.SOURCE.id)
+                if current is None:
+                    return None, ()
+                if current.installation.source.format != "user":
+                    raise DictionaryError(ErrorKind.CONFLICT, "ID user уже занят другим словарём.")
+                with storage.archive_copy(db, current, _DEFAULT_OPERATION) as stream:
+                    archive = user.UserArchive(stream, _DEFAULT_OPERATION)
+                    self._match_report(current, archive.scan())
+                    return current, archive.entries
+        except DictionaryError as error:
+            if error.kind == ErrorKind.STORAGE_MISSING:
+                return None, ()
+            raise
+
+    def user_entries(self) -> tuple[user.UserEntry, ...]:
+        return self._user_snapshot()[1]
+
+    def save_user_entry(
+        self,
+        term: str,
+        reading: str,
+        positions: tuple[int | str, ...],
+        *,
+        previous: user.UserEntry | None = None,
+    ) -> user.UserEntry:
+        try:
+            entry = user.validated(term, reading, positions)
+        except ValueError as error:
+            raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+        current, entries = self._user_snapshot()
+        indexed = {item.key: item for item in entries}
+        if previous is not None:
+            if indexed.get(previous.key) != previous:
+                raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
+            del indexed[previous.key]
+        if entry.key in indexed:
+            raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
+        indexed[entry.key] = entry
+        self._save_user_entries(current, tuple(indexed.values()))
+        return entry
+
+    def remove_user_entry(self, entry: user.UserEntry) -> None:
+        current, entries = self._user_snapshot()
+        if entry not in entries:
+            raise DictionaryError(ErrorKind.CONFLICT, "Запись изменилась или была удалена.")
+        self._save_user_entries(current, tuple(item for item in entries if item != entry))
+
+    def _save_user_entries(
+        self, current: storage.Stored | None, entries: tuple[user.UserEntry, ...]
+    ) -> None:
+        with BytesIO(storage.json_text([asdict(item) for item in entries]).encode("utf-8")) as raw:
+            archive = user.UserArchive(raw, _DEFAULT_OPERATION)
+            self._publish(
+                raw,
+                archive,
+                user.SOURCE,
+                current.token if current else None,
+                publication=None,
+                allow_change=True,
+                operation=_DEFAULT_OPERATION,
+            )
 
     def priority(self, order: tuple[str, ...] | None = None) -> tuple[str, ...]:
         with self._storage.connect() as db, storage.transaction(db, write=order is not None):
@@ -446,22 +577,24 @@ class DictionaryService:
 
     @staticmethod
     @contextmanager
-    def _verified_zip(
+    def _verified_archive(
         db: sqlite3.Connection, current: storage.Stored, operation: Operation
-    ) -> Iterator[Archive]:
+    ) -> Iterator[_Archive]:
         expected = current.installation.archive
         try:
             with (
                 storage.archive_copy(db, current, operation) as stream,
-                open_archive(stream, operation) as archive,
+                _open_source(stream, operation, expected.index.format) as archive,
             ):
                 if archive.digest != expected.sha256:
                     raise DictionaryError(
                         ErrorKind.ARCHIVE_CORRUPT,
-                        "SHA-256 исходного ZIP не совпадает.",
+                        "SHA-256 исходных данных не совпадает.",
                     )
                 if archive.size != expected.size or archive.index != expected.index:
-                    raise _mismatch("index.json не совпадает с сохранёнными метаданными.")
+                    if expected.index.format == 3:
+                        raise _mismatch("index.json не совпадает с сохранёнными метаданными.")
+                    raise _mismatch("Исходные данные не совпадают с сохранёнными метаданными.")
                 _consistent(current.installation.source, archive.index)
                 yield archive
         except DictionaryError as error:
@@ -479,27 +612,38 @@ class DictionaryService:
                 current = storage.require(db, source_id)
                 ordinal = 0
 
-                with closing(storage.verify_index(db, current)) as rows:
+                storage.verify_index(db, current)
+                lexical = current.installation.source.format == "jmdict"
+                if lexical and db.execute("PRAGMA indexed.user_version").fetchone()[0] == 1:
+                    raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
+                rows_for_source = storage.lexical_rows if lexical else storage.pitch_rows
+                with closing(rows_for_source(db, source_id)) as rows:
 
-                    def compare(record: Record) -> None:
+                    def compare(record: _Record) -> None:
                         nonlocal ordinal
-                        term, reading, pitches = record
-                        prefix = (ordinal, term, reading, *storage.keys(term, reading))
-                        for variant, pitch in enumerate(pitches):
+                        if isinstance(record, dict):
+                            document = storage.json_text(record)
+                            expected = (
+                                (ordinal, document, key) for key in sorted(spelling_keys(record))
+                            )
+                        else:
+                            term, reading, pitches = record
+                            prefix = (ordinal, term, reading, *storage.keys(term, reading))
+                            expected = (
+                                (*prefix, variant, storage.json_text(pitch))
+                                for variant, pitch in enumerate(pitches)
+                            )
+                        for item in expected:
                             row = next(rows, None)
-                            if row is None or tuple(row) != (
-                                *prefix,
-                                variant,
-                                storage.json_text(pitch),
-                            ):
+                            if row is None or tuple(row) != item:
                                 raise DictionaryError(
                                     ErrorKind.INDEX_MISMATCH,
-                                    "Запись индекса расходится с исходным ZIP.",
-                                    f"{source_id}/{ordinal}/{variant}",
+                                    "Запись индекса расходится с исходными данными.",
+                                    f"{source_id}/{ordinal}",
                                 )
                         ordinal += 1
 
-                    with self._verified_zip(db, current, operation) as archive:
+                    with self._verified_archive(db, current, operation) as archive:
                         operation.report(Progress("verify", 0))
                         report = archive.scan(compare)
                     if next(rows, None) is not None:
@@ -510,7 +654,7 @@ class DictionaryService:
     @staticmethod
     def _match_report(current: storage.Stored, report: ArchiveReport) -> None:
         if current.installation.archive != report:
-            raise _mismatch("Сведения о содержимом ZIP расходятся с метаданными импорта.")
+            raise _mismatch("Сведения об исходных данных расходятся с метаданными импорта.")
 
     def rebuild(self, source_id: str, *, operation: Operation = _DEFAULT_OPERATION) -> ImportResult:
         _id(source_id)
@@ -532,7 +676,7 @@ class DictionaryService:
     def _reindex(
         self, db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> None:
-        with self._verified_zip(db, current, operation) as archive:
+        with self._verified_archive(db, current, operation) as archive:
             report = self._build(
                 db, archive, current.installation.source.id, current.token, operation, "rebuild"
             )
@@ -601,13 +745,54 @@ class DictionaryService:
 
     def install(self, source_id: str, *, operation: Operation = _DEFAULT_OPERATION) -> ImportResult:
         _id(source_id)
-        if source_id != _KANJIUM.id:
+        if (source := _CATALOG.get(source_id)) is None:
             raise DictionaryError(
                 ErrorKind.UNKNOWN_SOURCE, "Источник отсутствует в каталоге.", source_id
             )
         current = self._snapshot(source_id, allow_missing=True)
-        release = self._release(_KANJIUM, operation)
-        return self._download(_KANJIUM, release, current, operation, allow_change=False)
+        if source.channel == "edrdg":
+            with self._remote_jmdict(operation) as (stream, archive):
+                return self._publish(
+                    stream,
+                    archive,
+                    source,
+                    current.token if current else None,
+                    publication=None,
+                    allow_change=False,
+                    operation=operation,
+                )
+        release = self._release(source, operation)
+        return self._download(source, release, current, operation, allow_change=False)
+
+    @contextmanager
+    def _remote_jmdict(self, operation: Operation) -> Iterator[tuple[IO[bytes], _Archive]]:
+        try:
+            with TemporaryFile("w+b") as output:
+                self._transport.fetch(jmdict.DOWNLOAD, output, MAX_ARCHIVE, operation)
+                archive = jmdict.JMdictArchive(output, operation)
+                if archive.index.revision == archive.digest:
+                    raise _mismatch("В выпуске EDRDG отсутствует дата генерации.")
+                yield output, archive
+        except OSError as error:
+            raise DictionaryError(
+                ErrorKind.STORAGE_UNAVAILABLE, "Не удалось подготовить выпуск JMdict."
+            ) from error
+
+    @staticmethod
+    def _jmdict_check(installed: Installation, remote: _Archive) -> UpdateCheck:
+        current, external = installed.archive.index.revision, remote.index.revision
+        if installed.archive.sha256 == remote.digest:
+            return UpdateCheck(installed.source.id, current, None, external, None, "current")
+        # У локального XML без даты ревизией является SHA-256.
+        if current == installed.archive.sha256 or external > current:
+            return UpdateCheck(installed.source.id, current, None, external, None, "available")
+        error = DictionaryError(
+            ErrorKind.CONFLICT,
+            "Выпуск JMdict старее установленного или имеет другое содержимое при той же дате.",
+        )
+        return UpdateCheck(
+            installed.source.id, current, None, external, None, "unknown", error.to_json()
+        )
 
     def _download(
         self,
@@ -702,7 +887,7 @@ class DictionaryService:
         _id(source_id)
         with self._storage.connect() as db, storage.transaction(db):
             current = storage.require(db, source_id)
-            with self._verified_zip(db, current, operation):
+            with self._verified_archive(db, current, operation):
                 return current
 
     def _check(
@@ -714,6 +899,17 @@ class DictionaryService:
             return UpdateCheck(
                 source.id, revision, installed.publication, None, None, "unsupported"
             ), None
+        if source.channel == "edrdg":
+            try:
+                with self._remote_jmdict(operation) as (_, archive):
+                    archive.scan(row_limit=MAX_INDEX_ROWS)
+                    return self._jmdict_check(installed, archive), None
+            except DictionaryError as error:
+                if error.kind == ErrorKind.CANCELLED:
+                    raise
+                return UpdateCheck(
+                    source.id, revision, None, None, None, "unknown", error.to_json()
+                ), None
         try:
             release = self._release(
                 source, operation, fallback_url=installed.archive.index.download_url
@@ -783,6 +979,8 @@ class DictionaryService:
         operation: Operation = _DEFAULT_OPERATION,
     ) -> UpdateResult:
         current = self._update_snapshot(source_id, operation)
+        if current.installation.source.channel == "edrdg":
+            return self._update_jmdict(current, replace_same_revision, operation)
         check, release = self._check(current.installation, operation)
         if release is None or (check.status == "unknown" and not replace_same_revision):
             return UpdateResult(check, None)
@@ -810,6 +1008,26 @@ class DictionaryService:
         return UpdateResult(
             replace(check, external_revision=result.installation.archive.index.revision), result
         )
+
+    def _update_jmdict(
+        self, current: storage.Stored, replace_same_revision: bool, operation: Operation
+    ) -> UpdateResult:
+        with self._remote_jmdict(operation) as (stream, archive):
+            check = self._jmdict_check(current.installation, archive)
+            if check.status == "unknown" and not (
+                replace_same_revision and check.external_revision == check.installed_revision
+            ):
+                return UpdateResult(check, None)
+            result = self._publish(
+                stream,
+                archive,
+                current.installation.source,
+                current.token,
+                publication=None,
+                allow_change=True,
+                operation=operation,
+            )
+            return UpdateResult(check, result)
 
 
 def _digest(value: object) -> str | None:

@@ -15,6 +15,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("pitch-accent-benchmarks")
     group.addoption("--pitch-benchmark-archive", type=Path, help="Локальный ZIP реального словаря.")
     group.addoption("--pitch-benchmark-deck", type=Path, help="Проверенные входы колоды в JSON.")
+    group.addoption("--pitch-benchmark-jmdict", type=Path, help="Локальный выпуск JMdict.")
 
 
 @pytest.fixture(autouse=True, scope="module")

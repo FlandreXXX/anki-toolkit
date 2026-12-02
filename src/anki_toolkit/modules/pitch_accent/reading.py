@@ -3,8 +3,9 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from typing import Literal
 
-from anki_toolkit.core.text import normalize_kana_width
+from anki_toolkit.core.text import normalize_kana_width, reading_key
 
 _PAIR = re.compile(r"([^{}]+)\{([^{}]+)\}")
 _KANA = re.compile(r"[ぁ-ゖァ-ヺーゝゞヽヾ]")
@@ -32,6 +33,13 @@ class PitchInput:
 
 
 @dataclass(frozen=True, slots=True)
+class ReadingRequest:
+    mode: Literal["auto", "single", "multiple", "all"]
+    term: str
+    inputs: tuple[PitchInput, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Mora:
     text: str
     start: int
@@ -54,13 +62,44 @@ def parse_input(value: object) -> PitchInput:
     if pair is None:
         raise ValueError("Укажите одну пару в формате чтение{написание}.")
     reading, term = (part.strip(" \u3000") for part in pair.groups())
+    return _pair(term, reading)
+
+
+def _normalize_term(term: str) -> str:
     normalized_term = normalize_kana_width(term)
     if not normalized_term or not all(map(_term_char, normalized_term)):
         raise ValueError("Используйте японское написание без разметки и внутренних пробелов.")
+    return normalized_term
+
+
+def _pair(term: str, reading: str) -> PitchInput:
+    normalized_term = _normalize_term(term)
     display_reading = normalize_kana_width(reading)
     if not display_reading or not all(_KANA.fullmatch(char) for char in display_reading):
         raise ValueError("Укажите чтение хираганой или катаканой.")
     return PitchInput(term, reading, normalized_term, display_reading)
+
+
+def parse_request(value: object) -> ReadingRequest:
+    """Разобрать автоматический, одиночный, множественный или полный запрос."""
+    if not isinstance(value, str):
+        raise ValueError("Укажите японское написание или чтение{написание}.")
+    field = value.strip(" \u3000")
+    pair = _PAIR.fullmatch(field)
+    if pair is None:
+        _normalize_term(field)
+        return ReadingRequest("auto", field)
+    raw_readings, term = (part.strip(" \u3000") for part in pair.groups())
+    if raw_readings == "*":
+        _normalize_term(term)
+        return ReadingRequest("all", term)
+    inputs = tuple(_pair(term, part.strip(" \u3000")) for part in raw_readings.split(","))
+    if len({reading_key(item.display_reading) for item in inputs}) != len(inputs):
+        raise ValueError("Не повторяйте одинаковые чтения в списке.")
+    if len(inputs) > 1:
+        for item in inputs:
+            segment_morae(item.display_reading)
+    return ReadingRequest("single" if len(inputs) == 1 else "multiple", term, inputs)
 
 
 def _katakana(char: str) -> str:

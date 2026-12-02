@@ -13,7 +13,7 @@ from anki_toolkit.core.config import DictionariesConfig
 from .dictionary import EXIT_INVALID, EXIT_NOT_FOUND, EXIT_UNAVAILABLE, error_code
 
 if TYPE_CHECKING:
-    from anki_toolkit.modules.pitch_accent import Analysis
+    from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis
 
 
 def add_commands(
@@ -21,17 +21,17 @@ def add_commands(
 ) -> None:
     actions = parser.add_subparsers(dest="pitch_command", metavar="<действие>", required=True)
     command = actions.add_parser("analyze", help="разобрать чтение и найти точный акцент")
-    command.add_argument("field", metavar="ЧТЕНИЕ{НАПИСАНИЕ}")
+    command.add_argument("field", metavar="НАПИСАНИЕ или ЧТЕНИЕ{НАПИСАНИЕ}")
     add_common(command)
 
 
-def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis]:
+def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | RequestAnalysis]:
     from anki_toolkit.dictionaries import DictionaryService, ErrorKind
-    from anki_toolkit.modules.pitch_accent import Analysis, Diagnostic, analyze
+    from anki_toolkit.modules.pitch_accent import Analysis, Diagnostic, analyze_request
 
     path = Path(config.data_dir) if config.data_dir is not None else None
     try:
-        result = analyze(value, DictionaryService(path))
+        result = analyze_request(value, DictionaryService(path))
     except KeyboardInterrupt:
         result = Analysis(
             "dictionary_unavailable",
@@ -47,10 +47,30 @@ def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis]:
         "dictionary_unavailable": EXIT_UNAVAILABLE,
         "invalid_accent": EXIT_INVALID,
         "invalid_input": EXIT_INVALID,
+        "partial": 0,
+        "no_accent": EXIT_NOT_FOUND,
+        "no_accent_dictionary": EXIT_UNAVAILABLE,
+        "reading_not_found": EXIT_NOT_FOUND,
+        "no_reading_dictionary": EXIT_UNAVAILABLE,
+        "ambiguous": EXIT_INVALID,
+        "dictionary_error": max(
+            (
+                error_code(item.diagnostic.dictionary_kind)
+                for item in getattr(result, "analyses", ())
+                if item.diagnostic is not None and item.diagnostic.dictionary_kind is not None
+            ),
+            default=EXIT_UNAVAILABLE,
+        ),
     }[result.status], result
 
 
-def json_document(result: Analysis) -> dict[str, Any]:
+def json_document(result: Analysis | RequestAnalysis) -> dict[str, Any]:
+    from anki_toolkit.modules.pitch_accent import RequestAnalysis
+
+    if isinstance(result, RequestAnalysis):
+        body = asdict(result)
+        body["analyses"] = [json_document(item) for item in result.analyses]
+        return {"schema_version": 2, **body}
     body = asdict(result)
     parsed = body.pop("parsed")
     return {
@@ -63,7 +83,19 @@ def json_document(result: Analysis) -> dict[str, Any]:
     }
 
 
-def lines(result: Analysis) -> Iterator[str]:
+def lines(result: Analysis | RequestAnalysis) -> Iterator[str]:
+    from anki_toolkit.modules.pitch_accent import RequestAnalysis
+
+    if isinstance(result, RequestAnalysis):
+        if result.diagnostic is not None:
+            yield result.diagnostic.message
+        if result.status == "ambiguous":
+            yield "Возможные чтения — " + ", ".join(
+                item.reading for item in result.candidates if item.decision == "ambiguous"
+            )
+        for item in result.analyses:
+            yield from lines(item)
+        return
     if result.parsed is not None:
         yield f"{result.parsed.term} — {result.parsed.display_reading}"
     if result.morae:
