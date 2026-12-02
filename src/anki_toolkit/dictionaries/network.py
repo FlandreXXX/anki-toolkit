@@ -5,8 +5,10 @@ import re
 import socket
 import ssl
 import time
+from concurrent.futures import Future, wait
 from contextlib import closing
 from ipaddress import ip_address
+from threading import BoundedSemaphore, Thread
 from typing import IO, Protocol
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -16,6 +18,15 @@ from .model import DictionaryError, ErrorKind, Operation, Progress
 TIMEOUT = 8.0
 DEADLINE = 60.0
 REDIRECTS = 5
+_DNS_SLOTS = BoundedSemaphore(4)
+
+type _AddressInfo = tuple[
+    socket.AddressFamily,
+    socket.SocketKind,
+    int,
+    str,
+    tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes],
+]
 
 
 class Transport(Protocol):
@@ -75,22 +86,56 @@ def _require_public(address: str) -> None:
         raise _unsafe()
 
 
-def _connect_public(host: str, port: int, timeout: float) -> socket.socket:
+def _resolve(host: str, port: int, deadline: float, operation: Operation) -> list[_AddressInfo]:
+    operation.check()
+    if not _DNS_SLOTS.acquire(blocking=False):
+        raise OSError("Исчерпан лимит одновременных запросов DNS.")
+    result: Future[list[_AddressInfo]] = Future()
+
+    def resolve() -> None:
+        try:
+            result.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except BaseException as error:
+            result.set_exception(error)
+        finally:
+            _DNS_SLOTS.release()
+
+    # Системный резолвер может пережить отмену. Слот остаётся занят до его завершения.
+    try:
+        Thread(target=resolve, daemon=True).start()
+    except BaseException:
+        _DNS_SLOTS.release()
+        raise
+    while True:
+        operation.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Истекло время разрешения DNS.")
+        if wait((result,), timeout=min(remaining, 0.05)).done:
+            operation.check()
+            return result.result()
+
+
+def _connect_public(host: str, port: int, timeout: float, operation: Operation) -> socket.socket:
     # Суффикс точки запрещает подстановку поискового домена. Подключение использует
     # конкретный проверенный sockaddr, поэтому второго DNS-разрешения между проверкой и TCP нет.
     try:
         ip_address(host)
     except ValueError:
         host += "."
-    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    deadline = time.monotonic() + timeout
+    addresses = _resolve(host, port, deadline, operation)
     for _, _, _, _, address in addresses:
         _require_public(str(address[0]))
-    deadline = time.monotonic() + timeout
     last_error: OSError | None = None
     for family, kind, protocol, _, address in addresses:
+        operation.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Истекло время подключения.")
         sock = socket.socket(family, kind, protocol)
         try:
-            sock.settimeout(max(0.001, deadline - time.monotonic()))
+            sock.settimeout(remaining)
             sock.connect(address)
         except OSError as error:
             last_error = error
@@ -101,8 +146,13 @@ def _connect_public(host: str, port: int, timeout: float) -> socket.socket:
 
 
 class _PublicHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int, *, timeout: float, operation: Operation) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._connect_timeout = timeout
+        self._operation = operation
+
     def connect(self) -> None:
-        transport = _connect_public(self.host, self.port, TIMEOUT)
+        transport = _connect_public(self.host, self.port, self._connect_timeout, self._operation)
         try:
             context = ssl.create_default_context()
             context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -119,7 +169,12 @@ class PublicTransport:
             for hop in range(REDIRECTS + 1):
                 operation.check()
                 host, port, path = _https_parts(url)
-                with closing(_PublicHTTPS(host, port, timeout=TIMEOUT)) as connection:
+                timeout = min(TIMEOUT, DEADLINE - (time.monotonic() - started))
+                if timeout <= 0:
+                    raise TimeoutError("Истекло время загрузки.")
+                with closing(
+                    _PublicHTTPS(host, port, timeout=timeout, operation=operation)
+                ) as connection:
                     connection.request(
                         "GET",
                         path,

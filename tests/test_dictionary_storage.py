@@ -3,6 +3,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
 
@@ -79,14 +80,20 @@ def test_search_priority_and_addressed_removal(tmp_path: Path) -> None:
     with closing(sqlite3.connect(data / ARCHIVES_NAME)) as db:
         db.execute("ATTACH DATABASE ? AS indexed", (str(data / INDEX_NAME),))
         plan = list(db.execute("EXPLAIN QUERY PLAN " + LOOKUP_SQL, ("文句", "もんく")))
-        assert any("lookup_pair" in row[3] for row in plan), plan
+        assert any(
+            all(item in row[3] for item in ("lookup_pair", "term_key=?", "reading_key=?"))
+            for row in plan
+        ), plan
         blob = db.execute(
             "SELECT data FROM archives JOIN sources ON sources.key = archives.source "
             "WHERE id = 'alpha'"
         ).fetchone()[0]
         assert blob == first.read_bytes()
     assert service.remove("alpha").source.id == "alpha"
-    assert DictionaryService(data).verify("beta").archive.sha256
+    assert (
+        DictionaryService(data).verify("beta").archive.sha256
+        == sha256(second.read_bytes()).hexdigest()
+    )
     assert service.remove("beta").source.id == "beta"
     assert service.lookup("文句", "もんく").status == "no_dictionary"
     with closing(sqlite3.connect(data / ARCHIVES_NAME)) as db:
@@ -118,6 +125,9 @@ def test_archive_and_index_issues_and_targeted_rebuild(tmp_path: Path) -> None:
     assert service.verify("one").state == "installed"
     _edit(archive_db, "UPDATE archives SET data = ?", b"invalid")
     with pytest.raises(DictionaryError) as failure:
+        service.import_archive(one, source_id="one")
+    assert failure.value.kind == ErrorKind.ARCHIVE_CORRUPT
+    with pytest.raises(DictionaryError) as failure:
         service.verify("one")
     assert failure.value.kind == ErrorKind.ARCHIVE_CORRUPT
     _edit(archive_db, "UPDATE archives SET data = ?", one.read_bytes())
@@ -130,6 +140,25 @@ def test_archive_and_index_issues_and_targeted_rebuild(tmp_path: Path) -> None:
     with pytest.raises(DictionaryError) as failure:
         service.verify("one")
     assert failure.value.kind == ErrorKind.METADATA_MISMATCH
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "empty_schema"])
+def test_removes_source_when_index_is_unavailable(tmp_path: Path, damage: str) -> None:
+    service = DictionaryService(tmp_path)
+    for source in ("one", "two"):
+        path = archive(tmp_path / f"{source}.zip", index("A"), [pitch()])
+        service.import_archive(path, source_id=source)
+    active = tmp_path / INDEX_NAME
+    if damage == "missing":
+        active.unlink()
+    else:
+        active.write_bytes(b"damaged" if damage == "corrupt" else b"")
+    assert service.remove("one").source.id == "one"
+    with closing(sqlite3.connect(tmp_path / ARCHIVES_NAME)) as db:
+        assert db.execute("SELECT COUNT(*) FROM archives").fetchone()[0] == 1
+    assert service.priority() == ("two",)
+    assert service.rebuild("two").status == "rebuilt"
+    assert [row.source_id for row in service.lookup("文句", "もんく").matches] == ["two"]
 
 
 def test_recovers_physically_corrupt_index_from_verified_archives(tmp_path: Path) -> None:

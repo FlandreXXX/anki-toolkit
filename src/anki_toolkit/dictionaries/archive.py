@@ -42,6 +42,7 @@ MAX_MEMBERS = 1024
 MAX_RATIO = 200
 MAX_DIRECTORY = 2 * 1024**2
 MAX_TAG_BYTES = 4 * 1024**2
+MAX_INDEX_ROWS = 1_000_000
 _LOCAL_HEADER = struct.Struct("<4s5H3I2H")
 _END = struct.Struct("<4s4H2IH")
 _END64 = struct.Struct("<4sQ2H2I4Q")
@@ -156,9 +157,14 @@ def _validate(name: str, value: Any, location: str) -> None:
         )
 
 
-def parse_index(data: bytes, location: str = "index.json") -> ArchiveIndex:
+def parse_index(
+    data: bytes, location: str = "index.json", *, fallback_url: str | None = None
+) -> ArchiveIndex:
     document = read_json(data, location)
-    _validate("index", document, location)
+    if fallback_url is not None and isinstance(document, dict) and "downloadUrl" not in document:
+        _validate("index", {**document, "downloadUrl": fallback_url}, location)
+    else:
+        _validate("index", document, location)
     format_version = document.get("format", document.get("version"))
     if "format" in document and document.get("version", format_version) != format_version:
         raise _invalid("Объявления format и version расходятся.", location)
@@ -361,7 +367,9 @@ class Archive:
             self.unpacked += size
             return bytes(output)
 
-    def scan(self, consume: Callable[[Record], None] | None = None) -> ArchiveReport:
+    def scan(
+        self, consume: Callable[[Record], None] | None = None, *, row_limit: int | None = None
+    ) -> ArchiveReport:
         records = variants = 0
         skipped: Counter[str] = Counter()
         tags: list[Tag] = [
@@ -411,6 +419,10 @@ class Archive:
                             raise _invalid("Позиция должна состоять только из H и L.", location)
                     records += 1
                     variants += len(pitches)
+                    if row_limit is not None and records + variants > row_limit:
+                        raise _invalid(
+                            "Превышено допустимое число строк поискового индекса.", location
+                        )
                     if consume is not None:
                         consume((term, reading, pitches))
             else:
@@ -420,7 +432,7 @@ class Archive:
             self.operation.report(Progress("validate", completed, total))
         for name, info in self.names.items():
             if name != "index.json" and name not in bank_names:
-                self._read(info, MAX_BANK, keep=False)
+                self._read(info, MAX_UNPACKED, keep=False)
                 completed += 1
                 self.operation.report(Progress("validate", completed, total))
         if not records:

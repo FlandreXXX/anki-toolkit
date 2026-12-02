@@ -1,8 +1,10 @@
 """Аргументы и представление результатов словарных команд."""
 
 import argparse
+import re
 from collections.abc import Callable
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,18 @@ from anki_toolkit.core.config import DictionariesConfig
 EXIT_NOT_FOUND = 3
 EXIT_UNAVAILABLE = 4
 EXIT_INVALID = 5
+
+
+def _public_dict(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(fields)
+    for key in ("index_url", "download_url", "origin", "url"):
+        if isinstance(value := result.get(key), str):
+            location = value.partition("#")[0].partition("?")[0]
+            result[key] = re.sub(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/]*@", r"\1", location)
+    return result
+
+
+_public = partial(asdict, dict_factory=_public_dict)
 
 
 def add_commands(
@@ -66,25 +80,25 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
     try:
         match args.dictionary_command:
             case "catalog":
-                return 0, {"sources": [asdict(item) for item in service.catalog()]}
+                return 0, {"sources": [_public(item) for item in service.catalog()]}
             case "list":
-                return 0, {"installations": [asdict(item) for item in service.list()]}
+                return 0, {"installations": [_public(item) for item in service.list()]}
             case "import":
                 result = service.import_archive(
                     args.archive,
                     source_id=args.id,
                     replace_existing=args.replace,
                 )
-                return 0, asdict(result)
+                return 0, _public(result)
             case "install":
-                return 0, asdict(service.install(args.id))
+                return 0, _public(service.install(args.id))
             case "verify":
                 if args.archive is not None:
                     return 0, {
                         "valid": True,
-                        "archive": asdict(service.verify_archive(args.archive)),
+                        "archive": _public(service.verify_archive(args.archive)),
                     }
-                return 0, {"valid": True, "installation": asdict(service.verify(args.id))}
+                return 0, {"valid": True, "installation": _public(service.verify(args.id))}
             case "lookup":
                 found = service.lookup(args.term, args.reading)
                 code = {
@@ -104,11 +118,11 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
                 updated = service.update(args.id, replace_same_revision=args.replace)
                 error = updated.check.error
                 code = _error_code(error["kind"]) if error and updated.result is None else 0
-                return code, asdict(updated)
+                return code, _public(updated)
             case "rebuild":
-                return 0, asdict(service.rebuild(args.id))
+                return 0, _public(service.rebuild(args.id))
             case "remove":
-                return 0, {"status": "removed", "installation": asdict(service.remove(args.id))}
+                return 0, {"status": "removed", "installation": _public(service.remove(args.id))}
             case "priority":
                 return 0, {"order": service.priority(tuple(args.ids) if args.ids else None)}
         raise AssertionError(args.dictionary_command)

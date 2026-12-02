@@ -4,8 +4,9 @@ from pathlib import Path
 import pytest
 
 from anki_toolkit.cli.main import main
+from anki_toolkit.dictionaries import DictionaryService
 
-from .dictionary_fixtures import archive, index, pitch
+from .dictionary_fixtures import DOWNLOAD_URL, INDEX_URL, archive, index, pitch
 
 
 def test_dictionary_cli_configuration_and_exit_codes(
@@ -77,3 +78,31 @@ def test_dictionary_diagnostics_escape_control_characters(
     captured = capsys.readouterr()
     assert "\x1b" not in captured.err
     assert r"\x1b[31m" in captured.err
+
+
+def test_dictionary_cli_omits_query_from_urls(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = tmp_path / "data"
+    index_url = INDEX_URL + "?signature=индекс"
+    download_url = DOWNLOAD_URL + "?signature=архив"
+    header = index("A", remote=True) | {
+        "indexUrl": index_url,
+        "downloadUrl": download_url,
+        "url": "https://author:private-value@dictionary.example/about#fragment",
+    }
+    path = archive(tmp_path / "sample.zip", header, [pitch()])
+    for action in (
+        ("import", str(path), "--id", "sample"),
+        ("list",),
+        ("verify", "--id", "sample"),
+        ("verify", "--archive", str(path)),
+    ):
+        assert main(["dictionary", *action, "--data-dir", str(directory), "--json"]) == 0
+        output = capsys.readouterr().out
+        assert all(secret not in output for secret in ("signature", "private-value", "fragment"))
+        assert INDEX_URL in output and DOWNLOAD_URL in output
+        assert "https://dictionary.example/about" in output
+    (installed,) = DictionaryService(directory).list()
+    assert installed.source.index_url == index_url
+    assert installed.archive.index.download_url == download_url

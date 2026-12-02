@@ -17,6 +17,7 @@ from . import storage
 from .archive import (
     MAX_ARCHIVE,
     MAX_INDEX,
+    MAX_INDEX_ROWS,
     Archive,
     Record,
     open_archive,
@@ -182,7 +183,7 @@ class DictionaryService:
     ) -> ArchiveReport:
         with stage_file(path, operation) as stream, open_archive(stream, operation) as archive:
             _channel(archive.index)
-            return archive.scan()
+            return archive.scan(row_limit=MAX_INDEX_ROWS)
 
     def import_archive(
         self,
@@ -245,15 +246,7 @@ class DictionaryService:
                     old = current.installation
                     same_archive = old.archive.sha256 == archive.digest
                     if same_archive and old.publication == publication:
-                        if storage.markers(db).get(source.id) != current.token:
-                            raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
-                        if not db.execute(
-                            "SELECT 1 FROM main.archives WHERE source = ?", (current.key,)
-                        ).fetchone():
-                            raise DictionaryError(
-                                ErrorKind.ARCHIVE_MISSING, "Исходный ZIP отсутствует."
-                            )
-                        return ImportResult("unchanged", old)
+                        return self._unchanged(db, current, operation)
                     if not allow_change:
                         raise DictionaryError(
                             ErrorKind.CONFLICT,
@@ -281,6 +274,14 @@ class DictionaryService:
                 operation.check()
                 return ImportResult("installed", installation)
 
+    def _unchanged(
+        self, db: sqlite3.Connection, current: storage.Stored, operation: Operation
+    ) -> ImportResult:
+        if storage.markers(db).get(current.installation.source.id) != current.token:
+            raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
+        with self._verified_zip(db, current, operation):
+            return ImportResult("unchanged", current.installation)
+
     @staticmethod
     def _build(
         db: sqlite3.Connection,
@@ -297,7 +298,7 @@ class DictionaryService:
             if writer.ordinal % 512 == 0:
                 operation.report(Progress(phase, writer.ordinal, unit="records"))
 
-        report = archive.scan(consume)
+        report = archive.scan(consume, row_limit=MAX_INDEX_ROWS if phase == "import" else None)
         operation.report(Progress(phase, writer.ordinal, writer.ordinal, "records"))
         return report
 
@@ -322,12 +323,27 @@ class DictionaryService:
     def remove(self, source_id: str) -> Installation:
         _id(source_id)
         with self._storage.connect() as db:
-            index = self._storage.attach(db)
-            with storage.transaction(db, write=True, index=index):
-                current = storage.require(db, source_id)
-                db.execute("DELETE FROM indexed.sources WHERE id = ?", (source_id,))
-                db.execute("DELETE FROM main.sources WHERE id = ?", (source_id,))
-                return current.installation
+            expected_index = storage.index_name(db)
+            try:
+                index = self._storage.attach(db, name=expected_index)
+                with storage.transaction(db, write=True, index=index):
+                    current = storage.require(db, source_id)
+                    try:
+                        db.execute("DELETE FROM indexed.sources WHERE id = ?", (source_id,))
+                    except sqlite3.Error as error:
+                        raise storage.failure(error) from error
+                    db.execute("DELETE FROM main.sources WHERE id = ?", (source_id,))
+                    return current.installation
+            except DictionaryError as error:
+                if error.kind not in _INDEX_FAILURES | {ErrorKind.STORAGE_UNAVAILABLE}:
+                    raise
+        # Закрываем соединение с повреждённым индексом до записи в основную базу.
+        with self._storage.connect() as db, storage.transaction(db, write=True):
+            if storage.index_name(db) != expected_index:
+                raise DictionaryError(ErrorKind.CONFLICT, "Индекс изменился во время операции.")
+            current = storage.require(db, source_id)
+            db.execute("DELETE FROM main.sources WHERE id = ?", (source_id,))
+            return current.installation
 
     @staticmethod
     @contextmanager
@@ -471,13 +487,14 @@ class DictionaryService:
             body = self._metadata(source.index_url, operation)
             document = read_json(body, "внешний индекс")
             if source.channel == "yomitan":
-                index = parse_index(body, "внешний индекс")
+                index = parse_index(body, "внешний индекс", fallback_url=fallback_url)
                 if index.title != source.title or index.index_url not in {None, source.index_url}:
                     raise _mismatch("Внешний индекс относится к другому источнику.")
                 _channel(index)
                 download_url = index.download_url or fallback_url
                 if download_url is None:
                     raise _mismatch("Для публикации отсутствует адрес ZIP.")
+                validate_url(download_url)
                 return _Release(
                     download_url,
                     index.revision,
@@ -540,12 +557,18 @@ class DictionaryService:
                         raise _mismatch("Метаданные скачанного ZIP не совпадают с публикацией.")
                     if (
                         current is not None
-                        and current.installation.archive.index.revision == index.revision
-                        and current.installation.archive.sha256 != archive.digest
                         and not replace_same_revision
+                        and current.installation.archive.sha256 != archive.digest
+                        and (
+                            current.installation.archive.index.revision == index.revision
+                            or (
+                                release.publication is not None
+                                and current.installation.publication == release.publication
+                            )
+                        )
                     ):
                         raise DictionaryError(
-                            ErrorKind.CONFLICT, "Та же ревизия опубликована с другим содержимым."
+                            ErrorKind.CONFLICT, "Та же ревизия или публикация имеет другой ZIP."
                         )
                     return self._publish(
                         output,
@@ -657,6 +680,19 @@ class DictionaryService:
         check, release = self._check(current.installation, operation)
         if release is None or (check.status == "unknown" and not replace_same_revision):
             return UpdateResult(check, None)
+        if check.status == "current" and release.digest is not None:
+            with self._storage.connect() as db:
+                index = self._storage.attach(db)
+                with storage.transaction(db, index=index):
+                    latest = storage.find(db, source_id)
+                    if latest is None or latest.token != current.token:
+                        raise DictionaryError(
+                            ErrorKind.CONFLICT, "Источник изменился во время операции.", source_id
+                        )
+                    result = self._unchanged(db, latest, operation)
+            return UpdateResult(
+                replace(check, external_revision=result.installation.archive.index.revision), result
+            )
         result = self._download(
             current.installation.source,
             release,

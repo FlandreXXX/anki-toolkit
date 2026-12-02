@@ -4,6 +4,7 @@ import socket
 from collections.abc import Iterator
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any
@@ -45,7 +46,9 @@ def publication_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Re
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
 
-        def loopback(_host: str, _port: int, *, timeout: float) -> http.client.HTTPConnection:
+        def loopback(
+            _host: str, _port: int, *, timeout: float, operation: Operation
+        ) -> http.client.HTTPConnection:
             return http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=timeout)
 
         # Меняется только соединение теста. Маршруты, ограничения и редиректы обрабатывает сервис.
@@ -72,7 +75,9 @@ def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, 
     assert service.check_updates("network")[0].status == "unknown"
     assert service.check_updates("local")[0].status == "unsupported"
     # Внешний индекс может опустить URL. В этом случае Yomitan использует установленный downloadUrl.
-    publication_server["/index.json"] = _json(index("B"))
+    external = index("B", remote=True)
+    del external["downloadUrl"]
+    publication_server["/index.json"] = _json(external)
     publication_server["/pitch.zip"] = 200, b.read_bytes(), {}
     check = service.check_updates("network")[0]
     assert (check.status, check.installed_revision, check.external_revision) == (
@@ -165,7 +170,7 @@ def test_github_release_channel_distinguishes_publication_from_revision(
     assert source.index_url is not None and source.asset is not None
     endpoint = source.index_url.removeprefix("https://api.github.com")
 
-    def publish(publication: str, revision: str, position: int) -> None:
+    def publish(publication: str, revision: str, position: int, *, digest: bool = True) -> str:
         name = f"/toasted-nutbread/yomichan-pitch-accent-dictionary/releases/download/{publication}"
         asset = f"{name}/{source.asset}"
         body = archive(
@@ -179,18 +184,28 @@ def test_github_release_channel_distinguishes_publication_from_revision(
                 "assets": [
                     {
                         "name": source.asset,
-                        "digest": "sha256:" + sha256(body).hexdigest(),
+                        "digest": "sha256:" + sha256(body).hexdigest() if digest else None,
                         "browser_download_url": "https://github.com" + asset,
                     }
                 ],
             }
         )
         publication_server[asset] = 200, body, {}
+        return asset
 
-    publish("2.0.0", "dictionary-A", 0)
+    asset = publish("2.0.0", "dictionary-A", 0)
     a = service.install(source.id).installation
     assert (a.publication, a.archive.index.revision) == ("2.0.0", "dictionary-A")
     assert service.check_updates(source.id)[0].status == "current"
+    del publication_server[asset]
+    current = service.update(source.id)
+    assert current.result is not None and current.result.status == "unchanged"
+    assert current.result.installation == a
+    publish("2.0.0", "dictionary-B", 1, digest=False)
+    with pytest.raises(DictionaryError) as failure:
+        service.update(source.id)
+    assert failure.value.kind == ErrorKind.CONFLICT
+    assert service.verify(source.id) == a
     publish("2.0.1", "dictionary-B", 1)
     check = service.check_updates(source.id)[0]
     assert check.status == "available" and check.external_revision is None
@@ -233,12 +248,36 @@ def test_dns_private_address_never_reaches_socket(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     monkeypatch.setattr(socket, "socket", forbidden)
     with pytest.raises(DictionaryError) as failure:
-        network._connect_public("dictionary.example", 443, 1)
+        network._connect_public("dictionary.example", 443, 1, Operation())
     assert failure.value.kind == ErrorKind.UNSAFE_URL
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_fetch_stops_waiting_for_stalled_dns(monkeypatch: pytest.MonkeyPatch, cancel: bool) -> None:
+    started, release, completed = Event(), Event(), Event()
+
+    def resolve(*_args: Any, **_kwargs: Any):
+        started.set()
+        try:
+            release.wait(5)
+        finally:
+            completed.set()
+        raise socket.gaierror()
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(network, "TIMEOUT", 2 if cancel else 0.2)
+    operation = Operation(cancelled=started.is_set if cancel else None)
+    try:
+        with pytest.raises(DictionaryError) as failure:
+            network.PublicTransport().fetch("https://dictionary.example/", BytesIO(), 10, operation)
+        assert failure.value.kind == (ErrorKind.CANCELLED if cancel else ErrorKind.NETWORK)
+        assert started.is_set() and not completed.is_set()
+    finally:
+        release.set()
+        assert completed.wait(5)
+
+
 def test_stream_limit_without_content_length() -> None:
-    from io import BytesIO
     from time import monotonic
 
     sender, receiver = socket.socketpair()

@@ -2,7 +2,7 @@ import struct
 import zlib
 from pathlib import Path
 from typing import Any
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import pytest
 
@@ -37,6 +37,41 @@ def test_mixed_archive_and_explicit_pitch(tmp_path: Path) -> None:
     assert result.statistics.records_imported == result.statistics.variants == 2
     assert result.statistics.skipped == {"freq": 1, "ipa": 1, "term": 1}
     assert result.tag_definitions == (("n", "partOfSpeech", 0, "существительное", 0),)
+
+
+def test_resource_can_exceed_bank_limit(tmp_path: Path) -> None:
+    path = archive(tmp_path / "resources.zip", index("A"), [pitch()])
+    resource_size = parser.MAX_BANK + 1
+    with ZipFile(path, "a", compression=ZIP_STORED) as zipped:
+        zipped.writestr("audio/sample.wav", bytes(resource_size))
+    result = DictionaryService(tmp_path / "data").import_archive(path)
+    assert result.installation.archive.unpacked_size > resource_size
+
+
+def test_index_row_limit_rolls_back_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.dictionaries import service as dictionaries
+
+    service = DictionaryService(tmp_path / "data")
+    one = archive(tmp_path / "one.zip", index("A"), [pitch(0)])
+    many = archive(
+        tmp_path / "many.zip",
+        index("B"),
+        [pitch(1)],
+        **{"term_meta_bank_2.json": [pitch(2)]},
+    )
+    initial = service.import_archive(one, source_id="demo").installation
+    monkeypatch.setattr(dictionaries, "MAX_INDEX_ROWS", 2)
+    assert service.verify_archive(one).statistics.variants == 1
+    for action in (
+        lambda: service.verify_archive(many),
+        lambda: service.import_archive(many, source_id="demo", replace_existing=True),
+    ):
+        with pytest.raises(DictionaryError, match="число строк") as failure:
+            action()
+        assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
+    assert service.verify("demo") == initial
 
 
 @pytest.mark.parametrize(
@@ -109,8 +144,11 @@ def test_invalid_zip_members(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(DictionaryError, match="Слишком много"):
         service.verify_archive(path)
     monkeypatch.setattr(parser, "MAX_MEMBERS", 3)
-    monkeypatch.setattr(parser, "MAX_BANK", 200)
+    monkeypatch.setattr(parser, "MAX_BANK", 32)
     with pytest.raises(DictionaryError, match="размер"):
+        service.verify_archive(path)
+    monkeypatch.setattr(parser, "MAX_UNPACKED", 1000)
+    with pytest.raises(DictionaryError, match="суммарный распакованный размер"):
         service.verify_archive(path)
     monkeypatch.setattr(parser, "MAX_ARCHIVE", 32)
     with pytest.raises(DictionaryError, match="размер ZIP"):
@@ -140,7 +178,7 @@ def test_zip_actual_decompression_limit_uses_stream(
     struct.pack_into("<I", modified, local + 14, zlib.crc32(data[:size]))
     struct.pack_into("<I", modified, local + 22, size)
     path.write_bytes(modified)
-    monkeypatch.setattr(parser, "MAX_BANK", 500)
+    monkeypatch.setattr(parser, "MAX_UNPACKED", 500)
     with pytest.raises(DictionaryError, match="фактический") as failure:
         DictionaryService(None).verify_archive(path)
     assert failure.value.location == "asset"
