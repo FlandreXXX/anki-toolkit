@@ -6,7 +6,7 @@ from typing import IO
 
 from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.modules.pitch_accent.reading import parse_input, segment_morae
-from anki_toolkit.modules.pitch_accent.tones import interpret
+from anki_toolkit.modules.pitch_accent.tones import interpret, interpret_stored
 
 from .archive import Record, archive_hash, read_json
 from .model import (
@@ -56,17 +56,10 @@ def _validate(
     if not positions:
         raise ValueError("Укажите хотя бы один тональный вариант.")
     for position in positions:
-        try:
+        if stored:
+            interpret_stored(position, moras)
+        else:
             interpret(position, len(moras))
-        except ValueError:
-            if not stored:
-                raise
-            # В записанном контуре прежняя сегментация могла разделять смешанный ёон.
-            former_count = len(moras) + sum(
-                len(mora.text) == 2 and (mora.text[0] < "ァ") != (mora.text[1] < "ァ")
-                for mora in moras
-            )
-            interpret(position, former_count)
     return UserEntry(pair.term, pair.reading, positions)
 
 

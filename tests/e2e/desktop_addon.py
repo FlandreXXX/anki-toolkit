@@ -19,6 +19,7 @@ from anki_toolkit import __version__
 from anki_toolkit.anki import dictionary_directory
 from anki_toolkit.cli.pitch import json_document
 from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.dictionaries.user import UserEntry
 from anki_toolkit.modules.pitch_accent import analyze_request
 
 from .deck_reference import read_notes
@@ -77,6 +78,20 @@ def _wait_for_save(dialog: Any) -> None:
     assert not dialog.busy, "Словарная запись не сохранилась за пять секунд."
 
 
+def _contour_rows(view: Any) -> list[tuple[str, ...]]:
+    return [
+        tuple(
+            "".join(
+                table.cellAt(row, column).firstCursorPosition().block().text()
+                for column in range(1, table.columns())
+            )
+            for row in (1, 2)
+        )
+        for table in view.document().rootFrame().childFrames()
+        if isinstance(table, _QT.QTextTable)
+    ]
+
+
 def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool]:
     adapter = import_module("anki_toolkit.anki.config_dialog")
     action = _AQ.mw.addonManager.configAction("anki_toolkit_config")
@@ -132,7 +147,9 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
                 table.cellWidget(0, following).setCurrentText("L")
             assert not save.isEnabled()
             click(widget, "previewEntry")
-            assert "●" in preview.toPlainText() and "не задан" in preview.toPlainText()
+            first = ("·····●", "●●●●●·") if create else ("●·····", "·●●●●●")
+            assert _contour_rows(preview) == [first, ("······", "●●●●●·")]
+            assert "не задан" in preview.toPlainText()
             click(widget, "saveEntry")
         except Exception:
             failures.append(traceback.format_exc())
@@ -182,6 +199,20 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
     def exercise() -> None:
         dialog = _QT.QApplication.activeModalWidget()
         try:
+            legacy = adapter.EntryDialog(UserEntry("客", "きャく", ("LHLH",)), dialog)
+            click(legacy, "previewEntry")
+            assert _contour_rows(legacy.view) == [("··●", "●●·")]
+            assert legacy.entry.positions == ("LLH",)
+            legacy.reject()
+
+            def unexpected_failure() -> None:
+                raise RuntimeError("Проверка фонового отказа.")
+
+            dialog._run(unexpected_failure)
+            _wait_for_save(dialog)
+            assert dialog.isEnabled()
+            assert dialog.status.text() == "Словарная операция завершилась с ошибкой."
+
             assert isinstance(dialog, adapter.ConfigDialog)
             assert dialog.service.user_entries() == (*existing, other)
             assert set(dialog.ids) == {item.source.id for item in service.list()}
@@ -201,11 +232,12 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
             analysis_input.setText("こうじょう,こうば{工場}")
             click(dialog, "analyze")
             _wait_for_save(dialog)
-            rendered = dialog.findChild(_QT.QTextBrowser, "analysisResult").toPlainText()
+            result_view = dialog.findChild(_QT.QTextBrowser, "analysisResult")
+            rendered = result_view.toPlainText()
             _, sections = rendered.split("工場 — こうじょう", 1)
             first_contour, second_contour = sections.split("工場 — こうば", 1)
-            assert first_contour.count("●") >= 5 and "じょ" in first_contour
-            assert second_contour.count("●") >= 4 and "ば" in second_contour
+            assert "じょ" in first_contour and "ば" in second_contour
+            assert _contour_rows(result_view) == [("·●●··", "●··●●"), ("·●●·", "●··●")]
             analysis_input.setText("工場")
             click(dialog, "analyze")
             _wait_for_save(dialog)

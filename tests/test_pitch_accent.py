@@ -7,6 +7,7 @@ import pytest
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
+from anki_toolkit.dictionaries.user import UserEntry
 from anki_toolkit.modules.pitch_accent import analyze, interpret, parse_input, segment_morae
 from anki_toolkit.modules.pitch_accent.reading import parse_request
 
@@ -72,6 +73,23 @@ def test_user_dictionary_matches_latin_terms_across_widths(tmp_path: Path) -> No
         service.save_user_entry("Tシャツ", "てぃーしゃつ", (0,))
     service.remove_user_entry(entry)
     assert service.user_entries() == ()
+
+
+def test_legacy_user_contour_with_split_morae(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    entry = UserEntry("客", "きャく", ("LHLH", "HL"))
+    DictionaryService(data)._save_user_entries(None, (entry,))
+    service = DictionaryService(data)
+    assert service.user_entries() == (entry,)
+    for spelling in ("きャく", "きゃく"):
+        result = analyze(f"{spelling}{{客}}", service)
+        assert result.status == "found" and result.selected == 0
+        assert [variant.contour for variant in result.variants] == [
+            interpret("LLH", 2),
+            interpret("HL", 2),
+        ]
+    with pytest.raises(DictionaryError):
+        service.save_user_entry(entry.term, entry.reading, entry.positions, previous=entry)
 
 
 @pytest.mark.parametrize(

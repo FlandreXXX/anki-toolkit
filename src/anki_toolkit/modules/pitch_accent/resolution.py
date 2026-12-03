@@ -13,7 +13,7 @@ from .reading import ReadingRequest, parse_request, segment_morae
 
 _COMMON = frozenset({"ichi1", "news1", "spec1", "spec2", "gai1"})
 _SECONDARY_COMMON = frozenset({"ichi2", "news2", "gai2"})
-_LIMITED = frozenset({"arch", "obs", "hist", "dated", "rare", "poet"})
+_LIMITED = frozenset({"arch", "obs", "obsc", "hist", "dated", "rare", "poet"})
 _READING_LIMITED = frozenset({"ok", "rk"})
 _SPELLING_LIMITED = frozenset({"oK", "rK", "sK"})
 _FREQUENCY_GROUP = re.compile(r"nf(?:0[1-9]|[1-3][0-9]|4[0-8])")

@@ -577,15 +577,20 @@ def index_version(db: sqlite3.Connection) -> int:
     return db.execute("PRAGMA indexed.user_version").fetchone()[0]
 
 
-def _term_search(db: sqlite3.Connection, term: str, version: int) -> tuple[str, str]:
+type _TermCondition = Literal[
+    "e.term_key = ?", "e.term_key GLOB ?", "normalized_term(e.term_key) = ?"
+]
+
+
+def _term_search(db: sqlite3.Connection, term: str, version: int) -> tuple[_TermCondition, str]:
     """Вернуть условие точного поиска для ключей соответствующей схемы."""
     if version == _INDEX_VERSION or not any(c.isascii() and c.isalpha() for c in term):
-        return "{column} = ?", term
+        return "e.term_key = ?", term
     pattern = term_pattern(term, limit=db.getlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH))
     if pattern is not None:
-        return "{column} GLOB ?", pattern
+        return "e.term_key GLOB ?", pattern
     db.create_function("normalized_term", 1, term_key, deterministic=True)
-    return "normalized_term({column}) = ?", term
+    return "normalized_term(e.term_key) = ?", term
 
 
 class IndexWriter:
@@ -687,6 +692,27 @@ LOOKUP_SQL = """SELECT e.term, e.reading, v.pitch, s.id, s.manifest, s.priority,
                               THEN json_extract(s.manifest, '$.source.format') IS NOT ?
                               ELSE 1 END, s.priority, s.id, e.ordinal, v.ordinal"""
 
+_TERM_EXISTS_SQL = """SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
+                      WHERE {term_clause} LIMIT 1"""
+
+_PITCH_READINGS_SQL = """SELECT e.source, e.reading, COUNT(v.entry) AS variants
+                        FROM indexed.entries e
+                        LEFT JOIN indexed.variants v ON v.entry = e.id
+                        JOIN main.sources s ON s.id = e.source
+                        WHERE {term_clause}
+                        GROUP BY e.source, e.reading
+                        ORDER BY s.priority, s.id, MIN(e.ordinal)"""
+
+# Условия задаются кодом для разных версий индекса. Значения поиска передаются отдельно.
+_TERM_QUERIES = {
+    clause: (
+        LOOKUP_SQL.format(term_clause=clause),
+        _TERM_EXISTS_SQL.format(term_clause=clause),
+        _PITCH_READINGS_SQL.format(term_clause=clause),
+    )
+    for clause in ("e.term_key = ?", "e.term_key GLOB ?", "normalized_term(e.term_key) = ?")
+}
+
 
 def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupResult:
     # Обе стороны: и отсутствующий маркер источника, и лишний маркер удалённого.
@@ -695,10 +721,10 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
     revisions: dict[str, str] = {}
     matches: list[Match] = []
     condition, search_term = _term_search(db, term_key, index_version(db))
-    term_clause = condition.format(column="e.term_key")
+    match_query, exists_query, _ = _TERM_QUERIES[condition]
     try:
         for term, reading, pitch, source_id, manifest, priority, ordinal, variant in db.execute(
-            LOOKUP_SQL.format(term_clause=term_clause),
+            match_query,
             (search_term, reading_key, USER_SOURCE.id, USER_SOURCE.format),
         ):
             if pitch is None:
@@ -731,11 +757,7 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
     if matches:
         return LookupResult("match", tuple(matches))
-    if db.execute(
-        f"""SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
-            WHERE {term_clause} LIMIT 1""",
-        (search_term,),
-    ).fetchone():
+    if db.execute(exists_query, (search_term,)).fetchone():
         return LookupResult("reading_mismatch")
     if not any(
         "pitch" in item.installation.source.capabilities
@@ -769,6 +791,7 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
         for item in installed
         if item.installation.source.format == "user"
     }
+    source_order = {item.installation.source.id: order for order, item in enumerate(installed)}
     result: list[ReadingFacts] = []
     version = index_version(db)
     condition, search_term = _term_search(db, term_key, version)
@@ -791,17 +814,8 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
                         sources[source_id],
                     )
                 )
-        term_clause = condition.format(column="e.term_key")
-        rows = db.execute(
-            f"""SELECT e.source, e.reading, COUNT(v.entry) AS variants
-                   FROM indexed.entries e
-                   LEFT JOIN indexed.variants v ON v.entry = e.id
-                   JOIN main.sources s ON s.id = e.source
-                   WHERE {term_clause}
-                   GROUP BY e.source, e.reading
-                   ORDER BY s.priority, s.id, MIN(e.ordinal)""",
-            (search_term,),
-        )
+        _, _, pitch_query = _TERM_QUERIES[condition]
+        rows = db.execute(pitch_query, (search_term,))
         for source_id, reading, variants in rows:
             if not variants:
                 raise DictionaryError(
@@ -822,4 +836,5 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные чтений.") from error
     except (ValueError, KeyError, TypeError, RecursionError, AttributeError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные чтений.") from error
+    result.sort(key=lambda item: source_order[item.source_id])
     return ReadingLookup("found" if result else "not_found", tuple(result))

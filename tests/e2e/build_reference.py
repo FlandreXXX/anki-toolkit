@@ -22,7 +22,7 @@ from .verify_reference import _MORAE, _load_raw, _reading_key, _width_key, sha25
 _KANA = re.compile(r"[ぁ-ゖァ-ヺーゝゞヽヾ]+")
 _COMMON = ("ichi1", "news1", "gai1", "spec1", "spec2")
 _SECONDARY = ("ichi2", "news2", "gai2")
-_LIMITED = {"arch", "obs", "hist", "dated", "rare", "poet"}
+_LIMITED = {"arch", "obs", "obsc", "hist", "dated", "rare", "poet"}
 _USAGE_ORDER = ("limited", "conflict", "unmarked", "common")
 _REPEATABLE = re.compile(r"[あ-ゖヷ-ヺ]")
 _REPEAT_EXCLUDED = set("ぁぃぅぇぉっゃゅょゎんゕゖ")
@@ -376,9 +376,10 @@ def build(
         reason = "explicit" if mode == "multiple" else None
         if mode in {"auto", "all"} and term is not None:
             key = _width_key(term)
+            # Стенды устанавливают Kanjium, затем JMdict, затем пользовательский словарь.
             facts = (
-                articles.get(key, [])
-                + [_fact("kanjium", "pitch", reading) for reading in accents.get(key, {})]
+                [_fact("kanjium", "pitch", reading) for reading in accents.get(key, {})]
+                + articles.get(key, [])
                 + users.get(key, [])
             )
             candidates, readings, reason = _decide(facts, mode)

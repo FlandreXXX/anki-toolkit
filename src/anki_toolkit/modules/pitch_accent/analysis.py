@@ -3,10 +3,11 @@
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from anki_toolkit.core.text import normalize_kana_width, strip_japanese_field
 from anki_toolkit.dictionaries.model import DictionaryError, ErrorKind, LookupResult, Match
 
 from .reading import Mora, PitchInput, parse_input, segment_morae
-from .tones import Contour, interpret
+from .tones import Contour, interpret, interpret_stored
 
 type Status = Literal[
     "found",
@@ -50,6 +51,9 @@ class Analysis:
 
 def _interpret_match(match: Match, mora_count: int) -> Variant:
     try:
+        if match.source_id == "user":
+            reading = normalize_kana_width(strip_japanese_field(match.reading))
+            return Variant(match, interpret_stored(match.pitch["position"], segment_morae(reading)))
         return Variant(match, interpret(match.pitch["position"], mora_count))
     except ValueError as error:
         return Variant(match, diagnostic=Diagnostic("invalid_position", str(error)))

@@ -1,5 +1,6 @@
 """Управление словарными источниками и пользовательскими записями в Anki."""
 
+import logging
 from collections.abc import Callable
 from concurrent.futures import Future
 from html import escape
@@ -19,6 +20,7 @@ from anki_toolkit.modules.pitch_accent import (
     interpret,
     segment_morae,
 )
+from anki_toolkit.modules.pitch_accent.tones import interpret_stored
 
 from . import dictionary_directory
 from .preview import contour_html
@@ -204,11 +206,13 @@ class ConfigDialog(_qt.QDialog):
             self.setEnabled(True)
             try:
                 result = task.result()
-            except DictionaryError as error:
-                self.status.setText(error.message)
-            else:
                 self.status.setText(describe(result) if describe else "Готово.")
                 self._refresh()
+            except DictionaryError as error:
+                self.status.setText(error.message)
+            except Exception:
+                logging.getLogger(__name__).exception("Словарная операция завершилась с ошибкой.")
+                self.status.setText("Словарная операция завершилась с ошибкой.")
 
         self.busy = True
         self.status.setText("Выполняется словарная операция…")
@@ -422,7 +426,7 @@ class EntryDialog(_qt.QDialog):
         self._invalidate()
         tones = (None,) * self.table.columnCount()
         if position is not None:
-            contour = interpret(position, len(self.morae))
+            contour = interpret_stored(position, self.morae)
             tones = (*contour.tones, contour.following_tone)
         row = self.table.rowCount()
         self.table.insertRow(row)

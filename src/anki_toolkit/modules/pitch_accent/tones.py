@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Literal, cast
 
+from .reading import Mora
+
 type Tone = Literal["H", "L"]
 
 
@@ -47,3 +49,25 @@ def interpret(position: int | str, mora_count: int) -> Contour:
     return Contour(
         tones, following, downsteps, None if following is None else mora_count in downsteps
     )
+
+
+def interpret_stored(position: int | str, morae: tuple[Mora, ...]) -> Contour:
+    """Привести прежний контур со смешанными морами к текущей сегментации."""
+    try:
+        return interpret(position, len(morae))
+    except ValueError:
+        # У объединённой моры остаётся тон её начала. Следующий тон хранится отдельно.
+        widths = tuple(
+            2 if len(mora.text) == 2 and (mora.text[0] < "ァ") != (mora.text[1] < "ァ") else 1
+            for mora in morae
+        )
+        former_count = sum(widths)
+        if former_count == len(morae):
+            raise
+        former = interpret(position, former_count)
+        offset = 0
+        tones: list[str] = []
+        for width in widths:
+            tones.append(former.tones[offset])
+            offset += width
+        return interpret("".join(tones) + (former.following_tone or ""), len(morae))

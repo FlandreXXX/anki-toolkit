@@ -51,6 +51,70 @@ def test_auto_reports_limited_alternative(words: DictionaryService) -> None:
 
 
 @pytest.mark.parametrize(
+    ("field", "mode", "schema"),
+    [
+        ("{語}", "auto", 2),
+        ("*{語}", "all", 2),
+        ("ご,ことば{語}", "multiple", 2),
+        ("ご{語}", None, 1),
+    ],
+)
+def test_cancelled_analysis_preserves_schema(
+    field: str, mode: str | None, schema: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with (
+        patch.object(DictionaryService, "lookup", side_effect=KeyboardInterrupt),
+        patch.object(DictionaryService, "lookup_readings", side_effect=KeyboardInterrupt),
+    ):
+        assert main(["pitch", "analyze", "--json", field]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result["schema_version"] == schema
+    assert result["diagnostic"]["code"] == "cancelled"
+    if schema == 2:
+        assert (result["mode"], result["term"]) == (mode, "語")
+        assert result["candidates"] == result["analyses"] == []
+
+
+def test_source_priority_breaks_tie_across_dictionary_types(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    lexical = jmdict_file(
+        tmp_path / "lexical.gz",
+        "<entry><ent_seq>1</ent_seq><k_ele><keb>語</keb></k_ele><r_ele><reb>ご</reb>"
+        "</r_ele><sense><gloss>word</gloss></sense></entry>",
+    )
+    service.import_archive(lexical)
+    service.import_archive(
+        archive(tmp_path / "pitch.zip", index("1"), [pitch(0, term="語", reading="ことば")]),
+        source_id="tones",
+    )
+    for order, expected in ((("tones", "jmdict"), "ことば"), (("jmdict", "tones"), "ご")):
+        service.priority(order)
+        result = analyze_request("{語}", service)
+        assert isinstance(result, RequestAnalysis) and result.reason == "source_order"
+        assert (
+            next(item.reading for item in result.candidates if item.decision == "selected")
+            == expected
+        )
+
+
+def test_obscure_sense_loses_to_unmarked_reading(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    lexical = jmdict_file(
+        tmp_path / "lexical.gz",
+        "<entry><ent_seq>1</ent_seq><k_ele><keb>語</keb></k_ele><r_ele><reb>ご</reb></r_ele>"
+        "<r_ele><reb>ことば</reb></r_ele><sense><stagr>ご</stagr><misc>obsc</misc>"
+        "<gloss>word</gloss></sense><sense><stagr>ことば</stagr><gloss>word</gloss></sense></entry>",
+    )
+    service.import_archive(lexical)
+    result = analyze_request("{語}", service)
+    assert isinstance(result, RequestAnalysis) and result.reason == "usage_restriction"
+    assert [(item.reading, item.usage, item.decision) for item in result.candidates] == [
+        ("ご", "limited", "limited"),
+        ("ことば", "unmarked", "selected"),
+    ]
+
+
+@pytest.mark.parametrize(
     ("left_sense", "right_sense", "right_priority", "reason"),
     [
         ("<gloss>word</gloss>", "<gloss>word</gloss>", "news1", "source_order"),

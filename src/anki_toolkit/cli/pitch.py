@@ -31,17 +31,31 @@ def add_commands(
 
 def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | RequestAnalysis]:
     from anki_toolkit.dictionaries import DictionaryService, ErrorKind
-    from anki_toolkit.modules.pitch_accent import Analysis, Diagnostic, analyze_request
+    from anki_toolkit.modules.pitch_accent import (
+        Analysis,
+        Diagnostic,
+        RequestAnalysis,
+        analyze_request,
+    )
+    from anki_toolkit.modules.pitch_accent.reading import parse_request
 
     path = Path(config.data_dir) if config.data_dir is not None else None
     try:
         result = analyze_request(value, DictionaryService(path))
     except KeyboardInterrupt:
-        result = Analysis(
-            "dictionary_unavailable",
-            value,
-            diagnostic=Diagnostic("cancelled", "Анализ отменён.", ErrorKind.CANCELLED),
-        )
+        diagnostic = Diagnostic("cancelled", "Анализ отменён.", ErrorKind.CANCELLED)
+        try:
+            request = parse_request(value)
+        except ValueError:
+            result = RequestAnalysis("dictionary_error", value, diagnostic=diagnostic)
+        else:
+            result = (
+                Analysis("dictionary_unavailable", value, diagnostic=diagnostic)
+                if request.mode == "single"
+                else RequestAnalysis(
+                    "dictionary_error", value, request.mode, request.term, diagnostic=diagnostic
+                )
+            )
     if result.diagnostic is not None and result.diagnostic.dictionary_kind is not None:
         return error_code(result.diagnostic.dictionary_kind), result
     return {
