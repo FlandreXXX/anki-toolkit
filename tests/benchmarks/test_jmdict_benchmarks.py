@@ -61,4 +61,6 @@ def test_request_with_accents(benchmark: BenchmarkFixture, tmp_path: Path, term:
         service.save_user_entry(form, reading, (0,))
     result = benchmark(analyze_request, f"{{{term}}}", service)
     assert isinstance(result, RequestAnalysis) and result.status == "found"
-    assert len(result.analyses) == (2 if term == "工場" else 1)
+    # Автоматический режим выбирает одно чтение: пользовательская запись решает спор.
+    assert len(result.analyses) == 1
+    assert result.reason == "user_priority"

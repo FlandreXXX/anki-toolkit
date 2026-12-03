@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any, Literal, cast
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key, term_pattern
 
 from .archive import CHUNK, MAX_ARCHIVE, Record, parse_stored_pitch, read_json
 from .lexical import LexicalEntry, ReadingFacts, ReadingLookup, facts, spelling_keys
@@ -569,7 +569,27 @@ def priorities(db: sqlite3.Connection, ids: tuple[str, ...]) -> None:
 
 
 def keys(term: str, reading: str) -> tuple[str, str]:
+    return term_key(term), reading_key(reading)
+
+
+def legacy_keys(term: str, reading: str) -> tuple[str, str]:
     return normalize_kana_width(term), reading_key(reading)
+
+
+def _term_search(db: sqlite3.Connection, term_key: str) -> tuple[str, str]:
+    """Условие поиска по ключу написания и его параметр."""
+    if not any(char.isascii() and char.isalpha() for char in term_key):
+        return "term_key = ?", term_key
+    pattern = term_pattern(term_key, limit=db.getlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH))
+    # shortcut: oversized terms skip old-width aliases; raise SQLite's GLOB limit to search them.
+    return ("term_key GLOB ?", pattern) if pattern is not None else ("term_key = ?", term_key)
+
+
+def _term_sql(sql: str, clause: str, column: str = "term_key") -> str:
+    """Заменить точное сравнение ключа написания на широкий поиск по прежней ширине."""
+    if clause == f"{column} = ?":
+        return sql
+    return sql.replace(f"{column} = ?", f"{column} GLOB ?")
 
 
 class IndexWriter:
@@ -668,7 +688,7 @@ def lexical_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
 LOOKUP_SQL = """SELECT e.term, e.reading, v.pitch, s.id, s.manifest, s.priority,
                        e.ordinal, v.ordinal
                 FROM indexed.entries e
-                JOIN indexed.variants v ON v.entry = e.id
+                LEFT JOIN indexed.variants v ON v.entry = e.id
                 JOIN indexed.sources i ON i.id = e.source
                 JOIN main.sources s ON s.id = i.id AND s.token = i.token
                 WHERE e.term_key = ? AND e.reading_key = ?
@@ -683,10 +703,15 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
     # Манифест разбирается один раз на источник: строк вариантов у него может быть много.
     revisions: dict[str, str] = {}
     matches: list[Match] = []
+    term_clause, search_term = _term_search(db, term_key)
     try:
         for term, reading, pitch, source_id, manifest, priority, ordinal, variant in db.execute(
-            LOOKUP_SQL, (term_key, reading_key)
+            _term_sql(LOOKUP_SQL, term_clause, "e.term_key"), (search_term, reading_key)
         ):
+            if pitch is None:
+                raise DictionaryError(
+                    ErrorKind.INDEX_MISMATCH, "У точной акцентной записи отсутствуют варианты."
+                )
             if source_id not in revisions:
                 revision = json.loads(manifest)["archive"]["index"]["revision"]
                 if not isinstance(revision, str) or not revision.strip():
@@ -705,14 +730,22 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
                     variant,
                 )
             )
-    except (ValueError, TypeError, KeyError, RecursionError, DictionaryError) as error:
+    except DictionaryError as error:
+        if error.kind == ErrorKind.INDEX_MISMATCH:
+            raise
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
     if matches:
         return LookupResult("match", tuple(matches))
     if db.execute(
-        """SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
-           WHERE e.term_key = ? LIMIT 1""",
-        (term_key,),
+        _term_sql(
+            """SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
+               WHERE e.term_key = ? LIMIT 1""",
+            term_clause,
+            "e.term_key",
+        ),
+        (search_term,),
     ).fetchone():
         return LookupResult("reading_mismatch")
     if not any(
@@ -726,23 +759,42 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
 
 def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
     check_markers(db)
+    installed = installations(db)
     sources = {
         item.installation.source.id: item.installation.archive.index.revision
-        for item in installations(db)
-        if "readings" in item.installation.source.capabilities
-        and item.installation.archive.statistics.records_imported
+        for item in installed
+        if (
+            "readings" in item.installation.source.capabilities
+            and item.installation.archive.statistics.records_imported
+        )
+        or (
+            "pitch" in item.installation.source.capabilities
+            and item.installation.archive.statistics.variants
+        )
     }
     if not sources:
         return ReadingLookup("no_dictionary")
+    # Формат источника известен из манифеста: вычисление в SQL давало json_extract на строку.
+    user_sources = {
+        item.installation.source.id
+        for item in installed
+        if item.installation.source.format == "user"
+    }
     result: list[ReadingFacts] = []
+    term_clause, search_term = _term_search(db, term_key)
     try:
         if db.execute("PRAGMA indexed.user_version").fetchone()[0] >= 2:
             rows = db.execute(
-                """SELECT e.source, e.document FROM indexed.lexical_keys k
-                   JOIN indexed.lexical_entries e ON e.id = k.entry
-                   JOIN main.sources s ON s.id = e.source
-                   WHERE k.term = ? ORDER BY s.priority, s.id, e.ordinal""",
-                (term_key,),
+                _term_sql(
+                    """SELECT e.source, e.document FROM indexed.lexical_keys k
+                       JOIN indexed.lexical_entries e ON e.id = k.entry
+                       JOIN main.sources s ON s.id = e.source
+                       WHERE k.term = ?
+                       GROUP BY e.id ORDER BY s.priority, s.id, e.ordinal""",
+                    term_clause,
+                    "k.term",
+                ),
+                (search_term,),
             )
             for source_id, document in rows:
                 result.extend(
@@ -753,13 +805,42 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
                         sources[source_id],
                     )
                 )
-        if "user" in sources:
-            rows = db.execute(
-                """SELECT reading FROM indexed.entries WHERE source = 'user' AND term_key = ?
-                   ORDER BY ordinal""",
-                (term_key,),
+        rows = db.execute(
+            _term_sql(
+                """SELECT e.source, e.reading, COUNT(v.entry) AS variants
+                   FROM indexed.entries e
+                   LEFT JOIN indexed.variants v ON v.entry = e.id
+                   JOIN main.sources s ON s.id = e.source
+                   WHERE e.term_key = ?
+                   GROUP BY e.source, e.reading
+                   ORDER BY s.priority, s.id, MIN(e.ordinal)""",
+                term_clause,
+                "e.term_key",
+            ),
+            (search_term,),
+        )
+        seen: set[tuple[str, str]] = set()
+        for source_id, reading, variants in rows:
+            if not variants:
+                raise DictionaryError(
+                    ErrorKind.INDEX_MISMATCH,
+                    "У точной акцентной записи отсутствуют варианты.",
+                )
+            if (source_id, reading) in seen:
+                continue
+            seen.add((source_id, reading))
+            result.append(
+                ReadingFacts(
+                    source_id,
+                    sources[source_id],
+                    reading,
+                    origin="user" if source_id in user_sources else "pitch",
+                )
             )
-            result.extend(ReadingFacts("user", sources["user"], row[0]) for row in rows)
+    except DictionaryError as error:
+        if error.kind == ErrorKind.INDEX_MISMATCH:
+            raise
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные чтений.") from error
     except (ValueError, KeyError, TypeError, RecursionError, AttributeError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные чтений.") from error
     return ReadingLookup("found" if result else "not_found", tuple(result))

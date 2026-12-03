@@ -73,6 +73,9 @@ def json_document(result: Analysis | RequestAnalysis) -> dict[str, Any]:
 
     if isinstance(result, RequestAnalysis):
         body = asdict(result)
+        for candidate in body["candidates"]:
+            for fact in candidate["facts"]:
+                fact.pop("origin")
         body["analyses"] = [json_document(item) for item in result.analyses]
         return {"schema_version": 2, **body}
     body = asdict(result)
@@ -93,10 +96,9 @@ def lines(result: Analysis | RequestAnalysis) -> Iterator[str]:
     if isinstance(result, RequestAnalysis):
         if result.diagnostic is not None:
             yield result.diagnostic.message
-        if result.status == "ambiguous":
-            yield "Возможные чтения — " + ", ".join(
-                item.reading for item in result.candidates if item.decision == "ambiguous"
-            )
+        alternatives = [item.reading for item in result.candidates if item.decision != "selected"]
+        if alternatives:
+            yield "Другие чтения — " + ", ".join(alternatives)
         for item in result.analyses:
             yield from lines(item)
         return

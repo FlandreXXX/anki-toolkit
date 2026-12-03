@@ -11,10 +11,10 @@ from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import IO, Literal, Protocol
+from typing import IO, Any, Literal, Protocol
 from uuid import uuid4
 
-from anki_toolkit.core.text import normalize_kana_width
+from anki_toolkit.core.text import term_key
 
 from . import jmdict, storage, user
 from .archive import (
@@ -27,7 +27,7 @@ from .archive import (
     read_json,
     stage_file,
 )
-from .lexical import LexicalEntry, ReadingLookup, spelling_keys
+from .lexical import LexicalEntry, ReadingLookup, legacy_spelling_keys, spelling_keys
 from .model import (
     SOURCE_ID,
     ArchiveIndex,
@@ -464,7 +464,7 @@ class DictionaryService:
                 return ReadingLookup("no_dictionary")
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
-                return storage.lookup_readings(db, normalize_kana_width(term))
+                return storage.lookup_readings(db, term_key(term))
 
     def _user_snapshot(self) -> tuple[storage.Stored | None, tuple[user.UserEntry, ...]]:
         try:
@@ -618,12 +618,21 @@ class DictionaryService:
                     raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
                 rows_for_source = storage.lexical_rows if lexical else storage.pitch_rows
                 with closing(rows_for_source(db, source_id)) as rows:
+                    pending: tuple[Any, ...] | None = None
+
+                    def next_row() -> tuple[Any, ...] | None:
+                        nonlocal pending
+                        if pending is not None:
+                            row, pending = pending, None
+                            return row
+                        row = next(rows, None)
+                        return tuple(row) if row is not None else None
 
                     def compare(record: _Record) -> None:
-                        nonlocal ordinal
+                        nonlocal ordinal, pending
                         if isinstance(record, dict):
                             document = storage.json_text(record)
-                            legacy = storage.json_text(
+                            legacy_document = storage.json_text(
                                 record
                                 | {
                                     "senses": [
@@ -636,31 +645,57 @@ class DictionaryService:
                                     ]
                                 }
                             )
-                            expected = (
-                                ((ordinal, document, key, 1), (ordinal, legacy, key, 0))
-                                for key in sorted(spelling_keys(record))
-                            )
-                        else:
-                            term, reading, pitches = record
-                            prefix = (ordinal, term, reading, *storage.keys(term, reading))
-                            expected = (
-                                ((*prefix, variant, storage.json_text(pitch)),)
-                                for variant, pitch in enumerate(pitches)
-                            )
-                        for accepted in expected:
-                            row = next(rows, None)
-                            if row is None or tuple(row) not in accepted:
+                            key_sets = {
+                                tuple(sorted(spelling_keys(record))),
+                                tuple(sorted(legacy_spelling_keys(record))),
+                            }
+                            expected = {
+                                tuple((ordinal, content, key, qualified) for key in keys)
+                                for keys in key_sets
+                                for content, qualified in (
+                                    (document, 1),
+                                    (legacy_document, 0),
+                                )
+                            }
+                            actual = []
+                            while (row := next_row()) is not None and row[0] == ordinal:
+                                actual.append(row)
+                            if row is not None:
+                                pending = row
+                            if tuple(actual) not in expected:
                                 raise DictionaryError(
                                     ErrorKind.INDEX_MISMATCH,
                                     "Запись индекса расходится с исходными данными.",
                                     f"{source_id}/{ordinal}",
                                 )
+                        else:
+                            term, reading, pitches = record
+                            keys = {storage.keys(term, reading), storage.legacy_keys(term, reading)}
+                            for variant, pitch in enumerate(pitches):
+                                expected = {
+                                    (
+                                        ordinal,
+                                        term,
+                                        reading,
+                                        *key,
+                                        variant,
+                                        storage.json_text(pitch),
+                                    )
+                                    for key in keys
+                                }
+                                row = next_row()
+                                if row not in expected:
+                                    raise DictionaryError(
+                                        ErrorKind.INDEX_MISMATCH,
+                                        "Запись индекса расходится с исходными данными.",
+                                        f"{source_id}/{ordinal}",
+                                    )
                         ordinal += 1
 
                     with self._verified_archive(db, current, operation) as archive:
                         operation.report(Progress("verify", 0))
                         report = archive.scan(compare)
-                    if next(rows, None) is not None:
+                    if pending is not None or next(rows, None) is not None:
                         raise DictionaryError(ErrorKind.INDEX_MISMATCH, "В индексе лишние записи.")
                 self._match_report(current, report)
                 return current.installation

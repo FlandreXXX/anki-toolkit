@@ -5,7 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
 
 _REQUEST = re.compile(r"([^{}]*)\{([^{}]+)\}")
 _KANA = re.compile(r"[ぁ-ゖァ-ヺーゝゞヽヾ]")
@@ -49,6 +49,7 @@ class Mora:
 def _term_char(char: str) -> bool:
     return (
         _KANA.fullmatch(char) is not None
+        or (char.isascii() and char.isalpha())
         or char in "々〆〇・"
         or unicodedata.name(char, "").startswith(
             ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")
@@ -66,7 +67,7 @@ def parse_input(value: object) -> PitchInput:
 
 
 def _normalize_term(term: str) -> str:
-    normalized_term = normalize_kana_width(term)
+    normalized_term = term_key(term)
     if not normalized_term or not all(map(_term_char, normalized_term)):
         raise ValueError("Используйте японское написание без разметки и внутренних пробелов.")
     return normalized_term

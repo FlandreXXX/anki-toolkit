@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
+from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
+from anki_toolkit.dictionaries.model import ErrorKind, LookupResult, Match
 from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis, analyze_request
 from tests.dictionary_fixtures import archive, index, pitch
 from tests.e2e.deck_reference import read_notes
@@ -42,12 +44,12 @@ def words(tmp_path: Path) -> DictionaryService:
 @pytest.mark.parametrize(
     ("field", "readings", "reason"),
     [
-        ("{工場}", ["こうじょう", "こうば"], "same_senses"),
-        ("{事故}", ["じこ"], "common_over_limited"),
+        ("{工場}", ["こうじょう"], "source_order"),
+        ("{事故}", ["じこ"], "reading_commonness"),
         ("*{事故}", ["じこ", "ことゆえ"], "all"),
         ("こうば,こうじょう{工場}", ["こうば", "こうじょう"], "explicit"),
-        ("{生}", [], "ambiguous"),
-        ("{見物}", [], "ambiguous"),
+        ("{生}", ["せい"], "source_order"),
+        ("{見物}", ["けんぶつ"], "source_order"),
         ("{語}", ["ご"], "only_reading"),
         ("{ご}", ["ご"], "only_reading"),
     ],
@@ -55,7 +57,7 @@ def words(tmp_path: Path) -> DictionaryService:
 def test_resolution(words: DictionaryService, field: str, readings: list[str], reason: str) -> None:
     result = analyze_request(field, words)
     assert isinstance(result, RequestAnalysis) and result.reason == reason
-    assert result.status == ("no_accent_dictionary" if readings else "ambiguous")
+    assert result.status == "no_accent_dictionary"
     assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == readings
     if field == "{事故}":
         assert [(item.reading, item.decision) for item in result.candidates] == [
@@ -67,21 +69,31 @@ def test_resolution(words: DictionaryService, field: str, readings: list[str], r
 @pytest.mark.parametrize(
     ("left_sense", "right_sense", "right_priority", "reason"),
     [
-        ("<gloss>word</gloss>", "<gloss>word</gloss>", "news1", "same_senses"),
-        ("<gloss>word</gloss>", "<gloss>word</gloss>", "", "ambiguous"),
-        ("<gloss>word</gloss>", "<gloss>word</gloss><gloss>term</gloss>", "news1", "ambiguous"),
-        ("<gloss>word</gloss>", "<field>ling</field><gloss>word</gloss>", "news1", "ambiguous"),
+        ("<gloss>word</gloss>", "<gloss>word</gloss>", "news1", "source_order"),
+        ("<gloss>word</gloss>", "<gloss>word</gloss>", "", "reading_commonness"),
+        (
+            "<gloss>word</gloss>",
+            "<gloss>word</gloss><gloss>term</gloss>",
+            "news1",
+            "source_order",
+        ),
+        (
+            "<gloss>word</gloss>",
+            "<field>ling</field><gloss>word</gloss>",
+            "news1",
+            "source_order",
+        ),
         (
             "<gloss>word</gloss>",
             "<xref>語・ご</xref><s_inf>less colloquial than ご</s_inf><gloss>word</gloss>",
             "news1",
-            "same_senses",
+            "source_order",
         ),
         (
             "<gloss>word</gloss>",
             "<s_inf>less colloquial than ご</s_inf><gloss>word</gloss>",
             "news1",
-            "ambiguous",
+            "source_order",
         ),
     ],
 )
@@ -103,8 +115,7 @@ def test_meanings_between_articles(
     service.import_archive(jmdict_file(tmp_path / "lexical.gz", "".join(articles)))
     result = analyze_request("{語}", service)
     assert isinstance(result, RequestAnalysis) and result.reason == reason
-    expected = ["ご", "ことば"] if reason == "same_senses" else []
-    assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == expected
+    assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == ["ご"]
 
 
 @pytest.mark.parametrize(
@@ -114,10 +125,10 @@ def test_meanings_between_articles(
         ("news1", "dated", "", ["たび"]),
         ("news1", "obs", "", ["たび"]),
         ("nf42", "hist", "", ["たび"]),
-        ("nf42", "", "", []),
+        ("nf42", "", "", ["たび"]),
         ("", "sk", "", ["たび"]),
-        ("", "", "", []),
-        ("news1", "dated", "ichi1", []),
+        ("", "", "", ["たび"]),
+        ("news1", "dated", "ichi1", ["たび"]),
     ],
 )
 def test_usage_is_evaluated_on_original_forms(
@@ -145,7 +156,7 @@ def test_usage_is_evaluated_on_original_forms(
     assert isinstance(result, RequestAnalysis)
     assert [item.reading for item in result.candidates if item.decision == "selected"] == selected
     assert [fact.reading for fact in result.candidates[0].facts] == ["タビ", "たび"]
-    assert result.candidates[0].usage == ("common" if ordinary_priority == "news1" else "unmarked")
+    assert result.candidates[0].usage == "common"
     all_readings = analyze_request("*{旅}", service)
     assert isinstance(all_readings, RequestAnalysis)
     assert [item.reading for item in all_readings.candidates] == ["タビ", "りょ"]
@@ -158,8 +169,9 @@ def test_real_conflict_is_reported_for_a_single_candidate(tmp_path: Path) -> Non
     <sense><misc>hist</misc><gloss>word</gloss></sense></entry>"""
     service.import_archive(jmdict_file(tmp_path / "lexical.gz", article))
     result = analyze_request("{ご}", service)
-    assert isinstance(result, RequestAnalysis) and result.status == "ambiguous"
+    assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
     assert result.candidates[0].usage == "conflict"
+    assert result.candidates[0].decision == "selected"
     assert analyze_request("*{ご}", service).status == "no_accent_dictionary"
 
 
@@ -208,17 +220,27 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     assert alternative.contour is not None and alternative.contour.following_tone == "L"
     assert alternative.contour.downsteps == (2, 5)
     second = service.save_user_entry("電源を切る", "でんげんをきります", (0,))
-    assert analyze_request("{電源を切る}", service).status == "ambiguous"
+    for _ in range(2):
+        automatic = analyze_request("{電源を切る}", service)
+        assert isinstance(automatic, RequestAnalysis) and automatic.status == "found"
+        assert automatic.reason == "user_priority"
+        assert automatic.analyses[0].parsed is not None
+        assert automatic.analyses[0].parsed.reading == entry.reading
     assert analyze_request("*{電源を切る}", service).status == "found"
     with pytest.raises(DictionaryError):
         service.save_user_entry("電源を切る", entry.reading, ("X",), previous=entry)
     assert set(service.user_entries()) == {entry, second}
     service.verify("user")
     service.rebuild("user")
+    service.remove_user_entry(entry)
+    remaining = analyze_request("{電源を切る}", service)
+    assert isinstance(remaining, RequestAnalysis) and remaining.status == "found"
+    assert remaining.analyses[0].parsed is not None
+    assert remaining.analyses[0].parsed.reading == second.reading
 
     data = archive(tmp_path / "pitch.zip", index("original"), [pitch(0)])
     service.import_archive(data, source_id="external")
-    assert analyze_request("{文句}", service).status == "reading_not_found"
+    assert analyze_request("{文句}", service).status == "found"
     original = service.lookup("文句", "もんく").matches[0]
     override = service.save_user_entry("文句", "モンク", ("HLHH",))
     service.priority(("external", "user"))
@@ -240,27 +262,210 @@ def test_partial_results_and_user_reading_union(tmp_path: Path, words: Dictionar
     path = archive(
         tmp_path / "pitch.zip",
         index("source"),
-        [pitch(0, term="工場", reading="こうじょう")],
+        [pitch(0, term="工場", reading="こうば")],
     )
     words.import_archive(path)
-    partial = analyze_request("{工場}", words)
+    automatic = analyze_request("{工場}", words)
+    assert isinstance(automatic, RequestAnalysis) and automatic.status == "no_accent"
+    assert automatic.reason == "source_order"
+    assert automatic.analyses[0].parsed is not None
+    assert automatic.analyses[0].parsed.reading == "こうじょう"
+    partial = analyze_request("こうじょう,こうば{工場}", words)
     assert isinstance(partial, RequestAnalysis) and partial.status == "partial"
-    assert [item.status for item in partial.analyses] == ["found", "reading_mismatch"]
+    assert [item.status for item in partial.analyses] == ["reading_mismatch", "found"]
     words.save_user_entry("工場", "コウバ", ("LHL",))
     all_readings = analyze_request("{工場}", words)
     assert isinstance(all_readings, RequestAnalysis) and all_readings.status == "found"
-    assert len(all_readings.candidates) == 2 and len(all_readings.candidates[1].facts) == 2
+    assert len(all_readings.candidates) == 2
+    assert {fact.origin for fact in all_readings.candidates[1].facts} == {
+        "lexical",
+        "pitch",
+        "user",
+    }
     words.save_user_entry("工場", "はたば", ("HLL",))
-    assert analyze_request("{工場}", words).status == "ambiguous"
+    for _ in range(2):
+        automatic = analyze_request("{工場}", words)
+        assert isinstance(automatic, RequestAnalysis) and automatic.status == "found"
+        assert automatic.reason == "user_priority"
+        assert automatic.analyses[0].parsed is not None
+        assert automatic.analyses[0].parsed.reading == "コウバ"
     assert analyze_request("こうば{工場}", words).status == "found"
     assert analyze_request("{不明}", words).status == "reading_not_found"
 
 
-def test_user_accent_does_not_decide_between_meanings(words: DictionaryService) -> None:
-    assert analyze_request("{生}", words).status == "ambiguous"
+def test_user_accent_decides_between_meanings(words: DictionaryService) -> None:
+    assert analyze_request("{生}", words).status == "no_accent_dictionary"
     words.save_user_entry("生", "せい", (1,))
-    assert analyze_request("{生}", words).status == "ambiguous"
+    automatic = analyze_request("{生}", words)
+    assert isinstance(automatic, RequestAnalysis) and automatic.status == "found"
+    assert automatic.reason == "user_priority"
+    assert automatic.analyses[0].parsed is not None
+    assert automatic.analyses[0].parsed.reading == "せい"
     assert analyze_request("せい{生}", words).status == "found"
+
+
+@pytest.mark.parametrize(
+    ("left_priorities", "right_priorities", "expected", "reason"),
+    [
+        (("nf42",), ("nf03",), "ことば", "reading_frequency_group"),
+        (("nf07",), ("nf07",), "ご", "source_order"),
+        (("nf11",), (), "ご", "reading_frequency_group"),
+        (("nf42", "nf03"), ("nf04",), "ご", "reading_frequency_group"),
+    ],
+)
+def test_frequency_groups_and_stable_fallback(
+    tmp_path: Path,
+    left_priorities: tuple[str, ...],
+    right_priorities: tuple[str, ...],
+    expected: str,
+    reason: str,
+) -> None:
+    service = DictionaryService(tmp_path / "data")
+    entries = []
+    for identifier, reading, priorities in (
+        (1, "ご", left_priorities),
+        (2, "ことば", right_priorities),
+    ):
+        markers = "".join(f"<re_pri>{item}</re_pri>" for item in priorities)
+        entries.append(
+            f"<entry><ent_seq>{identifier}</ent_seq><k_ele><keb>語</keb></k_ele>"
+            f"<r_ele><reb>{reading}</reb>{markers}</r_ele>"
+            f"<sense><gloss>word</gloss></sense></entry>"
+        )
+    service.import_archive(jmdict_file(tmp_path / "lexical.gz", "".join(entries)))
+    for _ in range(2):
+        result = analyze_request("{語}", service)
+        assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
+        assert result.reason == reason
+        assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == [
+            expected
+        ]
+
+
+def test_reading_priority_precedes_shared_spelling_priority(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    article = """<entry><ent_seq>1</ent_seq>
+    <k_ele><keb>この間</keb><ke_pri>ichi1</ke_pri></k_ele>
+    <r_ele><reb>このかん</reb></r_ele>
+    <r_ele><reb>このあいだ</reb><re_pri>news1</re_pri></r_ele>
+    <sense><gloss>the other day</gloss></sense></entry>"""
+    service.import_archive(jmdict_file(tmp_path / "lexical.gz", article))
+
+    result = analyze_request("{この間}", service)
+    assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
+    assert result.reason == "reading_commonness"
+    assert [(item.reading, item.decision) for item in result.candidates] == [
+        ("このかん", "ambiguous"),
+        ("このあいだ", "selected"),
+    ]
+    assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == [
+        "このあいだ"
+    ]
+
+
+def test_auto_and_all_skip_unusable_external_readings() -> None:
+    dictionary = Mock(spec=DictionaryService)
+    dictionary.lookup_readings.return_value = ReadingLookup(
+        "found",
+        (
+            ReadingFacts("yomitan", "1", "abc", origin="pitch"),
+            ReadingFacts("yomitan", "1", "せい", origin="pitch"),
+        ),
+    )
+    dictionary.lookup.return_value = LookupResult("no_dictionary")
+
+    automatic = analyze_request("{生}", dictionary)
+    assert isinstance(automatic, RequestAnalysis) and automatic.status == "no_accent_dictionary"
+    assert [item.reading for item in automatic.candidates if item.decision == "selected"] == [
+        "せい"
+    ]
+    assert automatic.candidates[0].decision == "limited"
+    assert dictionary.lookup.call_args_list == [call("生", "せい")]
+
+    dictionary.lookup.reset_mock()
+    all_readings = analyze_request("*{生}", dictionary)
+    assert (
+        isinstance(all_readings, RequestAnalysis) and all_readings.status == "no_accent_dictionary"
+    )
+    assert [item.reading for item in all_readings.candidates if item.decision == "selected"] == [
+        "せい"
+    ]
+    assert dictionary.lookup.call_args_list == [call("生", "せい")]
+
+
+def test_auto_and_all_use_the_user_raw_reading_for_equivalent_keys() -> None:
+    dictionary = Mock(spec=DictionaryService)
+    dictionary.lookup_readings.return_value = ReadingLookup(
+        "found",
+        (
+            ReadingFacts("kanjium", "1", "キゃ", origin="pitch"),
+            ReadingFacts("user", "1", "きゃ", origin="user"),
+        ),
+    )
+    dictionary.lookup.return_value = LookupResult(
+        "match",
+        (Match("仮名", "きゃ", {"position": 0}, "user", "1", 0, 0, 0),),
+    )
+
+    for field in ("{仮名}", "*{仮名}"):
+        result = analyze_request(field, dictionary)
+        assert isinstance(result, RequestAnalysis) and result.status == "found"
+        assert len(result.candidates) == 1
+        assert result.candidates[0].reading == "きゃ"
+        assert result.analyses[0].parsed is not None
+        assert result.analyses[0].parsed.reading == "きゃ"
+        assert len(result.analyses[0].morae) == 1
+
+
+def test_candidate_uses_the_next_usable_raw_reading() -> None:
+    dictionary = Mock(spec=DictionaryService)
+    dictionary.lookup_readings.return_value = ReadingLookup(
+        "found",
+        (
+            ReadingFacts("kanjium", "1", "ノゝ", origin="pitch"),
+            ReadingFacts("jmdict", "1", "のゝ", entry_id="1", reading_info=("sk",)),
+        ),
+    )
+    dictionary.lookup.return_value = LookupResult("no_dictionary")
+
+    result = analyze_request("{仮名}", dictionary)
+    assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
+    assert result.candidates[0].reading == "のゝ"
+    assert result.analyses[0].parsed is not None
+    assert result.analyses[0].parsed.reading == "のゝ"
+
+
+def test_external_source_named_user_does_not_get_user_priority() -> None:
+    dictionary = Mock(spec=DictionaryService)
+    dictionary.lookup_readings.return_value = ReadingLookup(
+        "found",
+        (
+            ReadingFacts("user", "pitch-revision", "しょう", origin="pitch"),
+            ReadingFacts(
+                "jmdict", "lexical-revision", "せい", entry_id="1", reading_priorities=("ichi1",)
+            ),
+        ),
+    )
+    dictionary.lookup.return_value = LookupResult("no_dictionary")
+
+    result = analyze_request("{生}", dictionary)
+    assert isinstance(result, RequestAnalysis) and result.reason == "reading_commonness"
+    assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == ["せい"]
+
+
+def test_partial_results_do_not_hide_dictionary_errors() -> None:
+    dictionary = Mock(spec=DictionaryService)
+    dictionary.lookup.side_effect = (
+        LookupResult(
+            "match",
+            (Match("生", "せい", {"position": 1}, "pitch", "1", 0, 0, 0),),
+        ),
+        DictionaryError(ErrorKind.INDEX_MISMATCH, "Повреждён индекс."),
+    )
+
+    result = analyze_request("せい,しょう{生}", dictionary)
+    assert isinstance(result, RequestAnalysis) and result.status == "dictionary_error"
+    assert [item.status for item in result.analyses] == ["found", "dictionary_unavailable"]
 
 
 def test_user_cli_crud_preview_and_json_compatibility(

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import IO
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key
+from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.modules.pitch_accent.reading import parse_input, segment_morae
 from anki_toolkit.modules.pitch_accent.tones import interpret
 
@@ -39,7 +39,7 @@ class UserEntry:
 
     @property
     def key(self) -> tuple[str, str]:
-        return normalize_kana_width(self.term), reading_key(self.reading)
+        return term_key(self.term), reading_key(self.reading)
 
 
 def validated(term: str, reading: str, positions: tuple[int | str, ...]) -> UserEntry:

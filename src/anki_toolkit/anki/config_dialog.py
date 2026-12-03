@@ -7,7 +7,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.user import UserEntry, validated
 from anki_toolkit.modules.pitch_accent import (
@@ -188,12 +188,10 @@ class ConfigDialog(_qt.QDialog):
 
     def _filter_entries(self) -> None:
         query = self.user_filter.text().strip()
-        term, reading = normalize_kana_width(query), reading_key(query)
+        term, reading = term_key(query), reading_key(query)
         first = -1
         for row, entry in enumerate(self.entries):
-            visible = term in normalize_kana_width(entry.term) or reading in reading_key(
-                entry.reading
-            )
+            visible = term in term_key(entry.term) or reading in reading_key(entry.reading)
             self.users.item(row).setHidden(not visible)
             if visible and first == -1:
                 first = row
@@ -264,11 +262,13 @@ class ConfigDialog(_qt.QDialog):
         if isinstance(result, RequestAnalysis):
             if result.diagnostic is not None:
                 sections.append(f"<p>{escape(result.diagnostic.message)}</p>")
-            if result.status == "ambiguous":
+            if result.mode == "auto" and any(
+                item.decision != "selected" for item in result.candidates
+            ):
                 options = ", ".join(
-                    item.reading for item in result.candidates if item.decision == "ambiguous"
+                    item.reading for item in result.candidates if item.decision != "selected"
                 )
-                sections.append(f"<p>Возможные чтения — {escape(options)}</p>")
+                sections.append(f"<p>Альтернативные чтения — {escape(options)}</p>")
             results = result.analyses
         else:
             results = (result,)

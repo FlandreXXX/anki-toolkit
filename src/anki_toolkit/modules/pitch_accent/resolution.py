@@ -2,32 +2,24 @@
 
 import re
 from dataclasses import dataclass, replace
-from itertools import combinations
 from typing import Literal, Protocol
 
-from anki_toolkit.core.text import reading_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key
 from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
 from anki_toolkit.dictionaries.model import DictionaryError, ErrorKind
 
 from .analysis import Analysis, Diagnostic, PitchLookup, analyze
-from .reading import ReadingRequest, parse_request
+from .reading import ReadingRequest, parse_request, segment_morae
 
 _COMMON = frozenset({"ichi1", "news1", "spec1", "spec2", "gai1"})
+_SECONDARY_COMMON = frozenset({"ichi2", "news2", "gai2"})
 _LIMITED = frozenset({"arch", "obs", "hist", "dated", "rare", "poet"})
 _READING_LIMITED = frozenset({"ok", "rk", "sk"})
 _SPELLING_LIMITED = frozenset({"oK", "rK", "sK"})
 _FREQUENCY_GROUP = re.compile(r"nf[0-9]{2}")
+_USAGE_RANK = {"common": 2, "unmarked": 1, "conflict": 0, "limited": -1}
 
 type Usage = Literal["common", "limited", "unmarked", "conflict"]
-type Meaning = tuple[
-    frozenset[tuple[str, str, str | None]],
-    frozenset[str],
-    frozenset[str],
-    frozenset[str],
-    frozenset[str],
-    frozenset[str],
-    frozenset[str],
-]
 type RequestStatus = Literal[
     "found",
     "partial",
@@ -73,7 +65,7 @@ def _usage(items: tuple[ReadingFacts, ...]) -> Usage:
             or (item.senses and all(_LIMITED.intersection(s["misc"]) for _, s in item.senses))
         )
         limited = reading_limited or bool(_SPELLING_LIMITED.intersection(item.spelling_info))
-        common = bool(_COMMON.intersection(item.reading_priorities))
+        common = bool(_COMMON.intersection((*item.spelling_priorities, *item.reading_priorities)))
         if reading_limited and common and "sk" not in item.reading_info:
             return "conflict"
         if item.entry_id is not None:
@@ -91,69 +83,81 @@ def _lexical_facts(items: tuple[ReadingFacts, ...]) -> tuple[ReadingFacts, ...]:
     return ordinary or lexical
 
 
-def _sense_ids(candidate: Candidate) -> frozenset[tuple[str, str, str, int]]:
+def _frequency_group(priorities: tuple[str, ...]) -> int:
+    return min(
+        (int(priority[2:]) for priority in priorities if _FREQUENCY_GROUP.fullmatch(priority)),
+        default=49,
+    )
+
+
+def _priority_rank(priorities: tuple[str, ...], usage: Usage) -> int:
+    if usage in {"limited", "conflict"}:
+        return 0
+    if _COMMON.intersection(priorities):
+        return 2
+    return int(bool(_SECONDARY_COMMON.intersection(priorities)))
+
+
+def _rank(candidate: Candidate) -> tuple[int, int, int, int, int]:
     facts = _lexical_facts(candidate.facts)
-    if any(
-        not fact.senses or any(not sense["glosses"] for _, sense in fact.senses) for fact in facts
-    ):
-        return frozenset()
-    return frozenset(
-        (fact.source_id, fact.revision, fact.entry_id, index)
-        for fact in facts
-        if fact.entry_id is not None
-        for index, _ in fact.senses
+    reading_priorities = tuple(priority for fact in facts for priority in fact.reading_priorities)
+    spelling_priorities = tuple(priority for fact in facts for priority in fact.spelling_priorities)
+    return (
+        _priority_rank(reading_priorities, candidate.usage),
+        -_frequency_group(reading_priorities),
+        _priority_rank(spelling_priorities, candidate.usage),
+        -_frequency_group(spelling_priorities),
+        _USAGE_RANK[candidate.usage],
     )
 
 
-def _meanings(candidate: Candidate, term: str, other: Candidate) -> frozenset[Meaning]:
-    meanings: set[Meaning] = set()
-    for fact in _lexical_facts(candidate.facts):
-        for _, sense in fact.senses:
-            qualifiers = sense.get("qualifiers")
-            if qualifiers is None or not sense["glosses"]:
-                return frozenset()
-            notes = set(qualifiers["notes"])
-            for other_fact in _lexical_facts(other.facts):
-                reading = other_fact.reading
-                if f"{term}・{reading}" in qualifiers["references"]:
-                    notes.difference_update(
-                        (f"less colloquial than {reading}", f"more colloquial than {reading}")
-                    )
-            meanings.add(
-                (
-                    frozenset((g["text"], g["language"], g["type"]) for g in sense["glosses"]),
-                    frozenset(sense["pos"]),
-                    frozenset(sense["misc"]),
-                    frozenset(sense["dialect"]),
-                    frozenset(qualifiers["fields"]),
-                    frozenset(qualifiers["antonyms"]),
-                    frozenset(notes),
-                )
-            )
-    return frozenset(meanings)
+def _technically_usable(reading: str) -> bool:
+    try:
+        segment_morae(normalize_kana_width(reading.strip(" \u3000")))
+    except ValueError:
+        return False
+    return True
 
 
-def _same_meanings(left: Candidate, right: Candidate, term: str) -> bool:
-    left_ids, right_ids = _sense_ids(left), _sense_ids(right)
-    if not left_ids or not right_ids:
-        return False
-    if left_ids == right_ids:
-        return True
-    if left.usage != "common" or right.usage != "common":
-        return False
-    if {sense[:3] for sense in left_ids} & {sense[:3] for sense in right_ids}:
-        return False
-    return bool(meanings := _meanings(left, term, right)) and meanings == _meanings(
-        right, term, left
+def _representative_reading(items: list[ReadingFacts], *, all_readings: bool) -> str:
+    user_reading = next(
+        (
+            item.reading
+            for item in items
+            if item.origin == "user" and _technically_usable(item.reading)
+        ),
+        None,
+    )
+    if user_reading is not None:
+        return user_reading
+    ordinary = [item for item in items if "sk" not in item.reading_info]
+    eligible = items if all_readings or not ordinary else ordinary
+    return next(
+        (item.reading for item in eligible if _technically_usable(item.reading)),
+        next(
+            (item.reading for item in items if _technically_usable(item.reading)),
+            items[0].reading,
+        ),
     )
 
 
-def _frequency_evidence(candidate: Candidate) -> bool:
-    return any(
-        _FREQUENCY_GROUP.fullmatch(priority)
-        for fact in _lexical_facts(candidate.facts)
-        for priority in fact.reading_priorities
+def _selection_reason(scores: tuple[tuple[int, int, int, int, int], ...], selected: int) -> str:
+    if len(scores) == 1:
+        return "only_reading"
+    runner_up = max(
+        (index for index in range(len(scores)) if index != selected), key=scores.__getitem__
     )
+    labels = (
+        "reading_commonness",
+        "reading_frequency_group",
+        "spelling_commonness",
+        "spelling_frequency_group",
+        "usage_restriction",
+    )
+    for level, label in enumerate(labels):
+        if scores[selected][level] != scores[runner_up][level]:
+            return label
+    return "source_order"
 
 
 def _candidates(
@@ -164,21 +168,28 @@ def _candidates(
         grouped.setdefault(reading_key(item.reading), []).append(item)
     candidates = tuple(
         Candidate(
-            (
-                items[0]
-                if all_readings
-                else next((fact for fact in items if "sk" not in fact.reading_info), items[0])
-            ).reading,
+            _representative_reading(items, all_readings=all_readings),
             _usage(_lexical_facts(tuple(items))),
             tuple(items),
             "selected",
         )
         for items in grouped.values()
     )
+    usable = tuple(item for item in candidates if _technically_usable(item.reading))
     if all_readings:
-        return candidates, "all"
-    if len(candidates) == 1 and candidates[0].usage != "conflict":
-        return candidates, "only_reading"
+        if not usable:
+            return tuple(
+                replace(item, decision="limited") for item in candidates
+            ), "no_usable_reading"
+        return (
+            tuple(
+                replace(item, decision="selected" if item in usable else "limited")
+                for item in candidates
+            ),
+            "all",
+        )
+    if not usable:
+        return tuple(replace(item, decision="limited") for item in candidates), "no_usable_reading"
     ordinary_entries = {
         (fact.source_id, fact.revision, fact.entry_id)
         for item in candidates
@@ -187,43 +198,39 @@ def _candidates(
     }
     active = tuple(
         item
-        for item in candidates
+        for item in usable
         if not all(
             "sk" in fact.reading_info
             and (fact.source_id, fact.revision, fact.entry_id) in ordinary_entries
             for fact in item.facts
         )
     )
-    ordinary = active
-    current = tuple(item for item in active if item.usage != "limited")
-    attested = (
-        len(current) == 1 and current[0].usage == "unmarked" and _frequency_evidence(current[0])
+    if not active:
+        active = usable
+    user_readings = tuple(
+        item for item in active if any(fact.origin == "user" for fact in item.facts)
     )
-    if attested or any(item.usage == "common" for item in active):
-        active = current
-    if len(active) == 1 and active[0].usage != "conflict":
-        if len(ordinary) == 1:
-            reason = "ordinary_over_search"
-        else:
-            reason = (
-                "common_over_limited" if active[0].usage == "common" else "attested_over_limited"
-            )
-    elif all(item.usage != "conflict" for item in active) and all(
-        _same_meanings(left, right, term) for left, right in combinations(active, 2)
-    ):
-        reason = "same_senses"
+    if user_readings:
+        active = user_readings
+        selected = active[0]
+        reason = "only_reading" if len(candidates) == 1 else "user_priority"
     else:
-        reason = "ambiguous"
+        scores = tuple(map(_rank, active))
+        selected_index = max(range(len(active)), key=scores.__getitem__)
+        selected = active[selected_index]
+        reason = _selection_reason(scores, selected_index)
     return (
         tuple(
             replace(
                 item,
                 decision=(
                     "limited"
-                    if item not in active
-                    else "ambiguous"
-                    if reason == "ambiguous"
+                    if item not in active or item not in usable
                     else "selected"
+                    if item is selected
+                    else "limited"
+                    if item.usage == "limited"
+                    else "ambiguous"
                 ),
             )
             for item in candidates
@@ -259,11 +266,13 @@ def _readings(
         )
     candidates, reason = _candidates(lookup, request.term, all_readings=request.mode == "all")
     base = replace(base, candidates=candidates, reason=reason)
-    if reason == "ambiguous":
+    if reason == "no_usable_reading":
         return replace(
             base,
-            status="ambiguous",
-            diagnostic=Diagnostic("ambiguous", "Укажите чтение явно."),
+            status="reading_not_found",
+            diagnostic=Diagnostic(
+                "reading_not_found", "В словарях нет технически пригодного чтения."
+            ),
         )
     inputs = tuple(
         f"{item.reading}{{{request.term}}}" for item in candidates if item.decision == "selected"
@@ -276,11 +285,7 @@ def _analyze_pairs(
 ) -> RequestAnalysis:
     results = tuple(analyze(item, dictionary) for item in inputs)
     statuses = {result.status for result in results}
-    if statuses == {"found"}:
-        status = "found"
-    elif "found" in statuses:
-        status = "partial"
-    elif any(
+    if any(
         result.diagnostic is not None
         and result.diagnostic.dictionary_kind is not None
         and result.diagnostic.dictionary_kind
@@ -291,6 +296,10 @@ def _analyze_pairs(
         for result in results
     ):
         status = "dictionary_error"
+    elif statuses == {"found"}:
+        status = "found"
+    elif "found" in statuses:
+        status = "partial"
     elif statuses == {"dictionary_unavailable"}:
         status = "no_accent_dictionary"
     elif "invalid_input" in statuses and base.mode == "multiple":

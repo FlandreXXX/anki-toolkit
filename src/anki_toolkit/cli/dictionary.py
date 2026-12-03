@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anki_toolkit.core.config import DictionariesConfig
-from anki_toolkit.core.text import normalize_kana_width, reading_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
 
 if TYPE_CHECKING:
     from anki_toolkit.dictionaries import DictionaryService
@@ -172,7 +172,7 @@ def _user_command(
         return 0, {"entries": [asdict(item) for item in service.user_entries()]}
     previous = None
     if action in {"edit", "remove"}:
-        key = normalize_kana_width(args.term), reading_key(args.reading)
+        key = term_key(args.term), reading_key(args.reading)
         previous = next((item for item in service.user_entries() if item.key == key), None)
         if previous is None:
             return EXIT_NOT_FOUND, {"status": "not_found"}

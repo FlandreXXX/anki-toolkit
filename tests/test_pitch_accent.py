@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from anki_toolkit.cli.main import main
-from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 from anki_toolkit.modules.pitch_accent import analyze, interpret, parse_input, segment_morae
+from anki_toolkit.modules.pitch_accent.reading import parse_request
 
 from .dictionary_fixtures import archive, index, pitch
 
@@ -47,6 +48,31 @@ def test_parsing_preserves_width_and_composed_forms() -> None:
     assert [mora.text for mora in segment_morae(parsed.display_reading)] == list("ガぎパー")
 
 
+def test_latin_terms_accept_ascii_and_fullwidth_letters() -> None:
+    ascii_term = parse_input("てぃーしゃつ{Tシャツ}")
+    fullwidth_term = parse_input("てぃーしゃつ{Ｔシャツ}")
+    assert ascii_term.normalized_term == fullwidth_term.normalized_term == "Tシャツ"
+    assert fullwidth_term.term == "Ｔシャツ"
+    assert parse_input("でぃーきゅーえぬ{DQN}").normalized_term == "DQN"
+    assert parse_request("{Yシャツ}").mode == "auto"
+    assert parse_request("てぃーしゃつ{Tシャツ}").mode == "single"
+    assert parse_request("てぃーしゃつ,わいしゃつ{Ｔシャツ}").mode == "multiple"
+    assert parse_request("*{PETボトル}").mode == "all"
+
+
+def test_user_dictionary_matches_latin_terms_across_widths(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    entry = service.save_user_entry("Ｔシャツ", "てぃーしゃつ", (0,))
+
+    assert service.lookup("Tシャツ", "てぃーしゃつ").matches[0].source_id == "user"
+    (reading,) = service.lookup_readings("Tシャツ").readings
+    assert reading.origin == "user"
+    with pytest.raises(DictionaryError):
+        service.save_user_entry("Tシャツ", "てぃーしゃつ", (0,))
+    service.remove_user_entry(entry)
+    assert service.user_entries() == ()
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -63,7 +89,6 @@ def test_parsing_preserves_width_and_composed_forms() -> None:
         "ご{語}です",
         "ご{語}ご{語}",
         "ご｛語｝",
-        "ご{a}",
         "語{語}",
         "ご{語\n}",
         "ご{語\u200d}",

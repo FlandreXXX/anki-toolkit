@@ -23,9 +23,14 @@ def _read(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_FULLWIDTH_LATIN = str.maketrans(
+    {chr(code): chr(code - 0xFEE0) for code in (*range(0xFF21, 0xFF3B), *range(0xFF41, 0xFF5B))}
+)
+
+
 def _width_key(text: str) -> str:
     wide = re.sub(r"[\uff61-\uff9f]+", lambda match: unicodedata.normalize("NFKC", match[0]), text)
-    return unicodedata.normalize("NFC", wide)
+    return unicodedata.normalize("NFC", wide).translate(_FULLWIDTH_LATIN)
 
 
 def _reading_key(text: str) -> str:

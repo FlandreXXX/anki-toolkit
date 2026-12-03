@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
-from anki_toolkit.core.text import normalize_kana_width
+from anki_toolkit.core.text import normalize_kana_width, term_key
 
 
 class Spelling(TypedDict):
@@ -61,6 +61,7 @@ class ReadingFacts:
     reading_priorities: tuple[str, ...] = ()
     reading_info: tuple[str, ...] = ()
     senses: tuple[tuple[int, Sense], ...] = ()
+    origin: Literal["lexical", "pitch", "user"] = "lexical"
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,13 +72,19 @@ class ReadingLookup:
 
 def spelling_keys(entry: LexicalEntry) -> tuple[str, ...]:
     return tuple(
+        dict.fromkeys(term_key(form["text"]) for form in (*entry["spellings"], *entry["readings"]))
+    )
+
+
+def legacy_spelling_keys(entry: LexicalEntry) -> tuple[str, ...]:
+    return tuple(
         dict.fromkeys(
             normalize_kana_width(form["text"]) for form in (*entry["spellings"], *entry["readings"])
         )
     )
 
 
-def facts(term_key: str, entry: LexicalEntry, source_id: str, revision: str) -> list[ReadingFacts]:
+def facts(term: str, entry: LexicalEntry, source_id: str, revision: str) -> list[ReadingFacts]:
     result: list[ReadingFacts] = []
     effective_senses: list[Sense] = []
     pos: list[str] = []
@@ -87,11 +94,7 @@ def facts(term_key: str, entry: LexicalEntry, source_id: str, revision: str) -> 
         effective = sense.copy()
         effective["pos"] = pos
         effective_senses.append(effective)
-    spellings = [
-        spelling
-        for spelling in entry["spellings"]
-        if normalize_kana_width(spelling["text"]) == term_key
-    ]
+    spellings = [spelling for spelling in entry["spellings"] if term_key(spelling["text"]) == term]
     for form in entry["readings"]:
         reading = form["text"]
         applicable = [
@@ -100,7 +103,7 @@ def facts(term_key: str, entry: LexicalEntry, source_id: str, revision: str) -> 
             if not form["only_kana"]
             and (not form["spellings"] or spelling["text"] in form["spellings"])
         ]
-        if normalize_kana_width(reading) == term_key:
+        if term_key(reading) == term:
             applicable.append(Spelling(text="", priorities=[], info=[]))
         for spelling in applicable:
             senses = tuple(
