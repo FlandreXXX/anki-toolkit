@@ -96,14 +96,33 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
                 widget.findChild(_QT.QLineEdit, "term").setText("お嬢さん")
                 widget.findChild(_QT.QLineEdit, "reading").setText("おじょうさん")
                 click(widget, "buildMorae")
-                click(widget, "addVariant")
             table = widget.findChild(_QT.QTableWidget, "toneTable")
-            table.cellWidget(0, 0).setCurrentText("H" if create else "L")
-            table.cellWidget(0, table.columnCount() - 1).setCurrentText("H")
             save = widget.findChild(_QT.QPushButton, "saveEntry")
+            preview = widget.findChild(_QT.QTextBrowser, "contourPreview")
+            following = table.columnCount() - 1
+            if create:
+                click(widget, "previewEntry")
+                assert not save.isEnabled() and "мор" in preview.toPlainText()
+                for col in range(following):
+                    if col != 1:
+                        table.cellWidget(0, col).setCurrentText("L")
+                table.cellWidget(0, following).setCurrentText("H")
+                click(widget, "previewEntry")
+                assert not save.isEnabled() and "варианта 1" in preview.toPlainText()
+                table.cellWidget(0, 1).setCurrentText("L")
+                click(widget, "addVariant")
+                click(widget, "previewEntry")
+                assert not save.isEnabled() and "варианта 2" in preview.toPlainText()
+                for col in range(following):
+                    table.cellWidget(1, col).setCurrentText("L")
+            else:
+                click(widget, "previewEntry")
+                assert save.isEnabled()
+                table.cellWidget(0, 0).setCurrentText("H")
+                table.cellWidget(0, following).setCurrentText("L")
             assert not save.isEnabled()
             click(widget, "previewEntry")
-            assert "●" in widget.findChild(_QT.QTextBrowser, "contourPreview").toPlainText()
+            assert "●" in preview.toPlainText()
             click(widget, "saveEntry")
         except Exception:
             failures.append(traceback.format_exc())
@@ -146,7 +165,7 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
             click(dialog, "addEntry")
             _wait_for_save(dialog)
             first = next(item for item in service.user_entries() if item != other)
-            assert len(first.positions) == 2 and first.positions[0] == "HLLLLH"
+            assert first.positions == ("LLLLLH", "LLLLL")
             assert service.lookup(first.term, first.reading).matches[0].source_id == "user"
             assert users.count() == 2 and users.currentItem().text().startswith("お嬢さん")
             user_filter.setText("デンゲン")
@@ -157,7 +176,7 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
             click(dialog, "editEntry")
             _wait_for_save(dialog)
             edited = next(item for item in service.user_entries() if item != other)
-            assert edited.positions[0] == "LLLLLH"
+            assert edited.positions == ("HLLLLL", "LLLLL")
             _QT.QTimer.singleShot(20, confirm)
             click(dialog, "removeEntry")
             _wait_for_save(dialog)

@@ -192,13 +192,21 @@ def test_invalid_request_never_uses_dictionary(field: str) -> None:
 def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     directory = tmp_path / "data"
     service = DictionaryService(directory)
+    assert analyze_request("{電源を切る}", service).status == "no_reading_dictionary"
+    assert analyze_request("でんげんをきる{電源を切る}", service).status == "dictionary_unavailable"
+    # Синтетические контуры для проверки нескольких падений и неизвестного следующего тона.
     entry = service.save_user_entry("電源を切る", "でんげんをきる", ("LHHLLLL", "HHLLHLLL"))
     assert service.lookup("電源を切る", "でんげんをきる").matches[0].source_id == "user"
-    result = analyze_request("{電源を切る}", DictionaryService(directory))
+    reopened = DictionaryService(directory)
+    result = analyze_request("{電源を切る}", reopened)
     assert isinstance(result, RequestAnalysis) and result.status == "found"
-    contour = result.analyses[0].variants[0].contour
-    assert contour is not None and contour.following_tone is None
-    assert len(result.analyses[0].variants) == 2
+    explicit = analyze_request("でんげんをきる{電源を切る}", reopened)
+    assert isinstance(explicit, Analysis)
+    first, alternative = result.analyses[0].variants
+    assert explicit.variants == (first, alternative)
+    assert first.contour is not None and first.contour.following_tone is None
+    assert alternative.contour is not None and alternative.contour.following_tone == "L"
+    assert alternative.contour.downsteps == (2, 5)
     second = service.save_user_entry("電源を切る", "でんげんをきります", (0,))
     assert analyze_request("{電源を切る}", service).status == "ambiguous"
     assert analyze_request("*{電源を切る}", service).status == "found"
@@ -216,6 +224,10 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     service.priority(("external", "user"))
     match, fallback = service.lookup("文句", "もんく").matches
     assert match.source_id == "user" and fallback.source_id == original.source_id
+    restarted = analyze_request("もんく{文句}", DictionaryService(directory))
+    assert isinstance(restarted, Analysis)
+    assert restarted.variants[0].contour is not None
+    assert restarted.variants[0].contour.following_tone == "H"
     edited = service.save_user_entry("文句", "もんく", (1,), previous=override)
     with pytest.raises(DictionaryError):
         service.remove_user_entry(override)
@@ -242,6 +254,13 @@ def test_partial_results_and_user_reading_union(tmp_path: Path, words: Dictionar
     assert analyze_request("{工場}", words).status == "ambiguous"
     assert analyze_request("こうば{工場}", words).status == "found"
     assert analyze_request("{不明}", words).status == "reading_not_found"
+
+
+def test_user_accent_does_not_decide_between_meanings(words: DictionaryService) -> None:
+    assert analyze_request("{生}", words).status == "ambiguous"
+    words.save_user_entry("生", "せい", (1,))
+    assert analyze_request("{生}", words).status == "ambiguous"
+    assert analyze_request("せい{生}", words).status == "found"
 
 
 def test_user_cli_crud_preview_and_json_compatibility(

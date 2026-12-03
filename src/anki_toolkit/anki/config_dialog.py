@@ -343,6 +343,8 @@ class ConfigDialog(_qt.QDialog):
 
 
 class EntryDialog(_qt.QDialog):
+    _UNSET = "Не задан"
+
     def __init__(self, previous: UserEntry | None, parent: Any) -> None:
         super().__init__(parent)
         self.setWindowTitle("Пользовательская запись")
@@ -400,7 +402,7 @@ class EntryDialog(_qt.QDialog):
         self.table.setRowCount(0)
         self.table.setColumnCount(len(morae) + 1)
         self.table.setHorizontalHeaderLabels([mora.text for mora in morae] + ["Следующий"])
-        for position in positions or ("L" * len(morae),):
+        for position in positions or (None,):
             self._add(position)
         self.table.resizeColumnsToContents()
 
@@ -408,15 +410,16 @@ class EntryDialog(_qt.QDialog):
         if not self.morae:
             return
         self._invalidate()
-        contour = interpret(
-            position if position is not None else "L" * len(self.morae), len(self.morae)
-        )
+        tones = (None,) * self.table.columnCount()
+        if position is not None:
+            contour = interpret(position, len(self.morae))
+            tones = (*contour.tones, contour.following_tone)
         row = self.table.rowCount()
         self.table.insertRow(row)
-        for i, tone in enumerate((*contour.tones, contour.following_tone)):
+        for i, tone in enumerate(tones):
             pick = _qt.QComboBox()
-            pick.addItems(["H", "L"] if i < len(self.morae) else ["H", "L", "Не задан"])
-            pick.setCurrentText(tone or "Не задан")
+            pick.addItems([self._UNSET, "H", "L"])
+            pick.setCurrentText(tone or self._UNSET)
             pick.currentTextChanged.connect(self._invalidate)
             self.table.setCellWidget(row, i, pick)
 
@@ -431,16 +434,22 @@ class EntryDialog(_qt.QDialog):
         if reading != self.current_reading or not self.morae:
             self.view.setPlainText("Разбейте текущее чтение на моры перед предпросмотром.")
             return
-        positions = tuple(
-            "".join(
-                tone
+        positions: list[str] = []
+        for row in range(self.table.rowCount()):
+            tones = [
+                self.table.cellWidget(row, col).currentText()
                 for col in range(self.table.columnCount())
-                if (tone := self.table.cellWidget(row, col).currentText()) in {"H", "L"}
-            )
-            for row in range(self.table.rowCount())
-        )
+            ]
+            missing = [str(col) for col, tone in enumerate(tones[:-1], 1) if tone == self._UNSET]
+            if missing:
+                self.view.setPlainText(
+                    f"Задайте тоны мор варианта {row + 1}: {', '.join(missing)}."
+                )
+                return
+            following = tones[-1] if tones[-1] != self._UNSET else ""
+            positions.append("".join(tones[:-1]) + following)
         try:
-            self.entry = validated(self.term.text(), self.reading.text(), positions)
+            self.entry = validated(self.term.text(), self.reading.text(), tuple(positions))
         except ValueError as error:
             self.view.setPlainText(str(error))
             return
