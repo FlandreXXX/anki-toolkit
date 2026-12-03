@@ -7,7 +7,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from anki_toolkit.core.text import normalize_kana_width
+from anki_toolkit.core.text import normalize_kana_width, reading_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.user import UserEntry, validated
 from anki_toolkit.modules.pitch_accent import (
@@ -97,9 +97,14 @@ class ConfigDialog(_qt.QDialog):
         users.setObjectName("userTab")
         tabs.addTab(users, "Пользовательские записи")
         users_layout = _qt.QVBoxLayout(users)
+        self.user_filter = _qt.QLineEdit()
+        self.user_filter.setObjectName("userFilter")
+        self.user_filter.setPlaceholderText("Поиск по написанию или чтению")
+        users_layout.addWidget(self.user_filter)
         self.users = _qt.QListWidget()
         self.users.setObjectName("userEntries")
         users_layout.addWidget(self.users)
+        self.user_filter.textChanged.connect(self._filter_entries)
         user_actions = _qt.QHBoxLayout()
         users_layout.addLayout(user_actions)
         _button("Добавить…", lambda: self._edit(None), user_actions, "addEntry")
@@ -113,6 +118,9 @@ class ConfigDialog(_qt.QDialog):
         analysis_layout.addWidget(_qt.QLabel("Написание или чтение{написание}"))
         self.analysis_input = _qt.QLineEdit()
         self.analysis_input.setObjectName("analysisInput")
+        self.analysis_input.setPlaceholderText(
+            "{написание}, чтение{написание}, чтение,чтение{написание}, *{написание}"
+        )
         analysis_layout.addWidget(self.analysis_input)
         _button("Разобрать", self._analyze, analysis_layout, "analyze")
         self.analysis_view = _qt.QTextBrowser()
@@ -163,8 +171,7 @@ class ConfigDialog(_qt.QDialog):
             self.entries = self.service.user_entries()
             for item in self.entries:
                 self.users.addItem(f"{item.term} — {item.reading} ({len(item.positions)})")
-            if self.entries:
-                self.users.setCurrentRow(0)
+            self._filter_entries()
         except DictionaryError as error:
             if error.kind != ErrorKind.STORAGE_MISSING:
                 self.status.setText(error.message)
@@ -175,7 +182,23 @@ class ConfigDialog(_qt.QDialog):
 
     def _entry(self) -> UserEntry | None:
         row = self.users.currentRow()
-        return self.entries[row] if 0 <= row < len(self.entries) else None
+        if 0 <= row < len(self.entries) and not self.users.item(row).isHidden():
+            return self.entries[row]
+        return None
+
+    def _filter_entries(self) -> None:
+        query = self.user_filter.text().strip()
+        term, reading = normalize_kana_width(query), reading_key(query)
+        first = -1
+        for row, entry in enumerate(self.entries):
+            visible = term in normalize_kana_width(entry.term) or reading in reading_key(
+                entry.reading
+            )
+            self.users.item(row).setHidden(not visible)
+            if visible and first == -1:
+                first = row
+        if self._entry() is None:
+            self.users.setCurrentRow(first)
 
     def _run(self, action: Callable[[], Any], describe: Callable[[Any], str] | None = None) -> None:
         def finish(task: Future[Any]) -> None:

@@ -7,7 +7,7 @@ from typing import Literal
 
 from anki_toolkit.core.text import normalize_kana_width, reading_key
 
-_PAIR = re.compile(r"([^{}]+)\{([^{}]+)\}")
+_REQUEST = re.compile(r"([^{}]*)\{([^{}]+)\}")
 _KANA = re.compile(r"[ぁ-ゖァ-ヺーゝゞヽヾ]")
 _SMALL = frozenset("ァィゥェォャュョヮ")
 # Ёон и сочетания из таблиц и примечаний к 外来語の表記.
@@ -58,8 +58,8 @@ def _term_char(char: str) -> bool:
 
 def parse_input(value: object) -> PitchInput:
     """Разобрать одну пару, сохраняя исходные формы обоих компонентов."""
-    pair = _PAIR.fullmatch(value.strip(" \u3000")) if isinstance(value, str) else None
-    if pair is None:
+    pair = _REQUEST.fullmatch(value.strip(" \u3000")) if isinstance(value, str) else None
+    if pair is None or not pair[1]:
         raise ValueError("Укажите одну пару в формате чтение{написание}.")
     reading, term = (part.strip(" \u3000") for part in pair.groups())
     return _pair(term, reading)
@@ -82,23 +82,18 @@ def _pair(term: str, reading: str) -> PitchInput:
 
 def parse_request(value: object) -> ReadingRequest:
     """Разобрать автоматический, одиночный, множественный или полный запрос."""
-    if not isinstance(value, str):
-        raise ValueError("Укажите японское написание или чтение{написание}.")
-    field = value.strip(" \u3000")
-    pair = _PAIR.fullmatch(field)
+    pair = _REQUEST.fullmatch(value.strip(" \u3000")) if isinstance(value, str) else None
     if pair is None:
-        _normalize_term(field)
-        return ReadingRequest("auto", field)
+        raise ValueError("Укажите запрос в формате {написание} или чтение{написание}.")
     raw_readings, term = (part.strip(" \u3000") for part in pair.groups())
-    if raw_readings == "*":
+    if raw_readings in {"", "*"}:
         _normalize_term(term)
-        return ReadingRequest("all", term)
+        return ReadingRequest("all" if raw_readings else "auto", term)
     inputs = tuple(_pair(term, part.strip(" \u3000")) for part in raw_readings.split(","))
     if len({reading_key(item.display_reading) for item in inputs}) != len(inputs):
         raise ValueError("Не повторяйте одинаковые чтения в списке.")
-    if len(inputs) > 1:
-        for item in inputs:
-            segment_morae(item.display_reading)
+    for item in inputs:
+        segment_morae(item.display_reading)
     return ReadingRequest("single" if len(inputs) == 1 else "multiple", term, inputs)
 
 

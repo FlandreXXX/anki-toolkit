@@ -218,8 +218,9 @@ def test_pitch_cli_errors_config_and_json(
         captured = capsys.readouterr()
         result = json.loads(captured.out)
         assert captured.err == ""
-        assert result["schema_version"] == 1 and result["status"] == status
-        assert result["selected"] is None and result["diagnostic"]["code"] == status
+        assert result["schema_version"] == (2 if status == "invalid_input" else 1)
+        assert result["status"] == status and result["diagnostic"]["code"] == status
+        assert result.get("selected") is None
         assert result["input"] == value
 
     source = archive(tmp_path / "valid.zip", index("r2"), [pitch(3)])

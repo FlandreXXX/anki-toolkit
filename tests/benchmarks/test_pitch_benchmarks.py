@@ -16,6 +16,7 @@ from anki_toolkit.modules.pitch_accent import (
     segment_morae,
     select_variant,
 )
+from anki_toolkit.modules.pitch_accent.reading import parse_request
 from tests.dictionary_fixtures import archive, index, pitch
 
 _VALUE = "おじょうさん{お嬢さん}"
@@ -84,8 +85,9 @@ def test_deck(benchmark: BenchmarkFixture, pytestconfig: pytest.Config, tmp_path
         )
     payload = deck.read_bytes()
     reference = json.loads(payload)
-    values = [item["input"] for item in reference["entries"] if item["input"] is not None]
-    assert values
+    values = [item["input"] for item in reference["entries"]]
+    assert len(values) == reference["notes"] == 976
+    assert all(parse_request(value).mode == "auto" for value in values)
     dictionary = DictionaryService(tmp_path / "dictionary")
     installed = dictionary.import_archive(source).installation
     lexical = dictionary.import_archive(jmdict).installation

@@ -43,6 +43,9 @@ python -m anki_toolkit dictionary import "$kanjium" --data-dir "$data" --json \
     > "$reports/desktop-kanjium.json"
 python -m anki_toolkit dictionary import "$jmdict" --data-dir "$data" --json \
     > "$reports/desktop-jmdict.json"
+if [ -n "${ANKI_PITCH_E2E_USER_ENTRIES:-}" ]; then
+    python "$harness/user_reference.py" "$ANKI_PITCH_E2E_USER_ENTRIES" "$data"
+fi
 
 test_addon="$scratch/profile/addons21/pitch_acceptance"
 mkdir -p "$test_addon"
@@ -91,7 +94,11 @@ manager.create(sys.argv[2])
 manager.db.close()
 PY
 
-for phase in import restart configuration; do
+phases="import restart"
+if [ -z "${ANKI_PITCH_E2E_USER_ENTRIES:-}" ]; then
+    phases="$phases configuration"
+fi
+for phase in $phases; do
     export ANKI_PITCH_E2E_PHASE="$phase"
     output="$reports/desktop-$phase.json"
     if [ -e "$output" ]; then

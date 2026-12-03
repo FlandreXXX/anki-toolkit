@@ -59,6 +59,6 @@ def test_request_with_accents(benchmark: BenchmarkFixture, tmp_path: Path, term:
     service.import_archive(jmdict_file(tmp_path / "JMdict.gz", _TERMS))
     for form, reading in (("事故", "じこ"), ("工場", "こうじょう"), ("工場", "こうば")):
         service.save_user_entry(form, reading, (0,))
-    result = benchmark(analyze_request, term, service)
+    result = benchmark(analyze_request, f"{{{term}}}", service)
     assert isinstance(result, RequestAnalysis) and result.status == "found"
     assert len(result.analyses) == (2 if term == "工場" else 1)

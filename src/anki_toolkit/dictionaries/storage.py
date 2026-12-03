@@ -31,7 +31,7 @@ from .model import (
 )
 
 SCHEMA_VERSION = 1
-_INDEX_VERSION = 2
+_INDEX_VERSION = 3
 BUSY_TIMEOUT = 2.0
 ARCHIVES_NAME = "archives.sqlite3"
 INDEX_NAME = "index.sqlite3"
@@ -70,7 +70,8 @@ _INDEX_SCHEMA = (
 _LEXICAL_SCHEMA = (
     """CREATE TABLE indexed.lexical_entries (
          id INTEGER PRIMARY KEY, source TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-         ordinal INTEGER NOT NULL, document TEXT NOT NULL, UNIQUE (source, ordinal)
+         ordinal INTEGER NOT NULL, document TEXT NOT NULL,
+         qualified INTEGER NOT NULL CHECK (qualified IN (0, 1)), UNIQUE (source, ordinal)
        )""",
     """CREATE TABLE indexed.lexical_keys (
          term TEXT NOT NULL,
@@ -163,10 +164,16 @@ def _check_schema(
             db.execute(statement)
         db.execute(queries.set_application_id)
         db.execute(queries.set_user_version)
-    elif schema == "indexed" and version == 1 and application == _APPLICATION_ID:
+    elif schema == "indexed" and version in (1, 2) and application == _APPLICATION_ID:
         if write:
-            for statement in _LEXICAL_SCHEMA:
-                db.execute(statement)
+            if version == 1:
+                for statement in _LEXICAL_SCHEMA:
+                    db.execute(statement)
+            else:
+                db.execute(
+                    "ALTER TABLE indexed.lexical_entries ADD COLUMN qualified INTEGER "
+                    "NOT NULL DEFAULT 0 CHECK (qualified IN (0, 1))"
+                )
             db.execute(queries.set_user_version)
     elif version != (_INDEX_VERSION if schema == "indexed" else SCHEMA_VERSION) or (
         application != _APPLICATION_ID
@@ -588,7 +595,8 @@ class IndexWriter:
 
     def add_lexical(self, record: LexicalEntry) -> None:
         cursor = self.db.execute(
-            "INSERT INTO indexed.lexical_entries(source, ordinal, document) VALUES (?, ?, ?)",
+            "INSERT INTO indexed.lexical_entries(source, ordinal, document, qualified) "
+            "VALUES (?, ?, ?, 1)",
             (self.source_id, self.ordinal, json_text(record)),
         )
         self.db.executemany(
@@ -644,8 +652,13 @@ def pitch_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
 
 
 def lexical_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
+    qualified = (
+        "e.qualified"
+        if db.execute("PRAGMA indexed.user_version").fetchone()[0] == _INDEX_VERSION
+        else "0"
+    )
     return db.execute(
-        """SELECT e.ordinal, e.document, k.term
+        f"""SELECT e.ordinal, e.document, k.term, {qualified}
            FROM indexed.lexical_entries e LEFT JOIN indexed.lexical_keys k ON k.entry = e.id
            WHERE e.source = ? ORDER BY e.ordinal, k.term""",
         (source_id,),
@@ -723,7 +736,7 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
         return ReadingLookup("no_dictionary")
     result: list[ReadingFacts] = []
     try:
-        if db.execute("PRAGMA indexed.user_version").fetchone()[0] == _INDEX_VERSION:
+        if db.execute("PRAGMA indexed.user_version").fetchone()[0] >= 2:
             rows = db.execute(
                 """SELECT e.source, e.document FROM indexed.lexical_keys k
                    JOIN indexed.lexical_entries e ON e.id = k.entry

@@ -11,7 +11,7 @@ from xml.etree.ElementTree import Element, TreeBuilder
 from xml.parsers import expat
 
 from .archive import CHUNK, MAX_UNPACKED, archive_hash
-from .lexical import Gloss, LexicalEntry, Reading, Sense, Spelling, spelling_keys
+from .lexical import Gloss, LexicalEntry, Qualifiers, Reading, Sense, Spelling, spelling_keys
 from .model import (
     ArchiveIndex,
     ArchiveReport,
@@ -107,6 +107,12 @@ def _entry(element: Element) -> LexicalEntry:
                 dialect=_values(node, "dial"),
                 pos=_values(node, "pos"),
                 glosses=glosses,
+                qualifiers=Qualifiers(
+                    fields=_values(node, "field"),
+                    notes=_values(node, "s_inf"),
+                    references=_values(node, "xref"),
+                    antonyms=_values(node, "ant"),
+                ),
             )
         )
     return LexicalEntry(id=identifier, spellings=spellings, readings=readings, senses=senses)

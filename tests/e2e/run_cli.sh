@@ -9,6 +9,7 @@ kanjium=$4
 jmdict=$5
 inputs=$6
 reports=$7
+harness=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
@@ -22,6 +23,9 @@ cli="$scratch/venv/bin/anki-toolkit"
 "$cli" dictionary import "$jmdict" --data-dir "$scratch/dictionary" --json > "$reports/cli-jmdict.json"
 "$cli" dictionary verify --id kanjium --data-dir "$scratch/dictionary" --json > "$reports/cli-verify-kanjium.json"
 "$cli" dictionary verify --id jmdict --data-dir "$scratch/dictionary" --json > "$reports/cli-verify-jmdict.json"
+if [ -n "${ANKI_PITCH_E2E_USER_ENTRIES:-}" ]; then
+    venv/bin/python "$harness/user_reference.py" "$ANKI_PITCH_E2E_USER_ENTRIES" "$scratch/dictionary"
+fi
 
 venv/bin/python - "$inputs" "$reports" "$scratch/dictionary" "$wheel" <<'PY'
 import contextlib

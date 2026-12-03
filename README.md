@@ -86,7 +86,7 @@ uv run python -m anki_toolkit --version
 
 ```powershell
 uv run anki-toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir $dictDir --json
-uv run anki-toolkit pitch analyze '工場' --data-dir $dictDir --json
+uv run anki-toolkit pitch analyze '{工場}' --data-dir $dictDir --json
 ```
 
 `$dictDir` задаёт абсолютный путь к каталогу словарей. Для автоматического выбора

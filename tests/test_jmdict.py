@@ -79,6 +79,47 @@ def test_lexical_lifecycle_and_v1_index(tmp_path: Path) -> None:
     assert restarted.lookup_readings("表記").status == "no_dictionary"
 
 
+def test_verify_legacy_lexical_index_and_rebuild_qualifiers(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    source = jmdict_file(
+        tmp_path / "lexical.gz",
+        """<entry><ent_seq>1</ent_seq><r_ele><reb>ご</reb></r_ele>
+        <sense><field>ling</field><s_inf>technical</s_inf><gloss>word</gloss></sense></entry>""",
+    )
+    installation = service.import_archive(source).installation
+    with closing(sqlite3.connect(tmp_path / "data" / INDEX_NAME, autocommit=True)) as db:
+        db.execute(
+            "UPDATE lexical_entries SET document = json_remove(document, '$.senses[0].qualifiers')"
+        )
+        with pytest.raises(DictionaryError) as failure:
+            service.verify("jmdict")
+        assert failure.value.kind == ErrorKind.INDEX_MISMATCH
+        db.execute("ALTER TABLE lexical_entries DROP COLUMN qualified")
+        db.execute("PRAGMA user_version=2")
+    assert service.verify("jmdict") == installation
+    (reading,) = service.lookup_readings("ご").readings
+    assert "qualifiers" not in reading.senses[0][1]
+    service.rebuild("jmdict")
+    (reading,) = service.lookup_readings("ご").readings
+    qualifiers = reading.senses[0][1].get("qualifiers")
+    assert qualifiers is not None and qualifiers["notes"] == ["technical"]
+    assert service.verify("jmdict") == installation
+
+
+def test_part_of_speech_is_inherited_before_filtering_senses(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    article = """<entry><ent_seq>1</ent_seq><k_ele><keb>生</keb></k_ele>
+    <r_ele><reb>せい</reb></r_ele><r_ele><reb>しょう</reb></r_ele>
+    <sense><stagr>せい</stagr><pos>n</pos><gloss>life</gloss></sense>
+    <sense><stagr>しょう</stagr><gloss>living</gloss></sense></entry>"""
+    service.import_archive(jmdict_file(tmp_path / "lexical.gz", article))
+    readings = service.lookup_readings("生").readings
+    assert [(item.reading, item.senses[0][1]["pos"]) for item in readings] == [
+        ("せい", ["n"]),
+        ("しょう", ["n"]),
+    ]
+
+
 def test_remote_revisions_and_failed_replacement(tmp_path: Path) -> None:
     first = jmdict_file(tmp_path / "first.gz").read_bytes()
     next_revision = jmdict_file(tmp_path / "next.gz", date="2026-01-02").read_bytes()

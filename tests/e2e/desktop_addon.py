@@ -81,6 +81,7 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
     failures: list[str] = []
     baseline = service.lookup("お嬢さん", "おじょうさん")
     assert baseline.status == "match"
+    other = service.save_user_entry("電源を切る", "でんげんをきる", (0,))
 
     def click(widget: Any, name: str) -> None:
         button = widget.findChild(_QT.QPushButton, name)
@@ -121,30 +122,46 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
         dialog = _QT.QApplication.activeModalWidget()
         try:
             assert isinstance(dialog, adapter.ConfigDialog)
-            assert {"jmdict", "kanjium"} == set(dialog.ids)
+            assert {"jmdict", "kanjium", "user"} == set(dialog.ids)
             tabs = dialog.findChild(_QT.QTabWidget)
             tabs.setCurrentWidget(dialog.findChild(_QT.QWidget, "analysisTab"))
-            dialog.findChild(_QT.QLineEdit, "analysisInput").setText("工場")
+            analysis_input = dialog.findChild(_QT.QLineEdit, "analysisInput")
+            analysis_input.setText("{工場}")
             click(dialog, "analyze")
             _wait_for_save(dialog)
             rendered = dialog.findChild(_QT.QTextBrowser, "analysisResult").toPlainText()
             assert "こうじょう" in rendered and "こうば" in rendered and "●" in rendered
+            analysis_input.setText("工場")
+            click(dialog, "analyze")
+            _wait_for_save(dialog)
+            assert (
+                "{написание}" in dialog.findChild(_QT.QTextBrowser, "analysisResult").toPlainText()
+            )
             tabs.setCurrentWidget(dialog.findChild(_QT.QWidget, "userTab"))
+            user_filter = dialog.findChild(_QT.QLineEdit, "userFilter")
+            users = dialog.findChild(_QT.QListWidget, "userEntries")
+            user_filter.setText("お嬢")
+            assert users.currentItem() is None
             _QT.QTimer.singleShot(20, lambda: edit(create=True))
             click(dialog, "addEntry")
             _wait_for_save(dialog)
-            first = service.user_entries()[0]
+            first = next(item for item in service.user_entries() if item != other)
             assert len(first.positions) == 2 and first.positions[0] == "HLLLLH"
             assert service.lookup(first.term, first.reading).matches[0].source_id == "user"
-            assert dialog.findChild(_QT.QListWidget, "userEntries").count() == 1
+            assert users.count() == 2 and users.currentItem().text().startswith("お嬢さん")
+            user_filter.setText("デンゲン")
+            assert users.currentItem().text().startswith("電源を切る")
+            user_filter.setText("オジョウ")
+            assert users.currentItem().text().startswith("お嬢さん")
             _QT.QTimer.singleShot(20, lambda: edit(create=False))
             click(dialog, "editEntry")
             _wait_for_save(dialog)
-            assert service.user_entries()[0].positions[0] == "LLLLLH"
+            edited = next(item for item in service.user_entries() if item != other)
+            assert edited.positions[0] == "LLLLLH"
             _QT.QTimer.singleShot(20, confirm)
             click(dialog, "removeEntry")
             _wait_for_save(dialog)
-            assert not service.user_entries()
+            assert service.user_entries() == (other,) and users.currentItem() is None
             assert service.lookup("お嬢さん", "おじょうさん").matches == baseline.matches
         except Exception:
             failures.append(traceback.format_exc())
@@ -153,9 +170,19 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
 
     _QT.QTimer.singleShot(20, exercise)
     action()
+    service.remove_user_entry(other)
     assert not failures, "\n".join(failures)
     return dict.fromkeys(
-        ("native_config_action", "multi_reading_analysis", "create", "preview", "edit", "remove"),
+        (
+            "native_config_action",
+            "multi_reading_analysis",
+            "strict_input",
+            "filter",
+            "create",
+            "preview",
+            "edit",
+            "remove",
+        ),
         True,
     )
 

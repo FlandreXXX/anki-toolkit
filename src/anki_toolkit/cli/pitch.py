@@ -21,7 +21,11 @@ def add_commands(
 ) -> None:
     actions = parser.add_subparsers(dest="pitch_command", metavar="<действие>", required=True)
     command = actions.add_parser("analyze", help="разобрать чтение и найти точный акцент")
-    command.add_argument("field", metavar="НАПИСАНИЕ или ЧТЕНИЕ{НАПИСАНИЕ}")
+    command.add_argument(
+        "field",
+        metavar="ЗАПРОС",
+        help="{написание}, чтение{написание}, чтение,чтение{написание} или *{написание}",
+    )
     add_common(command)
 
 

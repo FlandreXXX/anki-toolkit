@@ -623,19 +623,33 @@ class DictionaryService:
                         nonlocal ordinal
                         if isinstance(record, dict):
                             document = storage.json_text(record)
+                            legacy = storage.json_text(
+                                record
+                                | {
+                                    "senses": [
+                                        {
+                                            key: value
+                                            for key, value in sense.items()
+                                            if key != "qualifiers"
+                                        }
+                                        for sense in record["senses"]
+                                    ]
+                                }
+                            )
                             expected = (
-                                (ordinal, document, key) for key in sorted(spelling_keys(record))
+                                ((ordinal, document, key, 1), (ordinal, legacy, key, 0))
+                                for key in sorted(spelling_keys(record))
                             )
                         else:
                             term, reading, pitches = record
                             prefix = (ordinal, term, reading, *storage.keys(term, reading))
                             expected = (
-                                (*prefix, variant, storage.json_text(pitch))
+                                ((*prefix, variant, storage.json_text(pitch)),)
                                 for variant, pitch in enumerate(pitches)
                             )
-                        for item in expected:
+                        for accepted in expected:
                             row = next(rows, None)
-                            if row is None or tuple(row) != item:
+                            if row is None or tuple(row) not in accepted:
                                 raise DictionaryError(
                                     ErrorKind.INDEX_MISMATCH,
                                     "Запись индекса расходится с исходными данными.",

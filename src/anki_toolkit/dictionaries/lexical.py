@@ -1,7 +1,7 @@
 """Структура лексических статей и факты для заданного написания."""
 
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from anki_toolkit.core.text import normalize_kana_width
 
@@ -26,6 +26,13 @@ class Gloss(TypedDict):
     type: str | None
 
 
+class Qualifiers(TypedDict):
+    fields: list[str]
+    notes: list[str]
+    references: list[str]
+    antonyms: list[str]
+
+
 class Sense(TypedDict):
     spellings: list[str]
     readings: list[str]
@@ -33,6 +40,7 @@ class Sense(TypedDict):
     dialect: list[str]
     pos: list[str]
     glosses: list[Gloss]
+    qualifiers: NotRequired[Qualifiers]
 
 
 class LexicalEntry(TypedDict):
@@ -71,6 +79,14 @@ def spelling_keys(entry: LexicalEntry) -> tuple[str, ...]:
 
 def facts(term_key: str, entry: LexicalEntry, source_id: str, revision: str) -> list[ReadingFacts]:
     result: list[ReadingFacts] = []
+    effective_senses: list[Sense] = []
+    pos: list[str] = []
+    for sense in entry["senses"]:
+        # JMdict переносит POS предыдущего значения, если новое значение его не задаёт.
+        pos = sense["pos"] or pos
+        effective = sense.copy()
+        effective["pos"] = pos
+        effective_senses.append(effective)
     spellings = [
         spelling
         for spelling in entry["spellings"]
@@ -89,7 +105,7 @@ def facts(term_key: str, entry: LexicalEntry, source_id: str, revision: str) -> 
         for spelling in applicable:
             senses = tuple(
                 (index, sense)
-                for index, sense in enumerate(entry["senses"])
+                for index, sense in enumerate(effective_senses)
                 if (not sense["spellings"] or spelling["text"] in sense["spellings"])
                 and (not sense["readings"] or reading in sense["readings"])
             )
