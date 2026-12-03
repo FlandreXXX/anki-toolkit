@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind, Operation
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
+from anki_toolkit.modules.pitch_accent import analyze, interpret
 
 from ..dictionary_fixtures import index, pitch
 
@@ -116,12 +117,16 @@ if argv[4] == "3":
     assert reopened.lookup(ascii_key, "ゴ").status == "match"
     if version != 1:
         assert reopened.verify("jmdict").source.id == "jmdict"
-        lexical = reopened.lookup_readings(ascii_key).readings[0]
+        accent_reading, lexical = reopened.lookup_readings(ascii_key).readings
+        assert (accent_reading.source_id, lexical.source_id) == ("history", "jmdict")
         qualifiers = lexical.senses[0][1].get("qualifiers")
         assert qualifiers is not None and qualifiers["fields"] == ["ling"]
     if version == 3:
         original = reopened.user_entries()
         assert len(original) == 1 and original[0].positions == ("HLL",)
+        result = analyze("きゃ{仮名}", reopened)
+        assert result.status == "found" and result.selected == 0
+        assert result.variants[0].contour == interpret("HL", 1)
         addition = reopened.save_user_entry("別", "べつ", (0,))
         assert reopened.user_entries() == (*original, addition)
         reopened.verify("user")
