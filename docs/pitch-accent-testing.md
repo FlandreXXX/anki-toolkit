@@ -99,6 +99,8 @@ run python /harness/verify_reference.py /kanjium.zip /output/desktop-import.json
 для Anki и CLI и через `--user-entries` для независимой сверки. Файл содержит
 список записей с `term`, `reading`, `positions` и `source`. Стенд сохраняет их
 через `DictionaryService` в хранилище изолированного запуска.
+Порядок ручного составления, правила проверки происхождения и примеры JSON
+описаны в [руководстве по словарю `full_coverage`](user-entries.md).
 
 Для проверки интерфейса в одном из изолированных сценариев задайте
 `ANKI_PITCH_E2E_CONFIGURATION=1` и передайте полученный
