@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -8,36 +8,16 @@ from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
 from anki_toolkit.dictionaries.model import ErrorKind, LookupResult, Match
+from anki_toolkit.dictionaries.user import UserEntry
 from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis, analyze_request
-from tests.dictionary_fixtures import archive, index, pitch
+from tests.dictionary_fixtures import READING_ARTICLES, archive, index, jmdict_file, pitch
 from tests.e2e.deck_reference import read_notes
-from tests.test_jmdict import jmdict_file
-
-_TERMS = """<entry><ent_seq>30</ent_seq><k_ele><keb>工場</keb></k_ele>
-<r_ele><reb>こうじょう</reb></r_ele><r_ele><reb>こうば</reb></r_ele>
-<sense><gloss>factory</gloss></sense></entry>
-<entry><ent_seq>31</ent_seq><k_ele><keb>事故</keb></k_ele>
-<r_ele><reb>じこ</reb><re_pri>news1</re_pri></r_ele><r_ele><reb>ことゆえ</reb></r_ele>
-<sense><stagr>じこ</stagr><gloss>accident</gloss></sense>
-<sense><stagr>ことゆえ</stagr><misc>&arch;</misc><gloss>reason</gloss></sense></entry>
-<entry><ent_seq>32</ent_seq><k_ele><keb>生</keb></k_ele>
-<r_ele><reb>せい</reb></r_ele><r_ele><reb>しょう</reb></r_ele>
-<sense><gloss>life</gloss></sense>
-<sense><stagr>せい</stagr><gloss>student</gloss></sense></entry>
-<entry><ent_seq>33</ent_seq><k_ele><keb>見物</keb></k_ele>
-<r_ele><reb>けんぶつ</reb><re_pri>ichi1</re_pri></r_ele>
-<sense><pos>n</pos><gloss>show</gloss></sense></entry>
-<entry><ent_seq>34</ent_seq><k_ele><keb>見物</keb></k_ele>
-<r_ele><reb>みもの</reb><re_pri>ichi1</re_pri></r_ele>
-<sense><pos>adv</pos><gloss>show</gloss></sense></entry>
-<entry><ent_seq>35</ent_seq><k_ele><keb>語</keb></k_ele>
-<r_ele><reb>ご</reb></r_ele><sense><gloss>word</gloss></sense></entry>"""
 
 
 @pytest.fixture
 def words(tmp_path: Path) -> DictionaryService:
     service = DictionaryService(tmp_path / "data")
-    service.import_archive(jmdict_file(tmp_path / "lexical.gz", _TERMS))
+    service.import_archive(jmdict_file(tmp_path / "lexical.gz", READING_ARTICLES))
     return service
 
 
@@ -59,11 +39,15 @@ def test_resolution(words: DictionaryService, field: str, readings: list[str], r
     assert isinstance(result, RequestAnalysis) and result.reason == reason
     assert result.status == "no_accent_dictionary"
     assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == readings
-    if field == "{事故}":
-        assert [(item.reading, item.decision) for item in result.candidates] == [
-            ("じこ", "selected"),
-            ("ことゆえ", "limited"),
-        ]
+
+
+def test_auto_reports_limited_alternative(words: DictionaryService) -> None:
+    result = analyze_request("{事故}", words)
+    assert isinstance(result, RequestAnalysis)
+    assert [(item.reading, item.decision) for item in result.candidates] == [
+        ("じこ", "selected"),
+        ("ことゆえ", "limited"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -258,6 +242,51 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     assert isinstance(result, Analysis) and result.variants[0].match.source_id == "external"
 
 
+def test_batch_installs_atomically_using_the_same_validation(tmp_path: Path) -> None:
+    directory = tmp_path / "batch"
+    service = DictionaryService(directory)
+    entries = (
+        UserEntry("Ａ語", "きャ", ("HL",)),
+        UserEntry("語", "ささ", (2,)),
+    )
+    with patch.object(service, "_publish", wraps=service._publish) as publish:
+        assert service.save_user_entries(entries) == entries
+        assert publish.call_count == 1
+    reopened = DictionaryService(directory)
+    sequential = DictionaryService(tmp_path / "sequential")
+    for entry in entries:
+        sequential.save_user_entry(entry.term, entry.reading, entry.positions)
+    assert reopened.user_entries() == sequential.user_entries() == entries
+    assert reopened.verify("user").archive == sequential.verify("user").archive
+    assert reopened.lookup("A語", "きゃ") == sequential.lookup("A語", "きゃ")
+    result = analyze_request("きゃ{A語}", reopened)
+    assert isinstance(result, Analysis) and result.status == "found"
+    assert result.variants[0].contour is not None
+    assert result.variants[0].contour.tones == ("H",)
+    assert tuple(mora.text for mora in result.morae) == ("きゃ",)
+    new = UserEntry("別", "べつ", (0,))
+    for rejected, kind in (
+        (UserEntry("A語", "きゃ", (0,)), ErrorKind.CONFLICT),
+        (UserEntry("Ａ語", "きャ", ("HLL",)), ErrorKind.INVALID_INPUT),
+        (new, ErrorKind.CONFLICT),
+    ):
+        with pytest.raises(DictionaryError) as failure:
+            reopened.save_user_entries((new, rejected))
+        assert failure.value.kind == kind
+        assert reopened.user_entries() == entries
+    original = reopened.verify("user")
+    with (
+        patch(
+            "anki_toolkit.dictionaries.storage.save",
+            side_effect=DictionaryError(ErrorKind.CANCELLED, "Отмена публикации."),
+        ),
+        pytest.raises(DictionaryError, match="Отмена публикации"),
+    ):
+        reopened.save_user_entries((new,))
+    assert reopened.user_entries() == entries
+    assert reopened.verify("user") == original
+
+
 def test_partial_results_and_user_reading_union(tmp_path: Path, words: DictionaryService) -> None:
     path = archive(
         tmp_path / "pitch.zip",
@@ -311,6 +340,9 @@ def test_user_accent_decides_between_meanings(words: DictionaryService) -> None:
         (("nf07",), ("nf07",), "ご", "source_order"),
         (("nf11",), (), "ご", "reading_frequency_group"),
         (("nf42", "nf03"), ("nf04",), "ご", "reading_frequency_group"),
+        (("nf99",), ("nf48",), "ことば", "reading_frequency_group"),
+        (("nf48",), ("nf99",), "ご", "reading_frequency_group"),
+        ((), ("nf00",), "ご", "source_order"),
     ],
 )
 def test_frequency_groups_and_stable_fallback(
@@ -360,6 +392,36 @@ def test_reading_priority_precedes_shared_spelling_priority(tmp_path: Path) -> N
     ]
     assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == [
         "このあいだ"
+    ]
+
+
+@pytest.mark.parametrize("preferred", ["ご", "ことば"])
+@pytest.mark.parametrize(
+    ("reason", "strong_form", "weak_sense"),
+    [
+        ("spelling_commonness", "<ke_pri>ichi1</ke_pri>", ""),
+        ("spelling_frequency_group", "<ke_pri>nf48</ke_pri>", ""),
+        ("usage_restriction", "", "<misc>&arch;</misc>"),
+    ],
+)
+def test_spelling_and_usage_can_choose_either_reading(
+    tmp_path: Path, preferred: str, reason: str, strong_form: str, weak_sense: str
+) -> None:
+    entries = []
+    for ordinal, reading in enumerate(("ご", "ことば"), 1):
+        strength = strong_form if reading == preferred else ""
+        restriction = weak_sense if reading != preferred else ""
+        entries.append(
+            f"<entry><ent_seq>{ordinal}</ent_seq><k_ele><keb>語</keb>{strength}</k_ele>"
+            f"<r_ele><reb>{reading}</reb></r_ele>"
+            f"<sense>{restriction}<gloss>word</gloss></sense></entry>"
+        )
+    service = DictionaryService(tmp_path / "data")
+    service.import_archive(jmdict_file(tmp_path / "lexical.gz", "".join(entries)))
+    result = analyze_request("{語}", service)
+    assert isinstance(result, RequestAnalysis) and result.reason == reason
+    assert [item.reading for item in result.candidates if item.decision == "selected"] == [
+        preferred
     ]
 
 

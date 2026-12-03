@@ -129,9 +129,13 @@ class Source:
     index_url: str | None = None
     asset: str | None = None
     format: SourceFormat = 3
-    capability: Literal["pitch", "readings"] = "pitch"
     attribution: str | None = None
     capabilities: tuple[Capability, ...] = ("pitch",)
+
+    @property
+    def capability(self) -> Capability:
+        """Первая возможность в прежнем представлении источника."""
+        return self.capabilities[0]
 
 
 @dataclass(frozen=True, slots=True)

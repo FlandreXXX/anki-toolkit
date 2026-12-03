@@ -36,7 +36,6 @@ CATALOG = Source(
     "edrdg",
     DOWNLOAD,
     format="jmdict",
-    capability="readings",
     attribution=ATTRIBUTION,
     capabilities=("readings", "meanings"),
 )

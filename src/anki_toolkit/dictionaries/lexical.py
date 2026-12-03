@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
-from anki_toolkit.core.text import normalize_kana_width, term_key
+from anki_toolkit.core.text import term_key
 
 
 class Spelling(TypedDict):
@@ -76,14 +76,6 @@ def spelling_keys(entry: LexicalEntry) -> tuple[str, ...]:
     )
 
 
-def legacy_spelling_keys(entry: LexicalEntry) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(
-            normalize_kana_width(form["text"]) for form in (*entry["spellings"], *entry["readings"])
-        )
-    )
-
-
 def facts(term: str, entry: LexicalEntry, source_id: str, revision: str) -> list[ReadingFacts]:
     result: list[ReadingFacts] = []
     effective_senses: list[Sense] = []
@@ -94,16 +86,17 @@ def facts(term: str, entry: LexicalEntry, source_id: str, revision: str) -> list
         effective = sense.copy()
         effective["pos"] = pos
         effective_senses.append(effective)
-    spellings = [spelling for spelling in entry["spellings"] if term_key(spelling["text"]) == term]
     for form in entry["readings"]:
         reading = form["text"]
+        kana_match = term_key(reading) == term
         applicable = [
             spelling
-            for spelling in spellings
+            for spelling in entry["spellings"]
             if not form["only_kana"]
+            and (kana_match or term_key(spelling["text"]) == term)
             and (not form["spellings"] or spelling["text"] in form["spellings"])
         ]
-        if term_key(reading) == term:
+        if kana_match and not applicable:
             applicable.append(Spelling(text="", priorities=[], info=[]))
         for spelling in applicable:
             senses = tuple(

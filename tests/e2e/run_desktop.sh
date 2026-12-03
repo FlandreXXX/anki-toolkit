@@ -11,17 +11,20 @@ reports=$6
 kanjium=$7
 jmdict=$8
 harness=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-python - "$config" <<'PY'
+config=$(realpath -- "$config")
+package=$(python - "$config" <<'PY'
 import json
 import sys
 from pathlib import Path
 from zipfile import is_zipfile
 
 settings = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-package = Path(settings["package"])
+package = Path(settings["package"]).resolve()
 if not package.is_file() or not is_zipfile(package):
     raise SystemExit(f"APKG отсутствует или имеет неверный формат: {package}")
+print(package)
 PY
+)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
@@ -31,7 +34,6 @@ tar --zstd -xf "$archive" --strip-components=1 -C anki
 
 product="$scratch/profile/addons21/anki_toolkit_config"
 site="$product/vendor"
-data="$product/user_files/dictionaries"
 mkdir -p "$product"
 python -m pip install --no-index --find-links "$wheelhouse" --require-hashes \
     --target "$site" -r "$requirements"
@@ -39,6 +41,7 @@ python -m pip install --no-index --no-deps --target "$site" "$wheel"
 cp "$site/anki_toolkit/anki/launcher.py" "$product/__init__.py"
 echo '{}' > "$product/config.json"
 export PYTHONPATH="$site"
+data=$(python -c 'from pathlib import Path; import sys; from anki_toolkit.anki import dictionary_directory; print(dictionary_directory(Path(sys.argv[1])))' "$product")
 python -m anki_toolkit dictionary import "$kanjium" --data-dir "$data" --json \
     > "$reports/desktop-kanjium.json"
 python -m anki_toolkit dictionary import "$jmdict" --data-dir "$data" --json \
@@ -54,17 +57,17 @@ cp "$harness/deck_reference.py" "$test_addon/deck_reference.py"
 cat > "$test_addon/__init__.py" <<'PY'
 from . import acceptance
 PY
-python - "$config" "$scratch" "$reports" "$wheel" "$site" "$data" <<'PY'
+python - "$config" "$scratch" "$reports" "$wheel" "$site" "$data" "$package" <<'PY'
 import importlib.metadata
 import json
 import sys
 from hashlib import file_digest
 from pathlib import Path
 
-config, scratch, reports, wheel, site, data = map(Path, sys.argv[1:])
+config, scratch, reports, wheel, site, data, package = map(Path, sys.argv[1:])
 settings = json.loads(config.read_text(encoding="utf-8"))
 settings.update(
-    site_packages=str(site), reports=str(reports), data_dir=str(data),
+    site_packages=str(site), reports=str(reports), data_dir=str(data), package=str(package),
     version=next(importlib.metadata.distributions(path=[str(site)], name="anki-toolkit")).version,
 )
 with wheel.open("rb") as stream:

@@ -5,7 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
 
 _REQUEST = re.compile(r"([^{}]*)\{([^{}]+)\}")
 _KANA = re.compile(r"[ぁ-ゖァ-ヺーゝゞヽヾ]")
@@ -59,10 +59,10 @@ def _term_char(char: str) -> bool:
 
 def parse_input(value: object) -> PitchInput:
     """Разобрать одну пару, сохраняя исходные формы обоих компонентов."""
-    pair = _REQUEST.fullmatch(value.strip(" \u3000")) if isinstance(value, str) else None
+    pair = _REQUEST.fullmatch(strip_japanese_field(value)) if isinstance(value, str) else None
     if pair is None or not pair[1]:
         raise ValueError("Укажите одну пару в формате чтение{написание}.")
-    reading, term = (part.strip(" \u3000") for part in pair.groups())
+    reading, term = map(strip_japanese_field, pair.groups())
     return _pair(term, reading)
 
 
@@ -83,14 +83,14 @@ def _pair(term: str, reading: str) -> PitchInput:
 
 def parse_request(value: object) -> ReadingRequest:
     """Разобрать автоматический, одиночный, множественный или полный запрос."""
-    pair = _REQUEST.fullmatch(value.strip(" \u3000")) if isinstance(value, str) else None
+    pair = _REQUEST.fullmatch(strip_japanese_field(value)) if isinstance(value, str) else None
     if pair is None:
         raise ValueError("Укажите запрос в формате {написание} или чтение{написание}.")
-    raw_readings, term = (part.strip(" \u3000") for part in pair.groups())
+    raw_readings, term = map(strip_japanese_field, pair.groups())
     if raw_readings in {"", "*"}:
         _normalize_term(term)
         return ReadingRequest("all" if raw_readings else "auto", term)
-    inputs = tuple(_pair(term, part.strip(" \u3000")) for part in raw_readings.split(","))
+    inputs = tuple(_pair(term, strip_japanese_field(part)) for part in raw_readings.split(","))
     if len({reading_key(item.display_reading) for item in inputs}) != len(inputs):
         raise ValueError("Не повторяйте одинаковые чтения в списке.")
     for item in inputs:
@@ -118,12 +118,7 @@ def segment_morae(display_reading: str) -> tuple[Mora, ...]:
                 _katakana(previous) in _SMALL or _katakana(previous) in "ッンヵヶ"
             ):
                 raise ValueError("Знак повтора должен следовать за одиночной каной того же письма.")
-        if (
-            kana in _COMBINING
-            and len(previous) == 1
-            and (char == kana) == (previous == _katakana(previous))
-            and _katakana(previous) in _COMBINING[kana]
-        ):
+        if kana in _COMBINING and len(previous) == 1 and _katakana(previous) in _COMBINING[kana]:
             morae[-1] = Mora(previous + char, index - 1, index + 1)
         else:
             morae.append(Mora(char, index, index + 1))

@@ -6,6 +6,7 @@ import pytest
 
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
+from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
 from anki_toolkit.modules.pitch_accent import analyze, interpret, parse_input, segment_morae
 from anki_toolkit.modules.pitch_accent.reading import parse_request
 
@@ -26,7 +27,7 @@ from .dictionary_fixtures import archive, index, pitch
         ("こゝろ", "こ ゝ ろ"),
         ("ツァクヮフョ", "ツァ クヮ フョ"),
         ("っゃこぁァあぃ", "っ ゃ こ ぁ ァ あ ぃ"),
-        ("きャ", "き ャ"),
+        ("きャ", "きャ"),
         ("ぁ", "ぁ"),
     ],
 )
@@ -262,7 +263,7 @@ def test_pitch_cli_errors_config_and_json(
     assert "обязательные аргументы" in capsys.readouterr().err
     assert main([*base, "もんく{文句}", "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["diagnostic"]["dictionary_kind"] == "not_configured"
-    (catalog,) = data.glob("archives.sqlite3")
+    (catalog,) = data.glob(ARCHIVES_NAME)
     catalog.write_bytes(b"not sqlite")
     assert main([*base, "もんく{文句}", *options, "--json"]) == 5
     document = json.loads(capsys.readouterr().out)

@@ -21,6 +21,8 @@ EXIT_INVALID = 5
 
 def _public_dict(fields: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(fields)
+    if "capabilities" in result:
+        result["capability"] = result["capabilities"][0]
     for key in ("index_url", "download_url", "origin", "url"):
         if isinstance(value := result.get(key), str):
             location = value.partition("#")[0].partition("?")[0]

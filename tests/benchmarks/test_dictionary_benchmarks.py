@@ -12,6 +12,8 @@ from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.dictionaries.model import ImportResult, Installation
 from tests.dictionary_fixtures import archive, index, pitch
 
+_KANJIUM_LOOKUP_SHA256 = "f89db29fd2cdec90fe6965d4ef1d92bfb59e201fc7b2f7b39f49a6cda2e99871"
+
 
 @pytest.fixture(scope="module")
 def small_archive(tmp_path_factory: pytest.TempPathFactory) -> Path:
@@ -114,7 +116,10 @@ def lookup_store(
 ) -> tuple[Path, DictionaryService, Installation]:
     path: Path = request.getfixturevalue(request.param)
     service = DictionaryService(tmp_path_factory.mktemp("lookup"))
-    return path, service, service.import_archive(path).installation
+    installation = service.import_archive(path).installation
+    if request.param == "actual_archive" and installation.archive.sha256 != _KANJIUM_LOOKUP_SHA256:
+        pytest.skip("Контрольные пары поиска закреплены за Kanjium pitch1.")
+    return path, service, installation
 
 
 @pytest.mark.parametrize("case", ["match", "not_found", "batch"])

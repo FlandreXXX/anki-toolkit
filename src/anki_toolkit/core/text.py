@@ -11,6 +11,11 @@ _TERM_TRANSLATION = str.maketrans(
 )
 
 
+def strip_japanese_field(text: str) -> str:
+    """Убрать обычные и полноширинные пробелы по краям поля."""
+    return text.strip(" \u3000")
+
+
 def normalize_kana_width(text: str) -> str:
     """Раскрыть полуширинный японский диапазон и применить NFC."""
     return unicodedata.normalize(

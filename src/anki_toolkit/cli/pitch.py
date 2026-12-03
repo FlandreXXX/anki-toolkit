@@ -56,7 +56,6 @@ def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | Request
         "no_accent_dictionary": EXIT_UNAVAILABLE,
         "reading_not_found": EXIT_NOT_FOUND,
         "no_reading_dictionary": EXIT_UNAVAILABLE,
-        "ambiguous": EXIT_INVALID,
         "dictionary_error": max(
             (
                 error_code(item.diagnostic.dictionary_kind)
@@ -73,9 +72,6 @@ def json_document(result: Analysis | RequestAnalysis) -> dict[str, Any]:
 
     if isinstance(result, RequestAnalysis):
         body = asdict(result)
-        for candidate in body["candidates"]:
-            for fact in candidate["facts"]:
-                fact.pop("origin")
         body["analyses"] = [json_document(item) for item in result.analyses]
         return {"schema_version": 2, **body}
     body = asdict(result)

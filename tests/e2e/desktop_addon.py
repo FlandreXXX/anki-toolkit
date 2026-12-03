@@ -10,10 +10,13 @@ from hashlib import file_digest, sha256
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any
+from unittest.mock import patch
 
 from anki_toolkit import __version__
+from anki_toolkit.anki import dictionary_directory
 from anki_toolkit.cli.pitch import json_document
 from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.modules.pitch_accent import analyze_request
@@ -74,14 +77,21 @@ def _wait_for_save(dialog: Any) -> None:
     assert not dialog.busy, "Словарная запись не сохранилась за пять секунд."
 
 
-def _configuration(service: DictionaryService) -> dict[str, bool]:
+def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool]:
     adapter = import_module("anki_toolkit.anki.config_dialog")
     action = _AQ.mw.addonManager.configAction("anki_toolkit_config")
     assert action is not None
     failures: list[str] = []
-    baseline = service.lookup("お嬢さん", "おじょうさん")
-    assert baseline.status == "match"
-    other = service.save_user_entry("電源を切る", "でんげんをきる", (0,))
+    existing = service.user_entries()
+    existing_terms = {item.term for item in existing}
+    term = "お嬢さん"
+    other_term = "電源を切る"
+    while term in existing_terms:
+        term += "〇"
+    while other_term in existing_terms:
+        other_term += "〇"
+    baseline = service.lookup(term, "おじょうさん")
+    other = service.save_user_entry(other_term, "でんげんをきる", (0,))
 
     def click(widget: Any, name: str) -> None:
         button = widget.findChild(_QT.QPushButton, name)
@@ -93,7 +103,7 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
         try:
             assert isinstance(widget, adapter.EntryDialog)
             if create:
-                widget.findChild(_QT.QLineEdit, "term").setText("お嬢さん")
+                widget.findChild(_QT.QLineEdit, "term").setText(term)
                 widget.findChild(_QT.QLineEdit, "reading").setText("おじょうさん")
                 click(widget, "buildMorae")
             table = widget.findChild(_QT.QTableWidget, "toneTable")
@@ -122,7 +132,7 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
                 table.cellWidget(0, following).setCurrentText("L")
             assert not save.isEnabled()
             click(widget, "previewEntry")
-            assert "●" in preview.toPlainText()
+            assert "●" in preview.toPlainText() and "не задан" in preview.toPlainText()
             click(widget, "saveEntry")
         except Exception:
             failures.append(traceback.format_exc())
@@ -137,11 +147,49 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
             failures.append(traceback.format_exc())
             widget.reject()
 
+    def check_import(dialog: Any) -> None:
+        before = service.list()
+        messages = []
+        timer = _QT.QTimer()
+
+        def decline() -> None:
+            widget = _QT.QApplication.activeModalWidget()
+            if isinstance(widget, _QT.QMessageBox):
+                messages.append(widget.text())
+                widget.button(_QT.QMessageBox.StandardButton.No).click()
+
+        timer.timeout.connect(decline)
+        with TemporaryDirectory() as work:
+            source = Path(work) / "source.data"
+            source.write_text(
+                "<JMdict><entry><ent_seq>1</ent_seq><r_ele><reb>ご</reb></r_ele>"
+                "<sense><gloss>word</gloss></sense></entry></JMdict>",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(_QT.QFileDialog, "getOpenFileName", return_value=(str(source), "")),
+                patch.object(_QT.QInputDialog, "getText", return_value=("", True)),
+            ):
+                timer.start(10)
+                try:
+                    dialog._import()
+                    _wait_for_save(dialog)
+                finally:
+                    timer.stop()
+        assert messages == ["Заменить содержимое источника jmdict?"]
+        assert service.list() == before
+
     def exercise() -> None:
         dialog = _QT.QApplication.activeModalWidget()
         try:
             assert isinstance(dialog, adapter.ConfigDialog)
-            assert {"jmdict", "kanjium", "user"} == set(dialog.ids)
+            assert dialog.service.user_entries() == (*existing, other)
+            assert set(dialog.ids) == {item.source.id for item in service.list()}
+            check_import(dialog)
+            assert (
+                dictionary_directory(Path(_AQ.mw.addonManager.addonsFolder("anki_toolkit_config")))
+                == data_dir
+            )
             tabs = dialog.findChild(_QT.QTabWidget)
             tabs.setCurrentWidget(dialog.findChild(_QT.QWidget, "analysisTab"))
             analysis_input = dialog.findChild(_QT.QLineEdit, "analysisInput")
@@ -149,7 +197,15 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
             click(dialog, "analyze")
             _wait_for_save(dialog)
             rendered = dialog.findChild(_QT.QTextBrowser, "analysisResult").toPlainText()
-            assert "こうじょう" in rendered and "こうば" in rendered and "●" in rendered
+            assert "Альтернативные чтения — こうば" in rendered and "工場 — こうじょう" in rendered
+            analysis_input.setText("こうじょう,こうば{工場}")
+            click(dialog, "analyze")
+            _wait_for_save(dialog)
+            rendered = dialog.findChild(_QT.QTextBrowser, "analysisResult").toPlainText()
+            _, sections = rendered.split("工場 — こうじょう", 1)
+            first_contour, second_contour = sections.split("工場 — こうば", 1)
+            assert first_contour.count("●") >= 5 and "じょ" in first_contour
+            assert second_contour.count("●") >= 4 and "ば" in second_contour
             analysis_input.setText("工場")
             click(dialog, "analyze")
             _wait_for_save(dialog)
@@ -159,29 +215,45 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
             tabs.setCurrentWidget(dialog.findChild(_QT.QWidget, "userTab"))
             user_filter = dialog.findChild(_QT.QLineEdit, "userFilter")
             users = dialog.findChild(_QT.QListWidget, "userEntries")
-            user_filter.setText("お嬢")
+            user_filter.setText(term)
             assert users.currentItem() is None
             _QT.QTimer.singleShot(20, lambda: edit(create=True))
             click(dialog, "addEntry")
             _wait_for_save(dialog)
-            first = next(item for item in service.user_entries() if item != other)
+            first = next(item for item in service.user_entries() if item.term == term)
             assert first.positions == ("LLLLLH", "LLLLL")
             assert service.lookup(first.term, first.reading).matches[0].source_id == "user"
-            assert users.count() == 2 and users.currentItem().text().startswith("お嬢さん")
+            assert service.user_entries() == (*existing, other, first)
+            assert users.currentItem().text().startswith(term)
+            assert users.count() == len(existing) + 2
             user_filter.setText("デンゲン")
-            assert users.currentItem().text().startswith("電源を切る")
+            assert any(
+                users.item(row).text().startswith(other_term) and not users.item(row).isHidden()
+                for row in range(users.count())
+            )
             user_filter.setText("オジョウ")
-            assert users.currentItem().text().startswith("お嬢さん")
+            assert any(
+                users.item(row).text().startswith(term) and not users.item(row).isHidden()
+                for row in range(users.count())
+            )
+            user_filter.setText(term)
+            users.setCurrentRow(
+                next(
+                    row
+                    for row in range(users.count())
+                    if users.item(row).text().startswith(f"{term} — ")
+                )
+            )
             _QT.QTimer.singleShot(20, lambda: edit(create=False))
             click(dialog, "editEntry")
             _wait_for_save(dialog)
-            edited = next(item for item in service.user_entries() if item != other)
+            edited = next(item for item in service.user_entries() if item.term == term)
             assert edited.positions == ("HLLLLL", "LLLLL")
             _QT.QTimer.singleShot(20, confirm)
             click(dialog, "removeEntry")
             _wait_for_save(dialog)
-            assert service.user_entries() == (other,) and users.currentItem() is None
-            assert service.lookup("お嬢さん", "おじょうさん").matches == baseline.matches
+            assert service.user_entries() == (*existing, other)
+            assert service.lookup(term, "おじょうさん").matches == baseline.matches
         except Exception:
             failures.append(traceback.format_exc())
         finally:
@@ -191,9 +263,11 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
     action()
     service.remove_user_entry(other)
     assert not failures, "\n".join(failures)
+    assert service.user_entries() == existing
     return dict.fromkeys(
         (
             "native_config_action",
+            "import_confirmation",
             "multi_reading_analysis",
             "strict_input",
             "filter",
@@ -209,6 +283,8 @@ def _configuration(service: DictionaryService) -> dict[str, bool]:
 def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
     col = _AQ.mw.col
     data_dir = Path(config["data_dir"])
+    addon = Path(_AQ.mw.addonManager.addonsFolder("anki_toolkit_config"))
+    assert dictionary_directory(addon) == data_dir
     reports = Path(config["reports"])
     toolkit = import_module("anki_toolkit")
     assert __version__ == version("anki-toolkit") == config["version"]
@@ -230,8 +306,8 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
     note_ids, card_ids = col.find_notes(""), col.find_cards("")
     card_counts = dict(
         col.db.all(
-            "SELECT notes.guid, count(*) FROM cards "
-            "JOIN notes ON cards.nid = notes.id GROUP BY notes.guid"
+            "SELECT notes.guid, count(cards.id) FROM notes "
+            "LEFT JOIN cards ON cards.nid = notes.id GROUP BY notes.guid"
         )
     )
     entries = read_notes(col, note_ids, config["note_types"])
@@ -240,7 +316,7 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
     media = _files(Path(col.media.dir()))
     dictionary = DictionaryService(data_dir)
     if phase == "configuration":
-        outcome = _configuration(dictionary)
+        outcome = _configuration(dictionary, data_dir)
         assert _collection_state(col) == original and _files(Path(col.media.dir())) == media
         return outcome
     apkg_hash = _sha(package)
@@ -271,20 +347,22 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
     ]
     edge_inputs: list[str] = config["edge_inputs"]
 
-    def batch() -> list[Any]:
-        return [analyze_request(value, dictionary) for value in inputs + edge_inputs]
-
+    requests = inputs + edge_inputs
     resource_samples = [_resources()]
     started = perf_counter()
-    values = batch()
+    values = [analyze_request(value, dictionary) for value in requests]
+    resource_samples.append(_resources())
     loops = config["analysis_rounds"]
-    assert loops >= 2
+    assert loops >= 3
     for _ in range(loops - 1):
-        assert batch() == values
+        for value, expected in zip(requests, values, strict=True):
+            assert analyze_request(value, dictionary) == expected
         resource_samples.append(_resources())
     elapsed = perf_counter() - started
     assert resource_samples[-1]["open_fds"] == resource_samples[0]["open_fds"]
-    assert resource_samples[-1]["rss_kib"] - resource_samples[1]["rss_kib"] < 32 * 1024
+    assert resource_samples[-1]["rss_kib"] - resource_samples[1]["rss_kib"] < 32 * 1024, (
+        resource_samples
+    )
     assert _collection_state(col) == original, "Анализ изменил таблицы коллекции."
     assert _files(Path(col.media.dir())) == media, "Анализ изменил медиа."
     assert _files(data_dir) == storage_before, "Анализ изменил файлы словаря."

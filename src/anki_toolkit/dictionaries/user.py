@@ -43,12 +43,30 @@ class UserEntry:
 
 
 def validated(term: str, reading: str, positions: tuple[int | str, ...]) -> UserEntry:
+    return _validate(term, reading, positions, stored=False)
+
+
+def _validate(
+    term: str, reading: str, positions: tuple[int | str, ...], *, stored: bool
+) -> UserEntry:
+    if not (isinstance(term, str) and isinstance(reading, str) and isinstance(positions, tuple)):
+        raise ValueError("Запись имеет неверный формат.")
     pair = parse_input(f"{reading}{{{term}}}")
     moras = segment_morae(pair.display_reading)
     if not positions:
         raise ValueError("Укажите хотя бы один тональный вариант.")
     for position in positions:
-        interpret(position, len(moras))
+        try:
+            interpret(position, len(moras))
+        except ValueError:
+            if not stored:
+                raise
+            # В записанном контуре прежняя сегментация могла разделять смешанный ёон.
+            former_count = len(moras) + sum(
+                len(mora.text) == 2 and (mora.text[0] < "ァ") != (mora.text[1] < "ァ")
+                for mora in moras
+            )
+            interpret(position, former_count)
     return UserEntry(pair.term, pair.reading, positions)
 
 
@@ -73,7 +91,7 @@ class UserArchive:
             ):
                 raise ValueError("Сохранённая запись имеет неверный формат.")
             self.entries = tuple(
-                validated(item["term"], item["reading"], tuple(item["positions"]))
+                _validate(item["term"], item["reading"], tuple(item["positions"]), stored=True)
                 for item in document
             )
             if len({item.key for item in self.entries}) != len(self.entries):

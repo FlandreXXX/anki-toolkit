@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field
 from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
 from anki_toolkit.dictionaries.model import DictionaryError, ErrorKind
 
@@ -14,9 +14,10 @@ from .reading import ReadingRequest, parse_request, segment_morae
 _COMMON = frozenset({"ichi1", "news1", "spec1", "spec2", "gai1"})
 _SECONDARY_COMMON = frozenset({"ichi2", "news2", "gai2"})
 _LIMITED = frozenset({"arch", "obs", "hist", "dated", "rare", "poet"})
-_READING_LIMITED = frozenset({"ok", "rk", "sk"})
+_READING_LIMITED = frozenset({"ok", "rk"})
 _SPELLING_LIMITED = frozenset({"oK", "rK", "sK"})
-_FREQUENCY_GROUP = re.compile(r"nf[0-9]{2}")
+_FREQUENCY_GROUP = re.compile(r"nf(?:0[1-9]|[1-3][0-9]|4[0-8])")
+_MISSING_FREQUENCY_GROUP = 49
 _USAGE_RANK = {"common": 2, "unmarked": 1, "conflict": 0, "limited": -1}
 
 type Usage = Literal["common", "limited", "unmarked", "conflict"]
@@ -27,7 +28,6 @@ type RequestStatus = Literal[
     "no_accent_dictionary",
     "reading_not_found",
     "no_reading_dictionary",
-    "ambiguous",
     "invalid_input",
     "dictionary_error",
 ]
@@ -57,16 +57,21 @@ class RequestAnalysis:
     diagnostic: Diagnostic | None = None
 
 
+def _search_only(item: ReadingFacts) -> bool:
+    return "sk" in item.reading_info
+
+
 def _usage(items: tuple[ReadingFacts, ...]) -> Usage:
     labels: set[Usage] = set()
     for item in items:
         reading_limited = bool(
-            _READING_LIMITED.intersection(item.reading_info)
+            _search_only(item)
+            or _READING_LIMITED.intersection(item.reading_info)
             or (item.senses and all(_LIMITED.intersection(s["misc"]) for _, s in item.senses))
         )
         limited = reading_limited or bool(_SPELLING_LIMITED.intersection(item.spelling_info))
         common = bool(_COMMON.intersection((*item.spelling_priorities, *item.reading_priorities)))
-        if reading_limited and common and "sk" not in item.reading_info:
+        if reading_limited and common and not _search_only(item):
             return "conflict"
         if item.entry_id is not None:
             labels.add("limited" if limited else "common" if common else "unmarked")
@@ -79,14 +84,14 @@ def _usage(items: tuple[ReadingFacts, ...]) -> Usage:
 
 def _lexical_facts(items: tuple[ReadingFacts, ...]) -> tuple[ReadingFacts, ...]:
     lexical = tuple(item for item in items if item.entry_id is not None)
-    ordinary = tuple(item for item in lexical if "sk" not in item.reading_info)
+    ordinary = tuple(item for item in lexical if not _search_only(item))
     return ordinary or lexical
 
 
 def _frequency_group(priorities: tuple[str, ...]) -> int:
     return min(
         (int(priority[2:]) for priority in priorities if _FREQUENCY_GROUP.fullmatch(priority)),
-        default=49,
+        default=_MISSING_FREQUENCY_GROUP,
     )
 
 
@@ -113,7 +118,7 @@ def _rank(candidate: Candidate) -> tuple[int, int, int, int, int]:
 
 def _technically_usable(reading: str) -> bool:
     try:
-        segment_morae(normalize_kana_width(reading.strip(" \u3000")))
+        segment_morae(normalize_kana_width(strip_japanese_field(reading)))
     except ValueError:
         return False
     return True
@@ -130,7 +135,7 @@ def _representative_reading(items: list[ReadingFacts], *, all_readings: bool) ->
     )
     if user_reading is not None:
         return user_reading
-    ordinary = [item for item in items if "sk" not in item.reading_info]
+    ordinary = [item for item in items if not _search_only(item)]
     eligible = items if all_readings or not ordinary else ordinary
     return next(
         (item.reading for item in eligible if _technically_usable(item.reading)),
@@ -160,9 +165,7 @@ def _selection_reason(scores: tuple[tuple[int, int, int, int, int], ...], select
     return "source_order"
 
 
-def _candidates(
-    lookup: ReadingLookup, term: str, *, all_readings: bool
-) -> tuple[tuple[Candidate, ...], str]:
+def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Candidate, ...], str]:
     grouped: dict[str, list[ReadingFacts]] = {}
     for item in lookup.readings:
         grouped.setdefault(reading_key(item.reading), []).append(item)
@@ -194,13 +197,13 @@ def _candidates(
         (fact.source_id, fact.revision, fact.entry_id)
         for item in candidates
         for fact in item.facts
-        if fact.entry_id is not None and "sk" not in fact.reading_info
+        if fact.entry_id is not None and not _search_only(fact)
     }
     active = tuple(
         item
         for item in usable
         if not all(
-            "sk" in fact.reading_info
+            _search_only(fact)
             and (fact.source_id, fact.revision, fact.entry_id) in ordinary_entries
             for fact in item.facts
         )
@@ -264,7 +267,7 @@ def _readings(
         return replace(
             base, diagnostic=Diagnostic("reading_not_found", "Чтение написания не найдено.")
         )
-    candidates, reason = _candidates(lookup, request.term, all_readings=request.mode == "all")
+    candidates, reason = _candidates(lookup, all_readings=request.mode == "all")
     base = replace(base, candidates=candidates, reason=reason)
     if reason == "no_usable_reading":
         return replace(
@@ -302,8 +305,6 @@ def _analyze_pairs(
         status = "partial"
     elif statuses == {"dictionary_unavailable"}:
         status = "no_accent_dictionary"
-    elif "invalid_input" in statuses and base.mode == "multiple":
-        status = "invalid_input"
     else:
         status = "no_accent"
     return replace(base, status=status, analyses=results)

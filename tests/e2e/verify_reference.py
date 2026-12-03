@@ -23,6 +23,11 @@ def _read(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
 _FULLWIDTH_LATIN = str.maketrans(
     {chr(code): chr(code - 0xFEE0) for code in (*range(0xFF21, 0xFF3B), *range(0xFF41, 0xFF5B))}
 )
@@ -42,7 +47,7 @@ def _reading_key(text: str) -> str:
     return unicodedata.normalize("NFC", hira)
 
 
-def _load_raw(path: Path, terms: set[str]) -> RawRows:
+def _load_raw(path: Path, terms: set[str], *, raw_readings: bool = False) -> RawRows:
     source: RawRows = defaultdict(lambda: defaultdict(list))
     with ZipFile(path) as bank:
         names = [
@@ -55,7 +60,8 @@ def _load_raw(path: Path, terms: set[str]) -> RawRows:
             for term, kind, value in json.loads(bank.read(name)):
                 normalized = _width_key(term)
                 if normalized in terms and kind == "pitch":
-                    source[normalized][_reading_key(value["reading"])].extend(value["pitches"])
+                    reading = value["reading"] if raw_readings else _reading_key(value["reading"])
+                    source[normalized][reading].extend(value["pitches"])
     return source
 
 
@@ -73,7 +79,7 @@ _DIGRAPHS = {
 }
 _MORAE = re.compile(
     "|".join(
-        f"[{initials}]{small}|[{_reading_key(initials)}]{_reading_key(small)}"
+        f"[{initials}{_reading_key(initials)}][{small}{_reading_key(small)}]"
         for small, initials in _DIGRAPHS.items()
     )
     + "|."
@@ -87,9 +93,8 @@ _EXIT_CODES = {
     "no_accent": 3,
     "invalid_accent": 5,
     "invalid_input": 5,
-    "ambiguous": 5,
 }
-_UPPER_DIAGNOSTICS = {"ambiguous", "invalid_input", "reading_not_found"}
+_UPPER_DIAGNOSTICS = {"invalid_input", "reading_not_found"}
 
 
 def _check_contour(variant: dict[str, Any], count: int) -> bool:
@@ -130,6 +135,7 @@ def _check_pair(
     user: UserPairs,
     revisions: dict[str, str],
 ) -> str:
+    assert report["schema_version"] == 1
     term_key, reading_key = _width_key(term), _reading_key(reading)
     assert (report["term"], report["reading"]) == (term, reading), report
     assert report["normalized_term"] == term_key
@@ -157,6 +163,14 @@ def _check_pair(
     assert actual == variants, (report["input"], actual, variants)
     selected = valid[0] if valid else None
     assert report["selected"] == selected, report["input"]
+    expected_reason = (
+        None
+        if selected is None
+        else "first_valid"
+        if selected == 0
+        else "first_valid_after_rejections"
+    )
+    assert report["selection_reason"] == expected_reason, report["input"]
     status = (
         "found"
         if valid
@@ -167,9 +181,30 @@ def _check_pair(
         else "not_found"
     )
     assert report["status"] == status, report["input"]
-    if status != "found":
-        assert report["diagnostic"]["code"] == status, report["input"]
+    _check_diagnostic(report, None if status == "found" else status)
     return status
+
+
+def _check_diagnostic(report: dict[str, Any], code: str | None) -> None:
+    diagnostic = report["diagnostic"]
+    if code is None:
+        assert diagnostic is None
+    else:
+        assert diagnostic["code"] == code and diagnostic["message"]
+        assert diagnostic["dictionary_kind"] is None
+
+
+def _check_candidates(
+    actual: list[dict[str, Any]], expected: list[dict[str, Any]], revisions: dict[str, str]
+) -> None:
+    projected = []
+    for candidate in actual:
+        facts = []
+        for fact in candidate["facts"]:
+            assert fact["revision"] == revisions[fact["source_id"]]
+            facts.append({key: value for key, value in fact.items() if key != "revision"})
+        projected.append(candidate | {"facts": facts})
+    assert projected == expected
 
 
 def _check_request(
@@ -190,6 +225,9 @@ def _check_request(
     readings = expected["readings"]
     if mode == "invalid_input":
         assert item["reason"] == mode and item["input"] is None
+        assert analysis["schema_version"] == 2
+        assert all(analysis[key] is None for key in ("mode", "term", "reason"))
+        assert analysis["analyses"] == analysis["candidates"] == []
         status, pairs = mode, []
     elif mode == "single":
         assert item["reason"] is None and item["input"] == value and analysis["schema_version"] == 1
@@ -202,20 +240,22 @@ def _check_request(
             term,
             expected["reason"],
         ), (value, analysis["reason"], expected["reason"])
-        assert [c["reading"] for c in analysis["candidates"]] == expected["candidates"], value
+        _check_candidates(analysis["candidates"], expected["candidates"], revisions)
         assert [pair["reading"] for pair in analysis["analyses"]] == readings, value
         pairs = [
             _check_pair(pair, term, reading, raw, user, revisions)
             for pair, reading in zip(analysis["analyses"], readings, strict=True)
         ]
+        assert [pair["input"] for pair in analysis["analyses"]] == [
+            f"{reading}{{{term}}}" for reading in readings
+        ]
         if not readings:
-            status = "ambiguous" if expected["reason"] == "ambiguous" else "reading_not_found"
+            status = "reading_not_found"
         else:
             count = pairs.count("found")
             status = "found" if count == len(pairs) else "partial" if count else "no_accent"
     assert analysis["status"] == status, value
-    if status in _UPPER_DIAGNOSTICS:
-        assert analysis["diagnostic"]["code"] == status and analysis["diagnostic"]["message"], value
+    _check_diagnostic(analysis, status if status in _UPPER_DIAGNOSTICS else None)
     return status, pairs
 
 
@@ -239,6 +279,21 @@ def _coverage(registry: list[dict[str, Any]]) -> dict[str, Any]:
             "all_readings": reading_statuses.total(),
         },
     }
+
+
+def _check_coverage(coverage: dict[str, Any], criteria: dict[str, Any]) -> None:
+    assert set(criteria) == {"full", "note_statuses", "reading_statuses"}
+    assert type(criteria["full"]) is bool
+    for key in ("note_statuses", "reading_statuses"):
+        assert set(criteria[key]) <= coverage[key].keys(), (criteria[key], coverage[key])
+    if criteria["full"]:
+        counts = coverage["accent_coverage"]
+        assert counts["full"] == counts["all_notes"] > 0
+        assert counts["found_readings"] == counts["all_readings"] > 0
+
+
+def _check_exit(actual: int | None, status: str) -> None:
+    assert actual == (None if status == "empty_input" else _EXIT_CODES[status]), (status, actual)
 
 
 def main() -> None:
@@ -269,6 +324,7 @@ def main() -> None:
             for check in (
                 "ok",
                 "native_config_action",
+                "import_confirmation",
                 "multi_reading_analysis",
                 "strict_input",
                 "filter",
@@ -305,18 +361,43 @@ def main() -> None:
 
     installed = {item["source"]["id"]: item["archive"] for item in first["installations"]}
     revisions = {source: archive["index"]["revision"] for source, archive in installed.items()}
-    assert set(revisions) == (
-        {"jmdict", "kanjium", "user"} if args.user_entries else {"jmdict", "kanjium"}
-    )
+    assert revisions.keys() == reference["sources"].keys()
+    assert revisions == reference["revisions"]
     assert first["apkg_sha256"] == reference["apkg_sha256"]
-    assert installed["jmdict"]["sha256"] == reference["jmdict_sha256"]
+    assert {key: installed[key]["sha256"] for key in installed if key != "user"} == {
+        key: digest for key, digest in reference["sources"].items() if key != "user"
+    }
     with args.archive.open("rb") as stream:
-        assert installed["kanjium"]["sha256"] == file_digest(stream, "sha256").hexdigest()
+        assert reference["sources"]["kanjium"] == file_digest(stream, "sha256").hexdigest()
     if args.user_entries:
+        with args.user_entries.open("rb") as stream:
+            assert reference["sources"]["user"] == file_digest(stream, "sha256").hexdigest()
+        assert installed["user"]["sha256"] == reference["revisions"]["user"]
         assert installed["user"]["statistics"]["records_imported"] == len(user_pairs)
+    else:
+        assert "user" not in reference["sources"]
+    edges = reference["edge"]
     raw = _load_raw(
-        args.archive, {_width_key(entry["term"]) for entry in entries.values() if entry["term"]}
+        args.archive,
+        {_width_key(entry["term"]) for entry in [*entries.values(), *edges] if entry["term"]},
     )
+    for edge, expected in zip(cli["edge"], edges, strict=True):
+        value = expected["value"]
+        invalid = expected["mode"] == "invalid_input"
+        status, _ = _check_request(
+            edge
+            | {
+                "guid": value,
+                "input": None if invalid else value,
+                "field_value": value,
+                "reason": "invalid_input" if invalid else None,
+            },
+            expected,
+            raw,
+            user_pairs,
+            revisions,
+        )
+        _check_exit(edge["code"], status)
     registry = []
     failures = []
     for item in cli["results"]:
@@ -324,7 +405,7 @@ def main() -> None:
         mode = expected["mode"]
         try:
             status, pairs = _check_request(item, expected, raw, user_pairs, revisions)
-            assert item["code"] == _EXIT_CODES.get(status), (status, item["code"])
+            _check_exit(item["code"], status)
         except (AssertionError, KeyError, TypeError) as error:
             failures.append(
                 {
@@ -342,6 +423,7 @@ def main() -> None:
         )
         raise AssertionError(f"Эталону не соответствуют {len(failures)} заметок.")
     coverage = _coverage(registry)
+    _check_coverage(coverage, reference["criteria"])
     summary = {
         "notes": first["notes"],
         "cards": first["cards"],

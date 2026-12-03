@@ -106,7 +106,8 @@ def test_search_priority_and_addressed_removal(tmp_path: Path) -> None:
             "term_key",
             "reading_key",
         ]
-        plan = list(db.execute("EXPLAIN QUERY PLAN " + LOOKUP_SQL, ("文句", "もんく")))
+        sql = LOOKUP_SQL.format(term_clause="e.term_key = ?")
+        plan = list(db.execute("EXPLAIN QUERY PLAN " + sql, ("文句", "もんく", "user", "user")))
         assert any(
             all(item in row[3] for item in ("lookup_pair", "term_key=?", "reading_key=?"))
             for row in plan

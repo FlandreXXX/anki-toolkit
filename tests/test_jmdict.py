@@ -1,4 +1,3 @@
-import gzip
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -11,39 +10,48 @@ from anki_toolkit.dictionaries.jmdict import DOWNLOAD
 from anki_toolkit.dictionaries.storage import INDEX_NAME
 from anki_toolkit.modules.pitch_accent import RequestAnalysis, analyze_request
 
-from .dictionary_fixtures import archive, index, pitch
-
-_HEADER = """<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE JMdict [<!ENTITY arch "archaic"><!ENTITY oK "outdated kanji">]>
-<!-- JMdict created: {revision} -->"""
-ARTICLE = """<entry><ent_seq>12</ent_seq>
-<k_ele><keb>表記</keb><ke_pri>news1</ke_pri></k_ele>
-<k_ele><keb>標記</keb><ke_inf>&oK;</ke_inf></k_ele>
-<r_ele><reb>ひょうき</reb><re_pri>ichi1</re_pri></r_ele>
-<r_ele><reb>しるし</reb><re_restr>標記</re_restr></r_ele>
-<r_ele><reb>ひょう</reb><re_nokanji/></r_ele>
-<sense><stagr>ひょうき</stagr><gloss>notation</gloss></sense>
-<sense><stagk>標記</stagk><stagr>しるし</stagr><misc>&arch;</misc><dial>ksb</dial>
-<gloss xml:lang="jpn">しるし</gloss><gloss xml:lang="rus">лишнее</gloss></sense>
-<sense><stagr>ひょう</stagr><gloss>sign</gloss></sense></entry>"""
+from .dictionary_fixtures import ARTICLE, archive, index, jmdict_file, pitch
 
 
-def jmdict_file(path: Path, article: str = ARTICLE, *, date: str = "2026-01-01") -> Path:
-    data = (_HEADER.format(revision=date) + f"<JMdict>{article}</JMdict>").encode()
-    path.write_bytes(gzip.compress(data) if path.suffix == ".gz" else data)
-    return path
+def test_confirm_import_uses_detected_id_and_staged_contents(tmp_path: Path) -> None:
+    directory = tmp_path / "data"
+    service = DictionaryService(directory)
+    lexical = jmdict_file(tmp_path / "lexical.data")
+    lexical.write_bytes(b" " * 65536 + lexical.read_bytes().split(b"?>", 1)[1])
+    assert service.import_archive(lexical).installation.source.id == "jmdict"
+    confirmed = []
+
+    def reject(identifier: str) -> bool:
+        confirmed.append(identifier)
+        return False
+
+    with pytest.raises(DictionaryError) as rejected:
+        service.import_archive(lexical, confirm_replace=reject)
+    assert rejected.value.kind == ErrorKind.CANCELLED
+    misleading_name = archive(tmp_path / "accent.xml", index("r1"), [pitch()])
+    original = service.import_archive(misleading_name).installation.source.id
+    assert original != "jmdict"
+    archive(misleading_name, index("r2"), [pitch(2)])
+
+    def replace(identifier: str) -> bool:
+        confirmed.append(identifier)
+        archive(misleading_name, index("r3"), [pitch(3)])
+        return True
+
+    assert (
+        service.import_archive(
+            misleading_name, source_id=original, confirm_replace=replace
+        ).installation.archive.index.revision
+        == "r2"
+    )
+    assert confirmed == ["jmdict", original]
 
 
-def test_lexical_lifecycle_and_v1_index(tmp_path: Path) -> None:
+def test_lexical_lifecycle(tmp_path: Path) -> None:
     directory = tmp_path / "data"
     service = DictionaryService(directory)
     service.import_archive(archive(tmp_path / "pitch.zip", index("a"), [pitch()]), source_id="demo")
     installed = service.lookup("文句", "もんく")
-    # Воспроизводим структуру производного индекса опубликованной v1.
-    with closing(sqlite3.connect(directory / INDEX_NAME, autocommit=True)) as db:
-        db.execute("DROP TABLE lexical_keys")
-        db.execute("DROP TABLE lexical_entries")
-        db.execute("PRAGMA user_version=1")
     assert service.lookup("文句", "もんく") == installed
     assert service.lookup_readings("表記").status == "not_found"
     path = jmdict_file(tmp_path / "lexical.xml.gz")
@@ -67,6 +75,11 @@ def test_lexical_lifecycle_and_v1_index(tmp_path: Path) -> None:
     assert sense_id == 1 and sense["misc"] == ["arch"] and sense["dialect"] == ["ksb"]
     assert [gloss["language"] for gloss in sense["glosses"]] == ["jpn"]
     assert [item.reading for item in restarted.lookup_readings("ひょう").readings] == ["ひょう"]
+    (kana,) = restarted.lookup_readings("しるし").readings
+    assert kana == alternate
+    assert [ordinal for ordinal, _ in restarted.lookup_readings("ひょうき").readings[0].senses] == [
+        0
+    ]
     assert restarted.verify("jmdict") == item
     assert restarted.priority(("jmdict", "demo")) == ("jmdict", "demo")
     with closing(sqlite3.connect(directory / INDEX_NAME, autocommit=True)) as db:
@@ -80,7 +93,10 @@ def test_lexical_lifecycle_and_v1_index(tmp_path: Path) -> None:
     assert restarted.lookup_readings("表記").status == "not_found"
 
 
-def test_verify_legacy_lexical_index_and_rebuild_qualifiers(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("qualified", "remove_qualifiers"), [(0, True), (1, True), (0, False)])
+def test_current_index_requires_qualified_document(
+    tmp_path: Path, qualified: int, remove_qualifiers: bool
+) -> None:
     service = DictionaryService(tmp_path / "data")
     source = jmdict_file(
         tmp_path / "lexical.gz",
@@ -89,17 +105,15 @@ def test_verify_legacy_lexical_index_and_rebuild_qualifiers(tmp_path: Path) -> N
     )
     installation = service.import_archive(source).installation
     with closing(sqlite3.connect(tmp_path / "data" / INDEX_NAME, autocommit=True)) as db:
-        db.execute(
-            "UPDATE lexical_entries SET document = json_remove(document, '$.senses[0].qualifiers')"
-        )
+        db.execute("UPDATE lexical_entries SET qualified = ?", (qualified,))
+        if remove_qualifiers:
+            db.execute(
+                "UPDATE lexical_entries "
+                "SET document = json_remove(document, '$.senses[0].qualifiers')"
+            )
         with pytest.raises(DictionaryError) as failure:
             service.verify("jmdict")
         assert failure.value.kind == ErrorKind.INDEX_MISMATCH
-        db.execute("ALTER TABLE lexical_entries DROP COLUMN qualified")
-        db.execute("PRAGMA user_version=2")
-    assert service.verify("jmdict") == installation
-    (reading,) = service.lookup_readings("ご").readings
-    assert "qualifiers" not in reading.senses[0][1]
     service.rebuild("jmdict")
     (reading,) = service.lookup_readings("ご").readings
     qualifiers = reading.senses[0][1].get("qualifiers")
@@ -133,9 +147,6 @@ def test_pitch_index_supplies_exact_reading_candidates(tmp_path: Path) -> None:
     )
     service.import_archive(source, source_id="pitch-only")
 
-    with closing(sqlite3.connect(tmp_path / "data" / INDEX_NAME, autocommit=True)) as db:
-        db.execute("UPDATE entries SET term_key = term WHERE source = 'pitch-only'")
-
     lookup = service.lookup_readings("Tシャツ")
 
     assert lookup.status == "found"
@@ -152,7 +163,7 @@ def test_pitch_index_supplies_exact_reading_candidates(tmp_path: Path) -> None:
     assert service.lookup("T" * 10_000, "よみ").status == "not_found"
 
 
-def test_legacy_fullwidth_jmdict_keys_remain_searchable_and_verifiable(tmp_path: Path) -> None:
+def test_wrong_fullwidth_key_rejected_in_current_jmdict(tmp_path: Path) -> None:
     directory = tmp_path / "data"
     service = DictionaryService(directory)
     article = (
@@ -164,13 +175,12 @@ def test_legacy_fullwidth_jmdict_keys_remain_searchable_and_verifiable(tmp_path:
 
     with closing(sqlite3.connect(directory / INDEX_NAME, autocommit=True)) as db:
         db.execute("UPDATE lexical_keys SET term = 'Ｔシャツ' WHERE term = 'Tシャツ'")
-        db.execute(
-            "INSERT INTO lexical_keys(entry, term) "
-            "SELECT entry, 'Tシャツ' FROM lexical_keys WHERE term = 'Ｔシャツ'"
-        )
+    with pytest.raises(DictionaryError) as failure:
+        service.verify("jmdict")
+    assert failure.value.kind == ErrorKind.INDEX_MISMATCH
+    service.rebuild("jmdict")
 
     lookup = service.lookup_readings("Tシャツ")
-
     assert lookup.status == "found"
     assert [item.reading for item in lookup.readings] == ["てぃーしゃつ"] * 2
     assert {item.spelling_priorities for item in lookup.readings} == {("news1",), ("ichi1",)}
@@ -179,7 +189,7 @@ def test_legacy_fullwidth_jmdict_keys_remain_searchable_and_verifiable(tmp_path:
 
 def test_exact_dictionary_lookup_treats_glob_metacharacters_literally(tmp_path: Path) -> None:
     service = DictionaryService(tmp_path / "data")
-    terms = ("T*シャツ", "T?シャツ", "P[ET]ボトル")
+    terms = ("T*シャツ", "T?シャツ", "P[ET]ボトル", "語")
     source = archive(
         tmp_path / "pitch.zip",
         index("r1"),
@@ -188,6 +198,19 @@ def test_exact_dictionary_lookup_treats_glob_metacharacters_literally(tmp_path: 
     service.import_archive(source, source_id="pitch-only")
 
     assert [service.lookup(term, "よみ").status for term in terms] == ["match"] * len(terms)
+    lexical_only = jmdict_file(
+        tmp_path / "lexical.xml",
+        "<entry><ent_seq>1</ent_seq><k_ele><keb>字</keb></k_ele>"
+        "<r_ele><reb>じ</reb></r_ele><sense><gloss>letter</gloss></sense></entry>",
+    )
+    service.import_archive(lexical_only)
+    for metacharacter in ("*", "?", "[", "]"):
+        assert service.lookup("語" + metacharacter, "よみ").status == "not_found"
+        assert service.lookup_readings("語" + metacharacter).status == "not_found"
+        assert service.lookup_readings("字" + metacharacter).status == "not_found"
+    assert all(
+        service.lookup_readings(query).status == "not_found" for query in ("語?", "[字]", "字*")
+    )
 
 
 def test_missing_variants_for_exact_pitch_row_report_index_mismatch(tmp_path: Path) -> None:
@@ -254,17 +277,28 @@ def abort() -> None:
 
 
 @pytest.mark.parametrize(
-    "doctype",
+    ("doctype", "message"),
     [
-        '<!DOCTYPE JMdict SYSTEM "https://example.invalid/jmdict.dtd">',
-        '<!DOCTYPE JMdict [<!ENTITY mark SYSTEM "https://example.invalid/entity">]>',
-        '<!DOCTYPE JMdict [<!ENTITY % mark "invalid">]>',
+        ('<!DOCTYPE JMdict SYSTEM "https://example.invalid/jmdict.dtd">', "внешний DTD"),
+        (
+            '<!DOCTYPE JMdict [<!ENTITY mark SYSTEM "https://example.invalid/entity">]>',
+            "Внешние и параметрические сущности",
+        ),
+        ('<!DOCTYPE JMdict [<!ENTITY % mark "invalid">]>', "Внешние и параметрические сущности"),
     ],
 )
-def test_jmdict_rejects_external_dtd_and_nonlocal_entities(tmp_path: Path, doctype: str) -> None:
+def test_jmdict_rejects_external_dtd_and_nonlocal_entities(
+    tmp_path: Path, doctype: str, message: str
+) -> None:
     file = tmp_path / "source.xml"
-    file.write_text(doctype + f"<JMdict>{ARTICLE}</JMdict>", encoding="utf-8")
+    document = (
+        "<JMdict><entry><ent_seq>1</ent_seq><r_ele><reb>ご</reb></r_ele>"
+        "<sense><gloss>word</gloss></sense></entry></JMdict>"
+    )
     service = DictionaryService(None)
-    with pytest.raises(DictionaryError) as failure:
+    file.write_text(document, encoding="utf-8")
+    assert service.verify_archive(file).statistics.records_imported == 1
+    file.write_text(doctype + document, encoding="utf-8")
+    with pytest.raises(DictionaryError, match=message) as failure:
         service.verify_archive(file)
     assert failure.value.kind == ErrorKind.INVALID_ARCHIVE

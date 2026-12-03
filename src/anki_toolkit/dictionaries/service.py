@@ -2,7 +2,7 @@
 
 import re
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -18,6 +18,7 @@ from anki_toolkit.core.text import term_key
 
 from . import jmdict, storage, user
 from .archive import (
+    CHUNK,
     MAX_ARCHIVE,
     MAX_INDEX,
     MAX_INDEX_ROWS,
@@ -27,7 +28,7 @@ from .archive import (
     read_json,
     stage_file,
 )
-from .lexical import LexicalEntry, ReadingLookup, legacy_spelling_keys, spelling_keys
+from .lexical import LexicalEntry, ReadingLookup, spelling_keys
 from .model import (
     SOURCE_ID,
     ArchiveIndex,
@@ -88,7 +89,11 @@ def _open_source(
     stream: IO[bytes], operation: Operation, format: SourceFormat | None = None
 ) -> Iterator[_Archive]:
     stream.seek(0)
-    header = stream.read(128).removeprefix(b"\xef\xbb\xbf").lstrip()
+    header = b""
+    if format is None:
+        chunk = stream.read(CHUNK).removeprefix(b"\xef\xbb\xbf")
+        while chunk and not (header := chunk.lstrip()):
+            chunk = stream.read(CHUNK)
     stream.seek(0)
     if format == "user":
         yield user.UserArchive(stream, operation)
@@ -168,7 +173,7 @@ def _catalog(source: Source) -> None:
 def _lexical_source(source_id: str) -> Source:
     if source_id == jmdict.CATALOG.id:
         return jmdict.CATALOG
-    if source_id in {_KANJIUM.id, "user"}:
+    if source_id in {_KANJIUM.id, user.SOURCE.id}:
         raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
     return replace(jmdict.CATALOG, id=_id(source_id), channel="local", index_url=None)
 
@@ -187,7 +192,7 @@ def _source(archive: _Archive, source_id: str | None) -> Source:
             if index_url is not None
             else "local-" + archive.digest[:32]
         )
-    if _id(source_id) in {*_CATALOG, "user"}:
+    if _id(source_id) in {*_CATALOG, user.SOURCE.id}:
         raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
     return Source(
         source_id,
@@ -280,6 +285,7 @@ class DictionaryService:
         *,
         source_id: str | None = None,
         replace_existing: bool = False,
+        confirm_replace: Callable[[str], bool] | None = None,
         operation: Operation = _DEFAULT_OPERATION,
     ) -> ImportResult:
         # Токены снимаются до чтения ZIP: при автоматическом ID он станет известен только
@@ -287,6 +293,10 @@ class DictionaryService:
         expected = self._tokens()
         with stage_file(path, operation) as stream, _open_source(stream, operation) as archive:
             source = _source(archive, source_id)
+            if source.id in expected and confirm_replace is not None:
+                if not confirm_replace(source.id):
+                    raise DictionaryError(ErrorKind.CANCELLED, "Импорт словаря отменён.")
+                replace_existing = True
             return self._publish(
                 stream,
                 archive,
@@ -381,7 +391,9 @@ class DictionaryService:
         self, db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> ImportResult:
         if storage.markers(db).get(current.installation.source.id) != current.token:
-            raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
+            raise DictionaryError(
+                ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
+            )
         with self._verified_archive(db, current, operation):
             return ImportResult("unchanged", current.installation)
 
@@ -494,21 +506,35 @@ class DictionaryService:
         *,
         previous: user.UserEntry | None = None,
     ) -> user.UserEntry:
+        draft = user.UserEntry(term, reading, positions)
+        return self.save_user_entries((draft,), previous=previous)[0]
+
+    def save_user_entries(
+        self, drafts: Iterable[user.UserEntry], *, previous: user.UserEntry | None = None
+    ) -> tuple[user.UserEntry, ...]:
+        """Сохранить набор записей одной публикацией; при правке заменить одну пару."""
         try:
-            entry = user.validated(term, reading, positions)
+            additions = tuple(
+                user.validated(draft.term, draft.reading, draft.positions) for draft in drafts
+            )
         except ValueError as error:
             raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+        if previous is not None and len(additions) != 1:
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Для правки укажите одну новую запись.")
+        if not additions:
+            return ()
         current, entries = self._user_snapshot()
         indexed = {item.key: item for item in entries}
         if previous is not None:
             if indexed.get(previous.key) != previous:
                 raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
             del indexed[previous.key]
-        if entry.key in indexed:
-            raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
-        indexed[entry.key] = entry
+        for entry in additions:
+            if entry.key in indexed:
+                raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
+            indexed[entry.key] = entry
         self._save_user_entries(current, tuple(indexed.values()))
-        return entry
+        return additions
 
     def remove_user_entry(self, entry: user.UserEntry) -> None:
         current, entries = self._user_snapshot()
@@ -613,11 +639,19 @@ class DictionaryService:
                 ordinal = 0
 
                 storage.verify_index(db, current)
+                version = storage.index_version(db)
                 lexical = current.installation.source.format == "jmdict"
-                if lexical and db.execute("PRAGMA indexed.user_version").fetchone()[0] == 1:
-                    raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется rebuild.")
-                rows_for_source = storage.lexical_rows if lexical else storage.pitch_rows
-                with closing(rows_for_source(db, source_id)) as rows:
+                if lexical and version == 1:
+                    raise DictionaryError(
+                        ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
+                    )
+                pitch_keys = storage.legacy_keys if version == 1 else storage.keys
+                cursor = (
+                    storage.lexical_rows(db, source_id)
+                    if lexical
+                    else storage.pitch_rows(db, source_id)
+                )
+                with closing(cursor) as rows:
                     pending: tuple[Any, ...] | None = None
 
                     def next_row() -> tuple[Any, ...] | None:
@@ -632,37 +666,15 @@ class DictionaryService:
                         nonlocal ordinal, pending
                         if isinstance(record, dict):
                             document = storage.json_text(record)
-                            legacy_document = storage.json_text(
-                                record
-                                | {
-                                    "senses": [
-                                        {
-                                            key: value
-                                            for key, value in sense.items()
-                                            if key != "qualifiers"
-                                        }
-                                        for sense in record["senses"]
-                                    ]
-                                }
+                            expected = tuple(
+                                (ordinal, document, key, 1) for key in sorted(spelling_keys(record))
                             )
-                            key_sets = {
-                                tuple(sorted(spelling_keys(record))),
-                                tuple(sorted(legacy_spelling_keys(record))),
-                            }
-                            expected = {
-                                tuple((ordinal, content, key, qualified) for key in keys)
-                                for keys in key_sets
-                                for content, qualified in (
-                                    (document, 1),
-                                    (legacy_document, 0),
-                                )
-                            }
                             actual = []
                             while (row := next_row()) is not None and row[0] == ordinal:
                                 actual.append(row)
                             if row is not None:
                                 pending = row
-                            if tuple(actual) not in expected:
+                            if tuple(actual) != expected:
                                 raise DictionaryError(
                                     ErrorKind.INDEX_MISMATCH,
                                     "Запись индекса расходится с исходными данными.",
@@ -670,21 +682,17 @@ class DictionaryService:
                                 )
                         else:
                             term, reading, pitches = record
-                            keys = {storage.keys(term, reading), storage.legacy_keys(term, reading)}
                             for variant, pitch in enumerate(pitches):
-                                expected = {
-                                    (
-                                        ordinal,
-                                        term,
-                                        reading,
-                                        *key,
-                                        variant,
-                                        storage.json_text(pitch),
-                                    )
-                                    for key in keys
-                                }
+                                expected = (
+                                    ordinal,
+                                    term,
+                                    reading,
+                                    *pitch_keys(term, reading),
+                                    variant,
+                                    storage.json_text(pitch),
+                                )
                                 row = next_row()
-                                if row not in expected:
+                                if row != expected:
                                     raise DictionaryError(
                                         ErrorKind.INDEX_MISMATCH,
                                         "Запись индекса расходится с исходными данными.",

@@ -21,11 +21,14 @@ def load(path: Path) -> list[Reference]:
 
 def main(path: Path, data: Path) -> None:
     from anki_toolkit.dictionaries import DictionaryService
+    from anki_toolkit.dictionaries.user import SOURCE, UserEntry
 
     service = DictionaryService(data)
-    for record in load(path):
-        service.save_user_entry(record["term"], record["reading"], tuple(record["positions"]))
-    service.verify("user")
+    service.save_user_entries(
+        UserEntry(record["term"], record["reading"], tuple(record["positions"]))
+        for record in load(path)
+    )
+    service.verify(SOURCE.id)
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ def file_digest_path(path):
 
 def analyze(value):
     with contextlib.redirect_stdout(io.StringIO()) as stream:
-        code = main(["pitch", "analyze", value, "--data-dir", str(data), "--json"])
+        code = main(["pitch", "analyze", "--data-dir", str(data), "--json", "--", value])
     return {"code": code, "analysis": json.loads(stream.getvalue())}
 
 before = snapshot()

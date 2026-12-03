@@ -7,8 +7,9 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
+from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
+from anki_toolkit.dictionaries.jmdict import ATTRIBUTION
 from anki_toolkit.dictionaries.user import UserEntry, validated
 from anki_toolkit.modules.pitch_accent import (
     Analysis,
@@ -19,6 +20,7 @@ from anki_toolkit.modules.pitch_accent import (
     segment_morae,
 )
 
+from . import dictionary_directory
 from .preview import contour_html
 
 _aqt = import_module("aqt")
@@ -28,7 +30,7 @@ _utils = import_module("aqt.utils")
 
 def register(module: str) -> None:
     manager = _aqt.mw.addonManager
-    directory = Path(manager.addonsFolder(module)) / "user_files" / "dictionaries"
+    directory = dictionary_directory(Path(manager.addonsFolder(module)))
     manager.setConfigAction(module, lambda: ConfigDialog(directory, _aqt.mw).exec())
 
 
@@ -115,7 +117,7 @@ class ConfigDialog(_qt.QDialog):
         analysis.setObjectName("analysisTab")
         tabs.addTab(analysis, "Анализ")
         analysis_layout = _qt.QVBoxLayout(analysis)
-        analysis_layout.addWidget(_qt.QLabel("Написание или чтение{написание}"))
+        analysis_layout.addWidget(_qt.QLabel("{написание} или чтение{написание}"))
         self.analysis_input = _qt.QLineEdit()
         self.analysis_input.setObjectName("analysisInput")
         self.analysis_input.setPlaceholderText(
@@ -162,9 +164,7 @@ class ConfigDialog(_qt.QDialog):
                 self.sources.addItem(label)
                 self.sources.item(self.sources.count() - 1).setToolTip(details.strip())
             self.source_details.setText(
-                "Словарные данные JMdict предоставлены EDRDG."
-                if any(item.source.format == "jmdict" for item in items)
-                else ""
+                ATTRIBUTION if any(item.source.format == "jmdict" for item in items) else ""
             )
             if self.ids:
                 self.sources.setCurrentRow(self.ids.index(selected) if selected in self.ids else 0)
@@ -297,14 +297,24 @@ class ConfigDialog(_qt.QDialog):
         if not ok:
             return
         identifier = identifier.strip()
-        if not identifier and Path(filename).suffix.lower() in {".gz", ".xml"}:
-            identifier = "jmdict"
-        replace = identifier in self.ids
-        if replace and not _utils.askUser(f"Заменить содержимое источника {identifier}?", self):
-            return
+
+        def confirm(source_id: str) -> bool:
+            answer: Future[bool] = Future()
+
+            def ask() -> None:
+                try:
+                    answer.set_result(
+                        _utils.askUser(f"Заменить содержимое источника {source_id}?", self)
+                    )
+                except Exception as error:
+                    answer.set_exception(error)
+
+            _aqt.mw.taskman.run_on_main(ask)
+            return answer.result()
+
         self._run(
             lambda: self.service.import_archive(
-                Path(filename), source_id=identifier or None, replace_existing=replace
+                Path(filename), source_id=identifier or None, confirm_replace=confirm
             )
         )
 
@@ -391,7 +401,7 @@ class EntryDialog(_qt.QDialog):
     def _build(self, positions: tuple[int | str, ...] = ()) -> None:
         self._invalidate()
         try:
-            reading = normalize_kana_width(self.reading.text().strip(" \u3000"))
+            reading = normalize_kana_width(strip_japanese_field(self.reading.text()))
             morae = segment_morae(reading)
         except ValueError as error:
             self.view.setPlainText(str(error))
@@ -430,7 +440,7 @@ class EntryDialog(_qt.QDialog):
 
     def _preview(self) -> None:
         self._invalidate()
-        reading = normalize_kana_width(self.reading.text().strip(" \u3000"))
+        reading = normalize_kana_width(strip_japanese_field(self.reading.text()))
         if reading != self.current_reading or not self.morae:
             self.view.setPlainText("Разбейте текущее чтение на моры перед предпросмотром.")
             return
