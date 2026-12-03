@@ -16,8 +16,8 @@ from anki_toolkit.modules.pitch_accent import (
     segment_morae,
     select_variant,
 )
-from anki_toolkit.modules.pitch_accent.reading import parse_request
 from tests.dictionary_fixtures import archive, index, pitch
+from tests.e2e.user_reference import main as install_user_entries
 
 _VALUE = "おじょうさん{お嬢さん}"
 
@@ -75,34 +75,70 @@ def test_batch(benchmark: BenchmarkFixture, service: DictionaryService) -> None:
     )
 
 
-def test_deck(benchmark: BenchmarkFixture, pytestconfig: pytest.Config, tmp_path: Path) -> None:
-    source: Path | None = pytestconfig.getoption("--pitch-benchmark-archive")
-    deck: Path | None = pytestconfig.getoption("--pitch-benchmark-deck")
-    jmdict: Path | None = pytestconfig.getoption("--pitch-benchmark-jmdict")
-    if source is None or deck is None or jmdict is None:
-        pytest.skip(
-            "Нужны --pitch-benchmark-archive, --pitch-benchmark-deck и --pitch-benchmark-jmdict."
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if "deck" in metafunc.fixturenames:
+        paths = metafunc.config.getoption("--pitch-benchmark-deck") or [None]
+        metafunc.parametrize(
+            "deck", paths, ids=[path.parent.name if path else None for path in paths]
         )
-    payload = deck.read_bytes()
-    reference = json.loads(payload)
-    values = [item["input"] for item in reference["entries"]]
-    assert len(values) == reference["notes"] == 976
-    assert all(parse_request(value).mode == "auto" for value in values)
-    dictionary = DictionaryService(tmp_path / "dictionary")
+
+
+@pytest.fixture(scope="module")
+def deck_dictionary(
+    pytestconfig: pytest.Config, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[DictionaryService, dict[str, str | None]]:
+    source: Path | None = pytestconfig.getoption("--pitch-benchmark-archive")
+    jmdict: Path | None = pytestconfig.getoption("--pitch-benchmark-jmdict")
+    if source is None or jmdict is None:
+        pytest.skip("Нужны --pitch-benchmark-archive и --pitch-benchmark-jmdict.")
+    user_entries: Path | None = pytestconfig.getoption("--pitch-benchmark-user-entries")
+    if (
+        user_entries is not None
+        and len(pytestconfig.getoption("--pitch-benchmark-deck") or []) != 1
+    ):
+        raise pytest.UsageError("Пользовательские записи требуют отдельного замера одной колоды.")
+    data = tmp_path_factory.mktemp("deck-dictionary")
+    dictionary = DictionaryService(data)
     installed = dictionary.import_archive(source).installation
     lexical = dictionary.import_archive(jmdict).installation
+    if user_entries is not None:
+        install_user_entries(user_entries, data)
+    return dictionary, {
+        "archive_sha256": installed.archive.sha256,
+        "jmdict_sha256": lexical.archive.sha256,
+        "jmdict_revision": lexical.archive.index.revision,
+        "revision": installed.archive.index.revision,
+        "publication": installed.publication,
+        "user_entries_sha256": (
+            sha256(user_entries.read_bytes()).hexdigest() if user_entries is not None else None
+        ),
+    }
+
+
+def test_deck(
+    benchmark: BenchmarkFixture, deck: Path | None, request: pytest.FixtureRequest
+) -> None:
+    if deck is None:
+        pytest.skip("Нужен --pitch-benchmark-deck.")
+    payload = deck.read_bytes()
+    reference = json.loads(payload)
+    entries = reference["entries"]
+    assert len(entries) == reference["notes"]
+    values = [
+        item["field_value"] if item["reason"] == "invalid_input" else item["input"]
+        for item in entries
+        if item["input"] is not None or item["reason"] == "invalid_input"
+    ]
+    if not values:
+        pytest.skip("В колоде нет запросов для пакетного анализа.")
+    dictionary, provenance = request.getfixturevalue("deck_dictionary")
     expected = [analyze_request(value, dictionary) for value in values]
-    assert any(result.status == "found" for result in expected)
     benchmark.extra_info.update(
         mode="reused_service_warm_lookup",
         sample_size=len(values),
         sample_sha256=sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest(),
-        archive_sha256=installed.archive.sha256,
-        jmdict_sha256=lexical.archive.sha256,
-        jmdict_revision=lexical.archive.index.revision,
         apkg_sha256=reference["apkg_sha256"],
-        revision=installed.archive.index.revision,
-        publication=installed.publication,
+        **provenance,
     )
     measured = benchmark.pedantic(
         lambda: [analyze_request(value, dictionary) for value in values], rounds=5

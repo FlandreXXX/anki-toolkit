@@ -5,6 +5,7 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from hashlib import file_digest
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -13,6 +14,9 @@ if __package__:
     from .user_reference import load as load_users
 else:
     from user_reference import load as load_users
+
+type RawRows = dict[str, dict[str, list[dict[str, Any]]]]
+type UserPairs = dict[tuple[str, str], list[int | str]]
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -33,8 +37,8 @@ def _reading_key(text: str) -> str:
     return unicodedata.normalize("NFC", hira)
 
 
-def _load_raw(path: Path, terms: set[str]) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    source: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+def _load_raw(path: Path, terms: set[str]) -> RawRows:
+    source: RawRows = defaultdict(lambda: defaultdict(list))
     with ZipFile(path) as bank:
         names = [
             (int(match[1]), name)
@@ -50,39 +54,45 @@ def _load_raw(path: Path, terms: set[str]) -> dict[str, dict[str, list[dict[str,
     return source
 
 
-_STANDARD_MORA = re.compile(r"[きぎしじちぢにひびぴみり][ゃゅょ]|[あ-ろわ-んー]")
+# Каждая строка задаёт гласную и согласные, которые образуют с ней одну мору.
+_DIGRAPHS = {
+    "ァ": "ウクグツフヴ",
+    "ィ": "ウクグスズテデトドフヴ",
+    "ゥ": "トドホ",
+    "ェ": "イウキギシジチヂニヒビピミリグツフヴ",
+    "ォ": "ウグツフヴ",
+    "ャ": "キギシジチヂニヒビピミリ",
+    "ュ": "キギシジチヂニヒビピミリテデフヴ",
+    "ョ": "キギシジチヂニヒビピミリフヴ",
+    "ヮ": "クグ",
+}
+_MORAE = re.compile(
+    "|".join(
+        f"[{initials}]{small}|[{_reading_key(initials)}]{_reading_key(small)}"
+        for small, initials in _DIGRAPHS.items()
+    )
+    + "|."
+)
+_EXIT_CODES = {
+    "found": 0,
+    "partial": 0,
+    "not_found": 3,
+    "reading_mismatch": 3,
+    "reading_not_found": 3,
+    "no_accent": 3,
+    "invalid_accent": 5,
+    "invalid_input": 5,
+    "ambiguous": 5,
+}
+_UPPER_DIAGNOSTICS = {"ambiguous", "invalid_input", "reading_not_found"}
 
 
-def _check_standard_sample(report: dict[str, Any]) -> dict[str, Any] | None:
-    reading = report["display_reading"]
-    if reading is None:
-        return None
-    oracle_morae = _STANDARD_MORA.findall(reading)
-    if "".join(oracle_morae) != reading or set(reading).intersection("ぁぃぅぇぉゎ"):
-        return None
-    contour = report["variants"][report["selected"]]["contour"]
-    position = report["variants"][report["selected"]]["match"]["pitch"]["position"]
-    if type(position) is not int:
-        return None
-    span = len(oracle_morae)
-    assert 0 <= position <= span
-    if position == 0:
-        tones = "L" + "H" * span
-    elif position == 1:
-        tones = "H" + "L" * span
-    else:
-        tones = "L" + "H" * (position - 1) + "L" * (span + 1 - position)
-    assert [item["text"] for item in report["morae"]] == oracle_morae, report["input"]
-    assert "".join(contour["tones"]) + contour["following_tone"] == tones, report["input"]
-    assert contour["downsteps"] == ([position] if position else []), report["input"]
-    assert contour["word_final_drop"] == (position == span), report["input"]
-    return {"morae": oracle_morae, "position": position, "tones_with_boundary": tones}
-
-
-def _check_contour(variant: dict[str, Any], count: int) -> None:
+def _check_contour(variant: dict[str, Any], count: int) -> bool:
     position = variant["match"]["pitch"]["position"]
     if isinstance(position, str):
-        complete = position if len(position) in (count, count + 1) else ""
+        complete = (
+            position if len(position) in (count, count + 1) and set(position) <= {"H", "L"} else ""
+        )
     elif 0 <= position <= count:
         complete = (
             "L" + "H" * count
@@ -95,58 +105,146 @@ def _check_contour(variant: dict[str, Any], count: int) -> None:
         complete = ""
     contour = variant["contour"]
     if not complete:
-        assert contour is None and variant["diagnostic"] is not None
-        return
+        assert contour is None and variant["diagnostic"]["code"] == "invalid_position"
+        return False
     expected_next = complete[count:] or None
     expected_steps = [i for i in range(1, len(complete)) if complete[i - 1 : i + 1] == "HL"]
+    assert variant["diagnostic"] is None
     assert "".join(contour["tones"]) == complete[:count]
     assert contour["following_tone"] == expected_next
     assert contour["downsteps"] == expected_steps
     assert contour["word_final_drop"] == (count in expected_steps if expected_next else None)
+    return True
 
 
-def _check_jmdict_examples(edge: list[dict[str, Any]], *, external_only: bool = True) -> None:
-    examples = {item["input"]: item for item in edge}
-    for value, (reason, readings) in {
-        "{地震}": ("common_over_limited", ["じしん"]),
-        "{事故}": ("common_over_limited", ["じこ"]),
-        "{髪形}": ("common_over_limited", ["かみがた"]),
-        "{旅}": ("common_over_limited", ["たび"]),
-        "{県}": ("common_over_limited", ["けん"]),
-        "{腕}": ("common_over_limited", ["うで"]),
-        "{蕎麦}": ("common_over_limited", ["そば"]),
-        "{電子レンジ}": ("ordinary_over_search", ["でんしレンジ"]),
-        "{昨夜}": ("same_senses", ["ゆうべ", "さくや"]),
-        "{工場}": ("same_senses", ["こうじょう", "こうば"]),
-        "{毎月}": ("same_senses", ["まいつき", "まいげつ"]),
-        "{見物}": ("ambiguous", []),
-        "{生}": ("ambiguous", []),
-        "{能力}": ("ambiguous", []),
-        "{立場}": ("ambiguous", []),
-        "{辞典}": ("ambiguous", []),
-        "*{事故}": ("all", ["じこ", "ことゆえ"]),
-        "こうじょう,こうば{工場}": ("explicit", ["こうじょう", "こうば"]),
-    }.items():
-        assert value in examples, f"Отсутствует контрольный запрос {value}."
-        if external_only:
-            result = examples[value]
-            assert result["reason"] == reason, value
-            assert [item["reading"] for item in result["analyses"]] == readings, value
-    for value in ("工場", "{}", "留学生が{増える}。"):
-        assert value in examples, f"Отсутствует контрольный запрос {value}."
-        assert examples[value]["status"] == "invalid_input", value
+def _check_pair(
+    report: dict[str, Any],
+    term: str,
+    reading: str,
+    raw: RawRows,
+    user: UserPairs,
+    revisions: dict[str, str],
+) -> str:
+    term_key, reading_key = _width_key(term), _reading_key(reading)
+    assert (report["term"], report["reading"]) == (term, reading), report
+    assert report["normalized_term"] == term_key
+    assert report["display_reading"] == _width_key(reading)
+    morae = [
+        {"text": m[0], "start": m.start(), "end": m.end()}
+        for m in _MORAE.finditer(_width_key(reading))
+    ]
+    assert report["morae"] == morae, report["input"]
+    readings = raw.get(term_key, {})
+    positions = user.get((term_key, reading_key), [])
+    variants = [("user", {"position": position}) for position in positions] + [
+        ("kanjium", variant) for variant in readings.get(reading_key, [])
+    ]
+    actual = []
+    valid = []
+    for index, variant in enumerate(report["variants"]):
+        match = variant["match"]
+        assert match["revision"] == revisions[match["source_id"]], report["input"]
+        assert _width_key(match["term"]) == term_key
+        assert _reading_key(match["reading"]) == reading_key
+        actual.append((match["source_id"], match["pitch"]))
+        if _check_contour(variant, len(morae)):
+            valid.append(index)
+    assert actual == variants, (report["input"], actual, variants)
+    selected = valid[0] if valid else None
+    assert report["selected"] == selected, report["input"]
+    status = (
+        "found"
+        if valid
+        else "invalid_accent"
+        if variants
+        else "reading_mismatch"
+        if readings or any(pair[0] == term_key for pair in user)
+        else "not_found"
+    )
+    assert report["status"] == status, report["input"]
+    if status != "found":
+        assert report["diagnostic"]["code"] == status, report["input"]
+    return status
+
+
+def _check_request(
+    item: dict[str, Any],
+    expected: dict[str, Any],
+    raw: RawRows,
+    user: UserPairs,
+    revisions: dict[str, str],
+) -> tuple[str, list[str]]:
+    mode, term = expected["mode"], expected["term"]
+    value = expected["value"]
+    assert item.get("field_value", item["input"]) == value, (item["guid"], value)
+    analysis = item["analysis"]
+    if mode == "empty_input":
+        assert item["reason"] == mode and item["input"] is None and analysis is None
+        return mode, []
+    assert analysis["input"] == value
+    readings = expected["readings"]
+    if mode == "invalid_input":
+        assert item["reason"] == mode and item["input"] is None
+        status, pairs = mode, []
+    elif mode == "single":
+        assert item["reason"] is None and item["input"] == value and analysis["schema_version"] == 1
+        status = _check_pair(analysis, term, readings[0], raw, user, revisions)
+        return status, [status]
+    else:
+        assert item["reason"] is None and item["input"] == value and analysis["schema_version"] == 2
+        assert (analysis["mode"], analysis["term"], analysis["reason"]) == (
+            mode,
+            term,
+            expected["reason"],
+        ), (value, analysis["reason"], expected["reason"])
+        assert [c["reading"] for c in analysis["candidates"]] == expected["candidates"], value
+        assert [pair["reading"] for pair in analysis["analyses"]] == readings, value
+        pairs = [
+            _check_pair(pair, term, reading, raw, user, revisions)
+            for pair, reading in zip(analysis["analyses"], readings, strict=True)
+        ]
+        if not readings:
+            status = "ambiguous" if expected["reason"] == "ambiguous" else "reading_not_found"
+        else:
+            count = pairs.count("found")
+            status = "found" if count == len(pairs) else "partial" if count else "no_accent"
+    assert analysis["status"] == status, value
+    if status in _UPPER_DIAGNOSTICS:
+        assert analysis["diagnostic"]["code"] == status and analysis["diagnostic"]["message"], value
+    return status, pairs
+
+
+def _coverage(registry: list[dict[str, Any]]) -> dict[str, Any]:
+    categories = Counter(item["category"] for item in registry)
+    modes = Counter(item["mode"] for item in registry)
+    resolved = Counter(item["mode"] for item in registry if item["pair_statuses"])
+    reading_statuses = Counter(status for item in registry for status in item["pair_statuses"])
+    return {
+        "input_modes": dict(modes),
+        "note_statuses": dict(categories),
+        "reading_statuses": dict(reading_statuses),
+        "resolved_modes": dict(resolved),
+        "accent_coverage": {
+            "full": categories["found"],
+            "partial": categories["partial"],
+            "any": categories["found"] + categories["partial"],
+            "all_notes": len(registry),
+            "resolved_notes": resolved.total(),
+            "found_readings": reading_statuses["found"],
+            "all_readings": reading_statuses.total(),
+        },
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    for argument in ("archive", "first", "restart", "configuration", "cli", "output"):
+    for argument in ("archive", "first", "restart", "cli", "cli_restart", "output"):
         parser.add_argument(argument, type=Path)
     parser.add_argument("--expected-inputs", required=True, type=Path)
-    parser.add_argument("--mode", choices=("auto", "explicit", "final"), default="auto")
     parser.add_argument("--user-entries", type=Path)
+    parser.add_argument("--configuration", type=Path)
     args = parser.parse_args()
-    assert (args.mode == "final") == (args.user_entries is not None)
-    user_pairs = {}
+    user_pairs: UserPairs = {}
     if args.user_entries:
         for record in load_users(args.user_entries):
             pair = (
@@ -155,155 +253,94 @@ def main() -> None:
             )
             assert pair not in user_pairs, pair
             user_pairs[pair] = record["positions"]
-    first, restart, configuration, cli = map(
-        _read, (args.first, args.restart, args.configuration, args.cli)
+
+    first, restart, cli, cli_restart = map(
+        _read, (args.first, args.restart, args.cli, args.cli_restart)
     )
-    assert first["ok"] and restart["ok"] and configuration["ok"]
-    assert all(
-        configuration[check]
-        for check in (
-            "native_config_action",
-            "multi_reading_analysis",
-            "strict_input",
-            "filter",
-            "create",
-            "preview",
-            "edit",
-            "remove",
-        )
-    )
-    assert first["pid"] != restart["pid"]
-    for key in ("startup_state", "media_hash", "storage_hashes", "results", "edge"):
-        assert first[key] == restart[key], key
-    for key in ("apkg_sha256", "wheel_sha256", "product"):
-        assert first[key] == cli[key] == restart[key], key
-    expected = [{k: v for k, v in entry.items() if k != "code"} for entry in cli["results"]]
-    assert first["results"] == expected, "CLI и Anki дали разные результаты для колоды."
-    assert first["edge"] == [item["analysis"] for item in cli["edge"]]
-    _check_jmdict_examples(first["edge"], external_only=args.mode != "final")
-    assert all(
-        item["code"]
-        == (
-            0
-            if item["analysis"]["status"] in {"found", "partial"}
-            else 3
-            if item["analysis"]["status"]
-            in {"not_found", "reading_mismatch", "reading_not_found", "no_accent"}
-            else 4
-            if item["analysis"]["status"] in {"no_reading_dictionary", "no_accent_dictionary"}
-            else 5
-        )
-        for item in cli["results"]
-        if item["analysis"] is not None
-    )
-    registry = [
-        item | {"category": item["analysis"]["status"] if item["analysis"] else item["reason"]}
-        for item in first["results"]
-    ]
-    assert len(registry) == first["notes"] == first["cards"] == 976
-    assert len({item["guid"] for item in registry}) == first["notes"]
-    expected_inputs = _read(args.expected_inputs)
-    assert {item["guid"] for item in registry} == set(expected_inputs)
-    input_differences = []
-    for item in registry:
-        expected_input = expected_inputs[item["guid"]]
-        if (
-            item["input"] != expected_input
-            or item["analysis"] is None
-            or (args.mode == "auto" and item["analysis"].get("mode") != "auto")
-        ):
-            input_differences.append(
-                {"guid": item["guid"], "expected": expected_input, "observed": item["input"]}
+    configuration = _read(args.configuration) if args.configuration else None
+    if configuration is not None:
+        assert all(
+            configuration[check]
+            for check in (
+                "ok",
+                "native_config_action",
+                "multi_reading_analysis",
+                "strict_input",
+                "filter",
+                "create",
+                "preview",
+                "edit",
+                "remove",
             )
-    categories = Counter(item["category"] for item in registry)
-    assert not categories["dictionary_error"]
-    automatic: Counter[str] = Counter()
-    reports = []
-    for item in registry:
-        analysis = item["analysis"]
-        if analysis is None:
-            continue
-        if analysis["schema_version"] == 2:
-            readings = analysis["analyses"]
-            if readings and analysis["mode"] == "auto":
-                automatic["single" if len(readings) == 1 else "multiple"] += 1
-            reports.extend(readings)
-        else:
-            automatic["explicit_in_field"] += 1
-            reports.append(analysis)
-    reading_statuses = Counter(item["status"] for item in reports)
-    assert all(
-        not item["diagnostic"] or item["diagnostic"]["dictionary_kind"] is None for item in reports
+        )
+    assert first["ok"] and restart["ok"] and first["pid"] != restart["pid"]
+    for field in (
+        "startup_state",
+        "media_hash",
+        "storage_hashes",
+        "results",
+        "edge",
+        "card_counts",
+    ):
+        assert first[field] == restart[field], field
+    for field in ("apkg_sha256", "wheel_sha256", "product"):
+        assert first[field] == cli[field] == restart[field], field
+    assert cli == cli_restart, "Результаты CLI изменились после перезапуска."
+    assert first["results"] == [
+        {k: v for k, v in entry.items() if k != "code"} for entry in cli["results"]
+    ], "CLI и Anki дали разные результаты для колоды."
+    assert first["edge"] == [item["analysis"] for item in cli["edge"]]
+
+    reference = _read(args.expected_inputs)
+    entries = reference["notes"]
+    assert first["card_counts"] == reference["cards"]
+    assert first["cards"] == restart["cards"] == sum(reference["cards"].values())
+    assert len(entries) == len(first["results"]) == first["notes"] == restart["notes"]
+    assert set(entries) == {item["guid"] for item in first["results"]}
+
+    installed = {item["source"]["id"]: item["archive"] for item in first["installations"]}
+    revisions = {source: archive["index"]["revision"] for source, archive in installed.items()}
+    assert set(revisions) == (
+        {"jmdict", "kanjium", "user"} if args.user_entries else {"jmdict", "kanjium"}
     )
-    raws = _load_raw(args.archive, {item["normalized_term"] for item in reports if item["term"]})
-    revisions = {
-        item["source"]["id"]: item["archive"]["index"]["revision"]
-        for item in first["installations"]
-    }
-    checked = 0
-    cases: dict[str, Any] = {}
-    classified = 0
-    for report in reports:
-        if report["status"] not in {"found", "invalid_accent", "not_found", "reading_mismatch"}:
+    assert first["apkg_sha256"] == reference["apkg_sha256"]
+    assert installed["jmdict"]["sha256"] == reference["jmdict_sha256"]
+    with args.archive.open("rb") as stream:
+        assert installed["kanjium"]["sha256"] == file_digest(stream, "sha256").hexdigest()
+    if args.user_entries:
+        assert installed["user"]["statistics"]["records_imported"] == len(user_pairs)
+    raw = _load_raw(
+        args.archive, {_width_key(entry["term"]) for entry in entries.values() if entry["term"]}
+    )
+    registry = []
+    failures = []
+    for item in cli["results"]:
+        expected = entries[item["guid"]]
+        mode = expected["mode"]
+        try:
+            status, pairs = _check_request(item, expected, raw, user_pairs, revisions)
+            assert item["code"] == _EXIT_CODES.get(status), (status, item["code"])
+        except (AssertionError, KeyError, TypeError) as error:
+            failures.append(
+                {
+                    "guid": item["guid"],
+                    "expected": expected,
+                    "analysis": item["analysis"],
+                    "error": str(error),
+                }
+            )
             continue
-        readings = raws.get(report["normalized_term"], {})
-        reading = _reading_key(report["display_reading"])
-        variants = readings.get(reading, [])
-        positions = user_pairs.get((report["normalized_term"], reading), [])
-        actual = [
-            (item["match"]["source_id"], item["match"]["pitch"]) for item in report["variants"]
-        ]
-        assert actual == [("user", {"position": position}) for position in positions] + [
-            ("kanjium", variant) for variant in variants
-        ], report["input"]
-        if not actual:
-            assert report["status"] == ("reading_mismatch" if readings else "not_found")
-        else:
-            assert report["status"] in {"found", "invalid_accent"}
-        for variant in report["variants"]:
-            match = variant["match"]
-            assert match["revision"] == revisions[match["source_id"]], report["input"]
-            _check_contour(variant, len(report["morae"]))
-        classified += 1
-        if report["status"] != "found":
-            cases.setdefault(report["status"], {"input": report["input"], "raw_variants": variants})
-            continue
-        oracle = _check_standard_sample(report)
-        if oracle is None:
-            continue
-        checked += 1
-        position, count = oracle["position"], len(oracle["morae"])
-        criteria = {
-            "без падения": position == 0,
-            "падение на границе": position == count,
-            "одна мора": count == 1,
-            "ёон": any(len(item) == 2 for item in oracle["morae"]),
-            "несколько вариантов": len(variants) > 1,
-            "внутреннее падение": 1 < position < count,
-        }
-        for name, qualifies in criteria.items():
-            if qualifies:
-                cases.setdefault(
-                    name, {"input": report["input"], **oracle, "raw_variants": variants}
-                )
+        registry.append(item | {"category": status, "mode": mode, "pair_statuses": pairs})
+    if failures:
+        args.output.with_name("verification-failures.json").write_text(
+            json.dumps(failures, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        raise AssertionError(f"Эталону не соответствуют {len(failures)} заметок.")
+    coverage = _coverage(registry)
     summary = {
-        "mode": args.mode,
         "notes": first["notes"],
         "cards": first["cards"],
-        "input_differences": input_differences,
-        "note_statuses": dict(categories),
-        "reading_statuses": dict(reading_statuses),
-        "selected_modes": dict(automatic),
-        "readings": len(reports),
-        "accent_coverage": {
-            "full": categories["found"],
-            "partial": categories["partial"],
-            "any": categories["found"] + categories["partial"],
-            "all_notes": first["notes"],
-            "resolved_notes": sum(automatic.values()),
-            "found_readings": reading_statuses["found"],
-            "all_readings": len(reports),
-        },
+        **coverage,
         "apkg_sha256": first["apkg_sha256"],
         "wheel_sha256": first["wheel_sha256"],
         "product": first["product"],
@@ -313,19 +350,15 @@ def main() -> None:
         "stress": {
             phase: item["stress"] for phase, item in (("import", first), ("restart", restart))
         },
-        "dictionary_checked": classified,
-        "standard_contours_checked": checked,
-        "cases": cases,
     }
     args.output.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     args.output.with_name("guid-registry.json").write_text(
         json.dumps(registry, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    assert not input_differences, f"Расходятся входы {len(input_differences)} заметок."
-    assert all(
-        name in cases for name in ("без падения", "падение на границе", "одна мора", "ёон")
-    ), sorted(cases)
-    print(f"Сверено со словарём: {classified}. Сверено стандартных контуров: {checked}.")
+    print(
+        f"Подтверждены заметки: {len(entries)}. "
+        f"Точные пары: {coverage['accent_coverage']['all_readings']}."
+    )
 
 
 if __name__ == "__main__":

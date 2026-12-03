@@ -14,8 +14,16 @@ from anki_toolkit import __version__
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("pitch-accent-benchmarks")
     group.addoption("--pitch-benchmark-archive", type=Path, help="Локальный ZIP реального словаря.")
-    group.addoption("--pitch-benchmark-deck", type=Path, help="Проверенные входы колоды в JSON.")
+    group.addoption(
+        "--pitch-benchmark-deck",
+        action="append",
+        type=Path,
+        help="Проверенные входы колоды в JSON.",
+    )
     group.addoption("--pitch-benchmark-jmdict", type=Path, help="Локальный выпуск JMdict.")
+    group.addoption(
+        "--pitch-benchmark-user-entries", type=Path, help="Пользовательские записи сценария."
+    )
 
 
 @pytest.fixture(autouse=True, scope="module")

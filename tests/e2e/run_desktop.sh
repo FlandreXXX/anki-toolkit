@@ -54,16 +54,15 @@ cp "$harness/deck_reference.py" "$test_addon/deck_reference.py"
 cat > "$test_addon/__init__.py" <<'PY'
 from . import acceptance
 PY
-python - "$config" "$scratch" "$reports" "$wheel" "$site" "$data" "$harness" <<'PY'
+python - "$config" "$scratch" "$reports" "$wheel" "$site" "$data" <<'PY'
 import importlib.metadata
 import json
 import sys
 from hashlib import file_digest
 from pathlib import Path
 
-config, scratch, reports, wheel, site, data, harness = map(Path, sys.argv[1:])
+config, scratch, reports, wheel, site, data = map(Path, sys.argv[1:])
 settings = json.loads(config.read_text(encoding="utf-8"))
-settings.setdefault("note_types", json.loads((harness / "fields.json").read_text(encoding="utf-8")))
 settings.update(
     site_packages=str(site), reports=str(reports), data_dir=str(data),
     version=next(importlib.metadata.distributions(path=[str(site)], name="anki-toolkit")).version,
@@ -95,7 +94,7 @@ manager.db.close()
 PY
 
 phases="import restart"
-if [ -z "${ANKI_PITCH_E2E_USER_ENTRIES:-}" ]; then
+if [ "${ANKI_PITCH_E2E_CONFIGURATION:-}" = 1 ]; then
     phases="$phases configuration"
 fi
 for phase in $phases; do

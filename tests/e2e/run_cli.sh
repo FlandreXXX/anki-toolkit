@@ -27,7 +27,7 @@ if [ -n "${ANKI_PITCH_E2E_USER_ENTRIES:-}" ]; then
     venv/bin/python "$harness/user_reference.py" "$ANKI_PITCH_E2E_USER_ENTRIES" "$scratch/dictionary"
 fi
 
-venv/bin/python - "$inputs" "$reports" "$scratch/dictionary" "$wheel" <<'PY'
+cat > analyze-deck.py <<'PY'
 import contextlib
 import io
 import json
@@ -40,23 +40,32 @@ from anki_toolkit.cli.main import main
 
 inputs, output, data, wheel = map(Path, sys.argv[1:])
 deck = json.loads(inputs.read_text(encoding="utf-8"))
+def snapshot():
+    return {path: file_digest_path(path) for path in data.rglob("*") if path.is_file()}
+
+def file_digest_path(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 def analyze(value):
     with contextlib.redirect_stdout(io.StringIO()) as stream:
         code = main(["pitch", "analyze", value, "--data-dir", str(data), "--json"])
     return {"code": code, "analysis": json.loads(stream.getvalue())}
 
-with wheel.open("rb") as stream:
-    digest = file_digest(stream, "sha256").hexdigest()
+before = snapshot()
 results = {
     "product": __version__,
     "apkg_sha256": deck["apkg_sha256"],
-    "wheel_sha256": digest,
-    "results": [item | (analyze(item["input"]) if item["input"] is not None
+    "wheel_sha256": file_digest_path(wheel),
+    "results": [item | (analyze(item["field_value"]) if item["reason"] == "invalid_input"
+                       else analyze(item["input"]) if item["input"] is not None
                        else {"analysis": None, "code": None}) for item in deck["entries"]],
     "edge": [analyze(value) for value in deck["edge_inputs"]],
 }
-(output / "cli-results.json").write_text(
+assert snapshot() == before, "Анализ CLI изменил словарные файлы."
+output.write_text(
     json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
 )
 PY
+venv/bin/python analyze-deck.py "$inputs" "$reports/cli-results.json" "$scratch/dictionary" "$wheel"
+venv/bin/python analyze-deck.py "$inputs" "$reports/cli-restart.json" "$scratch/dictionary" "$wheel"

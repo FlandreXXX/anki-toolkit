@@ -209,7 +209,12 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
             )
         )
     note_ids, card_ids = col.find_notes(""), col.find_cards("")
-    assert len(note_ids) == config["notes"] and len(card_ids) == config["cards"]
+    card_counts = dict(
+        col.db.all(
+            "SELECT notes.guid, count(*) FROM cards "
+            "JOIN notes ON cards.nid = notes.id GROUP BY notes.guid"
+        )
+    )
     entries = read_notes(col, note_ids, config["note_types"])
     assert col.db.scalar("PRAGMA integrity_check") == "ok"
     original = _collection_state(col)
@@ -236,7 +241,15 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
             encoding="utf-8",
         )
     storage_before = _files(data_dir)
-    inputs = [item["input"] for item in entries if item["input"] is not None]
+    inputs = [
+        value
+        for item in entries
+        if (
+            value := item["input"]
+            or (item.get("field_value") if item["reason"] == "invalid_input" else None)
+        )
+        is not None
+    ]
     edge_inputs: list[str] = config["edge_inputs"]
 
     def batch() -> list[Any]:
@@ -270,6 +283,7 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
         "apkg_sha256": apkg_hash,
         "notes": len(note_ids),
         "cards": len(card_ids),
+        "card_counts": card_counts,
         "media_files": len(media),
         "startup_state": original,
         "media_hash": _digest(media),
@@ -283,7 +297,12 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
         },
         "edge": [json_document(result) for result in values[len(inputs) :]],
         "results": [
-            item | {"analysis": None if item["input"] is None else next(documents)}
+            item
+            | {
+                "analysis": next(documents)
+                if item["input"] is not None or item["reason"] == "invalid_input"
+                else None
+            }
             for item in entries
         ],
     }
