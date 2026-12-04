@@ -85,7 +85,7 @@ full list of files, but do not limit it to an enumeration of paths without meani
 Only actually performed checks and their results. For each significant
 check it must be clear what exactly it confirms: the command and its result.
 Do not present a planned or unavailable check as a performed one — an honest status
-"not run, because …" is acceptable and expected.
+"не выполнялось, потому что …" is acceptable and expected.
 
 ### CI (`## CI`)
 
@@ -98,7 +98,7 @@ revision of the description to a new one.
 ### Limitations (`## Ограничения`)
 
 Only real limitations, risks, unavailable checks or unfinished work. If
-there are no significant limitations, say so in one line ("There are no significant limitations")
+there are no significant limitations, say so in one line ("Существенных ограничений нет")
 instead of an artificial list.
 
 ## 3. Non-emptiness and placeholders
@@ -111,7 +111,7 @@ content either: a section of nothing but placeholders in a bullet, numbered or
 task list is rejected.
 
 A minimum number of words, mandatory digits or a machine-recognisable
-format of results is not required. Meaningful formulations like "There are no significant limitations" and
+format of results is not required. Meaningful formulations like "Существенных ограничений нет" and
 an honest status of an unavailable check are accepted. What is checked is the structure and
 the non-emptiness, not the truthfulness of the content: the reliability of the facts is confirmed by the reviewer,
 not by a linter.
