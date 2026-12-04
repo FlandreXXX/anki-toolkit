@@ -153,7 +153,7 @@ def test_sqlite_failure_messages_are_russian(tmp_path: Path) -> None:
 
 def test_exit_codes_share_one_classification_source() -> None:
     """Коды завершения выводятся из ErrorKind, а не из повторённого списка строк."""
-    from anki_toolkit.cli.dictionary import _error_code
+    from anki_toolkit.cli.dictionary import error_code
 
     expected = {
         4: {
@@ -179,11 +179,11 @@ def test_exit_codes_share_one_classification_source() -> None:
             "invalid_input",
         },
     }
-    assert {kind.value: _error_code(kind.value) for kind in ErrorKind} == {
+    assert {kind.value: error_code(kind.value) for kind in ErrorKind} == {
         kind: code for code, kinds in expected.items() for kind in kinds
     }
-    assert _error_code(None) == 4
-    assert _error_code("не существует") == 4
+    assert error_code(None) == 4
+    assert error_code("не существует") == 4
 
 
 def test_index_zip_revision_is_checked_against_metadata(tmp_path: Path) -> None:

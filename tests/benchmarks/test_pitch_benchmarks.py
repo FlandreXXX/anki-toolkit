@@ -1,0 +1,146 @@
+"""Измерения предметных операций и пакетного анализа."""
+
+import json
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+from pytest_benchmark.fixture import BenchmarkFixture
+
+from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.modules.pitch_accent import (
+    analyze,
+    analyze_request,
+    interpret,
+    parse_input,
+    segment_morae,
+    select_variant,
+)
+from tests.dictionary_fixtures import archive, index, pitch
+from tests.e2e.user_reference import main as install_user_entries
+
+_VALUE = "おじょうさん{お嬢さん}"
+
+
+@pytest.fixture
+def service(tmp_path: Path) -> DictionaryService:
+    source = archive(
+        tmp_path / "small.zip",
+        index("fixture-1"),
+        [pitch(position, term="お嬢さん", reading="おじょうさん") for position in (9, 2, "LHLLL")],
+    )
+    dictionary = DictionaryService(tmp_path / "dictionary")
+    dictionary.import_archive(source)
+    return dictionary
+
+
+def test_parse(benchmark: BenchmarkFixture) -> None:
+    assert benchmark(parse_input, _VALUE).term == "お嬢さん"
+
+
+def test_segment(benchmark: BenchmarkFixture) -> None:
+    assert [mora.text for mora in benchmark(segment_morae, "おじょうさん")] == list(
+        ("お", "じょ", "う", "さ", "ん")
+    )
+
+
+@pytest.mark.parametrize("position", [2, "LHLLLL"])
+def test_interpret(benchmark: BenchmarkFixture, position: int | str) -> None:
+    result = benchmark(interpret, position, 5)
+    assert "".join(result.tones) == "LHLLL" and result.following_tone == "L"
+
+
+def test_select(benchmark: BenchmarkFixture, service: DictionaryService) -> None:
+    variants = analyze(_VALUE, service).variants
+    assert benchmark(select_variant, variants) == 1
+
+
+def test_single(benchmark: BenchmarkFixture, service: DictionaryService) -> None:
+    assert analyze(_VALUE, service).status == "found"
+    benchmark.extra_info.update(mode="reused_service_warm_lookup", sample_size=1)
+    assert benchmark(analyze, _VALUE, service).selected == 1
+
+
+def test_batch(benchmark: BenchmarkFixture, service: DictionaryService) -> None:
+    values = [_VALUE, "かな{仮名}"] * 16
+    assert analyze(_VALUE, service).status == "found"
+    benchmark.extra_info.update(mode="reused_service_warm_lookup", sample_size=len(values))
+    assert (
+        benchmark(lambda: [analyze(value, service).status for value in values])
+        == [
+            "found",
+            "not_found",
+        ]
+        * 16
+    )
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if "deck" in metafunc.fixturenames:
+        paths = metafunc.config.getoption("--pitch-benchmark-deck") or [None]
+        metafunc.parametrize(
+            "deck", paths, ids=[path.parent.name if path else None for path in paths]
+        )
+
+
+@pytest.fixture(scope="module")
+def deck_dictionary(
+    pytestconfig: pytest.Config, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[DictionaryService, dict[str, str | None]]:
+    source: Path | None = pytestconfig.getoption("--pitch-benchmark-archive")
+    jmdict: Path | None = pytestconfig.getoption("--pitch-benchmark-jmdict")
+    if source is None or jmdict is None:
+        pytest.skip("Нужны --pitch-benchmark-archive и --pitch-benchmark-jmdict.")
+    user_entries: Path | None = pytestconfig.getoption("--pitch-benchmark-user-entries")
+    if (
+        user_entries is not None
+        and len(pytestconfig.getoption("--pitch-benchmark-deck") or []) != 1
+    ):
+        raise pytest.UsageError("Пользовательские записи требуют отдельного замера одной колоды.")
+    data = tmp_path_factory.mktemp("deck-dictionary")
+    dictionary = DictionaryService(data)
+    installed = dictionary.import_archive(source).installation
+    lexical = dictionary.import_archive(jmdict).installation
+    if user_entries is not None:
+        install_user_entries(user_entries, data)
+    return dictionary, {
+        "archive_sha256": installed.archive.sha256,
+        "jmdict_sha256": lexical.archive.sha256,
+        "jmdict_revision": lexical.archive.index.revision,
+        "revision": installed.archive.index.revision,
+        "publication": installed.publication,
+        "user_entries_sha256": (
+            sha256(user_entries.read_bytes()).hexdigest() if user_entries is not None else None
+        ),
+    }
+
+
+def test_deck(
+    benchmark: BenchmarkFixture, deck: Path | None, request: pytest.FixtureRequest
+) -> None:
+    if deck is None:
+        pytest.skip("Нужен --pitch-benchmark-deck.")
+    payload = deck.read_bytes()
+    reference = json.loads(payload)
+    entries = reference["entries"]
+    assert len(entries) == reference["notes"]
+    values = [
+        item["field_value"] if item["reason"] == "invalid_input" else item["input"]
+        for item in entries
+        if item["input"] is not None or item["reason"] == "invalid_input"
+    ]
+    if not values:
+        pytest.skip("В колоде нет запросов для пакетного анализа.")
+    dictionary, provenance = request.getfixturevalue("deck_dictionary")
+    expected = [analyze_request(value, dictionary) for value in values]
+    benchmark.extra_info.update(
+        mode="reused_service_warm_lookup",
+        sample_size=len(values),
+        sample_sha256=sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest(),
+        apkg_sha256=reference["apkg_sha256"],
+        **provenance,
+    )
+    measured = benchmark.pedantic(
+        lambda: [analyze_request(value, dictionary) for value in values], rounds=5
+    )
+    assert measured == expected

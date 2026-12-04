@@ -1,4 +1,4 @@
-"""CLI ``anki-toolkit``: конфигурация и локальные словари."""
+"""CLI ``anki-toolkit``: конфигурация, словари и анализ акцента."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from anki_toolkit._version import __version__
 from anki_toolkit.core.config import Config, default_config, load_config_file
 from anki_toolkit.core.errors import ConfigError
 
-from . import dictionary
+from . import dictionary, pitch
 
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Собрать разборщик аргументов."""
     parser = _ArgumentParser(
         prog="anki-toolkit",
-        description="Инструменты для Anki: конфигурация и локальные словари.",
+        description="Инструменты для Anki: конфигурация, локальные словари и анализ акцента.",
     )
     # Версия берётся из единственного источника; согласованность метаданных
     # установленного дистрибутива проверяется на артефакте сборки, а не здесь.
@@ -129,6 +129,10 @@ def build_parser() -> argparse.ArgumentParser:
         _add_common_options(command)
     dictionary.add_commands(
         commands.add_parser("dictionary", help="работа с локальными словарями"),
+        _add_common_options,
+    )
+    pitch.add_commands(
+        commands.add_parser("pitch", help="анализ японского тонального акцента"),
         _add_common_options,
     )
     return parser
@@ -202,6 +206,18 @@ def _run(args: argparse.Namespace) -> int:
         else:
             for line in json.dumps(result, ensure_ascii=False, indent=2).split("\n"):
                 sys.stdout.write(_printable(line) + "\n")
+        return code
+
+    if args.command == "pitch":
+        code, result = pitch.run(args.field, config.dictionaries)
+        if as_json:
+            sys.stdout.write(
+                json.dumps(pitch.json_document(result), ensure_ascii=True, indent=2) + "\n"
+            )
+        else:
+            stream = sys.stdout if code == EXIT_OK else sys.stderr
+            for line in pitch.lines(result):
+                stream.write(_printable(line) + "\n")
         return code
 
     if args.config_command == "show":
