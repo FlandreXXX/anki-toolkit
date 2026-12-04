@@ -1,40 +1,40 @@
-# Регрессии, достоверность и покрытие
+# Regressions, trustworthiness and coverage
 
-Используй этот раздел, когда решаешь, добавлять ли регрессионную проверку, как сохранить достоверность ожиданий и что выводить из отчёта о покрытии. Выбор поведения, уровня и заменителя описан в [проектировании тестов](test-design.md).
+Use this section when deciding whether to add a regression check, how to keep the expectations trustworthy and what to conclude from the coverage report. The choice of behaviour, level and test double is described in [test design](test-design.md).
 
-## Сначала определи, какую гарантию защищать
+## First determine which guarantee to protect
 
-Не добавляй тест на каждый найденный симптом, комментарий ревью или исправленный пример. Сначала сформулируй гарантию, которая нарушилась, и проверь, не доказывает ли её уже существующий набор.
+Do not add a test for every symptom found, review comment or fixed example. First state the guarantee that was violated and check whether the existing set already proves it.
 
-| Состояние | Решение |
+| State | Decision |
 | --- | --- |
-| Существующая проверка уже обнаруживает нарушение той же гарантии | Используй её; не дублируй сценарий |
-| Проверка контракта есть, но не различает нужное поведение | Усиль утверждение или дополни существующую группу сценариев |
-| Новый вход эквивалентен уже проверенному | Не добавляй его без доказанной новой ценности |
-| Нарушен самостоятельный инвариант или новый значимый класс поведения | Добавь минимальную проверку на подходящем уровне |
-| Несколько симптомов имеют общую причину | Проверь общее правило, а не каждый симптом отдельно |
-| Существенный дефект имеет уникальный воспроизводящий вход | Сохрани минимальный сценарий или вход, найденный фаззингом, если без него гарантия потеряется |
+| An existing check already detects a violation of the same guarantee | Use it; do not duplicate the scenario |
+| A contract check exists but does not distinguish the behaviour that is needed | Strengthen the assertion or extend the existing group of scenarios |
+| The new input is equivalent to one already checked | Do not add it without proven new value |
+| An independent invariant or a new significant class of behaviour was violated | Add a minimal check at a suitable level |
+| Several symptoms have a shared cause | Check the shared rule, not each symptom separately |
+| A significant defect has a unique reproducing input | Keep the minimal scenario or the input found by fuzzing if the guarantee would be lost without it |
 
-При общей логике проверки предпочитай таблицу сценариев; каждая строка должна доказывать нужное поведение. Не раздувай таблицу эквивалентными входами и не объединяй разные контракты в один большой тест. Удаление или объединение существующих тестов допустимо только в рамках задачи и при сохранении всех значимых гарантий.
+With shared checking logic prefer a table of scenarios; each row must prove the behaviour that is needed. Do not inflate the table with equivalent inputs and do not merge different contracts into one big test. Deleting or merging existing tests is permissible only within the task and while all significant guarantees are preserved.
 
-## Подтверди исправление по причине
+## Confirm the fix by cause
 
-Для воспроизводимого дефекта предпочтителен цикл **RED → GREEN → рефакторинг**: существующий или минимально усиленный тест до исправления падает по причине нарушения нужной гарантии; исправляется общее правило; та же проверка проходит, а соседние контракты остаются в силе. TDD полезен, но не обязателен как церемония для каждой задачи.
+For a reproducible defect the **RED → GREEN → refactor** cycle is preferable: an existing or minimally strengthened test fails before the fix because the guarantee that is needed is violated; the shared rule is fixed; the same check passes while the neighbouring contracts stay in force. TDD is useful but not mandatory as a ceremony for every task.
 
-Если дефект до исправления воспроизвести не удалось, назови причину и приведи доступное альтернативное свидетельство. Не утверждай, что RED был выполнен. При необходимости чувствительность утверждения можно проверить точечным временным нарушением инварианта в изолированной среде, восстановив исходники после проверки; отдельный мутационный фреймворк не обязателен.
+If the defect could not be reproduced before the fix, state the reason and give the available alternative evidence. Do not claim that RED was performed. Where necessary, the sensitivity of the assertion can be checked by a pointwise temporary violation of the invariant in an isolated environment, restoring the sources after the check; a separate mutation framework is not mandatory.
 
-## Сохрани независимый эталон
+## Preserve the independent reference
 
-Ожидаемое значение должно следовать из контракта, а не вычисляться тем же механизмом, который тестируется. Не меняй эталон лишь потому, что реализация вернула другое значение. Исправляй тест, если доказано, что он ошибочен, либо если контракт поведения изменён в согласованном порядке; новый эталон проверь независимо и сохрани остальные гарантии.
+The expected value must follow from the contract, not be computed by the same mechanism under test. Do not change the reference merely because the implementation returned a different value. Fix the test if it is proven to be wrong, or if the behaviour contract was changed in an agreed order; verify the new reference independently and preserve the remaining guarantees.
 
-Не ослабляй и не удаляй проверочные утверждения ради успешного прогона. Известный отказ диагностируй без маскировки пропуском, необоснованным изменением таймаута или повторными запусками до успеха. Обоснованный пропуск допустим, например для входа вне области проверки. Проверяй изменения эталонных файлов по независимому источнику. Не подгоняй производственный код под тестовый пример и не исключай значимый код из охвата ради процента.
+Do not weaken or delete assertions for the sake of a passing run. Diagnose a known failure without masking it with a skip, an unjustified timeout change or repeated runs until it passes. A justified skip is acceptable, for example for input outside the scope of the check. Verify changes to reference files against an independent source. Do not tune the production code to the test case and do not exclude significant code from the coverage for the sake of a percentage.
 
-## Используй покрытие как указатель на риск
+## Use coverage as an indicator of risk
 
-Когда отчёт помогает найти пробел, изучи непокрытые ошибки, границы, переходы состояний и побочные эффекты. Проверь, измеряет ли инструмент строки, операторы, ветви или другую единицу. Даже высокий показатель сам по себе не подтверждает, что проверены существенные сочетания условий и утверждения обнаруживают нарушения.
+When the report helps to find a gap, study the uncovered errors, boundaries, state transitions and side effects. Check whether the tool measures lines, statements, branches or another unit. Even a high figure by itself does not confirm that significant combinations of conditions were checked and that the assertions detect violations.
 
-Стремись к высокому содержательному покрытию значимых гарантий. Выбирай проверки по контракту и последствиям пропуска, избегая тривиальных сценариев, добавленных ради процента. Применяй порог или требование прироста метрики, только если их задаёт проект.
+Aim for high substantive coverage of significant guarantees. Choose checks by contract and by the consequences of missing them, avoiding trivial scenarios added for the sake of a percentage. Apply a threshold or a requirement for metric growth only if the project sets them.
 
-## Источники
+## Sources
 
-- [Software Engineering at Google: Unit Testing](https://abseil.io/resources/swe-book/html/ch12.html) — устойчивость тестов к рефакторингу и проверка поведения через API.
+- [Software Engineering at Google: Unit Testing](https://abseil.io/resources/swe-book/html/ch12.html) — the resilience of tests to refactoring and checking behaviour through the API.

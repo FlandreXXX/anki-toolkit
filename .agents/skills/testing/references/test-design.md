@@ -1,56 +1,56 @@
-# Проектирование тестов
+# Test design
 
-Выбирай проверки по тому, какую гарантию они дают. Тест нужен, когда он снижает существенный риск или подтверждает контракт; наличие метода, строки или отдельного входа само по себе не причина добавлять сценарий.
+Choose checks by the guarantee they give. A test is needed when it reduces a significant risk or confirms a contract; the mere presence of a method, a line or a separate entry point is not a reason to add a scenario.
 
-## Определи наблюдаемый контракт
+## Establish the observable contract
 
-- Проверяй поведение, доменные инварианты и внешние контракты: значимый результат, итоговое состояние, побочные эффекты и семантику отказа там, где она задана.
-- Проверяй через доступную границу поведения, обычно через публичный API. Внутреннюю деталь проверяй только если это единственный достоверный способ подтвердить отдельный инвариант.
-- Выводи ожидаемый результат из независимого контракта: спецификации, правила предметной области, утверждённого примера или независимо проверяемого свойства. Не рассчитывай ожидаемое тем же алгоритмом, который проверяется, и не считай самосогласованность реализаций доказательством правильности.
-- При спорном ожидаемом результате самостоятельно установи контракт по независимым источникам; обращайся к владельцу только по условиям `AGENTS.md`. Не меняй эталон только потому, что реализация выдала другое значение.
+- Check behaviour, domain invariants and external contracts: the meaningful result, the final state, the side effects and the failure semantics where they are specified.
+- Check through the available behaviour boundary, usually through the public API. Check an internal detail only if that is the only reliable way to confirm a separate invariant.
+- Derive the expected result from an independent contract: a specification, the rules of the domain, an approved example or an independently verifiable property. Do not compute the expectation with the same algorithm under test, and do not treat the self-consistency of implementations as proof of correctness.
+- For a disputed expected result, establish the contract on your own from independent sources; turn to the owner only under the conditions in `AGENTS.md`. Do not change the reference just because the implementation produced a different value.
 
-## Приоритизируй риск
+## Prioritise risk
 
-Сначала рассмотри нарушения с наибольшим сочетанием вероятности и последствий, уделяя особое внимание:
+First consider the violations with the greatest combination of likelihood and consequences, paying particular attention to:
 
-- сохранности и целостности данных;
-- безопасности и границам доверия;
-- преобразованиям и валидации входа;
-- критическим операциям, ошибкам и восстановлению после отказа.
+- preservation and integrity of data;
+- security and trust boundaries;
+- transformations and validation of input;
+- critical operations, errors and recovery after failure.
 
-Учитывай сложность затронутой логики и цену ошибки. Редкий сценарий заслуживает проверки, если несёт самостоятельный существенный риск. Не раздувай охват за пределы порученной задачи и не измеряй достаточность количеством тестов.
+Take the complexity of the affected logic and the cost of an error into account. A rare scenario deserves a check if it carries an independent significant risk. Do not inflate the coverage beyond the assigned task and do not measure sufficiency by the number of tests.
 
-## Выбери сценарии по контракту
+## Choose scenarios by contract
 
-Подбирай представителей классов эквивалентности и границы диапазонов, когда поведение одинаково внутри класса, но меняется на границе. Используй таблицу решений для условий с различимыми результатами, переходы состояний для последовательностей действий, а проверку свойств — когда инвариант должен выполняться для широкого множества входов. Проверяй комбинацию условий, только если она меняет поведение или создаёт отдельный риск. Не перебирай автоматически все значения и комбинации.
+Pick representatives of equivalence classes and range boundaries where the behaviour is the same inside a class but changes at the boundary. Use a decision table for conditions with distinguishable outcomes, state transitions for sequences of actions, and property checks when the invariant must hold for a wide set of inputs. Check a combination of conditions only if it changes the behaviour or creates a separate risk. Do not automatically enumerate all values and combinations.
 
-Для отказов и ошибок проверь последствия, заданные контрактом. Например, после отказа данные остаются целыми, частично выполненная операция откатывается или вызывающая сторона получает нужную ошибку. Для сложного или недоверенного ввода выбери проверку свойства или фаззинг, если так надёжнее проверить инвариант, чем на фиксированном перечне примеров. Сохраняй входы по [критериям регрессии](regression-and-coverage.md).
+For failures and errors check the consequences specified by the contract. For example, after a failure the data stays intact, a partially performed operation is rolled back or the caller receives the required error. For complex or untrusted input choose a property check or fuzzing if that verifies the invariant more reliably than a fixed list of examples. Preserve the inputs according to the [regression criteria](regression-and-coverage.md).
 
-Одна таблица подходит случаям с общей логикой проверки. Разные контракты и существенно разная логика обычно яснее в отдельных тестах. Небольшое повторение данных приемлемо, если общий помощник скроет смысл сценария; не создавай универсальный тестовый фреймворк.
+One table suits cases with shared checking logic. Different contracts and substantially different logic are usually clearer in separate tests. A little duplication of data is acceptable if a shared helper would hide the meaning of the scenario; do not create a universal test framework.
 
-## Выбери уровень, который доказывает контракт
+## Choose the level that proves the contract
 
-Используй наиболее узкий и быстрый уровень, который достоверно подтверждает нужную гарантию:
+Use the narrowest and fastest level that reliably confirms the guarantee that is needed:
 
-- модульный тест — локальное детерминированное правило или преобразование;
-- контрактный тест — согласованный формат или интерфейс между сторонами;
-- интеграционный тест — реальное взаимодействие компонентов или внешней границы;
-- E2E-тест — пользовательский или системный путь, гарантию которого нельзя надёжно подтвердить более узкой проверкой.
+- a unit test — a local deterministic rule or transformation;
+- a contract test — an agreed format or interface between parties;
+- an integration test — real interaction of components or an external boundary;
+- an E2E test — a user or system path whose guarantee cannot be reliably confirmed by a narrower check.
 
-Не дублируй один и тот же сценарий на каждом уровне без отдельной ценности: каждый уровень должен подтверждать собственную гарантию. Пирамида тестирования помогает думать о гранулярности и стоимости обратной связи, но не задаёт обязательное процентное соотношение уровней.
+Do not duplicate the same scenario at every level without separate value: each level must confirm its own guarantee. The test pyramid helps to think about granularity and the cost of feedback, but it does not set a mandatory percentage ratio of levels.
 
-## Выбери реализацию зависимости
+## Choose the implementation of a dependency
 
-Предпочитай лёгкую реальную зависимость, если её можно запустить быстро и изолированно. Если зависимость медленная, нестабильная или нужный отказ трудно воспроизвести, выбери заменитель с учётом проверяемой гарантии.
+Prefer a lightweight real dependency if it can be started quickly and in isolation. If the dependency is slow, unstable or the required failure is hard to reproduce, choose a test double with the guarantee under test in mind.
 
-- Упрощённая рабочая реализация (`fake`) воспроизводит существенное поведение зависимости, например хранение данных в памяти.
-- Заглушка (`stub`) возвращает заданные ответы или ошибки, чтобы проверить реакцию вызывающей стороны.
-- Заменитель с проверкой вызовов (`mock`) уместен, когда взаимодействие само входит в контракт. Проверяй порядок и число вызовов только тогда, когда они существенны.
+- A simplified working implementation (`fake`) reproduces the substantial behaviour of the dependency, for example storing data in memory.
+- A stub (`stub`) returns the specified responses or errors in order to check the reaction of the caller.
+- A test double with call verification (`mock`) is appropriate when the interaction itself is part of the contract. Check the order and the number of calls only when they are significant.
 
-Заменитель должен сохранять поведение, от которого зависит проверяемая гарантия. Для реального межкомпонентного или внешнего контракта используй узкую проверку с настоящей реализацией и изолированными данными.
+A test double must preserve the behaviour on which the guarantee under test depends. For a real inter-component or external contract use a narrow check with the real implementation and isolated data.
 
-## Источники
+## Sources
 
-- [Software Engineering at Google: Unit Testing](https://abseil.io/resources/swe-book/html/ch12.html) — поведение вместо методов, состояние вместо несущественных взаимодействий, ясность и умеренное переиспользование тестового кода.
-- [Software Engineering at Google: Test Doubles](https://abseil.io/resources/swe-book/html/ch13.html) — ограничения достоверности тестовых замен и случаи, где полезна реальная реализация.
-- [The Practical Test Pyramid, Ham Vocke](https://martinfowler.com/articles/practical-test-pyramid.html) — уровни тестирования и стоимость обратной связи; применяй пирамиду как эвристику, не как локальную числовую норму.
+- [Software Engineering at Google: Unit Testing](https://abseil.io/resources/swe-book/html/ch12.html) — behaviour instead of methods, state instead of insignificant interactions, clarity and moderate reuse of test code.
+- [Software Engineering at Google: Test Doubles](https://abseil.io/resources/swe-book/html/ch13.html) — the limits of the trustworthiness of test doubles and the cases where a real implementation is useful.
+- [The Practical Test Pyramid, Ham Vocke](https://martinfowler.com/articles/practical-test-pyramid.html) — test levels and the cost of feedback; apply the pyramid as a heuristic, not as a local numeric norm.

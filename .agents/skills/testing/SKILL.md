@@ -1,52 +1,52 @@
 ---
 name: testing
 description: >
-  Выбирает достаточные проверки поведения и рисков при проектировании,
-  написании, изменении или ревью тестов, а также при изменении поведения,
-  которому нужна проверка. Владеет выбором свидетельств и жизненным циклом
-  изолированных Docker-стендов для E2E. Не применяй, когда штатная проверка
-  уже неожиданно упала: причину выясняет `systematic-debugging`.
+  Chooses sufficient checks of behaviour and risks when designing, writing,
+  changing or reviewing tests, and also when changing behaviour that needs a
+  check. Owns the choice of evidence and the lifecycle of isolated Docker
+  stands for E2E. Do not apply when a routine check has already failed
+  unexpectedly: the cause is established by `systematic-debugging`.
 ---
 
-# Проектирование и проверка тестов
+# Designing and checking tests
 
-Скилл определяет, какие гарантии проверять и каких свидетельств достаточно. Он применим самостоятельно. Если доступен Ponytail, общая инженерная методология и независимое ревью остаются за ним. Ориентир на одну небольшую проверку не заменяет проверки других самостоятельных существенных рисков; необходимые для проверки фикстуры допустимы.
+The skill determines which guarantees to check and what evidence is sufficient. It applies on its own. If Ponytail is available, the general engineering methodology and the independent review remain with it. Aiming at one small check does not replace checks of other independent significant risks; fixtures needed for the check are permissible.
 
-## Короткий маршрут
+## Short route
 
-1. Установи контракт поведения и последствия его нарушения.
-2. Найди существующие проверки и владельца соответствующей гарантии.
-3. Выбери значимый пробел, способ проверки и наиболее узкий уровень, который достоверно проверит нужный контракт.
-4. Переиспользуй или минимально дополни набор; выполни применимые проверки и укажи, что они действительно доказывают.
+1. Establish the behaviour contract and the consequences of violating it.
+2. Find the existing checks and the owner of the corresponding guarantee.
+3. Choose the significant gap, the way to check it and the narrowest level that will reliably verify the contract that is needed.
+4. Reuse or minimally extend the set; run the applicable checks and state what they actually prove.
 
-Загружай подробности только по текущему решению:
+Load the details only for the current decision:
 
-- [Проектирование тестов](references/test-design.md) — наблюдаемое поведение, независимый эталон, риски, уровень и достоверность заменителей.
-- [Практики Python-тестов](references/python-testing.md) — размещение, фикстуры, параметризация, запуск и интерпретация результатов в Python.
-- [Изолированные Docker-стенды для E2E](references/docker-e2e-stands.md) — изоляция, готовность, свидетельства и адресная очистка.
-- [Регрессии и покрытие](references/regression-and-coverage.md) — решение о добавлении регрессионной проверки и интерпретация покрытия.
-- [Бенчмаркинг](references/benchmarking.md) — воспроизводимые измерения, сравнение прогонов и хранение результатов.
+- [Test design](references/test-design.md) — observable behaviour, the independent reference, risks, the level and the trustworthiness of test doubles.
+- [Python test practices](references/python-testing.md) — placement, fixtures, parametrisation, running and interpreting results in Python.
+- [Isolated Docker stands for E2E](references/docker-e2e-stands.md) — isolation, readiness, evidence and targeted cleanup.
+- [Regressions and coverage](references/regression-and-coverage.md) — the decision to add a regression check and the interpretation of coverage.
+- [Benchmarking](references/benchmarking.md) — reproducible measurements, comparison of runs and storage of results.
 
-## Языки и проверки проекта
+## Project languages and checks
 
-Соблюдай маршрутизацию проекта и бери фактические команды у локального владельца проверок — `AGENTS.md` (разделы «Проверки» и «Python: LSP и проверки»), конфигурация проекта и CI. Для Python-кода практики языка — скилл `python-best-practices`, Python-специфика тестов — [практики Python-тестов](references/python-testing.md). Если проектных инструкций нет, опирайся на поручение и штатные средства проекта.
+Follow the project routing and take the actual commands from the local owner of the checks — `AGENTS.md` (sections "Checks" and "Python: LSP and checks"), the project configuration and CI. For Python code the language practices are the `python-best-practices` skill, and the Python specifics of tests are in [Python test practices](references/python-testing.md). If there are no project instructions, rely on the assignment and the project's standard tools.
 
-Конкретные команды, флаги и пороги не выдумывай: пока приложения и его конфигурации нет, проверки приложения не изобретаются, а отсутствие прогона не выдаётся за успех.
+Do not invent concrete commands, flags and thresholds: while the application and its configuration do not exist, the application's checks are not invented, and the absence of a run is not presented as success.
 
-## Docker и E2E
+## Docker and E2E
 
-Для E2E предпочтительны изолированные Docker-стенды, а не уже работающие на компьютере пользователя сервисы. Docker не обязателен для каждого модульного или компонентного теста. Полный жизненный цикл — изоляция, готовность, сохранение свидетельств, адресная очистка и проверка её результата — в [контракте стендов](references/docker-e2e-stands.md).
+For E2E, isolated Docker stands are preferable to services already running on the user's machine. Docker is not mandatory for every unit or component test. The full lifecycle — isolation, readiness, preservation of evidence, targeted cleanup and verification of its result — is in the [stand contract](references/docker-e2e-stands.md).
 
-Очистка адресная: глобальные `docker system prune` и аналогичные операции для уборки отдельного стенда запрещены. При неподтверждённой очистке назови оставшиеся ресурсы и причину.
+Cleanup is targeted: global `docker system prune` and similar operations for cleaning up a single stand are forbidden. When cleanup is unconfirmed, name the remaining resources and the reason.
 
-## Границы с диагностикой
+## Boundaries with diagnosis
 
-Ожидаемый отрицательный сценарий — обычная проверка: тест проверяет заданную семантику отказа, и его падение означает нарушение контракта.
+An expected negative scenario is a routine check: the test verifies the specified failure semantics, and its failure means a violation of the contract.
 
-Неожиданный отказ штатной проверки — другой случай. Если проверка упала не так, как предсказывает контракт, причина неизвестна, окружение или инструмент ведут себя странно, или падение не воспроизводится — переходи к [`systematic-debugging`](../systematic-debugging/SKILL.md): границы задачи, гипотезы, минимальный эксперимент, эскалация. Не «стабилизируй» такой отказ повтором до успеха, не ослабляй утверждение и не пропускай проверку.
+An unexpected failure of a routine check is a different case. If a check failed differently from what the contract predicts, the cause is unknown, the environment or the tool behaves strangely, or the failure does not reproduce — go to [`systematic-debugging`](../systematic-debugging/SKILL.md): task boundaries, hypotheses, a minimal experiment, escalation. Do not "stabilise" such a failure by retrying until it passes, do not weaken the assertion and do not skip the check.
 
-## Рабочие материалы
+## Working materials
 
-Временные эксперименты и их свидетельства размещай по правилам проекта: `AGENTS.md`, раздел «Локальная рабочая область», конкретика — [`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 2. Локальная задача без Git тоже может использовать эти артефакты. Хелпер не подменяет проверяемую реализацию или обязательную проверку и не имитирует результат.
+Place temporary experiments and their evidence according to the project rules: `AGENTS.md`, section "Local workspace", with the specifics in [`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 2. A local task without Git may also use these artefacts. A helper does not replace the implementation under test or a mandatory check and does not imitate the result.
 
-Соблюдай порученный объём и полномочия. При ревью вноси правки только по отдельному поручению.
+Respect the assigned scope and powers. In a review, make edits only under a separate assignment.

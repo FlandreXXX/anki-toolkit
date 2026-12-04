@@ -1,50 +1,50 @@
-# Описание PR
+# PR description
 
-Этот файл — владелец **содержательной структуры** описания PR. Источник описания,
-публикация, повторное чтение, Draft/Ready, merge и очистка принадлежат
-[`pr-lifecycle.md`](pr-lifecycle.md); ветка, индекс и коммит — [`publication.md`](publication.md).
+This file is the owner of the **substantive structure** of the PR description. The description source,
+publication, re-reading, Draft/Ready, merge and cleanup belong to
+[`pr-lifecycle.md`](pr-lifecycle.md); the branch, the index and the commit — to [`publication.md`](publication.md).
 
-## 1. Главный принцип
+## 1. Main principle
 
-**Жёсткий предел описания PR — 10 000 кодовых точек Unicode** после нормализации
-переводов строк CRLF/CR в LF, включая Markdown. Считаются именно кодовые точки, а
-не байты и не «символы» экрана: кириллица отличается от латиницы по байтам, но не
-по кодовым точкам.
+**The hard limit of the PR description is 10 000 Unicode code points** after normalising
+CRLF/CR line endings to LF, including Markdown. What is counted is precisely the code points, not
+bytes and not on-screen "characters": Cyrillic differs from Latin in bytes but not
+in code points.
 
-Внешний Gist, генератор описания и журнал состояния публикации не создаются и не
-нужны: все существенные факты находятся в самом PR.
+An external Gist, a description generator and a publication state log are not created and not
+needed: all the significant facts are in the PR itself.
 
-Предел — ограничение, а не целевой размер. Пиши для человека, который не читал чат
-и видит только PR: описание должно быстро отвечать, зачем существует изменение, что
-именно изменилось, как это проверено, в каком состоянии CI и какие ограничения
-остаются. Микроскопический текст допустим только для действительно небольшой
-задачи; крупная задача требует содержательного описания, но не пересказа всего
-процесса, всех файлов и каждой операции.
+The limit is a constraint, not a target size. Write for a person who has not read the chat
+and sees only the PR: the description must quickly answer why the change exists, what
+exactly changed, how it was checked, what the CI state is and what limitations
+remain. Microscopic text is acceptable only for a genuinely small
+task; a large task requires a substantive description, but not a retelling of the whole
+process, all the files and every operation.
 
-При приближении к пределу или его превышении сжимай по смыслу:
+When approaching the limit or exceeding it, compress by meaning:
 
-1. убери повторы и малозначимую историю работы;
-2. объедини однородные изменения и проверки;
-3. уплотни формулировки и технические перечисления.
+1. remove repetitions and insignificant work history;
+2. merge homogeneous changes and checks;
+3. tighten the wording and the technical enumerations.
 
-Не удаляй существенные архитектурные решения, изменения контрактов, результаты
-проверок, остаточные риски и невыполненные гарантии. Не обрезай текст механически,
-не выноси содержание во внешний документ и не заполняй объём искусственно. Если
-полноту сохранить в пределе невозможно, обозначь препятствие, а не публикуй
-урезанный или недостоверный результат.
+Do not delete significant architectural decisions, contract changes, check
+results, residual risks and unfulfilled guarantees. Do not truncate the text mechanically,
+do not move the content into an external document and do not pad the volume artificially. If
+completeness cannot be kept within the limit, state the obstacle rather than publishing
+a truncated or unreliable result.
 
-Заголовок и обычный текст — на русском; точные имена API, командной строки,
-файлов, классов, команд, кодов причин и задач CI сохраняются.
+The heading and the regular text are in Russian; the exact names of APIs, the command line,
+files, classes, commands, reason codes and CI tasks are preserved.
 
-Описание строится по **фактическому состоянию** текущей рабочей задачи. Не копируй
-исходную постановку, транскрипт агента, полный журнал команд, временный план или
-старое состояние, которое уже не соответствует HEAD.
+The description is built from the **actual state** of the current work task. Do not copy
+the original statement, the agent transcript, the full command log, a temporary plan or
+an old state that no longer matches HEAD.
 
-## 2. Обязательная структура
+## 2. Mandatory structure
 
-Любой содержательный PR использует настоящие Markdown-заголовки второго уровня.
-Обязательных разделов ровно пять, каждый — ровно один видимый заголовок, в таком
-относительном порядке:
+Any substantive PR uses real Markdown second-level headings.
+There are exactly five mandatory sections, each with exactly one visible heading, in the following
+relative order:
 
 ```text
 ## Цель
@@ -54,181 +54,181 @@
 ## Ограничения
 ```
 
-Дополнительные `##`-разделы разрешены по смыслу и могут стоять между
-обязательными; машинной схемы у них нет. Не заменяй структуру одним сплошным
-текстом, подписями вида `Проверки:` или единственным списком: разделы отделяются
-именно `##`-заголовками.
+Additional `##` sections are permitted by meaning and may stand between the
+mandatory ones; they have no machine schema. Do not replace the structure with one continuous
+text, with labels like `Проверки:` or with a single list: the sections are separated
+by `##` headings.
 
-Заголовок засчитывается только как видимый: каноническая форма `## Название` с
-начала строки (допускается отступ до трёх пробелов), необязательные закрывающие `#`
-допустимы при корректном синтаксисе. Заголовок не считается, если он находится
-внутри HTML-комментария, ограждённого блока кода, блока кода с отступом или
-блок-цитаты, — поэтому не прячь разделы в примерах разметки.
+A heading counts only as visible: the canonical form `## Название` from
+the start of the line (an indent of up to three spaces is allowed), optional closing `#`
+are permissible with correct syntax. A heading does not count if it is inside
+an HTML comment, a fenced code block, an indented code block or a
+block quote — so do not hide sections in markup examples.
 
-### `## Цель`
+### Goal (`## Цель`)
 
-Причина и ожидаемый результат: какую проблему или возможность закрывает PR, почему
-изменение нужно и какое наблюдаемое состояние должно быть после merge. Обычно 1–3
-плотных предложения.
+The reason and the expected result: which problem or opportunity the PR closes, why
+the change is needed and what observable state must exist after the merge. Usually 1–3
+dense sentences.
 
-### `## Изменения`
+### Changes (`## Изменения`)
 
-Фактическая область и реализация: затронутые подсистемы и типы артефактов, границы
-изменения, существенные инженерные решения и их причины, изменённый поток
-выполнения или контракт, важную семантику отказа и восстановления после него и
-сохранённые инварианты. Пиши о результатах, а не о последовательности действий
-агента. Не превращай раздел в
-полный список файлов, но и не ограничивайся перечислением путей без смысла.
+The actual scope and implementation: the affected subsystems and types of artefacts, the boundaries
+of the change, the significant engineering decisions and their reasons, the changed execution
+flow or contract, the important failure and recovery semantics and
+the preserved invariants. Write about the results, not about the sequence of the
+agent's actions. Do not turn the section into a
+full list of files, but do not limit it to an enumeration of paths without meaning either.
 
-### `## Проверки`
+### Checks (`## Проверки`)
 
-Только фактически выполненные проверки и их результаты. Для каждой существенной
-проверки должно быть понятно, что именно она подтверждает: команда и её результат.
-Не выдавай запланированную или недоступную проверку за выполненную — честный статус
-«не выполнялось, потому что …» допустим и ожидаем.
+Only actually performed checks and their results. For each significant
+check it must be clear what exactly it confirms: the command and its result.
+Do not present a planned or unavailable check as a performed one — an honest status
+"не выполнялось, потому что …" is acceptable and expected.
 
-### `## CI`
+### CI (`## CI`)
 
-Известное состояние проверок для **конкретного актуального HEAD**: точный HEAD,
-если он нужен для исключения устаревших доказательств, обязательные задачи CI и
-контексты проверок и их состояние. Если финального результата ещё нет, явно укажи `pending` или
-`not run`. Не называй зелёным CI от предыдущего HEAD и не переноси успех старой
-редакции описания на новую.
+The known state of the checks for the **specific current HEAD**: the exact HEAD
+if it is needed to exclude outdated evidence, the mandatory CI tasks and
+check contexts and their state. If there is no final result yet, state explicitly `pending` or
+`not run`. Do not call a CI from the previous HEAD green and do not transfer the success of an old
+revision of the description to a new one.
 
-### `## Ограничения`
+### Limitations (`## Ограничения`)
 
-Только реальные ограничения, риски, недоступные проверки или незавершённое. Если
-существенных ограничений нет, скажи это одной строкой («Существенных ограничений
-нет») вместо искусственного списка.
+Only real limitations, risks, unavailable checks or unfinished work. If
+there are no significant limitations, say so in one line ("Существенных ограничений нет")
+instead of an artificial list.
 
-## 3. Непустота и заглушки
+## 3. Non-emptiness and placeholders
 
-У каждого обязательного раздела должен быть видимый содержательный текст. Не
-считаются содержимым: HTML-комментарии, ограждённые блоки кода, блоки кода с
-отступом, пробелы, горизонтальная линия и очевидные заглушки (`TODO`, `TBD`,
-`заполнить`, `уточнить`, `…`). Маркер пункта списка сам по себе тоже не является
-содержанием: раздел из одних заглушек в маркированном, нумерованном списке или
-списке задач отклоняется.
+Every mandatory section must have visible substantive text. Not
+counted as content: HTML comments, fenced code blocks, indented code
+blocks, whitespace, a horizontal rule and obvious placeholders (`TODO`, `TBD`,
+`заполнить`, `уточнить`, `…`). A list item marker by itself is not
+content either: a section of nothing but placeholders in a bullet, numbered or
+task list is rejected.
 
-Не требуется минимальное число слов, обязательные цифры или машинно распознаваемый
-формат результатов. Осмысленные формулировки вида «Существенных ограничений нет» и
-честный статус недоступной проверки принимаются. Проверяется структура и
-непустота, а не правдивость содержания: достоверность фактов подтверждает ревьюер,
-а не линтер.
+A minimum number of words, mandatory digits or a machine-recognisable
+format of results is not required. Meaningful formulations like "Существенных ограничений нет" and
+an honest status of an unavailable check are accepted. What is checked is the structure and
+the non-emptiness, not the truthfulness of the content: the reliability of the facts is confirmed by the reviewer,
+not by a linter.
 
-## 4. Дополнительные разделы
+## 4. Additional sections
 
-Добавляй отдельные `##`-разделы, только когда они действительно применимы:
+Add separate `##` sections only when they are genuinely applicable:
 
-- `## Производительность` — влияние на время выполнения, измеренные сценарии и
-  вывод;
-- `## Безопасность` — граница доверия, секреты, отдельная проверка безопасности;
-- `## Миграция и откат` — совместимость, перенос данных, порядок отката;
-- `## Совместимость` — изменение внешнего контракта, ломающие изменения;
-- `## Проверка в реальной среде` — ручной прогон, который существенно сильнее
-  статических проверок: сценарий, наблюдаемый результат, уборка временных данных.
+- `## Производительность` — the impact on the execution time, the measured scenarios and
+  the conclusion;
+- `## Безопасность` — the trust boundary, secrets, a separate security check;
+- `## Миграция и откат` — compatibility, data migration, the rollback order;
+- `## Совместимость` — a change to the external contract, breaking changes;
+- `## Проверка в реальной среде` — a manual run that is significantly stronger than
+  static checks: the scenario, the observable result, the cleanup of temporary data.
 
-Эти разделы необязательны и не имеют отдельной машинной схемы. Если фактов нет —
-не создавай пустой раздел ради вида.
+These sections are optional and have no separate machine schema. If there are no facts —
+do not create an empty section for the sake of appearance.
 
-Накопительный отчёт CodeRabbit живёт в отдельном комментарии PR, а **не** в
-описании: его формат, история и публикация принадлежат
+The CodeRabbit cumulative report lives in a separate PR comment and **not** in the
+description: its format, history and publication belong to
 [`../../coderabbit-review/references/review-report.md`](../../coderabbit-review/references/review-report.md).
-Пять обязательных разделов выше от этого не меняются, и отчёт в них не
-переносится.
+The five mandatory sections above do not change because of this, and the report is not
+moved into them.
 
-## 5. Плотность и читаемость
+## 5. Density and readability
 
-Обычно достаточно короткого абзаца или 2–6 содержательных пунктов на раздел. Это
-ориентир, а не квота. Для крупной работы раздел может быть длиннее, но сплошной
-текст разбивай по смыслу.
+Usually a short paragraph or 2–6 substantive items per section is enough. This is
+a guideline, not a quota. For large work a section may be longer, but split continuous
+text by meaning.
 
-Предпочитай короткие абзацы, списки для независимых фактов, таблицы только для
-действительно табличных данных и строчный код для путей, команд, SHA и
-идентификаторов. Не повторяй одно и то же доказательство в нескольких разделах.
+Prefer short paragraphs, lists for independent facts, tables only for
+genuinely tabular data and inline code for paths, commands, SHAs and
+identifiers. Do not repeat the same evidence in several sections.
 
-Абзац обычного текста пишется **одной физической строкой**, какой бы длины он ни
-был: отдельные абзацы разделяются пустой строкой. Перенос по ширине окна или
-редактора — не разметка, а жёсткий перевод строки: GitHub склеивает такие строки в
-общий абзац, а в узкой колонке они рассыпаются на рваные куски. Описание, где
-строка обычного текста продолжает абзац без пустой строки между ними, считается
-оформленным неверно; длина строки на это решение не влияет, поэтому две короткие
-соседние строки — такое же нарушение, как и перенос по ширине колонки.
+A paragraph of regular text is written as **one physical line**, however long it may
+be: separate paragraphs are separated by an empty line. Wrapping to the width of the window or
+the editor is not markup but a hard line break: GitHub glues such lines into
+a common paragraph, and in a narrow column they break into ragged pieces. A description where
+a line of regular text continues a paragraph without an empty line between them is considered
+formatted incorrectly; the line length does not affect this decision, so two short
+adjacent lines are the same violation as wrapping to the width of the column.
 
-Нарушение определяется блочной структурой Markdown, как в
-[GFM: абзацы](https://github.github.com/gfm/#paragraphs) и
-[GFM: таблицы](https://github.github.com/gfm/#tables-extension-). Заголовки ATX и
-Setext, списки, таблицы, ограждённые блоки, код с отступом и блок-цитаты исключаются
-из этого правила, когда соответствующий блок распознан в его контексте.
-Подчёркивание Setext превращает текущий абзац в заголовок. Из пунктов
-списка обычный абзац может прервать непустой пункт с маркером маркированного
-списка или с начальным номером 1. Код с отступом открывается вне обычного абзаца.
-Таблица открывается парой из заголовка и разделителя с равным числом ячеек на
-границе блока. В открытой таблице допустимы строки с любым числом ячеек, в том
-числе одна ячейка без вертикальных черт. Содержимое списка, включая продолжения
-пунктов и вложенные блоки, освобождено от этого правила.
-Правило действует и на преамбулу перед первым обязательным разделом: проверка не
-зависит от наличия текущего раздела.
+A violation is determined by the Markdown block structure, as in
+[GFM: paragraphs](https://github.github.com/gfm/#paragraphs) and
+[GFM: tables](https://github.github.com/gfm/#tables-extension-). ATX and
+Setext headings, lists, tables, fenced blocks, indented code and block quotes are excluded
+from this rule when the corresponding block is recognised in its context.
+The Setext underline turns the current paragraph into a heading. From list
+items a regular paragraph can interrupt a non-empty item with a bullet
+list marker or with the initial number 1. Indented code opens outside a regular paragraph.
+A table opens with a pair of a header and a delimiter with an equal number of cells on
+the block boundary. Inside an open table, lines with any number of cells are allowed, including
+one cell without pipes. The content of a list, including item continuations and
+nested blocks, is exempt from this rule.
+The rule also applies to the preamble before the first mandatory section: the check does not
+depend on the presence of the current section.
 
-Это правило читаемости, а не отдельная машинная схема: агент проверяет его
-собственным разбором при перечитывании файла (§ 7).
+This is a readability rule, not a separate machine schema: the agent checks it by
+its own parsing when re-reading the file (§ 7).
 
-## 6. Локальный источник описания
+## 6. Local description source
 
-Владелец этого контракта — [`pr-lifecycle.md`](pr-lifecycle.md), § 2: каталог
-артефактов задачи `.codex/local/pr/<имя>/`, канонический путь `meta/body.md`,
-порядок поиска уже существующего каталога при возобновлении работы, правило
-игнорирования Git, проверка отсутствия файла в индексе и режим без локальной
-рабочей копии описаны там и не дублируются здесь.
+The owner of this contract is [`pr-lifecycle.md`](pr-lifecycle.md), § 2: the task
+artefact directory `.codex/local/pr/<meaningful-identifier>/`, the canonical path `meta/body.md`,
+the order of searching for an already existing directory when resuming work, the Git
+ignore rule, the check that the file is absent from the index and the mode without a local
+working copy are described there and are not duplicated here.
 
-Здесь остаются только требования к содержанию: файл формируется и
-перечитывается целиком до публикации, его структура проверяется по § 2–3, а
-шаблонизатор, генератор или схема описания не вводятся.
+Only the content requirements remain here: the file is formed and
+re-read in full before publication, its structure is checked against § 2–3, and a
+templating engine, a generator or a description schema are not introduced.
 
-## 7. Проверка описания перед публикацией
+## 7. Checking the description before publication
 
-Отдельного валидатора описания нет: ни программы, ни специальной задачи CI. Форму,
-содержание и длину проверяет агент самостоятельно перед каждой публикацией и
-актуализацией.
+There is no separate description validator: neither a program nor a special CI task. The form,
+the content and the length are checked by the agent on its own before every publication and
+update.
 
-Порядок проверки:
+The check order:
 
-1. Перечитай `meta/body.md` **целиком**, а не по фрагментам.
-2. Проверь структуру по § 2–4: пять обязательных разделов, каждый ровно одним
-   видимым `##`-заголовком, непустота, отсутствие заглушек, отсутствие вложенных
-   признаков блоков Markdown, скрывающих раздел.
-3. Проверь соответствие **фактическому состоянию** задачи: описание не
-   пересказывает старое состояние, не приписывает новому HEAD проверки предыдущего
-   и не выдаёт недоступное за выполненное.
-4. Проверь длину в кодовых точках Unicode после нормализации CRLF/CR в LF (§ 1).
-   Подсчёт допустимо выполнять штатной командой оболочки или небольшим ситуативным
-   хелпером; постоянная подсистема линтинга для этого не создаётся.
-5. При обнаружении недостатков исправь файл и повтори проверку с начала.
+1. Re-read `meta/body.md` **in full**, not in fragments.
+2. Check the structure against § 2–4: the five mandatory sections, each with exactly one
+   visible `##` heading, non-emptiness, the absence of placeholders, the absence of nested
+   signs of Markdown blocks hiding a section.
+3. Check the correspondence to the **actual state** of the task: the description does not
+   retell an old state, does not attribute the checks of the previous HEAD to the new one
+   and does not present the unavailable as performed.
+4. Check the length in Unicode code points after normalising CRLF/CR to LF (§ 1).
+   The counting may be done with a standard shell command or a small situational
+   helper; a permanent linting subsystem is not created for this.
+5. If defects are found, fix the file and repeat the check from the beginning.
 
-Ни этот порядок, ни его результат не доказывают правдивость содержания: достоверность
-фактов подтверждает ревьюер и фактическое состояние репозитория, а не проверка формы.
+Neither this order nor its result proves the truthfulness of the content: the reliability of the
+facts is confirmed by the reviewer and the actual state of the repository, not by a form check.
 
-## 8. Актуализация описания
+## 8. Updating the description
 
-Описание — живое описание PR, а не текст только на момент создания.
+The description is the living PR description, not text only for the moment of creation.
 
-При изменении фактов:
+When the facts change:
 
-1. сначала обнови локальный источник описания, установленный по
-   [`pr-lifecycle.md`](pr-lifecycle.md), § 2 — существующий `meta/body.md`
-   каталога этой задачи (в режиме без локальной рабочей копии — временный рабочий
-   файл, как описано там же);
-2. перечитай полный файл и проверь его по § 7;
-3. опубликуй его способом из [`pr-lifecycle.md`](pr-lifecycle.md);
-4. перечитай опубликованный PR и сверь его полное описание с локальным источником
-   с учётом допустимой нормализации переводов строк.
+1. first update the local description source established per
+   [`pr-lifecycle.md`](pr-lifecycle.md), § 2 — the existing `meta/body.md`
+   of this task's directory (in the mode without a local working copy — a temporary working
+   file, as described there);
+2. re-read the full file and check it against § 7;
+3. publish it in the way from [`pr-lifecycle.md`](pr-lifecycle.md);
+4. re-read the published PR and compare its full description with the local source
+   allowing for the permissible normalisation of line endings.
 
-Повторное чтение — проверка, а не атомарная блокировка: параллельный писатель
-способен изменить описание между записью и чтением. При расхождении не
-перезаписывай молча и не считай публикацию завершённой; установи фактическое
-состояние и назови его.
+The re-read is a check, not an atomic lock: a parallel writer
+is able to change the description between the write and the read. On a divergence do not
+overwrite silently and do not consider the publication complete; establish the actual
+state and name it.
 
-Актуализация описания сама по себе создаёт новую редакцию и, если в репозитории
-есть проверки на события PR, новый их запуск. Не устраивай цикл «запуск → правка
-строки CI → запуск». Указывай конкретный HEAD или явно отмечай, что актуального
-результата для новой редакции ещё нет.
+Updating the description by itself creates a new revision and, if the repository
+has checks on PR events, a new run of them. Do not arrange a cycle of "run → edit a
+CI line → run". Name the specific HEAD or state explicitly that there is no current
+result for the new revision yet.

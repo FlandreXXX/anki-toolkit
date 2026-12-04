@@ -1,75 +1,75 @@
-# Границы, остановка и эскалация
+# Boundaries, stopping and escalation
 
-Общие инварианты самостоятельности, полномочий, границ поручения и обращения
-к пользователю задаёт `AGENTS.md` (разделы «Поручение, границы и итог» и
-«Приоритет правил»). Этот справочник конкретизирует их для диагностики, а не
-вводит дополнительных оснований для эскалации.
+The general invariants of independence, powers, assignment boundaries and turning
+to the user are set by `AGENTS.md` (sections "Assignment, scope and outcome" and
+"Rule precedence"). This reference makes them concrete for diagnosis; it does not
+introduce additional grounds for escalation.
 
-## Когда продолжать
+## When to continue
 
-Продолжай, пока есть обоснованный безопасный следующий шаг, способный дать
-существенную новую информацию или проверяемый прогресс. Не повторяй команду в
-неизменных условиях без диагностической причины, не возвращайся к опровергнутой
-гипотезе без новых свидетельств и не расширяй поиск ради количества действий.
-Контролируемые повторы для недетерминизма или предусмотренного контрактом
-временного отказа допустимы с объяснением и условием остановки; специальные
-правила повторов сохраняют силу.
+Continue while there is a justified safe next step capable of giving
+substantial new information or verifiable progress. Do not repeat a command under
+unchanged conditions without a diagnostic reason, do not return to a refuted
+hypothesis without new evidence and do not widen the search for the sake of the number of actions.
+Controlled retries for non-determinism or for a temporary failure provided for by the contract
+are permissible with an explanation and a stopping condition; special
+retry rules stay in force.
 
-Непродуктивные циклы — повод пересмотреть гипотезы, источники и способ проверки,
-а не автоматически обращаться к пользователю. Фиксированного числа попыток нет:
-решение об остановке определяется фактическим исчерпанием разумных допустимых
-способов продолжения или необходимостью полномочий либо решения владельца.
-Не откладывай обращение бессмысленными повторами, если допустимых альтернатив нет.
+Unproductive cycles are a reason to reconsider the hypotheses, the sources and the way of checking,
+not to turn to the user automatically. There is no fixed number of attempts:
+the decision to stop is determined by the actual exhaustion of reasonable permissible
+ways to continue or by the need for powers or a decision of the owner.
+Do not postpone asking with pointless retries if there are no permissible alternatives.
 
-## Как действовать
+## How to act
 
-Для препятствия сначала установи фактическое состояние и причину настолько,
-насколько это необходимо для поручения. Проверь релевантные источники по
-`AGENTS.md`: штатную справку, конфигурацию, историю, независимое чтение состояния,
-другой документированный режим, первичную документацию и доступные альтернативные
-инструменты. Проверяй гипотезы минимальными контролируемыми экспериментами.
-Один отказ или противоречивый ответ не доказывает невозможность продолжить.
-Оценка альтернатив должна сохранять исходную гарантию, а не заменять её более
-слабой проверкой или изменять согласованный результат.
+For an obstacle first establish the actual state and the cause as far as
+necessary for the assignment. Check the relevant sources according to
+`AGENTS.md`: the standard help, the configuration, the history, independent reading of the state,
+another documented mode, the primary documentation and the available alternative
+tools. Check hypotheses with minimal controlled experiments.
+One failure or a contradictory answer does not prove that continuing is impossible.
+Assessment of alternatives must preserve the original guarantee rather than replace it with a
+weaker check or change the agreed result.
 
-| Ситуация | Действие |
+| Situation | Action |
 | --- | --- |
-| Дефект входит в поручение | Самостоятельно установи причину и выбери допустимое исправление; реализуй и проверь, если поручены правки. При ревью без правок сообщи подтверждённое замечание. |
-| Посторонняя аномалия не блокирует результат | Сообщи наблюдение и продолжай без отдельного расследования и правок. |
-| Посторонний дефект, зависимость, доступ или окружение препятствуют работе | Установи влияние, найди разрешённый способ продолжить без исправления постороннего дефекта и без потери требуемых гарантий; только при отсутствии такого способа применяй условия обращения из `AGENTS.md`. |
-| Несколько допустимых решений | Сравни и самостоятельно выбери обоснованный вариант; наличие альтернатив не требует вопроса. |
-| Исчерпаны разумные допустимые способы либо необходимо решение или разрешение владельца | Останови затронутые и зависимые действия; обратись по `AGENTS.md`, только если ответ владельца способен помочь устранить препятствие. Иначе сообщи ограничение и доступный результат. |
+| The defect is part of the assignment | Establish the cause yourself and choose a permissible fix; implement and verify it if edits were assigned. In a review without edits, report the confirmed finding. |
+| An unrelated anomaly does not block the result | Report the observation and continue without a separate investigation and edits. |
+| An unrelated defect, dependency, access or environment blocks the work | Determine the impact, find a permitted way to continue without fixing the unrelated defect and without losing the required guarantees; apply the conditions for asking from `AGENTS.md` only when there is no such way. |
+| Several permissible solutions | Compare them and choose the justified option yourself; the presence of alternatives does not require a question. |
+| The reasonable permissible ways are exhausted, or the owner's decision or permission is needed | Stop the affected and dependent actions; ask according to `AGENTS.md` only if the owner's answer can help remove the obstacle. Otherwise report the limitation and the available result. |
 
-Не отменяй часть задачи, не пропускай обязательную проверку и не выбирай
-несогласованный обход. Продолжай независимую разрешённую работу, если она не
-предрешает выбор. Основания, канал и своевременность обращения к владельцу
-определяет `AGENTS.md`; этот справочник их не переписывает и добавляет только
-диагностику доступных путей продолжения.
+Do not cancel part of the task, do not skip a mandatory check and do not choose
+an unagreed workaround. Continue independent permitted work if it does not
+pre-empt the choice. The grounds, the channel and the timeliness of turning to the owner
+are determined by `AGENTS.md`; this reference does not rewrite them and adds only
+the diagnosis of available ways to continue.
 
-Обращение не заменяет проверку: до вопроса установи, чем именно
-приостановленная работа подтверждена фактически. Наличие файла утилиты вне `PATH`
-или права на исполнение сами по себе не подтверждают успешный запуск;
-непроверенное называй непроверенным. После ответа действуй в согласованных
-границах.
+Asking does not replace verification: before the question establish exactly how
+the suspended work was actually confirmed. The presence of a utility file outside `PATH`
+or of execute permission by itself does not confirm a successful run;
+call what was not checked unchecked. After the answer act within the agreed
+boundaries.
 
-## Инструменты и делегирование
+## Tools and delegation
 
-Для отсутствующей утилиты проверь доступность в предусмотренном окружении,
-документированные способы запуска, альтернативы и применимость проверки.
-Предпочитай штатные проектные средства, разрешённые изолированные инструменты
-и процессные настройки по `AGENTS.md`, раздел «Поручение, границы и итог».
-Используй эквивалентную проверку только при доказанной эквивалентности гарантий.
-Не меняй системные пакеты, глобальную конфигурацию, сервисы, права, защиту и
-внешние системы вне предоставленных полномочий. Если продолжение действительно
-блокирует отсутствие полномочий на осуществимый следующий шаг, назови конкретное
-требуемое разрешение и последствия. Если препятствие техническое и дополнительное
-разрешение его не устранит, сообщи ограничение и доступный результат; не придумывай
-запрос на разрешение. Если помочь может иначе недоступный факт или решение владельца,
-обращайся по `AGENTS.md`. Не исследуй всю среду ради отсутствующей команды.
+For a missing utility check the availability in the provided environment,
+the documented ways to run it, the alternatives and the applicability of the check.
+Prefer the project's standard tools, permitted isolated tools
+and process settings according to `AGENTS.md`, section "Assignment, scope and outcome".
+Use an equivalent check only when the equivalence of guarantees is proven.
+Do not change system packages, the global configuration, services, permissions, protection and
+external systems beyond the granted powers. If continuing is genuinely
+blocked by the absence of permission for a feasible next step, name the specific
+permission required and the consequences. If the obstacle is technical and an additional
+permission will not remove it, report the limitation and the available result; do not invent
+a request for permission. If an otherwise unavailable fact or a decision of the owner can help,
+turn to `AGENTS.md`. Do not investigate the whole environment because of a missing command.
 
-Если делегирование разрешено, передай цель, свидетельства, границы чтения и
-записи и условия остановки. Разделяй независимые гипотезы, исключай конфликтующие
-изменения. Исполнитель передаёт препятствие главному агенту; тот самостоятельно
-сопоставляет результаты, проверяет альтернативы и обращается к пользователю
-только по общему правилу. Передача, новый сеанс или переименование гипотезы не
-обнуляют отсутствие прогресса. Многоагентность не обязательна.
+If delegation is permitted, pass on the goal, the evidence, the read and
+write boundaries and the stopping conditions. Separate independent hypotheses, exclude conflicting
+changes. The executor passes the obstacle to the main agent; that agent
+compares the results himself, checks the alternatives and turns to the user
+only under the general rule. A handover, a new session or renaming the hypothesis does not
+reset the absence of progress. Using multiple agents is not mandatory.

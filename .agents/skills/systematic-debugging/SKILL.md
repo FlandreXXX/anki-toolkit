@@ -1,32 +1,32 @@
 ---
 name: systematic-debugging
 description: >-
-  Доказательная диагностика дефектов, неожиданных отказов, регрессий,
-  интеграций и измеренных проблем производительности, включая блокирующие сбои
-  инструментов и неожиданные отказы проверок, в том числе обязательных. Не
-  применяй к штатной разработке, штатному выполнению проверок и ожидаемым
-  отрицательным тестовым сценариям.
+  Evidence-based diagnosis of defects, unexpected failures, regressions,
+  integrations and measured performance problems, including blocking tool
+  failures and unexpected failures of checks, including mandatory ones. Do not
+  apply to routine development, to the routine execution of checks and to
+  expected negative test scenarios.
 ---
 
-# Систематическая диагностика
+# Systematic diagnosis
 
-Локализуй и подтверждай причину в пределах поручения; не превращай очевидный дефект в длительное расследование. Соблюдай инструкции проекта и полномочия пользователя. Скилл применим самостоятельно и не расширяет право на изменения: ревью остаётся только ревью, а специализированные процедуры Git, CI и провайдеров сохраняют силу. Не повторяй мутацию с неизвестным результатом вслепую и не запускай специализированное ревью без поручения.
+Localise and confirm the cause within the assignment; do not turn an obvious defect into a long investigation. Follow the project instructions and the user's powers. The skill applies on its own and does not extend the right to make changes: a review remains a review only, and the specialised procedures for Git, CI and providers stay in force. Do not repeat a mutation with an unknown result blindly and do not start a specialised review without an assignment.
 
-Общие инварианты — самостоятельность, границы поручения, обращение с посторонними аномалиями, остановка и честная приёмка — задаёт `AGENTS.md` (разделы «Поручение, границы и итог» и «Приоритет правил»); здесь — процедура диагностики, а не второй владелец этих правил.
+The general invariants — independence, assignment boundaries, handling of unrelated anomalies, stopping and honest acceptance — are set by `AGENTS.md` (sections "Assignment, scope and outcome" and "Rule precedence"); this skill holds the diagnosis procedure, not a second owner of those rules.
 
-1. До отдельного диагностического эксперимента классифицируй наблюдение по объёму поручения, влиянию на результат и полномочиям. Самостоятельно установи факты, необходимые для классификации, не предполагая, что ошибка входит в поручение. Ограничение относится к исследованию постороннего, а не к полноте диагностики порученного дефекта. Постороннюю неблокирующую аномалию сообщи без отдельного расследования и исправления, затем продолжай поручение. Для дефекта в пределах задачи проводи соразмерную диагностику и исправляй только при соответствующих полномочиях.
-2. При обнаружении препятствия прочитай [границы и эскалацию](references/scope-and-escalation.md) и самостоятельно исследуй допустимые способы продолжения по общему правилу `AGENTS.md`. Не путай обнаружение причины с исчерпанием способов решения. Порядок остановки, обращения и работы с инструментами — по справочнику; разрешённые изолированные инструменты и процессный `PATH` не требуют повторного согласования.
-3. Установи ожидаемое и наблюдаемое поведение, контракт и условия; для очевидной причины достаточно краткой проверки. Проведи минимальный эксперимент для конкретной гипотезы, оцени свидетельство и выбери следующий шаг. Подробности — [диагностический процесс](references/diagnostic-workflow.md).
-4. Если причина и безопасное исправление установлены и входят в поручение, исправь её у владельца правила и подтверди результат проверками проекта. При недостатке свидетельств назови неопределённость.
+1. Before a separate diagnostic experiment, classify the observation by the scope of the assignment, the impact on the result and the powers. Establish on your own the facts needed for the classification, without assuming that the error is part of the assignment. The restriction concerns investigating the unrelated, not the completeness of diagnosing the assigned defect. Report an unrelated non-blocking anomaly without a separate investigation and fix, then continue the assignment. For a defect within the task, diagnose in proportion and fix only with the corresponding powers.
+2. When an obstacle is found, read [scope and escalation](references/scope-and-escalation.md) and investigate the permissible ways to continue on your own according to the general rule in `AGENTS.md`. Do not confuse finding the cause with exhausting the ways to solve it. The order of stopping, asking and working with tools is in the reference; permitted isolated tools and a process `PATH` do not require repeated approval.
+3. Establish the expected and the observed behaviour, the contract and the conditions; for an obvious cause a brief check is enough. Run a minimal experiment for the specific hypothesis, assess the evidence and choose the next step. Details are in the [diagnostic process](references/diagnostic-workflow.md).
+4. If the cause and a safe fix are established and are part of the assignment, fix it at the owner of the rule and confirm the result with the project checks. If the evidence is insufficient, state the uncertainty.
 
-## Граница с тестированием
+## Boundary with testing
 
-Ожидаемый отрицательный сценарий — штатная работа тестирования: семантика отказа задана контрактом, и такое падение проверяет [`testing`](../testing/SKILL.md).
+An expected negative scenario is routine work of testing: the failure semantics are specified by the contract, and such a failure is verified by [`testing`](../testing/SKILL.md).
 
-Сюда переходят, когда штатная проверка отказала **неожиданно**: падение не соответствует предсказанному контракту, причина неизвестна, результат не воспроизводится, окружение или инструмент ведут себя странно, или обязательная проверка блокирует работу. Тогда самостоятельно устанавливаются границы задачи, проверяются гипотезы и ищутся допустимые решения; обращение — только по условиям `AGENTS.md`; повторный прогон до успеха и ослабление утверждения диагностикой не являются.
+This skill is used when a routine check failed **unexpectedly**: the failure does not match the predicted contract, the cause is unknown, the result does not reproduce, the environment or the tool behaves strangely, or a mandatory check blocks the work. Then the task boundaries are established on your own, hypotheses are checked and permissible solutions are sought; asking is only under the conditions in `AGENTS.md`; retrying until it passes and weakening the assertion by diagnosis are not part of it.
 
-Языковая карта диагностики нужна только там, где для языка есть самостоятельная полезная информация. Диагностические средства Python (например `python -X dev`, `-W error`, профилирование) соразмерны изменению и описаны в [`python-best-practices`](../python-best-practices/references/reliability-and-performance.md); отдельная карта для другого языка вводится только при фактической потребности проекта. В проекте применяй доступные языковые практики и правила проверки; их отсутствие не препятствует использованию этого скилла.
+A language map for diagnosis is needed only where there is independently useful information for the language. Python diagnostic means (for example `python -X dev`, `-W error`, profiling) are proportionate to the change and are described in [`python-best-practices`](../python-best-practices/references/reliability-and-performance.md); a separate map for another language is introduced only when the project actually needs it. In the project apply the available language practices and check rules; their absence does not prevent the use of this skill.
 
-## Рабочие материалы
+## Working materials
 
-Существенные действия и результаты сохраняй в текущем контексте и, при необходимости, в предусмотренной проектом локальной области — `AGENTS.md`, раздел «Локальная рабочая область»; конкретика — [`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 2. Обязательный журнал и новые инструменты не нужны. Хелпер не подменяет проверяемую реализацию или обязательную проверку.
+Keep significant actions and results in the current context and, where needed, in the local area provided by the project — `AGENTS.md`, section "Local workspace"; the specifics are in [`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 2. A mandatory log and new tools are not needed. A helper does not replace the implementation under test or a mandatory check.

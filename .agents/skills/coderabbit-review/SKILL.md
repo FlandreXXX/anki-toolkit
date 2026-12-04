@@ -1,188 +1,188 @@
 ---
 name: coderabbit-review
 description: >-
-  Явно запрошенный цикл локального CodeRabbit CLI: новое ревью опубликованного
-  HEAD, независимая оценка каждого замечания, исправление подтверждённых
-  дефектов, применимые проверки, отдельный commit и push на каждую завершённую
-  итерацию и накопительный отчёт в PR. Применяй только при явном положительном
-  поручении запустить или продолжить CodeRabbit; число итераций задаёт
-  пользователь, иначе три; глубокое ревью — только по явной просьбе,
-  тематический фокус передаётся дословно. Не применяй к простому упоминанию или
-  отрицанию CodeRabbit, к
-  обычному ревью кода, к подготовке PR, к чтению существующего результата и к
-  разработке самого скилла.
+  An explicitly requested cycle of the local CodeRabbit CLI: a new review of the
+  published HEAD, an independent assessment of every finding, fixing the confirmed
+  defects, the applicable checks, a separate commit and push for each completed
+  iteration and a cumulative report in the PR. Apply only on an explicit positive
+  assignment to start or continue CodeRabbit; the number of iterations is set by
+  the user, otherwise three; a deep review only on an explicit request,
+  and the topic focus is passed on verbatim. Do not apply to a mere mention or
+  denial of CodeRabbit, to
+  an ordinary code review, to PR preparation, to reading an existing result and to
+  developing the skill itself.
 ---
 
-# Цикл ревью CodeRabbit
+# CodeRabbit review cycle
 
-## Назначение
+## Purpose
 
-Скилл владеет **только** процедурой цикла CodeRabbit для текущей рабочей копии:
-получение нового ревью от установленного локального CLI, независимая проверка
-каждого замечания, исправление подтверждённого, применимые проверки и завершение
-каждой итерации отдельным коммитом и push с накопительным отчётом в PR.
+The skill owns **only** the CodeRabbit cycle procedure for the current working copy:
+obtaining a new review from the installed local CLI, independently checking
+every finding, fixing the confirmed one, the applicable checks and completing
+each iteration with a separate commit and push with a cumulative report in the PR.
 
-Скилл не владеет:
+The skill does not own:
 
-- общей процедурой Git/GitHub: ветка, индекс, коммит, push, проверка удалённого
-  SHA, создание и обновление PR, Draft/Ready, merge и уборка принадлежат
+- the general Git/GitHub procedure: branch, staging, commit, push, checking the remote
+  SHA, creating and updating the PR, Draft/Ready, merge and cleanup belong to
   [`../git-workflow/SKILL.md`](../git-workflow/SKILL.md);
-- обычным ревью кода и независимой самостоятельной проверкой;
-- набором проверок репозитория — их владельцы перечислены в `AGENTS.md`
-  (разделы «Проверки» и «Python: LSP и проверки») и в самом CI репозитория;
-- форматом, историей и публикацией накопительного отчёта — его единственный
-  владелец [`references/review-report.md`](references/review-report.md);
-- содержанием `.coderabbit.yaml`: это отдельная конфигурация репозитория, а не
-  побочный эффект ревью;
-- серверным ревью без локальной рабочей копии (`review --remote`);
-- Cloud Coding Agent и другими облачными возможностями провайдера.
+- ordinary code review and independent verification on your own;
+- the repository's set of checks — their owners are listed in `AGENTS.md`
+  (sections "Checks" and "Python: LSP and checks") and in the repository CI itself;
+- the format, history and publication of the cumulative report — its single
+  owner is [`references/review-report.md`](references/review-report.md);
+- the contents of `.coderabbit.yaml`: that is a separate repository configuration, not
+  a side effect of the review;
+- a server-side review without a local working copy (`review --remote`);
+- Cloud Coding Agent and other cloud capabilities of the provider.
 
-Цикл CodeRabbit требует конечного состояния конкретной итерации и делегирует
-публикацию владельцу Git-процесса, сохраняя собственные правила: вызов
-провайдера, доказательство завершённого ревью, разбор и оценка замечаний, правила
-итераций и обработка отказов остаются здесь.
+The CodeRabbit cycle requires a final state of a specific iteration and delegates
+publication to the owner of the Git process, keeping its own rules: the provider
+call, the proof of a completed review, the analysis and assessment of findings, the iteration
+rules and failure handling stay here.
 
-Скилл не является универсальным интерфейсом над CodeRabbit: новая возможность
-CLI не расширяет его область ответственности автоматически. Не создавай второй
-владелец этой процедуры, автомат состояний, сохраняемый журнал ревью или обёртку
-над CLI.
+The skill is not a universal interface over CodeRabbit: a new CLI capability
+does not automatically extend its area of responsibility. Do not create a second
+owner of this procedure, a state machine, a persisted review log or a wrapper
+over the CLI.
 
-## Контракт маршрутизации
+## Routing contract
 
-Скилл активируется **только при явном положительном поручении запустить или
-продолжить CodeRabbit** в текущем запросе: «прогони CodeRabbit», «сделай 3
-итерации кодрэббит», «повтори CodeRabbit ещё 2 раза», «сделай глубокое ревью
-CodeRabbit», «прогони CodeRabbit с фокусом на …», продолжение уже начатого цикла.
+The skill activates **only on an explicit positive assignment to start or
+continue CodeRabbit** in the current request: "run CodeRabbit", "do 3
+CodeRabbit iterations", "repeat CodeRabbit 2 more times", "do a deep CodeRabbit
+review", "run CodeRabbit with a focus on …", a continuation of an already started cycle.
 
-Не активируют скилл:
+The following do not activate the skill:
 
-- упоминание CodeRabbit без поручения и отрицание — «без CodeRabbit», «проверь
-  самостоятельно, не запускай CodeRabbit»;
-- обычное ревью кода, независимая самостоятельная проверка, подготовка PR,
-  обычный commit/push;
-- чтение уже существующего результата CodeRabbit или его документации;
-- разработка и правка самого этого скилла — это не запрос запустить провайдера.
+- a mention of CodeRabbit without an assignment and a denial — "without CodeRabbit", "check
+  it yourself, do not run CodeRabbit";
+- an ordinary code review, independent verification on your own, PR preparation,
+  an ordinary commit/push;
+- reading an existing CodeRabbit result or its documentation;
+- developing and editing this skill itself — that is not a request to run the provider.
 
-Запрос «сделай независимое ревью, затем сравни с результатом CodeRabbit» сначала
-завершает и фиксирует собственные выводы; чтение чужого результата не разрешает
-новый запуск. К последующей фазе скилл применяется только при отдельном явном
-положительном поручении запустить CodeRabbit.
+The request "do an independent review, then compare it with the CodeRabbit result" first
+completes and records your own conclusions; reading someone else's result does not authorise
+a new run. The skill applies to the subsequent phase only on a separate explicit
+positive assignment to start CodeRabbit.
 
-## Контракт итераций
+## Iteration contract
 
 ```text
 target_iterations = explicit_user_count ?? 3
 ```
 
-Явное положительное число в текущем запросе заменяет значение по умолчанию. Это
-число **завершённых итераций**, а не максимум попыток: чистый прогон и отсутствие
-необходимых исправлений цикл не сокращают.
+An explicit positive number in the current request replaces the default value. That
+number is the number of **completed iterations**, not the maximum number of attempts: a clean run and the absence of
+necessary fixes do not shorten the cycle.
 
-Завершённая итерация — последовательность:
+A completed iteration is the sequence:
 
 ```text
-опубликованный HEAD (commit + push, подтверждённый удалённый SHA)
-→ новое ревью CodeRabbit этого HEAD
-→ подтверждённое завершение ревью провайдером
-→ независимая проверка всех замечаний по проверенной ревизии HEAD
-→ исправления подтверждённого и применимые проверки
-→ отдельный коммит (или пустой маркерный коммит)
-→ публикация по `git-workflow` и проверка точного удалённого SHA
-→ накопительный отчёт по `references/review-report.md`
-→ повторное чтение опубликованного комментария и актуального PR
-→ чистое дерево и совпадение локального HEAD с удалённым
+published HEAD (commit + push, confirmed remote SHA)
+→ a new CodeRabbit review of that HEAD
+→ confirmed completion of the review by the provider
+→ independent checking of all findings against the verified HEAD revision
+→ fixes of the confirmed ones and the applicable checks
+→ a separate commit (or an empty marker commit)
+→ publication per `git-workflow` and verification of the exact remote SHA
+→ cumulative report per `references/review-report.md`
+→ re-reading the published comment and the current PR
+→ a clean tree and the local HEAD matching the remote one
 ```
 
-Счётчик увеличивается ровно один раз и только при подтверждённых шести условиях:
-коммит, удалённый SHA, чистое дерево, точный комментарий, сохранённая история и
-актуальный PR. Следующая итерация проверяет новую опубликованную ревизию.
+The counter increases exactly once and only on six confirmed conditions:
+the commit, the remote SHA, a clean tree, the exact comment, the preserved history and
+a current PR. The next iteration checks the new published revision.
 
-Не считаются итерацией: ограничение частоты запросов, ошибка авторизации, сети или провайдера,
-повреждённый или неполный результат, любой отказ до фактического получения
-результата, `review_skipped` и отсутствие изменений, недоступное глубокое ревью
-или его тематический фокус, отвергнутая как слишком большая область,
+The following do not count as an iteration: rate limiting, an authorisation, network or provider error,
+a corrupted or incomplete result, any failure before the result is actually received,
+`review_skipped` and the absence of changes, an unavailable deep review
+or its topic focus, a scope rejected as too large,
 `action_required`/`awaiting_confirmation`,
-оборванный поток, а также любое состояние, где завершение ревью не доказано.
-Пришедшие замечания сами по себе завершение не доказывают.
+an interrupted stream, and any state where the completion of the review is not proven.
+Findings that arrived do not by themselves prove completion.
 
-## Итерация без необходимых исправлений
+## An iteration without necessary fixes
 
-Отдельный коммит и push требуются после **каждой** завершённой итерации, в том
-числе когда ревью вернуло ноль замечаний, все замечания оказались устаревшими,
-повторными или ложными либо исправления не потребовались. Такая итерация
-закрывается `git commit --allow-empty` с честным сообщением о завершённом ревью без
-необходимых исправлений.
+A separate commit and push are required after **every** completed iteration, including
+when the review returned zero findings, all findings turned out to be outdated,
+repeated or false, or no fixes were needed. Such an iteration
+is closed with `git commit --allow-empty` and an honest message about a completed review without
+necessary fixes.
 
-Маркерный коммит запрещён для пропуска ревью, его переиспользования, неполного
-результата, красной проверки и настоящего блокера. Если исправления есть, пустой
-коммит не создаётся: коммит содержит их и описывает фактическую первопричину.
+A marker commit is forbidden for skipping the review, for reusing it, for an incomplete
+result, a red check and a genuine blocker. If there are fixes, no empty
+commit is created: the commit contains them and describes the actual root cause.
 
-Чистый прогон не является досрочным завершением: цикл идёт до
-`target_iterations` завершённых итераций.
+A clean run is not an early completion: the cycle continues until
+`target_iterations` completed iterations.
 
-## Инварианты
+## Invariants
 
-- Объект ревью — **текущая однозначно идентифицированная рабочая копия**. Ветки,
-  PR и base не переключаются молча.
-- Итерация начинается с чистого дерева и **опубликованного** HEAD; расхождение
-  локального HEAD с upstream — препятствие, а не материал для ревью. Не публикуй
-  неизвестные коммиты.
-- Обычный режим — по умолчанию. Глубокое ревью включается только явной просьбой;
-  тематический фокус передаётся дословно, без переформулирования и сокращения.
-  Тема запроса сама по себе глубокого ревью не разрешает.
-- Область ревью не сужается и не делится молча: урезанная область — другое ревью,
-  а не завершённая итерация.
-- CodeRabbit — консультирующий ревьюер, а не источник истины; каждое замечание
-  проверяется по HEAD проверенной ревизии до любого исправления.
-- Ограничение частоты запросов, `action_required` и `awaiting_confirmation` — не успех, не чистое
-  ревью и не завершённая итерация.
-- Версионно-зависимая механика CLI не закрепляется как вечный контракт:
-  фактический интерфейс установленной версии устанавливается в начале цикла.
-- `.coderabbit.yaml` не меняется как побочный эффект ревью.
-- Скилл не становится второй копией набора проверок репозитория и не подменяет его
-  владельцев.
+- The object of the review is the **current unambiguously identified working copy**. Branches,
+  the PR and the base are not switched silently.
+- An iteration starts from a clean tree and a **published** HEAD; a divergence of the
+  local HEAD from upstream is an obstacle, not material for review. Do not publish
+  unknown commits.
+- The ordinary mode is the default. A deep review is enabled only by an explicit request;
+  the topic focus is passed on verbatim, without reformulation or shortening.
+  The subject of the request by itself does not authorise a deep review.
+- The review scope is not narrowed or split silently: a truncated scope is a different review,
+  not a completed iteration.
+- CodeRabbit is a consulting reviewer, not a source of truth; every finding
+  is checked against the verified HEAD revision before any fix.
+- Rate limiting, `action_required` and `awaiting_confirmation` are not success, not a clean
+  review and not a completed iteration.
+- The version-dependent CLI mechanics are not pinned as a permanent contract:
+  the actual interface of the installed version is established at the start of the cycle.
+- `.coderabbit.yaml` is not changed as a side effect of the review.
+- The skill does not become a second copy of the repository's set of checks and does not replace its
+  owners.
 
-## Чего скилл не разрешает
+## What the skill does not authorise
 
-- Ready и merge PR — они требуют отдельного текущего явного указания пользователя
-  (`git-workflow`, § «Полномочия»);
-- force-push, переписывание опубликованной истории, rebase опубликованных
-  коммитов;
-- смену base PR, ветки или самого PR, закрытие PR;
-- публикацию несвязанных локальных изменений и неизвестных локальных коммитов;
-- расход платных кредитов, обновление и настройку CLI без отдельного поручения.
+- Ready and merge of the PR — they require a separate current explicit instruction from the user
+  (`git-workflow`, § "Powers");
+- force-push, rewriting published history, rebasing published
+  commits;
+- changing the PR base, the branch or the PR itself, closing the PR;
+- publishing unrelated local changes and unknown local commits;
+- spending paid credits, updating and setting up the CLI without a separate assignment.
 
-Разрешение на коммит и push входит в явно запрошенный цикл, ограничено им и
-текущей веткой и подтверждается фактическим удалённым SHA, а не кодом возврата
+Permission to commit and push is part of the explicitly requested cycle, is limited by it and by
+the current branch and is confirmed by the actual remote SHA, not by the exit code of
 push.
 
-## Подробный порядок действий
+## Detailed order of actions
 
-Цикл описан в [`references/review-workflow.md`](references/review-workflow.md):
-исходное состояние, интерфейс CLI, запуск и доказательство нового ревью, оценка
-замечаний, завершение итерации и отчёт цикла.
+The cycle is described in [`references/review-workflow.md`](references/review-workflow.md):
+the initial state, the CLI interface, the run and the proof of a new review, the assessment of
+findings, the completion of an iteration and the report of the cycle.
 
-Формат, историю и публикацию накопительного отчёта задаёт
-[`references/review-report.md`](references/review-report.md) — единственный
-владелец этого контракта; здесь только данные, которые обязана опубликовать
-итерация.
+The format, history and publication of the cumulative report are set by
+[`references/review-report.md`](references/review-report.md) — the single
+owner of that contract; what remains here is only the data that an iteration is obliged
+to publish.
 
-Редкие ветви того же справочника читаются **при соответствующем событии**:
-глубокое ревью и тематический фокус — при явном запросе глубокого ревью и при
-запросе фокуса без него (отдельного аргумента фокуса у обычного ревью нет,
-поэтому такой запрос требует решения);
-слишком большая область ревью — при отказе по размеру;
-сохранённые замечания и `--clear` — при необходимости перечитать сохранённый
-результат; ограничение частоты запросов и согласие на кредиты — при фактическом отказе;
-операционные блокировки — при остановке цикла.
+The rare branches of the same reference are read **on the corresponding event**:
+a deep review and a topic focus — on an explicit request for a deep review and on a
+request for a focus without one (an ordinary review has no separate focus argument,
+so such a request requires a decision);
+a review scope that is too large — on a refusal due to size;
+saved findings and `--clear` — when the saved result needs to be re-read;
+rate limiting and consent to credits — on an actual refusal;
+operational locks — when the cycle stops.
 
-Общая процедура Git/GitHub остаётся у `git-workflow` и не дублируется:
-[`publication.md`](../git-workflow/references/publication.md) — ветка, индекс,
-коммит, push, точный удалённый SHA;
-[`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md) — PR, Draft/Ready,
-merge и повторное чтение; [`pr-body.md`](../git-workflow/references/pr-body.md) —
-описание PR.
+The general Git/GitHub procedure remains with `git-workflow` and is not duplicated:
+[`publication.md`](../git-workflow/references/publication.md) — branch, staging,
+commit, push, the exact remote SHA;
+[`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md) — the PR, Draft/Ready,
+merge and re-reading; [`pr-body.md`](../git-workflow/references/pr-body.md) —
+the PR description.
 
 ---
 
-*Процесс перенесён и адаптирован из `anki-deck-toolkit` под GNU AGPL v3.*
+*The process is ported and adapted from `anki-deck-toolkit` under GNU AGPL v3.*

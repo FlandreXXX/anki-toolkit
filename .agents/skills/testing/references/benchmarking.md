@@ -1,18 +1,18 @@
-# Воспроизводимые бенчмарки
+# Reproducible benchmarks
 
-Измеряй штатную операцию приложения, отдельно готовь фикстуры и проверяй результат.
-Для мутаций восстанавливай одинаковое начальное состояние перед каждым раундом.
-Различай холодный старт, прогретые обращения и обработку пакета. В обычных
-функциональных тестах не требуй замеров, внешних данных или GUI.
+Measure the project's standard operation, prepare fixtures separately and check the result.
+For mutations restore the same initial state before each round.
+Distinguish a cold start, warm accesses and batch processing. In ordinary
+functional tests do not demand measurements, external data or a GUI.
 
-Сохраняй исходный JSON отдельно от кода и исходных данных. Записывай версию
-и SHA программы, интерпретатор, инструменты, ОС, CPU, контейнерный режим,
-идентичность и размер входов, параметры раундов и условия запуска. Сравнивай
-повторяемые замеры на одном окружении, с одинаковыми входами и режимом.
-Смотри медиану, разброс и повторяемость. Если условия расходятся, опиши
-ограничение и сформируй новый эталон. Порог регрессии требует собственного
-обоснования.
+Keep the source JSON separately from the code and the input data. Record the version
+and SHA of the program, the interpreter, the tools, the OS, the CPU, the container mode,
+the identity and size of the inputs, the round parameters and the run conditions. Compare
+repeatable measurements in one environment, with the same inputs and the same mode.
+Look at the median, the spread and the repeatability. If the conditions diverge, state the
+limitation and establish a new reference. A regression threshold requires its own
+justification.
 
-Замеры времени не заменяют функциональную проверку, стресс-прогон, проверку
-ресурсов или подтверждение запуска приложения. Команды запуска и наборы
-операций принадлежат документации проверяемого проекта.
+Time measurements do not replace a functional check, a stress run, a check of
+resources or confirmation that the application starts. The run commands and the sets of
+operations belong to the documentation of the project under test.

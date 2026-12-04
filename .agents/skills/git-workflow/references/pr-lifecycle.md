@@ -1,83 +1,83 @@
-# Жизненный цикл PR: описание, Draft/Ready, merge, конфликты, уборка
+# PR lifecycle: description, Draft/Ready, merge, conflicts, cleanup
 
-Этот файл владеет порядком действий после подтверждённой публикации коммита.
-Контракт и границы задаёт `SKILL.md`; постусловие push описано в
-[`publication.md`](publication.md); структура описания — в [`pr-body.md`](pr-body.md).
+This file owns the order of actions after a confirmed commit publication.
+The contract and scope are set by `SKILL.md`; the postcondition of push is described in
+[`publication.md`](publication.md); the structure of the description is in [`pr-body.md`](pr-body.md).
 
-## 1. Идентичность PR
+## 1. PR identity
 
-У обычной самостоятельной задачи репозитория **один** PR. Один PR при этом может нести
-несколько самостоятельных задач: открытый Draft, совпадение ветки, каталога артефактов и
-номера PR сами по себе не доказывают, что новая задача — продолжение прежней. Единица
-версионирования — самостоятельная задача, а не PR (`AGENTS.md`, раздел «Версионирование»).
+An ordinary independent repository task has **one** PR. That one PR may however carry
+several independent tasks: an open Draft, a matching branch and artefact directory, and a
+matching PR number do not by themselves prove that a new task continues the previous one. The unit
+of versioning is an independent task, not a PR (`AGENTS.md`, section "Versioning").
 
-Новая самостоятельная задача в уже открытом PR — обычное состояние, а не исключение: она
-получает **собственное** повышение версии по своему фактическому результату. Признак
-новой задачи — закрытость предыдущей (её результат сдан итоговым отчётом), а не содержание
-изменений и не то, кто внёс исправляемый дефект. Не отменяй повышение доводом «это тот же
-PR» или «это итерация»: версия принадлежит задаче, а не PR.
+A new independent task in an already open PR is a normal state, not an exception: it
+receives its **own** version bump based on its actual result. The sign of a
+new task is the closure of the previous one (its result was delivered by a final report), not the content
+of the changes and not who introduced the defect being fixed. Do not cancel the bump with the argument "it is the same
+PR" or "it is an iteration": the version belongs to the task, not to the PR.
 
-1. Установи текущий репозиторий, ожидаемые base и head, включая репозиторий
-   владельца head. Перечисли открытые PR по base/head через GitHub API/коннектор
-   либо
-   `gh pr list --repo <owner/name> --base <base> --head <head> --limit <достаточный лимит> --json number,baseRefName,headRefName,headRepository,headRepositoryOwner`.
-   Проверь полноту выдачи и фактические репозиторий/base/head каждого кандидата:
-   одинаковые имена веток в разных форках не доказывают идентичность. `gh pr view`
-   без номера показывает один PR ветки и не доказывает единственность.
-2. Для выбора существующего PR требуется ровно одно совпадение. При неполной
-   выдаче или неоднозначности самостоятельно проверь пагинацию, метаданные,
-   контекст задачи и альтернативные способы чтения GitHub. Пока цель не доказана,
-   не выполняй изменяющую операцию, не угадывай и не переключайся на другой PR.
-   При подтверждённом отсутствии PR действуй по п. 3, если поручение включает
-   создание отсутствующего PR; для поручения над существующим PR применяй
-   условия обращения из `AGENTS.md`.
-   При единственном подтверждённом совпадении перечитай PR по номеру и используй
-   его для дальнейших операций.
-3. Для отдельной операции создания нового PR отсутствие совпадений сначала
-   устанавливается полной выдачей; дубликат для той же пары не создавай. Пока не
-   создавай PR: сначала подготовь и проверь описание по порядку ниже. Отсутствующий
-   PR — допустимое состояние подготовки нового PR.
+1. Establish the current repository, the expected base and head, including the repository
+   of the head owner. List the open PRs by base/head through the GitHub API/connector
+   or
+   `gh pr list --repo <owner/name> --base <base> --head <head> --limit <sufficient limit> --json number,baseRefName,headRefName,headRepository,headRepositoryOwner`.
+   Check the completeness of the output and the actual repository/base/head of every candidate:
+   identical branch names in different forks do not prove identity. `gh pr view`
+   without a number shows one PR of the branch and does not prove uniqueness.
+2. Choosing an existing PR requires exactly one match. If the
+   output is incomplete or ambiguous, check pagination, metadata,
+   the task context and alternative ways of reading GitHub on your own. Until the target is proven,
+   do not perform a modifying operation, do not guess and do not switch to another PR.
+   If the absence of a PR is confirmed, act under item 3 if the assignment includes
+   creating the missing PR; for an assignment on an existing PR apply
+   the conditions for addressing the owner from `AGENTS.md`.
+   With a single confirmed match, re-read the PR by number and use
+   it for further operations.
+3. For a separate operation of creating a new PR, the absence of matches is first
+   established by a complete output; do not create a duplicate for the same pair. For now,
+   do not create the PR: first prepare and check the description in the order below. A missing
+   PR is a permissible state of preparing a new PR.
 
-Не создавай новый PR только потому, что началась следующая фаза той же рабочей
-задачи, и не переключайся на другой PR. Отдельная самостоятельная задача вправе
-продолжиться в том же PR: определяющим является не факт начала новой задачи, а
-наличие уже открытого PR для той же пары base/head.
+Do not create a new PR only because the next phase of the same working
+task has started, and do not switch to another PR. A separate independent task may
+continue in the same PR: what matters is not the fact that a new task has started but
+the existence of an already open PR for the same base/head pair.
 
-### Привязка изменяющих команд к проверенной цели
+### Binding modifying commands to a verified target
 
-Каждая изменяющая команда `gh`, которая меняет **существующий** PR, выполняется
-только с явно указанным репозиторием и номером PR: `--repo <owner/name>` (или
-полный URL PR) и номер из § 1. Голый номер
-PR без репозитория допустим только тогда, когда рабочая копия уже доказанно
-относится к этому репозиторию, а `gh` не может выбрать другой по своему умолчанию;
-во всех остальных случаях цель указывается явно.
+Every modifying `gh` command that changes an **existing** PR is executed
+only with an explicitly specified repository and PR number: `--repo <owner/name>` (or
+the full PR URL) and the number from § 1. A bare PR
+number without a repository is permissible only when the working copy has been proven
+to belong to that repository, and `gh` cannot choose another one by its default;
+in all other cases the target is specified explicitly.
 
-Создание отсутствующего PR — исключение: номера ещё нет, поэтому `gh pr create`
-выполняется с явно указанными `--repo <owner/name>`, `--base` и `--head` после
-того, как § 1 установил отсутствие PR для этой пары. Созданный PR затем
-перечитывается по номеру (§ 5), и этот номер используется для дальнейших
-изменяющих команд.
+Creating a missing PR is an exception: there is no number yet, so `gh pr create`
+is executed with explicitly specified `--repo <owner/name>`, `--base` and `--head` after
+§ 1 has established the absence of a PR for that pair. The created PR is then
+re-read by number (§ 5), and that number is used for further
+modifying commands.
 
-Для команд, меняющих удалённое состояние, одинаково значимы хост и репозиторий:
-у `gh` есть собственное умолчание (в том числе для GitHub Enterprise), поэтому
-сверяй фактический хост (`gh auth status`, `--hostname` там, где он поддержан) с
-ожидаемым, а не полагайся на текущую конфигурацию CLI. Если хост, репозиторий
-или номер не устанавливаются однозначно, исследуй их по общему правилу
-`AGENTS.md`. До подтверждения цели не выполняй изменяющую команду по умолчанию;
-обращайся только при исчерпании допустимых способов или необходимости решения
-владельца.
+For commands that change remote state, the host and the repository are equally significant:
+`gh` has its own default (including for GitHub Enterprise), so verify the actual host
+(`gh auth status`, `--hostname` where it is supported) against the expected one,
+and do not rely on the current CLI configuration. If the host, the repository
+or the number cannot be established unambiguously, investigate them under the shared
+rule of `AGENTS.md`. Until the target is confirmed, do not execute a modifying
+command by default; address the owner only when the permissible ways are exhausted
+or an owner decision is needed.
 
-## 2. Локальные артефакты задачи и источник описания PR
+## 2. Local task artefacts and the source of the PR description
 
-Одна самостоятельная публикуемая задача использует один смысловой каталог и одну рабочую
-ветку; несколько самостоятельных задач в одном PR используют его общую рабочую ветку, его
-каталог артефактов и один канонический источник описания. Продолжение того же PR использует
-прежний каталог: вторая задача не заводит собственный `meta/body.md`.
-Артефакты располагаются внутри корня рабочей копии, владельца задачи, а не от
-произвольного текущего каталога:
+One independent published task uses one meaningful directory and one working
+branch; several independent tasks in one PR use its shared working branch, its
+artefact directory and one canonical source of the description. A continuation of the same PR uses
+the previous directory: a second task does not create its own `meta/body.md`.
+The artefacts are located inside the root of the working copy of the task owner, and not
+relative to an arbitrary current directory:
 
 ```text
-.codex/local/pr/<смысловой-идентификатор>/
+.codex/local/pr/<meaningful-identifier>/
 ├── meta/body.md
 ├── scripts/
 ├── coderabbit/
@@ -85,234 +85,211 @@ PR без репозитория допустим только тогда, ко�
 └── worktrees/
 ```
 
-Общий контракт области — `AGENTS.md`, раздел «Локальная рабочая область»; здесь
-он конкретизирован для публикуемой задачи.
+The shared contract of the area is `AGENTS.md`, section "Local workspace"; here
+it is made specific for a published task.
 
-`<смысловой-идентификатор>` — короткий смысловой идентификатор текущей рабочей
-задачи на английском, а не номер PR, SHA или номер этапа. Содержимое описывает
-фактическое состояние задачи и не хранит временных идентификаторов, разового плана
-и стенограммы.
+`<meaningful-identifier>` is a short meaningful identifier of the current working
+task in English, not a PR number, SHA or stage number. The content describes
+the actual state of the task and does not store temporary identifiers, a one-off plan
+or a transcript.
 
-`meta/` хранит источник описания и только необходимую метаинформацию, позволяющую
-найти связь с задачей; `scripts/` — временные хелперы; `coderabbit/` — материалы
-итераций CodeRabbit; `reports/` — отчёты, заметки и свидетельства, в том числе
-испытаний; `worktrees/` — условная категория для будущих разрешённых изолированных
-рабочих деревьев и временных тестовых репозиториев. Создавай только используемые
-категории, без обязательного манифеста или пустых файлов. Для связанного worktree
-явно установи и передай исполнителю корень артефактов основной задачи: один PR
-не получает параллельных источников описания. У другого репозитория и его тестовых
-PR — собственные каталоги в соответствующих рабочих копиях.
+`meta/` stores the source of the description and only the necessary metainformation that allows
+finding the connection with the task; `scripts/` holds temporary helpers; `coderabbit/` holds the materials
+of CodeRabbit iterations; `reports/` holds reports, notes and evidence, including
+test evidence; `worktrees/` is a nominal category for future permitted isolated
+working trees and temporary test repositories. Create only the categories
+in use, without a mandatory manifest or empty files. For a linked worktree
+explicitly establish and pass to the executor the artefact root of the main task: one PR
+does not get parallel sources of the description. Another repository and its test
+PRs have their own directories in the corresponding working copies.
 
-Хелперы могут готовить входы, воспроизводить ошибки, вызывать проверяемый код и
-сравнивать результаты с независимым эталоном. Они не подменяют продукт, линтер,
-обязательную проверку или работу агента и не исправляют вывод дефектной реализации
-ради успеха. Постоянная логика продукта и его тестов принадлежит отслеживаемым
-файлам, а не локальному хелперу.
+Helpers may prepare inputs, reproduce errors, call the code under test and
+compare results with an independent reference. They do not replace the product, the linter,
+a mandatory check or the work of the agent and do not correct the output of a defective implementation
+for the sake of success. Permanent product logic and the logic of its tests belongs to tracked
+files, not to a local helper.
 
-Единственный источник описания PR — `meta/body.md` этого каталога. Не публикуй
-локальные артефакты и не сохраняй в них секреты. Новая самостоятельная задача в уже
-открытом PR дополняет это же описание результатом и сведениями о версии, не создавая
-второй `meta/body.md` и не удаляя сведения о прежних задачах.
+The only source of the PR description is `meta/body.md` of that directory. Do not publish
+local artefacts and do not store secrets in them. A new independent task in an already
+open PR extends the same description with the result and version information, without creating
+a second `meta/body.md` and without deleting information about previous tasks.
 
-Правила:
+Rules:
 
-- этот тип артефактов закрыт правилом игнорирования `.gitignore`; правило должно
-  быть минимально достаточным и не скрывать отслеживаемые файлы (`AGENTS.md`,
+- this type of artefact is covered by the ignore rule of `.gitignore`; the rule must
+  be minimally sufficient and must not hide tracked files (`AGENTS.md`,
   `.agents/skills/**`);
-- путь действительно игнорируется и не отслеживается — это проверяется фактом
-  (`git check-ignore -v <путь>`, `git ls-files <путь>`), а не предположением;
-- генератор, схема или шаблонизатор описания не вводится: Markdown-файла
-  достаточно;
-- файл полностью формируется и **перечитывается** до публикации;
-- файл сохраняется минимум до подтверждённого повторного чтения опубликованного PR
-  и не удаляется, пока результат операции неизвестен.
+- the path is actually ignored and not tracked — this is verified by fact
+  (`git check-ignore -v <path>`, `git ls-files <path>`), not by assumption;
+- no generator, schema or template engine for the description is introduced: a Markdown file
+  is enough;
+- the file is fully formed and **re-read** before publication;
+- the file is kept at least until a confirmed re-reading of the published PR
+  and is not deleted while the result of the operation is unknown.
 
-### Поиск каталога при возобновлении работы
+### Finding the directory when resuming work
 
-Возобновление известной задачи в новом сеансе начинается с поиска уже
-существующего каталога, а не с создания нового имени. Порядок:
+Resuming a known task in a new session starts with finding an already
+existing directory, not with creating a new name. The order:
 
-1. Установи известную связь задачи с PR и веткой по § 1 и по фактической
-   метаинформации, которой уже располагает сеанс: переданный пользователем путь,
-   явно названный идентификатор, номер PR, имя ветки. Сходство имени каталога
-   идентичность не доказывает и основанием выбора не является.
-2. Найди кандидатов в `.codex/local/pr/` основной рабочей копии и проверь у
-   каждого фактическое соответствие: наличие `meta/body.md`, совпадение описания с
-   опубликованным PR по § 5, известные записи о той же ветке или PR.
-3. Один подтверждённый каталог переиспользуется целиком; новый каталог для той же
-   задачи не создаётся.
-4. Отсутствие каталога устанавливается до восстановления или создания: под
-   `.codex/local/pr/` нет кандидата, чьё содержимое подтверждает связь с этой
-   задачей. Пустой или не относящийся к задаче каталог отсутствием не является,
-   пока не исследован.
-5. При неясной принадлежности или нескольких несовместимых кандидатах продолжай
-   разрешённое сопоставление контекста, полного описания PR и метаданных. Не создавай
-   второй источник описания и не перезаписывай ни один из них до подтверждения
-   принадлежности. При неразрешимом расхождении сообщи, какие каталоги найдены
-   и чем каждый связан с задачей; обращайся по условиям `AGENTS.md`.
+1. Establish the known connection of the task with the PR and the branch under § 1 and from the actual
+   metainformation that the session already has: the path passed by the user,
+   an explicitly named identifier, the PR number, the branch name. A similar directory name
+   does not prove identity and is not a basis for the choice.
+2. Find the candidates in `.codex/local/pr/` of the main working copy and check for
+   each of them the actual correspondence: the presence of `meta/body.md`, the correspondence of the description with
+   the published PR under § 5, known records about the same branch or PR.
+3. One confirmed directory is reused in full; a new directory for the same
+   task is not created.
+4. The absence of a directory is established before restoration or creation: under
+   `.codex/local/pr/` there is no candidate whose content confirms the connection with this
+   task. An empty directory or one unrelated to the task is not an absence
+   until it has been investigated.
+5. If the ownership is unclear or there are several incompatible candidates, continue
+   the permitted comparison of the context, the full PR description and the metadata. Do not create
+   a second source of the description and do not overwrite either of them until the
+   ownership is confirmed. With an unresolvable discrepancy, report which directories were found
+   and how each of them is connected with the task; address the owner under the conditions of `AGENTS.md`.
 
-Связанный worktree использует каталог артефактов основной рабочей копии: ему
-передаётся корень артефактов задачи, и он не заводит собственный `meta/body.md`.
-Если проверка и изменение выполняются в связанном дереве, оно пишет отчёты,
-скрипты и рабочие файлы в переданный каталог, а источник описания остаётся в
-единственном экземпляре.
+A linked worktree uses the artefact directory of the main working copy: it is
+given the artefact root of the task, and it does not create its own `meta/body.md`.
+If the check and the change are performed in a linked tree, it writes reports,
+scripts and working files into the passed directory, and the source of the description remains
+in a single copy.
 
-Восстановление каталога не создаёт манифест, реестр, базу данных или отдельный CLI:
-источником связи служат сами артефакты, метаинформация задачи и фактическое
-состояние PR.
+Restoring the directory does not create a manifest, a registry, a database or a separate CLI:
+the source of the connection is the artefacts themselves, the metainformation of the task and the actual
+state of the PR.
 
-### Восстановление источника для уже существующего PR
+### Restoring the source for an existing PR
 
-Локальный игнорируемый файл — рабочий источник, но опубликованный PR нельзя
-реконструировать по памяти, постановке задачи или краткому отчёту.
+A local ignored file is a working source, but a published PR cannot be
+reconstructed from memory, from the statement of the task or from a brief report.
 
-Сначала проверь прежний путь и выполни порядок перехода ниже; не создавай новый
-файл из PR поверх несопоставленного локального источника.
+First check for an already existing local source; do not create a new
+file from the PR over an unmatched local source.
 
-Если PR уже существует, а локального источника описания нет либо текущая рабочая
-копия ещё не доказала его совпадение с опубликованным описанием:
+If the PR already exists and there is no local source of the description, or the current working
+copy has not yet proven its correspondence with the published description:
 
-1. прочитай **полное** текущее описание удалённого PR;
-2. создай отсутствующий локальный `.codex/local/pr/<смысловой-идентификатор>/meta/body.md`
-   из этого описания без потери существующих разделов, таблиц и текста;
-3. перечитай локальный файл и только после этого вноси новое изменение.
+1. read the **full** current description of the remote PR;
+2. create the missing local `.codex/local/pr/<meaningful-identifier>/meta/body.md`
+   from that description without losing existing sections, tables and text;
+3. re-read the local file and only after that make a new change.
 
-Если локальный файл существует, но отличается от удалённого PR, и неизвестно,
-какая сторона новее, не перезаписывай ни одну сторону автоматически: сравни их и
-явно примири различия. Для уже опубликованного состояния удалённое описание —
-основа восстановления, а не повод затереть доказанные локальные изменения.
+If the local file exists but differs from the remote PR, and it is unknown
+which side is newer, do not overwrite either side automatically: compare them and
+explicitly reconcile the differences. For already published state the remote description is
+the basis of restoration, not a reason to overwrite proven local changes.
 
-### Переход со старого пути
+The title, base and head are not stored in the description file: verify them separately against the arguments of
+the call and the actual state under § 1.
 
-Прежние версии этой инфраструктуры использовали `.agents/local/pr/<идентификатор>/`
-и, в отдельных сеансах, `.codex/local/pr/` того же назначения. Канонический путь
-теперь один — `.codex/local/pr/`.
+### Work without a local working copy
 
-При продолжении задачи проверь прежние места: `.agents/local/pr/<идентификатор>/`,
-`.codex/local/pr/<идентификатор>/` и `body.md` непосредственно в каталоге задачи.
-Для существующего PR сначала прочитай полное опубликованное описание. Сравни
-полное содержимое найденных файлов и PR с нормализацией из § 5.
+If the task is explicitly performed **only through the GitHub MCP/API**, without an available
+local working copy and `gh`, save the original Markdown in a temporary working
+file of the agent environment (not in Git) and check it by the method from § 3. The connector is
+a transport, not a second owner of the format and not a permission to bypass the description check and
+the re-reading. When publishing through the API, pass the verified full value and
+always re-read the published description back. If the check cannot be performed,
+honestly name it an obstacle and do not declare the PR compliant with the
+contract.
 
-- Совпадает с опубликованным описанием — перенеси файл в `meta/body.md` целевого
-  каталога, если его там ещё нет.
-- Целевой файл уже существует — сохраняй его; совпадающий старый файл можно убрать
-  только после проверки.
-- Ещё не созданный PR — перенеси единственный старый файл без изменения
-  содержимого; если файлов несколько, сравни их целиком.
+## 3. Order of publishing the description
 
-При любых несовпадениях или неясном происхождении не затирай и не удаляй файлы и
-не меняй PR: сопоставь и примири различия с пользователем при необходимости. Не
-переноси материалы других задач массово, не удаляй каталоги `.agents/local/` и не
-создавай постоянный миграционный механизм.
+For every substantive manual PR, follow one order both for a new and for an
+existing PR:
 
-Заголовок, base и head в файле описания не хранятся: сверь их отдельно с аргументами
-вызова и фактическим состоянием по § 1.
+1. Establish the repository, base, head and the presence of a PR; do not create a second one.
+2. Prepare the local description. For an existing PR, first restore it under § 2.
+3. Re-read the full file and check it against [`pr-body.md`](pr-body.md), § 7 —
+   structure, content, correspondence with the actual state and length.
 
-### Работа без локальной рабочей копии
+4. Create the missing PR or update the existing one (§ 4).
+5. Read the PR back (§ 5) and compare its full description with the local file.
 
-Если задача явно выполняется **только через GitHub MCP/API**, без доступной
-локальной рабочей копии и `gh`, сохрани исходный Markdown во временном рабочем
-файле агентской среды (не в Git) и проверь его способом из § 3. Коннектор —
-транспорт, а не второй владелец формата и не разрешение обойти проверку описания и
-повторное чтение. При публикации через API передавай проверенное полное значение и
-обязательно перечитывай опубликованное описание обратно. Если проверку выполнить
-невозможно, честно назови это препятствием и не объявляй PR соответствующим
-контракту.
+## 4. Creation and editing
 
-## 3. Порядок публикации описания
-
-Для каждого содержательного ручного PR соблюдай один порядок и для нового, и для
-существующего PR:
-
-1. Установи репозиторий, base, head и наличие PR; не создавай второй.
-2. Подготовь локальное описание. Для существующего PR сначала восстанови его по § 2.
-3. Перечитай полный файл и проверь его по [`pr-body.md`](pr-body.md), § 7 —
-   структура, содержание, соответствие фактическому состоянию и длина.
-
-4. Создай отсутствующий PR либо обнови существующий (§ 4).
-5. Прочитай PR обратно (§ 5) и сверь его полное описание с локальным файлом.
-
-## 4. Создание и редактирование
-
-Новый PR по умолчанию создаётся **Draft** и остаётся Draft до финального ревью
-пользователя. Перевод в Ready — отдельное полномочие (§ 6), а не следствие
-завершённости работы.
+A new PR is created as a **Draft** by default and remains a Draft until the final review
+by the user. Moving to Ready is a separate power (§ 6), not a consequence of
+the work being complete.
 
 ```bash
-gh pr create --repo <owner/name> --draft --base <base> --head <head> --title <title> --body-file <путь>
-gh pr edit <number> --repo <owner/name> --title <title> --body-file <путь>
+gh pr create --repo <owner/name> --draft --base <base> --head <head> --title <title> --body-file <path>
+gh pr edit <number> --repo <owner/name> --title <title> --body-file <path>
 ```
 
-`<head>` — исходная ветка в форме, которую понимает `gh pr create`: имя ветки,
-если она находится в целевом репозитории, либо `<owner>:<branch>` с владельцем
-форка, если ветка задачи лежит в форке (§ 1). Голое имя ветки в этом случае не
-указывает форк.
+`<head>` is the source branch in the form that `gh pr create` understands: the branch name
+if it is in the target repository, or `<owner>:<branch>` with the fork owner
+if the task branch is in a fork (§ 1). A bare branch name in that case does not
+indicate the fork.
 
-Интерфейс `gh` зависит от версии: флаги и способы передать описание проверяй по
-выводу `gh pr create --help` / `gh pr edit --help` фактически установленной версии, а
-не по памяти. Не полагайся на интерактивные запросы: описание передаётся файлом.
+The `gh` interface depends on the version: check the flags and the ways to pass the description against the
+output of `gh pr create --help` / `gh pr edit --help` of the actually installed version, and
+not from memory. Do not rely on interactive prompts: the description is passed as a file.
 
-При работе через локальный `gh` описание публикуется только файлом. Встроенный
-`--body`, `--body-file -` со stdin и heredoc непосредственно в вызове провайдера
-запрещены: они разрывают связь между проверенным локальным файлом и опубликованным
-описанием. В режиме GitHub MCP/API без локального `gh` допустима передача
-проверенного полного описания через структурированный параметр API с обязательным
-повторным чтением, как описано в § 2. Ни тот, ни другой путь не обходит проверку
-описания и не отменяет сравнение точного SHA.
+When working through the local `gh`, the description is published only as a file. The built-in
+`--body`, `--body-file -` with stdin and a heredoc directly in the provider call are
+forbidden: they break the connection between the verified local file and the published
+description. In the GitHub MCP/API mode without a local `gh`, passing the
+verified full description through a structured API parameter with a mandatory
+re-reading is permissible, as described in § 2. Neither path bypasses the description check
+and neither cancels the exact SHA comparison.
 
-## 5. Повторное чтение опубликованного PR
+## 5. Re-reading the published PR
 
-После создания или каждого изменения PR (`gh` либо GitHub MCP/API) перечитай
-опубликованный PR и проверь:
+After creating or every change of the PR (`gh` or GitHub MCP/API), re-read
+the published PR and check:
 
 ```text
-репозиторий
+repository
 base
 head
-состояние Draft/Ready
-заголовок
-полное описание
+Draft/Ready state
+title
+full description
 ```
 
-Сравни опубликованное описание с локальным файлом с учётом допустимой нормализации
-переводов строк (CRLF/CR → LF, завершающий перевод строки). Прочие расхождения
-означают, что PR не соответствует локальному источнику, и должны быть устранены,
-а не проигнорированы.
+Compare the published description with the local file taking into account the permissible normalisation
+of line endings (CRLF/CR → LF, the trailing newline). Any other discrepancies
+mean that the PR does not correspond to the local source, and they must be eliminated,
+not ignored.
 
-Отдельно проверь, что опубликованный head — это именно ожидаемый HEAD текущей
-рабочей задачи, а не устаревшее состояние.
+Separately check that the published head is exactly the expected HEAD of the current
+working task, and not an outdated state.
 
-Повторное чтение — **проверка, а не блокировка**. Последовательные чтения не
-являются атомарной операцией: параллельный писатель способен изменить описание,
-комментарий или head между твоей записью и чтением, и два исполнителя могут
-потерять подтверждённые друг другом изменения. Отсюда:
+Re-reading is a **check, not a lock**. Consecutive reads are not
+an atomic operation: a parallel writer can change the description,
+a comment or the head between your write and the read, and two executors can
+lose changes confirmed by each other. Hence:
 
-- описание PR и накопительный комментарий публикует один координирующий исполнитель
-  текущей задачи; при явно параллельной работе внешние записи не выполняются
-  одновременно;
-- перед записью перечитывай актуальное состояние, а после записи сверяй его с
-  ожидаемым; при неожиданном изменении остановись и назови расхождение;
-- не обещай невозможность внешней конкурентной записи и не вводи распределённый
-  сервис блокировок: достаточно обнаружения и остановки.
+- the PR description and the cumulative comment are published by one coordinating executor
+  of the current task; in explicitly parallel work external writes are not performed
+  simultaneously;
+- before writing, re-read the current state, and after writing compare it with
+  the expected one; on an unexpected change stop and name the discrepancy;
+- do not promise the impossibility of an external concurrent write and do not introduce a distributed
+  locking service: detection and stopping are enough.
 
-Накопительный комментарий CodeRabbit — отдельный объект: его формат, история и
-специализированная публикация принадлежат
+The cumulative CodeRabbit comment is a separate object: its format, history and
+specialised publication belong to
 [`../../coderabbit-review/references/review-report.md`](../../coderabbit-review/references/review-report.md).
-Здесь остаётся общая механика PR; чтение и обновление того комментария эта
-процедура не заменяет и не дублирует. Исторические таблицы отчёта сохраняются:
-новая строка дополняет прежние, а не заменяет их, поскольку накопленная история
-остаётся свидетельством предыдущих проверенных ревизий.
+Here the general mechanics of the PR remain; this procedure does not replace and does not duplicate
+the reading and updating of that comment. The historical tables of the report are preserved:
+a new row extends the previous ones rather than replacing them, because the accumulated history
+remains evidence of previous verified revisions.
 
-При неизвестном результате операции создания или изменения PR сначала выясни
-фактическое удалённое состояние и номер PR; не повторяй создание вслепую
+If the result of the operation of creating or changing the PR is unknown, first establish
+the actual remote state and the PR number; do not repeat the creation blindly
 ([`publication.md`](publication.md), § 7).
 
 ## 6. Ready
 
-Draft переводится в Ready **только по отдельному текущему явному указанию
-пользователя** на конкретный PR. Завершённость работы, согласованный ранее план,
-успешный push и зелёный CI такого указания не дают; общего согласованного контракта
-задачи, заменяющего его, нет (`AGENTS.md`, раздел «Git и публикация»).
+The Draft is moved to Ready **only on a separate current explicit instruction
+of the user** for a specific PR. The completion of the work, a previously agreed plan,
+a successful push and a green CI do not give such an instruction; there is no shared agreed contract
+of the task that replaces it (`AGENTS.md`, section "Git and publication").
 
 ```bash
 gh pr ready <number> --repo <owner/name>
@@ -321,160 +298,160 @@ gh pr ready <number> --repo <owner/name>
 ## 7. Merge
 
 ```text
-успешный push ≠ разрешение на merge
-зелёный CI ≠ разрешение на merge
-созданный Draft PR ≠ разрешение на merge
+successful push ≠ permission to merge
+green CI ≠ permission to merge
+created Draft PR ≠ permission to merge
 ```
 
-Merge выполняется **только** после отдельной текущей явной команды пользователя
-на конкретный PR. Разрешение, выданное ранее и относящееся к другому состоянию
-рабочей задачи, не переиспользуется.
+Merge is performed **only** after a separate current explicit command of the user
+for a specific PR. A permission given earlier and relating to another state of
+the working task is not reused.
 
-Перед merge заново проверь:
+Before merge, check anew:
 
-- репозиторий, base/head и точный текущий HEAD PR (интерфейс установленной версии
-  `gh` смотри в `gh pr view --help`);
-- актуальность обязательных проверок и ревью относительно **текущего** HEAD:
-  после любого изменения HEAD прежние доказательства считаются устаревшими;
-- что merge не обходит проверки: `--admin` и любые механизмы принудительного
-  слияния запрещены; auto-merge требует того же отдельного разрешения, а ожидающий
-  auto-merge **не** считается выполненным merge.
+- the repository, base/head and the exact current HEAD of the PR (see the interface of the installed
+  version of `gh` in `gh pr view --help`);
+- the currency of the mandatory checks and the review relative to the **current** HEAD:
+  after any change of HEAD, previous evidence is considered outdated;
+- that the merge does not bypass the checks: `--admin` and any mechanisms of forced
+  merging are forbidden; auto-merge requires the same separate permission, and a pending
+  auto-merge is **not** considered a completed merge.
 
-Способ merge выбирай безопасный и согласующийся с фактической политикой
-репозитория. Не закрепляй squash жёстко: сверься с фактическим состоянием
-репозитория и интерфейсом установленного `gh` (`gh pr merge --help`).
+Choose a safe merge method that agrees with the actual policy of the
+repository. Do not pin squash rigidly: verify against the actual state
+of the repository and the interface of the installed `gh` (`gh pr merge --help`).
 
-Проверка HEAD непосредственно перед merge не исключает изменения между проверкой и
-слиянием. Нужна привязка к проверенной ревизии: если установленная версия `gh`
-поддерживает `--match-head-commit <sha>` (есть в `gh` 2.x — сверь по
-`gh pr merge --help`), передавай SHA того HEAD, который ты проверил.
+Checking HEAD immediately before merge does not exclude a change between the check and
+the merge. A binding to the verified revision is needed: if the installed version of `gh`
+supports `--match-head-commit <sha>` (present in `gh` 2.x — verify by
+`gh pr merge --help`), pass the SHA of the HEAD that you checked.
 
-Отсутствие этой возможности в конкретном интерфейсе не доказывает невозможность
-самой операции: сначала самостоятельно установи, есть ли доступный и разрешённый
-документированный интерфейс с эквивалентной серверной проверкой ожидаемого HEAD
-(например, соответствующий GitHub API или доступный коннектор). Не требуй
-конкретный инструмент, не проверив его фактических возможностей, полномочий и
-ограничений. Общая маршрутизация интерфейсов — [`../SKILL.md`](../SKILL.md),
-§ «Штатные инструменты».
+The absence of this capability in a particular interface does not prove the impossibility of
+the operation itself: first establish on your own whether there is an available and permitted
+documented interface with an equivalent server-side check of the expected HEAD
+(for example, the corresponding GitHub API or an available connector). Do not demand
+a particular tool without checking its actual capabilities, powers and
+limitations. The general routing of interfaces is [`../SKILL.md`](../SKILL.md),
+§ "Standard tools".
 
-Сохраняй строгую гарантию: операция должна быть связана с той ревизией PR, для
-которой проверены необходимые условия. Последовательность «прочитать HEAD, затем
-выполнить merge без привязки» такой гарантией не является: ветка может измениться
-между действиями.
+Keep a strict guarantee: the operation must be bound to the revision of the PR
+for which the necessary conditions were checked. The sequence "read HEAD, then
+perform a merge without binding" is not such a guarantee: the branch may change
+between the actions.
 
-Если ни один допустимый способ не обеспечивает эту гарантию, merge не выполняется.
-Назови ограничение и фактически доступный результат; вопрос владельцу допустим
-только при наличии конкретного решения, ответ на который способен помочь
-продолжению (например, изменение согласованного режима или полномочий). Не
-ослабляй защиту ветки, требования к актуальности проверок и ревью и не обходи их
-режимом администратора; PR, base и head не переключай самовольно.
+If no permissible way provides this guarantee, the merge is not performed.
+Name the limitation and the actually available result; a question to the owner is permissible
+only when there is a specific decision whose answer can help
+continuation (for example, a change to the agreed mode or powers). Do not
+weaken branch protection, the requirements for the currency of checks and reviews, and do not bypass them
+with an administrator mode; do not switch the PR, base and head arbitrarily.
 
-После merge прочитай фактический конечный статус PR (`merged`) и merge SHA: сам
-код завершения команды не подтверждает удалённый результат. Дальше переходи к
-уборке (§ 9).
+After merge, read the actual final status of the PR (`merged`) and the merge SHA: the
+exit code of the command itself does not confirm the remote result. Then proceed to
+cleanup (§ 9).
 
-## 8. Продвижение base и конфликты
+## 8. Advancing base and conflicts
 
-Если base продвинулась или возник конфликт:
+If the base has advanced or a conflict has arisen:
 
-1. Установи общий предок и фактическое изменение обеих сторон (`git merge-base`,
-   diff каждой стороны) до любых правок.
-2. Разрешай конфликт по смыслу: стратегии целого файла `ours`/`theirs` и общий выбор
-   «своей» стороны как механический приём не применяются. Чужие изменения не
-   удаляются.
-3. Сгенерированный или производный файл, у которого есть владелец-источник,
-   пересоздаётся из источника, а не правится вручную.
-4. Опубликованная ветка обновляется merge актуальной base, без force и без
-   переписывания истории; rebase допустим только для ещё не опубликованной истории.
-5. После разрешения проверь отсутствие неслитых путей и незавершённых
-   merge/rebase, а также происхождение новой базы и итоговый diff.
-6. После изменения HEAD считай прежние результаты CI и ревью устаревшими
-   относительно нового коммита и проверь состояние заново: сначала обнови локальный
-   файл описания, затем опубликуй и перечитай его (§ 3–5).
-7. Не делай force-push опубликованной ветки только ради удобства.
+1. Establish the common ancestor and the actual change of both sides (`git merge-base`,
+   the diff of each side) before any edits.
+2. Resolve the conflict by meaning: the whole-file strategies `ours`/`theirs` and the general choice
+   of "your own" side are not applied as a mechanical technique. Someone else's changes are not
+   deleted.
+3. A generated or derived file that has an owner source is
+   recreated from the source rather than edited by hand.
+4. The published branch is updated by merging the current base, without force and without
+   rewriting history; rebase is permissible only for history not yet published.
+5. After the resolution, check the absence of unmerged paths and unfinished
+   merge/rebase, as well as the origin of the new base and the resulting diff.
+6. After a change of HEAD, consider the previous CI and review results outdated
+   relative to the new commit and check the state anew: first update the local
+   description file, then publish and re-read it (§ 3–5).
+7. Do not force-push the published branch merely for convenience.
 
-## 9. Уборка после merge
+## 9. Cleanup after merge
 
-После **подтверждённого** merge допустима обычная уборка собственной рабочей
-задачи. Сохраняй `meta/`, отчёты, заметки и полезные скрипты; не удаляй весь
-каталог автоматически. Собственные завершённые эксперименты, кэши и рабочие
-деревья убирай лишь после сохранения свидетельств и проверки нужного состояния.
-Зарегистрированный worktree удаляй штатным `git worktree remove` без принуждения;
-неизвестные, грязные или содержащие несохранённые результаты не удаляй. Другие
-разрушительные действия требуют соответствующих полномочий.
+After a **confirmed** merge, the usual cleanup of your own working
+task is permissible. Keep `meta/`, reports, notes and useful scripts; do not delete the whole
+directory automatically. Clean up your own completed experiments, caches and working
+trees only after preserving the evidence and checking the required state.
+Delete a registered worktree with the standard `git worktree remove` without force;
+do not delete unknown, dirty or unsaved-result ones. Other
+destructive actions require the corresponding powers.
 
-Удаление удалённой ветки требует выполненного **непосредственно перед удалением**
-предусловия:
+Deleting a remote branch requires a precondition fulfilled **immediately before the
+deletion**:
 
-1. факт слияния конкретного PR подтверждён чтением его состояния (`merged`), а не
-   кодом завершения команды merge;
-2. установлено состояние рабочей ветки, которое было слито: подтверждённый HEAD
-   этой ветки на момент merge (тот, который PR содержал) и соответствующий ему
-   удалённый SHA;
-3. непосредственно перед удалением прочитан фактический SHA соответствующей
-   удалённой ссылки — тем же чтением удалённого состояния, что и в
+1. the fact of the merge of the specific PR is confirmed by reading its state (`merged`), not by
+   the exit code of the merge command;
+2. the state of the working branch that was merged is established: the confirmed HEAD
+   of that branch at the moment of merge (the one the PR contained) and the corresponding
+   remote SHA;
+3. immediately before the deletion, the actual SHA of the corresponding
+   remote reference is read — by the same reading of the remote state as in
    [`publication.md`](publication.md), § 6.
 
-Разрешено только одно из двух:
+Only one of the two is permitted:
 
-- ссылка уже отсутствует — повторное удаление не требуется, это не ошибка;
-- фактический SHA совпадает с подтверждённым состоянием слитого PR — ветка
-  удаляется.
+- the reference is already absent — a repeated deletion is not required, this is not an error;
+- the actual SHA matches the confirmed state of the merged PR — the branch
+  is deleted.
 
-Если SHA изменился, принадлежность и сохранность результата не доказаны: **не
-удаляй ветку**, оставь её и сообщи причину. Требование равенства SHA рабочего
-коммита и merge SHA не выдвигается: при squash-merge и rebase они законно
-различаются, поэтому сравнивается состояние рабочей ветки с её собственным
-подтверждённым HEAD, а не с merge SHA.
+If the SHA has changed, the ownership and the preservation of the result are not proven: **do not
+delete the branch**, leave it and report the cause. The requirement of equality of the SHA of the working
+commit and the merge SHA is not imposed: with squash-merge and rebase they legitimately
+differ, so the state of the working branch is compared with its own
+confirmed HEAD, not with the merge SHA.
 
-Гонка между чтением ссылки и удалением учитывается: используй удаление с проверкой
-ожидаемого состояния, если доступный инструмент это поддерживает и операция
-укладывается в действующие полномочия (например `git push --delete` с
-`--force-with-lease=<branch>:<ожидаемый-SHA>` для удаления ссылки по ожидаемому
-значению). Если поддержки нет, автоматическое удаление небезопасно и не
-выполняется: оставь ветку и сообщи ограничение.
+The race between reading the reference and the deletion is taken into account: use a deletion with a check
+of the expected state if the available tool supports it and the operation fits into the current
+powers (for example `git push --delete` with
+`--force-with-lease=<branch>:<expected-SHA>` for deleting the reference by the expected
+value). If there is no support, automatic deletion is unsafe and is not
+performed: leave the branch and report the limitation.
 
-Ограничения:
+Limitations:
 
-- удаляй ветку только после доказанного сохранения результата: локальную —
-  через `git branch -d`, удалённую — только по предусловию выше;
-- не удаляй чужую работу и чужие артефакты;
-- если squash-merge мешает `git branch -d`, оставь ветку и сообщи ограничение:
-  автоматический переход к `-D` и принудительному удалению запрещён;
-- уборка не входит в автоматический жизненный цикл: она выполняется после
-  подтверждённого merge, а не вместо проверок;
-- переписывание опубликованной истории и принудительная локальная уборка
-  запрещены и здесь. Это уточнение процедуры не является разрешением выполнять
-  реальные операции merge или удаления веток без отдельной команды.
+- delete a branch only after the result has been proven preserved: a local one —
+  through `git branch -d`, a remote one — only under the precondition above;
+- do not delete someone else's work and someone else's artefacts;
+- if squash-merge prevents `git branch -d`, leave the branch and report the limitation:
+  an automatic transition to `-D` and forced deletion is forbidden;
+- cleanup is not part of the automatic lifecycle: it is performed after a
+  confirmed merge, and not instead of the checks;
+- rewriting published history and forced local cleanup are
+  forbidden here as well. This clarification of the procedure is not a permission to perform
+  real merge or branch deletion operations without a separate command.
 
-## 10. Завершённое состояние рабочей задачи
+## 10. Completed state of the working task
 
 ```text
-коммит опубликован и удалённый SHA подтверждён
-PR существует в единственном экземпляре для текущей рабочей ветки
-PR перечитан после последнего изменения и соответствует локальному файлу описания
-состояние Draft/Ready соответствует ожидаемому
-merge не выполнен, пока нет отдельной текущей явной команды
+the commit is published and the remote SHA is confirmed
+the PR exists in a single copy for the current working branch
+the PR was re-read after the last change and corresponds to the local description file
+the Draft/Ready state corresponds to the expected one
+merge is not performed until there is a separate current explicit command
 ```
 
-До отдельного разрешения на merge и на Ready конечный результат обычной задачи —
-проверенный Draft PR. Результат передаётся пользователю на ревью; Ready и merge
-остаются за пользователем.
+Until a separate permission for merge and for Ready, the final result of an ordinary task is
+a verified Draft PR. The result is passed to the user for review; Ready and merge
+remain with the user.
 
-## 11. Роль CI
+## 11. The role of CI
 
-Специальной проверки формы описания PR в этом репозитории нет: ни отдельного
-рабочего процесса, ни собственного статуса. Форму, содержание и длину описания
-проверяет агент по [`pr-body.md`](pr-body.md), § 7, до публикации и после неё.
+There is no special check of the form of the PR description in this repository: neither a separate
+workflow nor its own status. The form, content and length of the description are
+checked by the agent against [`pr-body.md`](pr-body.md), § 7, before publication and after it.
 
-Обычные проверки репозитория (линтеры, тесты, сборка, любые задачи CI, которые
-фактически существуют) этим решением не отменяются. Читай их состояние честно:
+The usual repository checks (linters, tests, the build, any CI jobs that
+actually exist) are not cancelled by this decision. Read their state honestly:
 
-- состояния проверок относятся к **конкретному HEAD**; после изменения HEAD или
-  описания прежний успех не переносится на новую редакцию;
-- отсутствие задачи CI — не «ожидающий запуск»: называй состояние как есть
-  (`not run`, `отсутствует`);
-- проверяй фактические настройки защиты ветки и обязательные контексты перед
-  выводами о них и не ослабляй существующие правила;
-- внесение новой обязательной проверки — отдельное согласованное действие, а не
-  побочный эффект правки документации.
+- the states of checks relate to a **specific HEAD**; after a change of HEAD or of
+  the description, a previous success is not carried over to the new revision;
+- the absence of a CI job is not a "pending run": name the state as it is
+  (`not run`, `absent`);
+- check the actual settings of branch protection and the mandatory contexts before
+  conclusions about them and do not weaken the existing rules;
+- introducing a new mandatory check is a separate agreed action, not
+  a side effect of a documentation edit.

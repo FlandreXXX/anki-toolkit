@@ -1,56 +1,56 @@
-# Проектирование Python-кода
+# Designing Python code
 
-Выбирай структуру, которую проще всего правильно читать, менять и использовать. Число строк не измеряет простоту. Сначала проверь, какую проблему решает предлагаемая граница или абстракция. [PEP 8](https://peps.python.org/pep-0008/) и «The Zen of Python» полезны как ориентиры ясности, но описывают стиль языка, а не обязательную архитектуру конкретного проекта.
+Choose the structure that is easiest to read, change and use correctly. The number of lines does not measure simplicity. First check what problem the proposed boundary or abstraction solves. [PEP 8](https://peps.python.org/pep-0008/) and "The Zen of Python" are useful as clarity guidance, but they describe the style of the language, not a mandatory architecture for a particular project.
 
-## Границы модулей и пакетов
+## Module and package boundaries
 
-- Держи вместе код, который меняется по одной причине и владеет общими правилами. Модуль должен представлять понятную возможность, а его публичный API — нужный внешний контракт.
-- Направляй зависимости к владельцу правила. Не создавай второй источник истины, слой-переадресатор или циклический импорт ради симметрии. Оставляй зависимости и передачу данных явными.
-- Выделяй пакет, протокол (`Protocol`) или слой, когда он задаёт реальную границу ответственности, данных или замены реализации. Не навязывай чистую архитектуру (Clean Architecture), SOLID, DDD или каталогную структуру независимо от размера и потребностей задачи.
-- Пакет в Python — это ещё и единица установки и импорта. Лишний уровень вложенности усложняет импорты, конфигурацию инструментов и трассировки стека. Добавляй его, когда появляется самостоятельная ответственность.
-- Не вводи движок, DSL, плагинность, систему настроек и общую платформу для гипотетических потребителей. Отсутствие второго потребителя не отменяет абстракцию, необходимую существующему контракту.
-- Не дроби функции и модули по фиксированным числовым пределам. Разделяй их, когда это проясняет самостоятельную задачу или позволяет безопасно менять конкретную часть.
+- Keep together the code that changes for one reason and owns shared rules. A module should represent a comprehensible capability, and its public API should be the external contract that is needed.
+- Direct dependencies towards the owner of the rule. Do not create a second source of truth, a forwarding layer or a circular import for the sake of symmetry. Keep dependencies and data passing explicit.
+- Extract a package, a protocol (`Protocol`) or a layer when it establishes a real boundary of responsibility, data or implementation replacement. Do not impose Clean Architecture, SOLID, DDD or a directory structure regardless of the size and needs of the task.
+- A package in Python is also a unit of installation and import. An extra nesting level complicates imports, tool configuration and stack traces. Add it when an independent responsibility appears.
+- Do not introduce an engine, a DSL, pluggability, a settings system and a shared platform for hypothetical consumers. The absence of a second consumer does not cancel an abstraction that the existing contract needs.
+- Do not split functions and modules by fixed numeric limits. Separate them when that clarifies an independent task or allows a specific part to be changed safely.
 
-Для типичной структуры пакета сверяйся с [Python Packaging User Guide](https://packaging.python.org/en/latest/) и конфигурацией проекта. Правила импорта в проекте могут задаваться линтером (например, `isort`/`ruff` с запретом относительных импортов) — соблюдай их.
+For a typical package structure consult the [Python Packaging User Guide](https://packaging.python.org/en/latest/) and the project configuration. Import rules in the project may be defined by a linter (for example `isort`/`ruff` with relative imports forbidden) — follow them.
 
-## Абстракции по необходимости
+## Abstractions on demand
 
-- Начинай с конкретной функции или класса. Вводи `Protocol` или `ABC`, когда поведение требуется отделить на реальной границе или заменить при вызове. Не добавляй интерфейс только ради моков и не объявляй его до появления потребителя.
-- Утиная типизация в Python часто достаточна: если нужен один метод, не требуй целый интерфейс. `Protocol` нужен, когда контракт стоит зафиксировать для проверки типов и читателя.
-- Предпочитай композицию наследованию. Наследование оправдано при настоящем отношении «является» и общем инварианте. Миксины для склейки несвязанного поведения делают иерархию непрозрачной.
-- Инъекция зависимостей не обязана быть фреймворком. Параметр функции или конструктора обычно достаточно. Глобальные синглтоны и импорт-время-инициализированное состояние затрудняют тестирование и скрывают зависимости.
+- Start with a concrete function or class. Introduce a `Protocol` or an `ABC` when the behaviour must be separated at a real boundary or replaced at the call site. Do not add an interface just for mocks and do not declare it before a consumer exists.
+- Duck typing in Python is often sufficient: if one method is needed, do not demand a whole interface. A `Protocol` is needed when the contract is worth pinning down for type checking and for the reader.
+- Prefer composition over inheritance. Inheritance is justified by a genuine "is a" relation and a shared invariant. Mixins that glue together unrelated behaviour make the hierarchy opaque.
+- Dependency injection does not have to be a framework. A function or constructor parameter is usually enough. Global singletons and import-time initialised state make testing harder and hide dependencies.
 
-## Паттерны по необходимости
+## Patterns on demand
 
-Используй паттерн, когда он делает существующее требование яснее. Сначала назови проблему, затем критерий применения и простейший механизм, который уже покрывает задачу.
+Use a pattern when it makes an existing requirement clearer. First name the problem, then the criterion for applying it and the simplest mechanism that already covers the task.
 
-| Проблема | Паттерн | Критерий применения | Более простой вариант |
+| Problem | Pattern | Applicability criterion | Simpler option |
 | --- | --- | --- | --- |
-| Выбор алгоритма затрудняет растущий набор режимов | Стратегия (Strategy) | Варианты независимы, а условия выбора разрастаются | Словарь функций или `match` для небольшого стабильного выбора |
-| Контракт внешнего API отличается от внутреннего | Адаптер (Adapter) | Преобразование нужно изолировать на реальной границе | Прямой вызов, если преобразование однозначно и встречается в одном месте |
-| Общее поведение приходится повторять вокруг многих функций | Декоратор (Decorator) | Обёртки должны независимо сочетаться | `contextlib.contextmanager` или обычный код до и после вызова |
-| Правила создания расползаются по вызовам | Фабрика (Factory) | Нужно проверять инварианты или выбирать один из нескольких вариантов | Функция-конструктор или `dataclass` |
-| Замена реализации или ресурса зависит от вызывающего кода | Явное внедрение зависимости | Передача зависимости соответствует реальной границе | Прямое использование конкретной зависимости, когда замена и передача не нужны |
-| Прикладной код не должен зависеть от деталей доступа к данным | Репозиторий (Repository) | Контракт хранения отделяет реальное хранилище или его семантику | Вызов конкретного клиента хранения без дополнительного интерфейса |
-| Одно обрамление нужно применять к множеству обработчиков | Декоратор функции или middleware | Единый механизм обёртки существует в используемом фреймворке | Обычная функция вокруг одного вызова |
-| Обработка состоит из отдельных упорядоченных этапов | Конвейер (Pipeline) | Этапы имеют самостоятельный смысл или собственные правила остановки | Последовательные вызовы функций для короткой фиксированной цепочки |
-| Параллельную работу нужно ограничить по числу исполнителей | Пул исполнителей (Worker Pool) | Задачи независимы, а число одновременных задач должно быть ограничено | Последовательный цикл для малого объёма или уже ограниченного числа задач |
-| Необходимо обеспечить разрешённые переходы между состояниями | Конечный автомат (State Machine) | Поведение зависит от предыдущего состояния, и допустимы не все переходы | `Enum` и `match` для простых переходов |
-| Необязательные параметры конструктора трудно поддерживать | Явная конфигурация | Опций много, они независимы, а вызовы нужно наращивать совместимо | Параметры, `dataclass` с значениями по умолчанию или `@classmethod`-сборщики |
-| Действие требуется передавать как данные | Команда (Command) | Действия нужно ставить в очередь, сохранять или выбирать отдельно от вызова | Ссылка на функцию для немедленного действия |
+| Algorithm selection gets harder as the set of modes grows | Strategy | The variants are independent and the selection conditions keep growing | A dictionary of functions or `match` for a small stable selection |
+| The external API contract differs from the internal one | Adapter | The conversion must be isolated at a real boundary | A direct call when the conversion is unambiguous and appears in one place |
+| Shared behaviour has to be repeated around many functions | Decorator | The wrappers must combine independently | `contextlib.contextmanager` or plain code before and after the call |
+| Creation rules spread across call sites | Factory | Invariants must be checked or one of several variants selected | A constructor function or a `dataclass` |
+| Replacing an implementation or a resource depends on the calling code | Explicit dependency injection | Passing the dependency matches a real boundary | Direct use of a concrete dependency when replacement and passing are not needed |
+| Application code must not depend on data access details | Repository | The storage contract separates the real store or its semantics | A call to a concrete storage client without an extra interface |
+| One wrapper has to be applied to many handlers | Function decorator or middleware | A single wrapping mechanism exists in the framework in use | A plain function around one call |
+| Processing consists of separate ordered stages | Pipeline | The stages have independent meaning or their own stopping rules | Consecutive function calls for a short fixed chain |
+| Parallel work must be limited by the number of workers | Worker pool | The tasks are independent and the number of concurrent tasks must be limited | A sequential loop for a small volume or an already limited number of tasks |
+| Permitted transitions between states must be enforced | State machine | The behaviour depends on the previous state and not all transitions are permitted | `Enum` and `match` for simple transitions |
+| Optional constructor parameters are hard to maintain | Explicit configuration | There are many options, they are independent and calls must grow compatibly | Parameters, a `dataclass` with defaults or `@classmethod` builders |
+| An action must be passed as data | Command | Actions must be queued, stored or selected separately from the call | A function reference for an immediate action |
 
-Не вводи `Protocol` и фабрику для одной функции без границы ответственности. Не создавай конечный автомат для произвольного флага. Если выбор режима укладывается в `match` по `Enum`, паттерн «Стратегия» только добавит уровней.
+Do not introduce a `Protocol` and a factory for a single function without a responsibility boundary. Do not create a state machine for an arbitrary flag. If mode selection fits `match` over an `Enum`, the Strategy pattern only adds layers.
 
-## Исправляй причину
+## Fix the cause
 
-Если проблема выявилась на редком вводе, исправляй общее правило, которое ошиблось. Не добавляй ветку под конкретный пример, не подавляй исключение, не ослабляй проверки или тесты и не маскируй потерю данных резервным механизмом. Резервный путь оправдан, когда он входит в контракт и имеет определённое поведение при отказе. Безграничные повторы не исправляют условие сбоя.
+If the problem showed up on rare input, fix the shared rule that failed. Do not add a branch for the specific example, do not suppress the exception, do not weaken checks or tests and do not mask data loss with a fallback mechanism. A fallback path is justified when it is part of the contract and has defined behaviour on failure. Unbounded retries do not fix the failure condition.
 
-Не подавляй диагностику линтера и типов ради «зелёного» прогона. `# noqa: <код>` и `# type: ignore[<код>]` допустимы точечно и с указанием правила; `ignore = [...]` в конфигурации — только осознанное решение проекта, а не способ убрать сообщение, с которым не хочется разбираться.
+Do not suppress linter and type diagnostics for the sake of a "green" run. `# noqa: <code>` and `# type: ignore[<code>]` are allowed pointwise and with the rule stated; `ignore = [...]` in the configuration is only a deliberate project decision, not a way to silence a message you do not want to deal with.
 
-Сохраняй существующие гарантии и проверяемые контракты. Допустимый компромисс внутри согласованных гарантий и объёма выбирай самостоятельно; если он меняет согласованные гарантии или выходит за объём, сначала согласуй его по `AGENTS.md`. Не оставляй обходной путь, временную ветку и мёртвую реализацию после того, как исправление завершено.
+Preserve the existing guarantees and verifiable contracts. Choose a permissible compromise within the agreed guarantees and scope yourself; if it changes the agreed guarantees or goes beyond the scope, agree it first according to `AGENTS.md`. Do not leave a workaround, a temporary branch or a dead implementation behind once the fix is complete.
 
-## Литералы и комментарии
+## Literals and comments
 
-Не выноси каждый литерал в конфигурацию или именованную константу. Именуй значение, когда имя объясняет смысл или выражает общий инвариант. Изменяемые пользовательские, тестовые и средовые данные не должны попадать в производственную логику. Фиксированные значения протокола допустимы, если их смысл очевиден.
+Do not extract every literal into configuration or a named constant. Name a value when the name explains the meaning or expresses a shared invariant. Mutable user, test and environment data must not end up in production logic. Fixed protocol values are acceptable when their meaning is obvious.
 
-Пиши комментарий о причине, контракте или инварианте, который неясен из кода. Не пересказывай очевидное поведение. Докстринг полезен для публичного API и нетривиального контракта; он не должен повторять сигнатуру. Стиль докстрингов (формат, наличие `Args`/`Returns`/`Raises`) сверяй с проектом и его линтером документации, а не вводи свой.
+Write a comment about the cause, the contract or the invariant that is not clear from the code. Do not retell obvious behaviour. A docstring is useful for a public API and a non-trivial contract; it must not repeat the signature. Check the docstring style (format, presence of `Args`/`Returns`/`Raises`) against the project and its documentation linter instead of introducing your own.
