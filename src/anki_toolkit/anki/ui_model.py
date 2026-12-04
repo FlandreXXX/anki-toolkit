@@ -1,0 +1,236 @@
+"""Представление конфигурации и словарных операций для WebView."""
+
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
+from anki_toolkit.dictionaries.model import SOURCE_ID, Installation, Operation, Source
+from anki_toolkit.dictionaries.user import UserEntry, validated
+from anki_toolkit.modules.pitch_accent import (
+    Analysis,
+    RequestAnalysis,
+    analyze_request,
+    interpret,
+    segment_morae,
+)
+
+PAGE_SIZE = 24
+
+
+def text(value: object, limit: int = 1024) -> str:
+    if not isinstance(value, str) or len(value) > limit or "\0" in value:
+        raise ValueError("Недопустимый текстовый параметр.")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("Недопустимые символы в тексте.") from error
+    return value
+
+
+def source_id(value: object) -> str:
+    identifier = text(value, 80)
+    if not SOURCE_ID.fullmatch(identifier):
+        raise ValueError("Недопустимый идентификатор источника.")
+    return identifier
+
+
+def entry(value: object) -> UserEntry:
+    if not isinstance(value, dict) or set(value) != {"term", "reading", "positions"}:
+        raise ValueError("Передайте написание, чтение и варианты записи.")
+    positions = value["positions"]
+    if not isinstance(positions, list) or not all(
+        type(item) is int or isinstance(item, str) for item in positions
+    ):
+        raise ValueError("Каждый вариант должен содержать позицию или строку тонов.")
+    return validated(text(value["term"]), text(value["reading"]), tuple(positions))
+
+
+def segmentation(value: object) -> dict[str, Any]:
+    reading = normalize_kana_width(strip_japanese_field(text(value)))
+    return {"morae": [mora.text for mora in segment_morae(reading)]}
+
+
+def entry_view(item: UserEntry, *, compact: bool = False) -> dict[str, Any]:
+    morae = segmentation(item.reading)["morae"]
+    positions = item.positions[:1] if compact else item.positions
+    return {
+        "entry": asdict(item),
+        "morae": morae,
+        "contours": [asdict(interpret(position, len(morae))) for position in positions],
+    }
+
+
+def examples() -> list[dict[str, Any]]:
+    return [
+        entry_view(validated(term, reading, (position,)))
+        for term, reading, position in (
+            ("眉毛", "まゆげ", 1),
+            ("客", "きゃく", 0),
+            ("国際空港", "こくさいくうこう", "LHHHHHLL"),
+        )
+    ]
+
+
+def _reading(item: Analysis) -> dict[str, Any]:
+    return {
+        "status": item.status,
+        "term": item.parsed.term if item.parsed else None,
+        "reading": item.parsed.reading if item.parsed else None,
+        "display_reading": item.parsed.display_reading if item.parsed else None,
+        "morae": [mora.text for mora in item.morae],
+        "selected": item.selected,
+        "diagnostic": asdict(item.diagnostic) if item.diagnostic else None,
+        "variants": [
+            {
+                "source": variant.match.source_id,
+                "revision": variant.match.revision,
+                "contour": asdict(variant.contour) if variant.contour else None,
+                "diagnostic": asdict(variant.diagnostic) if variant.diagnostic else None,
+            }
+            for variant in item.variants
+        ],
+    }
+
+
+def analysis_view(result: Analysis | RequestAnalysis) -> dict[str, Any]:
+    request = isinstance(result, RequestAnalysis)
+    return {
+        "status": result.status,
+        "diagnostic": asdict(result.diagnostic) if result.diagnostic else None,
+        "reason": result.reason if isinstance(result, RequestAnalysis) else None,
+        "readings": [_reading(item) for item in result.analyses]
+        if isinstance(result, RequestAnalysis)
+        else [_reading(result)],
+        "candidates": [
+            {"reading": item.reading, "decision": item.decision} for item in result.candidates
+        ]
+        if request
+        else [],
+    }
+
+
+def _source(source: Source, installed: Installation | None = None) -> dict[str, Any]:
+    return {
+        **asdict(source),
+        "revision": installed.archive.index.revision if installed else None,
+        "state": installed.state if installed else "absent",
+        "issue": installed.issue if installed else None,
+        "priority": installed.priority if installed else None,
+        "archive": asdict(installed.archive) if installed else None,
+    }
+
+
+class UiModel:
+    def __init__(self, path: Path) -> None:
+        self.service = DictionaryService(path)
+        self._entry_snapshot: tuple[UserEntry, ...] | None = None
+
+    def sources(self) -> dict[str, Any]:
+        try:
+            installed = self.service.list()
+        except DictionaryError as error:
+            if error.kind != ErrorKind.STORAGE_MISSING:
+                raise
+            installed = ()
+        catalog = self.service.catalog()
+        ids = {item.source.id for item in installed}
+        return {
+            "sources": [_source(item.source, item) for item in installed]
+            + [_source(source) for source in catalog if source.id not in ids],
+            "priority": [item.source.id for item in installed],
+        }
+
+    def entries(self, query: str, page: int, *, refresh: bool) -> dict[str, Any]:
+        if refresh or self._entry_snapshot is None:
+            self._entry_snapshot = self.service.user_entries()
+        entries = self._entry_snapshot
+        term, reading = term_key(query.strip()), reading_key(query.strip())
+        matched = [
+            item
+            for item in entries
+            if term in term_key(item.term) or reading in reading_key(item.reading)
+        ]
+        page = min(page, max(0, (len(matched) - 1) // PAGE_SIZE))
+        offset = page * PAGE_SIZE
+        rows = [entry_view(item, compact=True) for item in matched[offset : offset + PAGE_SIZE]]
+        return {
+            "entries": rows,
+            "total": len(entries),
+            "matched": len(matched),
+            "page": page,
+            "page_size": PAGE_SIZE,
+        }
+
+    def existing(self, term: str, reading: str) -> dict[str, Any] | None:
+        key = term_key(term), reading_key(reading)
+        for item in self.service.user_entries():
+            if item.key == key:
+                return entry_view(item)
+        return None
+
+    def run(self, action: str, args: dict[str, Any], operation: Operation) -> Any:
+        match action:
+            case "sources":
+                return self.sources()
+            case "entries":
+                page, refresh = args.get("page"), args.get("refresh")
+                if type(page) is not int or page < 0 or type(refresh) is not bool:
+                    raise ValueError("Недопустимая страница записей.")
+                return self.entries(text(args.get("query")), page, refresh=refresh)
+            case "entry":
+                return entry_view(entry(args.get("entry")))
+            case "existing":
+                return self.existing(text(args.get("term")), text(args.get("reading")))
+            case "saveEntry":
+                draft = entry(args.get("entry"))
+                previous = entry(args["previous"]) if args.get("previous") is not None else None
+                saved = self.service.save_user_entry(
+                    draft.term, draft.reading, draft.positions, previous=previous
+                )
+                self._entry_snapshot = None
+                return entry_view(saved)
+            case "removeEntry":
+                self.service.remove_user_entry(entry(args.get("entry")))
+                self._entry_snapshot = None
+                return None
+            case "analyze":
+                return analysis_view(analyze_request(text(args.get("query"), 8192), self.service))
+            case "priority":
+                order = args.get("order")
+                if not isinstance(order, list):
+                    raise ValueError("Передайте порядок установленных словарей.")
+                return self.service.priority(tuple(source_id(item) for item in order))
+            case "check":
+                identifier = args.get("id")
+                return [
+                    asdict(item)
+                    for item in self.service.check_updates(
+                        source_id(identifier) if identifier is not None else None,
+                        operation=operation,
+                    )
+                ]
+            case "install":
+                return asdict(self.service.install(source_id(args.get("id")), operation=operation))
+            case "verify":
+                return asdict(self.service.verify(source_id(args.get("id")), operation=operation))
+            case "rebuild":
+                return asdict(self.service.rebuild(source_id(args.get("id")), operation=operation))
+            case "update":
+                replace = args.get("replace", False)
+                if type(replace) is not bool:
+                    raise ValueError("Недопустимый режим обновления.")
+                return asdict(
+                    self.service.update(
+                        source_id(args.get("id")),
+                        operation=operation,
+                        replace_same_revision=replace,
+                    )
+                )
+            case "removeSource":
+                removed = self.service.remove(source_id(args.get("id")))
+                self._entry_snapshot = None
+                return asdict(removed)
+            case _:
+                raise ValueError("Неизвестная операция.")

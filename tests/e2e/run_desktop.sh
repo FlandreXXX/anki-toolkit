@@ -39,7 +39,6 @@ python -m pip install --no-index --find-links "$wheelhouse" --require-hashes \
     --target "$site" -r "$requirements"
 python -m pip install --no-index --no-deps --target "$site" "$wheel"
 cp "$site/anki_toolkit/anki/launcher.py" "$product/__init__.py"
-echo '{}' > "$product/config.json"
 export PYTHONPATH="$site"
 data=$(python -c 'from pathlib import Path; import sys; from anki_toolkit.anki import dictionary_directory; print(dictionary_directory(Path(sys.argv[1])))' "$product")
 python -m anki_toolkit dictionary import "$kanjium" --data-dir "$data" --json \
@@ -54,6 +53,7 @@ test_addon="$scratch/profile/addons21/pitch_acceptance"
 mkdir -p "$test_addon"
 cp "$harness/desktop_addon.py" "$test_addon/acceptance.py"
 cp "$harness/deck_reference.py" "$test_addon/deck_reference.py"
+cp "$harness/visual_native.py" "$harness/visual_scenarios.py" "$test_addon/"
 cp "$harness/historical-storage.zip" "$test_addon/historical-storage.zip"
 cat > "$test_addon/__init__.py" <<'PY'
 from . import acceptance
@@ -101,6 +101,30 @@ phases="import restart"
 if [ "${ANKI_PITCH_E2E_CONFIGURATION:-}" = 1 ]; then
     phases="$phases configuration"
 fi
+screen="1280x900x24"
+if [ "${ANKI_PITCH_E2E_VISUAL_ONLY:-}" = 1 ]; then
+    phases="visual"
+    screen=$(python - "$config" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+visual = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["visual"]
+width, height = visual["viewport"]
+scale = visual["dpi"] / 96
+print(f"{int(width * scale) + 360}x{int(height * scale) + 240}x24")
+PY
+)
+    QT_SCALE_FACTOR=$(python - "$config" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+print(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["visual"]["dpi"] / 96)
+PY
+)
+    export QT_SCALE_FACTOR
+fi
 for phase in $phases; do
     export ANKI_PITCH_E2E_PHASE="$phase"
     output="$reports/desktop-$phase.json"
@@ -108,7 +132,7 @@ for phase in $phases; do
         echo "Отчёт запуска уже существует: $output" >&2
         exit 1
     fi
-    timeout 480 xvfb-run -a "$scratch/anki/anki" -b "$scratch/profile" -p "$profile" -l en \
+    timeout 480 xvfb-run -a -s "-screen 0 $screen" "$scratch/anki/anki" -b "$scratch/profile" -p "$profile" -l en \
         > "$reports/desktop-$phase.log" 2>&1
     python -c 'import json,sys; from pathlib import Path; d=json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")); assert d["ok"], d.get("error")' "$output"
 done
