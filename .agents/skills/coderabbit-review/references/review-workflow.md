@@ -1,4 +1,4 @@
-# Order of the CodeRabbit review cycle (Порядок цикла ревью CodeRabbit)
+# Order of the CodeRabbit review cycle
 
 This file describes the **order of actions** of the cycle: the initial state of the working
 copy, the CLI interface, the run and the proof of a new review, the independent assessment of
@@ -20,7 +20,7 @@ Place the local evidence and the PR description source according to the contract
 [`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 2;
 the format of the cumulative comment remains with `review-report.md`.
 
-## 1. Initial state (Исходное состояние)
+## 1. Initial state
 
 Before the first iteration pin down the working copy and its state:
 
@@ -37,7 +37,7 @@ repository. If the user named a PR, check its repo/head/base against the current
 copy by an available reliable way (`gh pr view`, GitHub API/MCP). A mismatch is
 a state that requires a decision: branches are not switched silently.
 
-### Readiness for the review (Готовность к ревью)
+### Readiness for the review
 
 An iteration starts from a HEAD pinned in a commit and published in the remote
 branch, so the cleanness of the tree alone is not enough.
@@ -63,7 +63,7 @@ branch, so the cleanness of the tree alone is not enough.
   reading before writing the report still remains: it catches changes that happened
   later.
 
-### Base and the SHA of the verified revision (Base и SHA проверяемой ревизии)
+### Base and the SHA of the verified revision
 
 1. If the current branch has a PR — use its actual base.
 2. If there is no PR — the base is determined from the remote state (the default branch);
@@ -76,7 +76,7 @@ If the head or the base changed during the review, the result does not relate to
 revision automatically: re-assess the applicability and, if the revision is different,
 repeat the same iteration with the new SHA of the verified revision.
 
-## 2. Interface, authorisation, availability (Интерфейс, авторизация, доступность)
+## 2. Interface, authorisation, availability
 
 The sources of truth are the actual help of the installed version for the available flags,
 the documentation and the changelog for the semantics, the full live output and the exit code
@@ -110,7 +110,7 @@ Outside the cycle without a separate assignment: `update`, `config`, `config app
 `login`/`logout`, installing the CLI and skills. Do not invent flags that are not in the
 installed version, and do not consider "the flag was parsed" as proof of its meaning.
 
-## 3. Run and proof of a new review (Запуск и доказательство нового ревью)
+## 3. Run and proof of a new review
 
 The preferred call for the diff pinned in commits relative to the established base:
 
@@ -176,7 +176,7 @@ signals.
 A parallel repeated run is forbidden. Save stdout (the NDJSON stream), stderr and
 the true exit code: parsing goes by the saved output, not by a retelling.
 
-### Stream events (События потока)
+### Stream events
 
 Parse the stream line by line and handle each type until the end of the process:
 
@@ -188,7 +188,7 @@ Parse the stream line by line and handle each type until the end of the process:
 - `complete` — terminal completion;
 - `error` — a provider error.
 
-### Completed review: three conditions at once (Завершённое ревью: три условия одновременно)
+### Completed review: three conditions at once
 
 A review is considered complete only when all three groups are met:
 
@@ -226,7 +226,7 @@ On a removable error (network, provider, authorisation, transport) **the same**
 iteration is repeated, without endless retries and without changing the mode. If the review is
 not proven, the cycle does not continue to the next iteration.
 
-### Rate limiting and consent to credits (Ограничение частоты запросов и согласие на кредиты)
+### Rate limiting and consent to credits
 
 Rate limiting is an obstacle of the provider or the environment, not a defect of the
 repository, not a clean review and not a completed iteration.
@@ -249,7 +249,7 @@ an environment limitation, and state the continuation point.
 a pause for the user's consent, not success, not rate limiting and not
 a permission to charge credits. Do not enable `--use-credits` on your own.
 
-## 4. Assessment of findings (Оценка замечаний)
+## 4. Assessment of findings
 
 CodeRabbit is a consulting reviewer, not a source of truth. Every actual
 finding is checked against the HEAD verified by that run, regardless of the
@@ -283,7 +283,7 @@ a reference to the original row, `out of scope` — the reason of the task bound
 `unconfirmed` — a concrete lack of evidence. Do not declare an unresolved
 confirmed defect closed.
 
-| Decision | Semantics (Семантика) |
+| Decision | Semantics |
 | --- | --- |
 | `confirmed` | A proven defect; fix the cause within the task. |
 | `partially confirmed` | Fix only the proven part, justify the rest. |
@@ -297,7 +297,7 @@ confirmed defect closed.
 One entry per finding. Justifiably left findings are reflected honestly:
 the absence of necessary fixes does not mean the absence of findings.
 
-## 5. Checks of the fixes (Проверки исправлений)
+## 5. Checks of the fixes
 
 This file is not a second copy of the repository's check matrix. After the
 fixes the following are required:
@@ -321,7 +321,7 @@ declare the iteration complete while it exists; turn to the user under the condi
 
 Checking the report is a separate step of § 5.1.
 
-### 5.1 Checking the report (Проверка отчёта)
+### 5.1 Checking the report
 
 The text of the prepared report and its published state are checked by the agent
 through its own full re-reading; the order and composition of the check are set by
@@ -333,7 +333,7 @@ the previous published text is taken from the comment and compared with the loca
 copy per `review-report.md`, § 5; that is a separate publication step, not a property of
 the form check.
 
-## 6. Completion of an iteration (Завершение итерации)
+## 6. Completion of an iteration
 
 After a confirmed new review, the assessment of all findings, the permitted fixes
 and the checks, **one separate commit** of the iteration is created:
@@ -382,7 +382,7 @@ fact that a new commit appeared:
   status → edit the status": state the specific HEAD or honestly note that there is no
   current result for this revision yet.
 
-### Counter and numbering (Счётчик и нумерация)
+### Counter and numbering
 
 The counter of completed iterations increases **once** and only when
 all six conditions are confirmed: the commit, the remote SHA, a clean tree, the exact
@@ -398,7 +398,7 @@ The table of the cumulative report is incremental: the requested iterations cont
 published numbering rather than restarting it. If the report already has five
 iterations, the request "five more" means 6…10.
 
-### Partial publication (Частичная публикация)
+### Partial publication
 
 If the commit was created but the push, the comment or the PR description remained in an unknown or
 partial state:
@@ -426,11 +426,11 @@ Do not blindly repeat a commit, a create/update or a review. The loss of finding
 completion are forbidden. The iteration is not complete until all six conditions are
 confirmed.
 
-## 7. Rare branches (Редкие ветви)
+## 7. Rare branches
 
 Read on the corresponding event.
 
-### 7.1 Deep review and topic focus (Глубокое ревью и тематический фокус)
+### 7.1 Deep review and topic focus
 
 The ordinary cycle starts an ordinary review. `--deep [focus]` is added only on an
 explicit request for a deep review — with or without a focus.
@@ -452,7 +452,7 @@ user. The subject of the request by itself does not authorise a deep review.
   a completed iteration, a clean review and a marker commit;
 - separate quota rules for a deep review are not invented: § 3 applies.
 
-#### Technical refusal or an unavailable mode (Технический отказ или недоступный режим)
+#### Technical refusal or an unavailable mode
 
 A call refusal, a CLI and server incompatibility, a temporary failure and an error of a deep
 review run are technical problems, not obstacles for a decision of the
@@ -476,7 +476,7 @@ the scope, do not count an incomplete result and do not create a fictitious comp
 of the iteration. If the owner's decision can change the situation, turn to the general
 contract; otherwise report the actual limitation and the available result.
 
-### 7.2 Review scope that is too large (Слишком большая область ревью)
+### 7.2 Review scope that is too large
 
 A refusal due to the scope size (too many files) is not `review_skipped` and not a clean
 review but a complete refusal: it is not an iteration, not a `clean` result and not a marker commit.
@@ -489,7 +489,7 @@ reviewed, give the actual message and name the decision that is needed. A narrow
 chosen by the user is a new explicitly defined review scope, not a completed
 iteration.
 
-### 7.3 Saved findings and `--clear` (Сохранённые замечания и `--clear`)
+### 7.3 Saved findings and `--clear`
 
 `coderabbit review findings [--dir …]` — re-reading the saved findings of
 the current scope in a human-readable form. This is **not** a new review, not proof of
@@ -503,14 +503,14 @@ from the live stream, and clearing only hides an unresolved finding and creates
 an artificial clean state. `--dir` changes the scope of the saved result and
 does not extend the cycle.
 
-### 7.4 Rate limiting and consent to credits (Ограничение частоты запросов и согласие на кредиты)
+### 7.4 Rate limiting and consent to credits
 
 The single owner of these rules is § 3, "Rate limiting and consent
 to credits": the order of waiting and repeating and the condition of consent to paid credits are there.
 A second edition is not introduced here: waiting does not consume an iteration, is not masked by a
 marker and does not turn into a repository blocker.
 
-### 7.5 Operational locks (Операционные блокировки)
+### 7.5 Operational locks
 
 An initial operational refusal and a final obstacle are different states.
 A temporary failure, a red check, a failed commit or a rejected push
@@ -552,7 +552,7 @@ this general criterion applies:
 Termination due to an environment limitation because of rate limiting (§ 3) and a repository
 blocker are different states and are not mixed.
 
-## 8. Cycle report (Отчёт цикла)
+## 8. Cycle report
 
 After performing the requested number of iterations give a compact summary:
 

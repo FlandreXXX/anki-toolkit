@@ -1,6 +1,6 @@
-# Evidence-based diagnosis (Доказательная диагностика)
+# Evidence-based diagnosis
 
-## Establish the violation and its boundaries (Определи нарушение и его границы)
+## Establish the violation and its boundaries
 
 Before a separate investigation, classify the observation yourself by the skill's entry route; for the classification itself establish only the necessary facts. After classifying an assigned defect, investigate it to a justified decision or to the exhaustion of permissible ways according to `AGENTS.md`, without extending the right to make changes. On an obstacle read [scope and escalation](scope-and-escalation.md) immediately. Do not investigate or fix an unrelated non-blocking anomaly separately.
 
@@ -10,7 +10,7 @@ Distinguish the goal of the assignment, the area of necessary reading, the permi
 
 Compare the inputs, the outputs and the expected state at the component boundaries; where necessary trace the erroneous value from the symptom to the owner of the rule. Distinguish defects of the implementation, the test and the data, an unclear contract, configuration, tooling, a dependency, the network or an external service, access, resources and non-determinism. Do not attribute a failure to the environment without evidence and do not treat any external deviation as a defect in your own code.
 
-## Cycle and fix (Цикл и исправление)
+## Cycle and fix
 
 Use the cycle **observation → testable hypothesis → minimal experiment → assessment of evidence → decision**. For a non-trivial experiment define in advance the hypothesis, the distinguishable outcomes and the action for each outcome. Prefer safe reading, a minimal reproducing input, comparison with a known correct state and changing one significant variable. Separate observation, assumption, confirmed cause and refutation: correlation and the disappearance of the symptom after a restart do not prove the cause.
 

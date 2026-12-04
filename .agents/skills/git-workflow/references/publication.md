@@ -1,4 +1,4 @@
-# Publication: branch, staging, commit, push, remote state (Публикация: ветка, индекс, commit, push, удалённое состояние)
+# Publication: branch, staging, commit, push, remote state
 
 This file owns the order of actions of an ordinary published task up to the
 confirmed remote state. The contract and scope are set by `SKILL.md`.
@@ -13,7 +13,7 @@ quotes, as in the examples below. A reference name in Git may contain `;`, `|`, 
 `$(` and backticks, therefore an unquoted substitution of such a name is
 executed by the shell before the `git` call.
 
-## 1. Establish the actual state of the working copy (Установить фактическое состояние рабочей копии)
+## 1. Establish the actual state of the working copy
 
 Before changing the state, record the identity of the repository and the current
 state:
@@ -51,9 +51,9 @@ Two different states are obstacles to publication, and they must not be confused
 The absence of an upstream does not by itself block the work and is not a ground
 to stop before performing the procedure.
 
-## 2. Branch and the actual write destination (Ветка и фактическое назначение записи)
+## 2. Branch and the actual write destination
 
-### New independent task (Новая самостоятельная задача)
+### New independent task
 
 A task is new when the previous one is closed — its result is published and delivered
 by a final report — and not when it changes a new area. A separate review and an assignment
@@ -85,7 +85,7 @@ a new working stage: a new task in an already open PR continues in its branch.
    of the task per [`pr-lifecycle.md`](pr-lifecycle.md), § 2.
 5. Do not mix in unknown user changes.
 
-### Effective read and write destination (Эффективное назначение чтения и записи)
+### Effective read and write destination
 
 The name of the remote repository and an explicit refspec **do not exhaust** the actual
 write destination. Before push, establish from the actual configuration:
@@ -131,7 +131,7 @@ Do not change these settings for the convenience of publication: editing `pushur
 `pushInsteadOf`, `push.followTags` and `mirror` is a change to the user's
 configuration, not part of the procedure.
 
-### Continuing an existing task (Продолжение существующей задачи)
+### Continuing an existing task
 
 Use the existing branch, not a new one. Before continuing, check its
 identity, upstream and the related PR per
@@ -139,7 +139,7 @@ identity, upstream and the related PR per
 created just because the next phase of the same working task has begun;
 local artefacts stay in the previous directory (§ 2 of the same reference).
 
-### Direct work in the default branch (Прямая работа в ветке по умолчанию)
+### Direct work in the default branch
 
 Work in the default branch is not done directly: this is a permanent rule of the
 repository (`AGENTS.md`, section "Git and publication").
@@ -149,7 +149,7 @@ not an exception and not an override of the invariant for the future, but a stat
 decision: report the conflict and propose a working branch, and do not start writing silently into
 the default branch.
 
-## 3. Checks and staging (Проверки и подготовка индекса)
+## 3. Checks and staging
 
 1. Perform the applicable checks from their actual owners (`AGENTS.md`,
    the documentation of the affected area, the repository CI). The skill does not substitute the set
@@ -272,7 +272,7 @@ state**, not by agreement:
 The push is performed without force: force-push requires a separate justified permission
 (see § 8).
 
-## 6. Remote postcondition (Удалённое постусловие)
+## 6. Remote postcondition
 
 The publication is confirmed only when the following is fulfilled:
 
@@ -314,7 +314,7 @@ strict final state: name the actual remote HEAD, the cause and
 the last confirmed state, do not rewrite someone else's work and do not repeat
 the mutation blindly.
 
-## 7. Protocol for an unknown result of a network operation (Протокол неизвестного результата сетевой операции)
+## 7. Protocol for an unknown result of a network operation
 
 If a push (or any other network change) ended with an unknown result —
 a timeout, a connection break, an unclear response — the order is strictly as follows:
@@ -334,7 +334,7 @@ the same repository/base/head is a defect, not a permissible outcome of a race.
 A permanent publication log or a state machine is not needed for this: it is enough
 to read the actual remote state.
 
-## 8. Forbidden without a separate justified permission in the current request (Запрещено без отдельного обоснованного разрешения в текущем запросе)
+## 8. Forbidden without a separate justified permission in the current request
 
 - force-push;
 - rewriting published history (rebase/amend of already published
@@ -344,7 +344,7 @@ to read the actual remote state.
 - publishing unrelated local changes;
 - changing the PR base, switching to another PR and closing a PR.
 
-## 9. Execution through GitHub MCP without a local working copy (Выполнение через GitHub MCP без локальной рабочей копии)
+## 9. Execution through GitHub MCP without a local working copy
 
 When the user assigned GitHub operations through a connector and a local working
 copy is unavailable, use the structured GitHub API. Establish the actual
@@ -366,7 +366,7 @@ published PR and the ban on merge without a separate command: the connector is a
 not a second owner of the procedure. The same powers apply (`SKILL.md`,
 § "Powers").
 
-## 10. Completed state of publication (Завершённое состояние публикации)
+## 10. Completed state of publication
 
 The publication step is completed when:
 

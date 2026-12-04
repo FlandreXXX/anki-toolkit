@@ -1,10 +1,10 @@
-# PR description (Описание PR)
+# PR description
 
 This file is the owner of the **substantive structure** of the PR description. The description source,
 publication, re-reading, Draft/Ready, merge and cleanup belong to
 [`pr-lifecycle.md`](pr-lifecycle.md); the branch, the index and the commit — to [`publication.md`](publication.md).
 
-## 1. Main principle (Главный принцип)
+## 1. Main principle
 
 **The hard limit of the PR description is 10 000 Unicode code points** after normalising
 CRLF/CR line endings to LF, including Markdown. What is counted is precisely the code points, not
@@ -40,7 +40,7 @@ The description is built from the **actual state** of the current work task. Do 
 the original statement, the agent transcript, the full command log, a temporary plan or
 an old state that no longer matches HEAD.
 
-## 2. Mandatory structure (Обязательная структура)
+## 2. Mandatory structure
 
 Any substantive PR uses real Markdown second-level headings.
 There are exactly five mandatory sections, each with exactly one visible heading, in the following
@@ -101,7 +101,7 @@ Only real limitations, risks, unavailable checks or unfinished work. If
 there are no significant limitations, say so in one line ("There are no significant limitations")
 instead of an artificial list.
 
-## 3. Non-emptiness and placeholders (Непустота и заглушки)
+## 3. Non-emptiness and placeholders
 
 Every mandatory section must have visible substantive text. Not
 counted as content: HTML comments, fenced code blocks, indented code
@@ -116,7 +116,7 @@ an honest status of an unavailable check are accepted. What is checked is the st
 the non-emptiness, not the truthfulness of the content: the reliability of the facts is confirmed by the reviewer,
 not by a linter.
 
-## 4. Additional sections (Дополнительные разделы)
+## 4. Additional sections
 
 Add separate `##` sections only when they are genuinely applicable:
 
@@ -137,7 +137,7 @@ description: its format, history and publication belong to
 The five mandatory sections above do not change because of this, and the report is not
 moved into them.
 
-## 5. Density and readability (Плотность и читаемость)
+## 5. Density and readability
 
 Usually a short paragraph or 2–6 substantive items per section is enough. This is
 a guideline, not a quota. For large work a section may be longer, but split continuous
@@ -173,10 +173,10 @@ depend on the presence of the current section.
 This is a readability rule, not a separate machine schema: the agent checks it by
 its own parsing when re-reading the file (§ 7).
 
-## 6. Local description source (Локальный источник описания)
+## 6. Local description source
 
 The owner of this contract is [`pr-lifecycle.md`](pr-lifecycle.md), § 2: the task
-artefact directory `.codex/local/pr/<имя>/`, the canonical path `meta/body.md`,
+artefact directory `.codex/local/pr/<meaningful-identifier>/`, the canonical path `meta/body.md`,
 the order of searching for an already existing directory when resuming work, the Git
 ignore rule, the check that the file is absent from the index and the mode without a local
 working copy are described there and are not duplicated here.
@@ -185,7 +185,7 @@ Only the content requirements remain here: the file is formed and
 re-read in full before publication, its structure is checked against § 2–3, and a
 templating engine, a generator or a description schema are not introduced.
 
-## 7. Checking the description before publication (Проверка описания перед публикацией)
+## 7. Checking the description before publication
 
 There is no separate description validator: neither a program nor a special CI task. The form,
 the content and the length are checked by the agent on its own before every publication and
@@ -208,7 +208,7 @@ The check order:
 Neither this order nor its result proves the truthfulness of the content: the reliability of the
 facts is confirmed by the reviewer and the actual state of the repository, not by a form check.
 
-## 8. Updating the description (Актуализация описания)
+## 8. Updating the description
 
 The description is the living PR description, not text only for the moment of creation.
 

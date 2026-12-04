@@ -1,10 +1,10 @@
-# PR lifecycle: description, Draft/Ready, merge, conflicts, cleanup (Жизненный цикл PR: описание, Draft/Ready, merge, конфликты, уборка)
+# PR lifecycle: description, Draft/Ready, merge, conflicts, cleanup
 
 This file owns the order of actions after a confirmed commit publication.
 The contract and scope are set by `SKILL.md`; the postcondition of push is described in
 [`publication.md`](publication.md); the structure of the description is in [`pr-body.md`](pr-body.md).
 
-## 1. PR identity (Идентичность PR)
+## 1. PR identity
 
 An ordinary independent repository task has **one** PR. That one PR may however carry
 several independent tasks: an open Draft, a matching branch and artefact directory, and a
@@ -43,7 +43,7 @@ task has started, and do not switch to another PR. A separate independent task m
 continue in the same PR: what matters is not the fact that a new task has started but
 the existence of an already open PR for the same base/head pair.
 
-### Binding modifying commands to a verified target (Привязка изменяющих команд к проверенной цели)
+### Binding modifying commands to a verified target
 
 Every modifying `gh` command that changes an **existing** PR is executed
 only with an explicitly specified repository and PR number: `--repo <owner/name>` (or
@@ -67,7 +67,7 @@ rule of `AGENTS.md`. Until the target is confirmed, do not execute a modifying
 command by default; address the owner only when the permissible ways are exhausted
 or an owner decision is needed.
 
-## 2. Local task artefacts and the source of the PR description (Локальные артефакты задачи и источник описания PR)
+## 2. Local task artefacts and the source of the PR description
 
 One independent published task uses one meaningful directory and one working
 branch; several independent tasks in one PR use its shared working branch, its
@@ -127,7 +127,7 @@ Rules:
 - the file is kept at least until a confirmed re-reading of the published PR
   and is not deleted while the result of the operation is unknown.
 
-### Finding the directory when resuming work (Поиск каталога при возобновлении работы)
+### Finding the directory when resuming work
 
 Resuming a known task in a new session starts with finding an already
 existing directory, not with creating a new name. The order:
@@ -161,12 +161,12 @@ Restoring the directory does not create a manifest, a registry, a database or a 
 the source of the connection is the artefacts themselves, the metainformation of the task and the actual
 state of the PR.
 
-### Restoring the source for an existing PR (Восстановление источника для уже существующего PR)
+### Restoring the source for an existing PR
 
 A local ignored file is a working source, but a published PR cannot be
 reconstructed from memory, from the statement of the task or from a brief report.
 
-First check the previous path and follow the transition order below; do not create a new
+First check for an already existing local source; do not create a new
 file from the PR over an unmatched local source.
 
 If the PR already exists and there is no local source of the description, or the current working
@@ -182,33 +182,10 @@ which side is newer, do not overwrite either side automatically: compare them an
 explicitly reconcile the differences. For already published state the remote description is
 the basis of restoration, not a reason to overwrite proven local changes.
 
-### Transition from the old path (Переход со старого пути)
-
-Previous versions of this infrastructure used `.agents/local/pr/<identifier>/`
-and, in some sessions, `.codex/local/pr/` with the same purpose. The canonical path
-is now one — `.codex/local/pr/`.
-
-When continuing a task, check the previous places: `.agents/local/pr/<identifier>/`,
-`.codex/local/pr/<identifier>/` and `body.md` directly in the task directory.
-For an existing PR, first read the full published description. Compare
-the full content of the found files and the PR with the normalisation from § 5.
-
-- It matches the published description — move the file to `meta/body.md` of the target
-  directory if it is not there yet.
-- The target file already exists — keep it; a matching old file may be removed
-  only after a check.
-- A PR not yet created — move the single old file without changing
-  its content; if there are several files, compare them in full.
-
-In case of any mismatch or unclear origin, do not overwrite or delete files and
-do not change the PR: compare and reconcile the differences with the user if necessary. Do not
-move materials of other tasks in bulk, do not delete `.agents/local/` directories and do not
-create a permanent migration mechanism.
-
 The title, base and head are not stored in the description file: verify them separately against the arguments of
 the call and the actual state under § 1.
 
-### Work without a local working copy (Работа без локальной рабочей копии)
+### Work without a local working copy
 
 If the task is explicitly performed **only through the GitHub MCP/API**, without an available
 local working copy and `gh`, save the original Markdown in a temporary working
@@ -219,7 +196,7 @@ always re-read the published description back. If the check cannot be performed,
 honestly name it an obstacle and do not declare the PR compliant with the
 contract.
 
-## 3. Order of publishing the description (Порядок публикации описания)
+## 3. Order of publishing the description
 
 For every substantive manual PR, follow one order both for a new and for an
 existing PR:
@@ -232,7 +209,7 @@ existing PR:
 4. Create the missing PR or update the existing one (§ 4).
 5. Read the PR back (§ 5) and compare its full description with the local file.
 
-## 4. Creation and editing (Создание и редактирование)
+## 4. Creation and editing
 
 A new PR is created as a **Draft** by default and remains a Draft until the final review
 by the user. Moving to Ready is a separate power (§ 6), not a consequence of
@@ -260,7 +237,7 @@ verified full description through a structured API parameter with a mandatory
 re-reading is permissible, as described in § 2. Neither path bypasses the description check
 and neither cancels the exact SHA comparison.
 
-## 5. Re-reading the published PR (Повторное чтение опубликованного PR)
+## 5. Re-reading the published PR
 
 After creating or every change of the PR (`gh` or GitHub MCP/API), re-read
 the published PR and check:
@@ -373,7 +350,7 @@ After merge, read the actual final status of the PR (`merged`) and the merge SHA
 exit code of the command itself does not confirm the remote result. Then proceed to
 cleanup (§ 9).
 
-## 8. Advancing base and conflicts (Продвижение base и конфликты)
+## 8. Advancing base and conflicts
 
 If the base has advanced or a conflict has arisen:
 
@@ -393,7 +370,7 @@ If the base has advanced or a conflict has arisen:
    description file, then publish and re-read it (§ 3–5).
 7. Do not force-push the published branch merely for convenience.
 
-## 9. Cleanup after merge (Уборка после merge)
+## 9. Cleanup after merge
 
 After a **confirmed** merge, the usual cleanup of your own working
 task is permissible. Keep `meta/`, reports, notes and useful scripts; do not delete the whole
@@ -447,7 +424,7 @@ Limitations:
   forbidden here as well. This clarification of the procedure is not a permission to perform
   real merge or branch deletion operations without a separate command.
 
-## 10. Completed state of the working task (Завершённое состояние рабочей задачи)
+## 10. Completed state of the working task
 
 ```text
 the commit is published and the remote SHA is confirmed
@@ -461,7 +438,7 @@ Until a separate permission for merge and for Ready, the final result of an ordi
 a verified Draft PR. The result is passed to the user for review; Ready and merge
 remain with the user.
 
-## 11. The role of CI (Роль CI)
+## 11. The role of CI
 
 There is no special check of the form of the PR description in this repository: neither a separate
 workflow nor its own status. The form, content and length of the description are

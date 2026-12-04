@@ -1,10 +1,10 @@
-# Python test practices and organisation (Практики и организация Python-тестов)
+# Python test practices and organisation
 
 This reference adds Python specifics to [test design](test-design.md):
 placement, fixtures, parametrisation and running. Choose the guarantee and the level of checking
 there as well; the project checks and commands come from the actual project configuration, not from here.
 
-## Placement (Размещение)
+## Placement
 
 - Place unit and component tests in `tests/` (or the directory adopted in the project)
   separately from the application; the `tests/` structure usually mirrors the structure of the
@@ -19,7 +19,7 @@ there as well; the project checks and commands come from the actual project conf
 - The file name is `test_<subject>.py`, the function name is `test_<observable behaviour>`;
   non-standard discovery is configured through `python_files`/`python_functions` in the configuration.
 
-## Fixtures (Фикстуры)
+## Fixtures
 
 - A fixture expresses the setup and release of a resource, not a "shared helper".
   Shape it at the level where it is actually needed: locally in the module, in the
@@ -40,7 +40,7 @@ there as well; the project checks and commands come from the actual project conf
   an attribute, an environment variable or the working directory with automatic
   restoration. No global state remains between tests.
 
-## Parametrisation (Параметризация)
+## Parametrisation
 
 - Use `@pytest.mark.parametrize` when the cases check a shared rule with shared logic.
   Give the sub-cases `ids` that reflect the condition or the boundary so that a failure is
@@ -54,7 +54,7 @@ there as well; the project checks and commands come from the actual project conf
   under test. A "reference" computed inside the test is not
   independent evidence.
 
-## Checking behaviour and failures (Проверки поведения и отказов)
+## Checking behaviour and failures
 
 - Check the observable result, the final state and the failure semantics; for
   exceptions use `pytest.raises` with the specific type and, where needed, with
@@ -67,7 +67,7 @@ there as well; the project checks and commands come from the actual project conf
 - Do not weaken the assertion for the sake of success and do not widen tolerances without a reason. Justify a skip
   (`pytest.skip`) with a condition, not with a result.
 
-## Running and interpretation (Запуск и интерпретация)
+## Running and interpretation
 
 - Take the command and the flags from the actual project configuration (`pyproject.toml`,
   `pytest.ini`, `tox.ini`, `noxfile.py`, `Makefile`, CI). A typical pointwise run is
@@ -83,14 +83,14 @@ there as well; the project checks and commands come from the actual project conf
   [regressions and coverage](regression-and-coverage.md). Apply a threshold and a growth requirement
   only if the project sets them.
 
-## Real external components are needed (Нужны реальные внешние компоненты)
+## Real external components are needed
 
 If the guarantee cannot be confirmed without a real environment, use an isolated
 stand per the [Docker stand lifecycle](docker-e2e-stands.md). Docker is not needed
 for every unit and component test and does not replace a narrower level
 that reliably checks the same contract.
 
-## Checking against the version and primary sources (Сверка с версией и первичные источники)
+## Checking against the version and primary sources
 
 Check the available API, flags and behaviour against the actual version of `pytest` in the project
 environment, not from memory: capabilities and defaults change between

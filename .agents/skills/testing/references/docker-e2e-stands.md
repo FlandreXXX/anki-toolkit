@@ -1,11 +1,11 @@
-# Isolated Docker stands for E2E (Изолированные Docker-стенды для E2E)
+# Isolated Docker stands for E2E
 
 This reference owns the lifecycle of an E2E stand: isolation, readiness,
 evidence, targeted cleanup. The choice of checking level and the trustworthiness of
 evidence are in [test design](test-design.md); the project checks belong to their
 actual owners.
 
-## When a stand is needed (Когда стенд нужен)
+## When a stand is needed
 
 An isolated Docker stand is preferable when an E2E guarantee cannot reliably
 be confirmed by a narrower check. For unit and component tests Docker is not
@@ -18,12 +18,12 @@ in a container: that is a separate, honestly named class of checks. Access to th
 user environment and changing its state require the corresponding
 powers.
 
-Raise and check the real components of the stand with real ones. Do not replace the product's
+Start the real components of the stand and check them with real checks. Do not replace the product's
 behaviour with a helper script, do not imitate a successful result, and for
 visual checks analyse the actual output of the application rather than an image
 generated in its place.
 
-## Docker availability on this machine (Доступность Docker на этой машине)
+## Docker availability on this machine
 
 Docker is installed natively in WSL2. Establish the actual environment, do not
 assume it:
@@ -37,7 +37,7 @@ The distribution name and the availability of the daemon are verified by fact (f
 paths and bind mounts between Windows and WSL into account: a Windows path in the `-v` argument must be
 passed in the form the daemon understands, not in the host shell's form.
 
-Do not install Docker Desktop, do not raise a second daemon, do not open the Docker TCP
+Do not install Docker Desktop, do not start a second daemon, do not open the Docker TCP
 API and do not change the network, user or system configuration. If the existing Docker is
 unavailable, do not bypass the restriction by changing the environment:
 report the limitation and name the check as not performed.
@@ -46,9 +46,9 @@ Docker Compose is not mandatory: for one command the ordinary CLI is enough. Set
 Compose project name explicitly if it is used (`-p <unique-name>` or
 `COMPOSE_PROJECT_NAME`) so that the run's resources do not collide with someone else's.
 
-## Lifecycle (Жизненный цикл)
+## Lifecycle
 
-### 1. Isolation of the run's resources (Изоляция ресурсов прогона)
+### 1. Isolation of the run's resources
 
 Before starting, pin the ownership of the resources to the current run: a unique name or
 label for the containers, a separate Compose project, its own networks, volumes and ports.
@@ -60,14 +60,14 @@ someone else's data.
 All created resources must be enumerable by that marker: otherwise the targeted
 cleanup (point 4) is impossible, and the stand is not started.
 
-### 2. Readiness (Готовность)
+### 2. Readiness
 
-Raise the real required components and **prove** their readiness: a successful container
+Start the real required components and **prove** their readiness: a successful container
 start does not equal service readiness. Wait for the observable state —
 a responding port, a ready schema, an available healthcheck — with a bounded
 timeout and clear diagnostics on expiry.
 
-### 3. Evidence (Свидетельства)
+### 3. Evidence
 
 Before deleting the resources, preserve what is needed for the review: container logs, exit
 codes, test reports, state dumps, screenshots of the real output. The place is the
@@ -76,7 +76,7 @@ task's `reports/` directory per
 one provided by the project. Preserve the evidence also when the test fails: that is exactly when
 it is needed most. Secrets must not end up in the evidence.
 
-### 4. Targeted cleanup (Адресная очистка)
+### 4. Targeted cleanup
 
 At the end of the run delete **all** resources belonging to this stand:
 
@@ -97,14 +97,14 @@ unconditionally if they are shared or existed before.
 Do not delete a resource whose ownership is not proven. When in doubt, leave it and
 report it.
 
-### 5. Verifying the cleanup result (Проверка результата очистки)
+### 5. Verifying the cleanup result
 
 Verify the actual absence of exactly these resources by the same ownership marker
 by which they were created. If the cleanup is not confirmed,
 state the remaining resources and the reason separately. A successful test does not mean a successfully
 completed lifecycle.
 
-### 6. Resuming after a crash (Возобновление после аварии)
+### 6. Resuming after a crash
 
 When resuming after an emergency termination, first check the remaining resources of the
 previous run and remove only those that provably belong to it. Do not promise

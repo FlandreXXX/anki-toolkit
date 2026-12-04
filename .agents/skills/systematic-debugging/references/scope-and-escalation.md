@@ -1,11 +1,11 @@
-# Boundaries, stopping and escalation (Границы, остановка и эскалация)
+# Boundaries, stopping and escalation
 
 The general invariants of independence, powers, assignment boundaries and turning
 to the user are set by `AGENTS.md` (sections "Assignment, scope and outcome" and
 "Rule precedence"). This reference makes them concrete for diagnosis; it does not
 introduce additional grounds for escalation.
 
-## When to continue (Когда продолжать)
+## When to continue
 
 Continue while there is a justified safe next step capable of giving
 substantial new information or verifiable progress. Do not repeat a command under
@@ -21,7 +21,7 @@ the decision to stop is determined by the actual exhaustion of reasonable permis
 ways to continue or by the need for powers or a decision of the owner.
 Do not postpone asking with pointless retries if there are no permissible alternatives.
 
-## How to act (Как действовать)
+## How to act
 
 For an obstacle first establish the actual state and the cause as far as
 necessary for the assignment. Check the relevant sources according to
@@ -52,7 +52,7 @@ or of execute permission by itself does not confirm a successful run;
 call what was not checked unchecked. After the answer act within the agreed
 boundaries.
 
-## Tools and delegation (Инструменты и делегирование)
+## Tools and delegation
 
 For a missing utility check the availability in the provided environment,
 the documented ways to run it, the alternatives and the applicability of the check.
@@ -72,4 +72,4 @@ write boundaries and the stopping conditions. Separate independent hypotheses, e
 changes. The executor passes the obstacle to the main agent; that agent
 compares the results himself, checks the alternatives and turns to the user
 only under the general rule. A handover, a new session or renaming the hypothesis does not
-reset the absence of progress. Multi-agency is not mandatory.
+reset the absence of progress. Using multiple agents is not mandatory.

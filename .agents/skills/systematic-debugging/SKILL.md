@@ -8,7 +8,7 @@ description: >-
   expected negative test scenarios.
 ---
 
-# Systematic diagnosis (Систематическая диагностика)
+# Systematic diagnosis
 
 Localise and confirm the cause within the assignment; do not turn an obvious defect into a long investigation. Follow the project instructions and the user's powers. The skill applies on its own and does not extend the right to make changes: a review remains a review only, and the specialised procedures for Git, CI and providers stay in force. Do not repeat a mutation with an unknown result blindly and do not start a specialised review without an assignment.
 
@@ -19,7 +19,7 @@ The general invariants — independence, assignment boundaries, handling of unre
 3. Establish the expected and the observed behaviour, the contract and the conditions; for an obvious cause a brief check is enough. Run a minimal experiment for the specific hypothesis, assess the evidence and choose the next step. Details are in the [diagnostic process](references/diagnostic-workflow.md).
 4. If the cause and a safe fix are established and are part of the assignment, fix it at the owner of the rule and confirm the result with the project checks. If the evidence is insufficient, state the uncertainty.
 
-## Boundary with testing (Граница с тестированием)
+## Boundary with testing
 
 An expected negative scenario is routine work of testing: the failure semantics are specified by the contract, and such a failure is verified by [`testing`](../testing/SKILL.md).
 
@@ -27,6 +27,6 @@ This skill is used when a routine check failed **unexpectedly**: the failure doe
 
 A language map for diagnosis is needed only where there is independently useful information for the language. Python diagnostic means (for example `python -X dev`, `-W error`, profiling) are proportionate to the change and are described in [`python-best-practices`](../python-best-practices/references/reliability-and-performance.md); a separate map for another language is introduced only when the project actually needs it. In the project apply the available language practices and check rules; their absence does not prevent the use of this skill.
 
-## Working materials (Рабочие материалы)
+## Working materials
 
 Keep significant actions and results in the current context and, where needed, in the local area provided by the project — `AGENTS.md`, section "Local workspace"; the specifics are in [`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 2. A mandatory log and new tools are not needed. A helper does not replace the implementation under test or a mandatory check.

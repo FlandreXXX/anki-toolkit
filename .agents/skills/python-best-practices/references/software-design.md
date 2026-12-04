@@ -1,8 +1,8 @@
-# Designing Python code (Проектирование Python-кода)
+# Designing Python code
 
 Choose the structure that is easiest to read, change and use correctly. The number of lines does not measure simplicity. First check what problem the proposed boundary or abstraction solves. [PEP 8](https://peps.python.org/pep-0008/) and "The Zen of Python" are useful as clarity guidance, but they describe the style of the language, not a mandatory architecture for a particular project.
 
-## Module and package boundaries (Границы модулей и пакетов)
+## Module and package boundaries
 
 - Keep together the code that changes for one reason and owns shared rules. A module should represent a comprehensible capability, and its public API should be the external contract that is needed.
 - Direct dependencies towards the owner of the rule. Do not create a second source of truth, a forwarding layer or a circular import for the sake of symmetry. Keep dependencies and data passing explicit.
@@ -13,14 +13,14 @@ Choose the structure that is easiest to read, change and use correctly. The numb
 
 For a typical package structure consult the [Python Packaging User Guide](https://packaging.python.org/en/latest/) and the project configuration. Import rules in the project may be defined by a linter (for example `isort`/`ruff` with relative imports forbidden) — follow them.
 
-## Abstractions on demand (Абстракции по необходимости)
+## Abstractions on demand
 
 - Start with a concrete function or class. Introduce a `Protocol` or an `ABC` when the behaviour must be separated at a real boundary or replaced at the call site. Do not add an interface just for mocks and do not declare it before a consumer exists.
 - Duck typing in Python is often sufficient: if one method is needed, do not demand a whole interface. A `Protocol` is needed when the contract is worth pinning down for type checking and for the reader.
 - Prefer composition over inheritance. Inheritance is justified by a genuine "is a" relation and a shared invariant. Mixins that glue together unrelated behaviour make the hierarchy opaque.
 - Dependency injection does not have to be a framework. A function or constructor parameter is usually enough. Global singletons and import-time initialised state make testing harder and hide dependencies.
 
-## Patterns on demand (Паттерны по необходимости)
+## Patterns on demand
 
 Use a pattern when it makes an existing requirement clearer. First name the problem, then the criterion for applying it and the simplest mechanism that already covers the task.
 
@@ -41,7 +41,7 @@ Use a pattern when it makes an existing requirement clearer. First name the prob
 
 Do not introduce a `Protocol` and a factory for a single function without a responsibility boundary. Do not create a state machine for an arbitrary flag. If mode selection fits `match` over an `Enum`, the Strategy pattern only adds layers.
 
-## Fix the cause (Исправляй причину)
+## Fix the cause
 
 If the problem showed up on rare input, fix the shared rule that failed. Do not add a branch for the specific example, do not suppress the exception, do not weaken checks or tests and do not mask data loss with a fallback mechanism. A fallback path is justified when it is part of the contract and has defined behaviour on failure. Unbounded retries do not fix the failure condition.
 
@@ -49,7 +49,7 @@ Do not suppress linter and type diagnostics for the sake of a "green" run. `# no
 
 Preserve the existing guarantees and verifiable contracts. Choose a permissible compromise within the agreed guarantees and scope yourself; if it changes the agreed guarantees or goes beyond the scope, agree it first according to `AGENTS.md`. Do not leave a workaround, a temporary branch or a dead implementation behind once the fix is complete.
 
-## Literals and comments (Литералы и комментарии)
+## Literals and comments
 
 Do not extract every literal into configuration or a named constant. Name a value when the name explains the meaning or expresses a shared invariant. Mutable user, test and environment data must not end up in production logic. Fixed protocol values are acceptable when their meaning is obvious.
 

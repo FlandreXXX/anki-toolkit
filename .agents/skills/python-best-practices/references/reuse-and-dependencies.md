@@ -1,8 +1,8 @@
-# Reuse and dependencies (Переиспользование и зависимости)
+# Reuse and dependencies
 
 Use this reference when choosing between the code you already have, the Python standard library, the current dependencies, a new library and your own implementation. Check behaviour against the contract that is needed and against the versions the project actually uses.
 
-## Find the owner of the current contract (Найди владельца действующего контракта)
+## Find the owner of the current contract
 
 - Before writing a new mechanism, find the definitions, the calling code, the tests, the external formats and the project rules. Establish on your own who owns the behaviour and which consumers depend on it. For semantics use symbol navigation (Serena), not just text search.
 - Reuse an existing function or type if the semantics match, including exception handling and edge cases. Extend the canonical owner of the rule if that is what should be responsible for the new behaviour.
@@ -10,7 +10,7 @@ Use this reference when choosing between the code you already have, the Python s
 - If the shared mechanism does not support the required case, fix or extend it at the correct boundary. Do not add a parallel implementation, a local workaround or a special condition for one example.
 - Check the standard library before third-party packages: `functools`, `itertools`, `collections`, `contextlib`, `dataclasses`, `pathlib`, `asyncio`, `concurrent.futures`, `subprocess`, `shutil`, `tempfile`, `logging`, `decimal`, `datetime`, `zoneinfo`, `sqlite3`, `http`, `json` cover more than it seems. This is an order of investigation, not a ban on a library.
 
-## Choose a library by the required behaviour (Выбери библиотеку по требуемому поведению)
+## Choose a library by the required behaviour
 
 First check the documentation and sources of the package version available to the project. A library's name does not confirm that it preserves the data you need, accepts the grammar you need or provides the guarantees you need.
 
@@ -33,7 +33,7 @@ First check the documentation and sources of the package version available to th
 
 There is no requirement to choose only the standard library or to add a library for every operation. For a simple operation the cost of a new dependency may exceed its benefit. For formats, protocols and algorithms with a complex grammar or high consequences of error, a mature implementation is preferable if it matches the contract.
 
-## Assess a new dependency (Оцени новую зависимость)
+## Assess a new dependency
 
 Compare the full cost of the dependency with the cost of a maintained implementation of your own, including handling of format edge cases, updates, vulnerability fixes and compatibility. Check the facts against the documentation, the code and the metadata of the specific version.
 
@@ -45,9 +45,9 @@ Compare the full cost of the dependency with the cost of a maintained implementa
 - Which transitive dependencies, platform restrictions and build requirements it adds.
 - What the cost of integration, diagnosis, updating and further maintenance of the API is.
 
-Do not judge suitability by popularity, the date of the last commit or a short example alone. Take the specific version and the actual call path into account. Justify the choice yourself and establish the admissibility of adding a new dependency according to `AGENTS.md`, section "Python: LSP and checks", before changing the dependency list; turn to it only under its general conditions.
+Do not judge suitability by popularity, the date of the last commit or a short example alone. Take the specific version and the actual call path into account. Justify the choice yourself and establish the admissibility of adding a new dependency according to `AGENTS.md`, section "Python: LSP and checks", before changing the dependency list; turn to the owner only under the escalation conditions of `AGENTS.md`, section "Assignment, scope and outcome".
 
-## Project dependencies (Зависимости проекта)
+## Project dependencies
 
 Do not assume the project structure. First determine what is actually used: `pyproject.toml`, `uv.lock`, `poetry.lock`, `requirements*.txt`, `Pipfile`, `pdm.lock`, `setup.py`.
 

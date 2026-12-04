@@ -1,4 +1,4 @@
-# Reproducible benchmarks (Воспроизводимые бенчмарки)
+# Reproducible benchmarks
 
 Measure the project's standard operation, prepare fixtures separately and check the result.
 For mutations restore the same initial state before each round.

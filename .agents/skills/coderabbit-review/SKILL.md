@@ -13,9 +13,9 @@ description: >-
   developing the skill itself.
 ---
 
-# CodeRabbit review cycle (Цикл ревью CodeRabbit)
+# CodeRabbit review cycle
 
-## Purpose (Назначение)
+## Purpose
 
 The skill owns **only** the CodeRabbit cycle procedure for the current working copy:
 obtaining a new review from the installed local CLI, independently checking
@@ -47,7 +47,7 @@ does not automatically extend its area of responsibility. Do not create a second
 owner of this procedure, a state machine, a persisted review log or a wrapper
 over the CLI.
 
-## Routing contract (Контракт маршрутизации)
+## Routing contract
 
 The skill activates **only on an explicit positive assignment to start or
 continue CodeRabbit** in the current request: "run CodeRabbit", "do 3
@@ -68,7 +68,7 @@ completes and records your own conclusions; reading someone else's result does n
 a new run. The skill applies to the subsequent phase only on a separate explicit
 positive assignment to start CodeRabbit.
 
-## Iteration contract (Контракт итераций)
+## Iteration contract
 
 ```text
 target_iterations = explicit_user_count ?? 3
@@ -105,7 +105,7 @@ or its topic focus, a scope rejected as too large,
 an interrupted stream, and any state where the completion of the review is not proven.
 Findings that arrived do not by themselves prove completion.
 
-## An iteration without necessary fixes (Итерация без необходимых исправлений)
+## An iteration without necessary fixes
 
 A separate commit and push are required after **every** completed iteration, including
 when the review returned zero findings, all findings turned out to be outdated,
@@ -120,7 +120,7 @@ commit is created: the commit contains them and describes the actual root cause.
 A clean run is not an early completion: the cycle continues until
 `target_iterations` completed iterations.
 
-## Invariants (Инварианты)
+## Invariants
 
 - The object of the review is the **current unambiguously identified working copy**. Branches,
   the PR and the base are not switched silently.
@@ -142,7 +142,7 @@ A clean run is not an early completion: the cycle continues until
 - The skill does not become a second copy of the repository's set of checks and does not replace its
   owners.
 
-## What the skill does not authorise (Чего скилл не разрешает)
+## What the skill does not authorise
 
 - Ready and merge of the PR — they require a separate current explicit instruction from the user
   (`git-workflow`, § "Powers");
@@ -156,7 +156,7 @@ Permission to commit and push is part of the explicitly requested cycle, is limi
 the current branch and is confirmed by the actual remote SHA, not by the exit code of
 push.
 
-## Detailed order of actions (Подробный порядок действий)
+## Detailed order of actions
 
 The cycle is described in [`references/review-workflow.md`](references/review-workflow.md):
 the initial state, the CLI interface, the run and the proof of a new review, the assessment of

@@ -3,11 +3,11 @@ name: python-best-practices
 description: Apply when designing, writing, changing, refactoring or reviewing Python code, including tests, type annotations and tool configuration. Helps choose idiomatic, reliable and maintainable solutions. A review stays a check without edits unless the user assigned them separately. Do not apply to tasks without Python, to pure Git operations or to CodeRabbit setup.
 ---
 
-# Python development practices (Практики разработки на Python)
+# Python development practices
 
 Apply this skill together with the repository instructions. It adds Python specifics to the general Ponytail methodology and is useful without it. Neither this skill nor a review extends the agreed scope and powers.
 
-## Order of work (Порядок работы)
+## Order of work
 
 1. Determine what was assigned: development, refactoring or review only. Establish the contract, the boundaries, compatibility and limitations on your own from the assignment, the code, the tests and the sources; turn to others only under the conditions in `AGENTS.md`. Find the affected call sites, the existing implementations and their owners.
 2. Before choosing an implementation and the dependent changes, load only the material relevant to the question. If the scope becomes clearer as the work proceeds, read the additional material before the decision it affects:
@@ -19,7 +19,7 @@ Apply this skill together with the repository instructions. It adds Python speci
 4. In development and refactoring make only the assigned changes. Preserve validation, compatibility, the reasons for errors and the integrity guarantees. Fix the cause of the defect in the shared logic. Choose permissible technical compromises yourself; a change to the agreed contract, architecture or task boundaries requires consent according to `AGENTS.md`. If only a review was assigned, check the code and the evidence, report justified findings and do not change the code.
 5. Run checks in proportion to the changes and their risks, according to the project rules. The owner of the command set is `AGENTS.md`, section "Python: LSP and checks", and the actual project configuration: usually `ruff` (lint and format), the configured type checker (`basedpyright`, `mypy` or `pyright`) and `pytest` on the affected tests. Run exactly the tools and in the form defined in `pyproject.toml`, `ruff.toml`, `noxfile.py`, `Makefile` or CI, and report only the actual results. For a review, confirm the findings with concrete evidence in the code and the checks.
 
-## Section boundaries (Границы раздела)
+## Section boundaries
 
 - Semantic navigation over Python code goes through Serena, and checks go through the project's Python tools. The exact rules for this machine are defined in `AGENTS.md` ("Code navigation" and "Python: LSP and checks"); this skill does not duplicate them and is not a second owner of the command set.
 - The skill does not require a particular Python version, package manager, linter or test framework. Check the contract of the specific repository.

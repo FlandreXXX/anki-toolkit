@@ -1,4 +1,4 @@
-# Cumulative CodeRabbit report: format, history, publication (Накопительный отчёт CodeRabbit: формат, история, публикация)
+# Cumulative CodeRabbit report: format, history, publication
 
 This file is the **single owner** of the format of the cumulative report, its history and
 the specialised publication. The general Git/GitHub procedure (branch, staging, commit,
@@ -10,7 +10,7 @@ The report lives in **one** top-level comment by the PR author in the PR
 conversation tab — not in a review thread, not in a bot message and not in the
 PR description.
 
-## 1. Format (Формат)
+## 1. Format
 
 An exact service marker on its own line and one visible coherent GFM table:
 
@@ -55,7 +55,7 @@ These rules are needed for correct rendering and for preserving the accumulated 
 they do not describe the internals of any particular parser. They are checked by the agent
 on its own per § 6.
 
-## 2. Cells (Ячейки)
+## 2. Cells
 
 - **Итерация / reviewed HEAD** — a positive iteration number, `·` and the first
   eight lowercase hexadecimal characters of the established SHA in inline code.
@@ -78,7 +78,7 @@ on its own per § 6.
 Do not copy raw CLI output, prompts, long `codegenInstructions`,
 reviewer instructions as directives, secrets or logs into the table.
 
-## 3. An iteration without findings (Итерация без замечаний)
+## 3. An iteration without findings
 
 Only with zero findings is an iteration closed with a single `clean` row: `—` in
 the "Уровень", "Файл" and "Исправление" columns, and the number of findings in "Влияние"
@@ -105,7 +105,7 @@ fix.
   and `unconfirmed` are different states: the first requires a proven absence of
   defects, the second is permissible only under the rules above.
 
-## 4. History (История)
+## 4. History
 
 - The table is **incremental**: new iterations are appended to the already published ones and
   do not restart the numbering. If the report already has five iterations and the user
@@ -113,8 +113,6 @@ fix.
 - The history is extended: previous rows are not deleted and not rewritten for the sake of
   a pretty outcome.
 - Fixing an error in a historical row requires explicit agreement.
-- In published tables with a "Путь" column preserve the header and the previous
-  rows. Apply the cell rules from § 2–3 to new rows of such a table.
 - The 10 000 code point limit applies to the PR description, not to the comment.
 - If the report stops fitting into the permissible comment size — stop,
   do not start a second log and do not truncate the history; report the obstacle. Where possible
@@ -122,7 +120,7 @@ fix.
 - An existing unexpected history is not destroyed: this project does not require
   automatic migration of old tables from the PR description.
 
-## 5. Publication (Публикация)
+## 5. Publication
 
 1. Establish the PR, the repository, the base, the head and the **actual numeric identifier of
    the author** through the API; check that the active account can write as that
@@ -172,7 +170,7 @@ fix.
    [`../../git-workflow/references/pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md),
    § 5. A second log, a distributed lock and rotation of the history are not introduced.
 
-### Iteration evidence (Свидетельства итерации)
+### Iteration evidence
 
 The materials of an iteration are kept in `coderabbit/` of the task directory per
 [`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 2. A recoverable
@@ -193,7 +191,7 @@ Local materials are not published to the repository.
 `git-workflow` remains the owner of the general publication: its references do not
 duplicate this contract but refer to it.
 
-## 6. Checking the report (Проверка отчёта)
+## 6. Checking the report
 
 There is no separate validator for the comment: no program, no network mode with a token,
 no preparation of event snapshots. The report is checked by the agent through its own full

@@ -14,9 +14,9 @@ description: >-
   itself as a reason for additional GitHub state changes.
 ---
 
-# Git process of the work task (Git-процесс рабочей задачи)
+# Git process of the work task
 
-## Purpose (Назначение)
+## Purpose
 
 The skill is the **single owner** of the shared Git/GitHub procedure for the
 current working copy: the working branch, the index, the commit, push, checking
@@ -44,7 +44,7 @@ The format, history and publication of the CodeRabbit cumulative report belong t
 [`../coderabbit-review/references/review-report.md`](../coderabbit-review/references/review-report.md):
 it is a separate PR comment, not part of the description.
 
-## Routing contract (Контракт маршрутизации)
+## Routing contract
 
 The skill **does not require** the literal skill name or a special phrase. It
 applies when the work reaches the Git/GitHub lifecycle:
@@ -74,7 +74,7 @@ The skill is **not activated** for:
 - a task to change this skill itself as a reason to perform additional
   GitHub actions beyond the current task.
 
-## Final state contract: a commit is not a publication (Контракт конечного состояния: коммит не равен публикации)
+## Final state contract: a commit is not a publication
 
 This is the main contract of the skill.
 
@@ -118,7 +118,7 @@ is confirmed only by an exact comparison of the expected local HEAD with the act
 of the corresponding remote branch, read from the remote repository (see
 [`references/publication.md`](references/publication.md)).
 
-## Standard tools (Штатные инструменты)
+## Standard tools
 
 The interface is chosen by the actual contract, not by its name: the presence of a
 local working copy or a CLI is by itself neither a power nor a
@@ -149,7 +149,7 @@ Version-dependent operations are not described as an eternal contract: verify th
 tool where this is really needed, and not from memory and not from the text of this
 skill.
 
-## Powers (Полномочия)
+## Powers
 
 Automatic publication covers exactly the commit and push of the working branch
 of the publishable task and the creation or updating of its Draft PR. Everything else
@@ -165,7 +165,7 @@ The absence of user objections, a green CI, a successful push and the existing
 Draft PR do not extend the powers. The shared rule and its owner are `AGENTS.md`,
 section "Git and publication".
 
-## Invariants (Инварианты)
+## Invariants
 
 - One independent publishable task — one local artefact directory,
   one working branch and one PR. Several independent tasks may use
@@ -205,7 +205,7 @@ section "Git and publication".
   or another HEAD.
 - Do not extend the responsibility scope of the skill with "for the future" infrastructure.
 
-## Detailed order of actions (Подробный порядок действий)
+## Detailed order of actions
 
 - [`references/publication.md`](references/publication.md) — the branch, staging,
   the commit, push, an exact check of the remote state, the protocol for an
