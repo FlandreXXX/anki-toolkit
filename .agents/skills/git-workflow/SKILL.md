@@ -1,226 +1,226 @@
 ---
 name: git-workflow
 description: >-
-  Жизненный цикл Git/GitHub текущей рабочей задачи: рабочая ветка, индекс,
-  commit, push, проверка точного удалённого SHA, создание и обновление Draft PR
-  с проверенным описанием, повторное чтение опубликованного PR, Draft/Ready,
-  обновление base и разрешение конфликтов, отдельно разрешённый merge и уборка
-  после merge. Применяй при подготовке публикуемой задачи, commit, push,
-  создании, обновлении или перечитывании PR, смене Draft/Ready, разрешении
-  конфликтов с base, отдельно разрешённом merge, уборке после merge и при
-  продолжении уже начатой публикации, в том числе через GitHub MCP в среде без
-  локального git и gh. Не применяй к простому объяснению Git, к чтению чужого PR
-  или истории без изменения, к обычному ревью кода и к изменению текста самого
-  скилла как поводу к дополнительным изменениям состояния GitHub.
+  The Git/GitHub lifecycle of the current work task: the working branch, the index,
+  commit, push, an exact check of the remote SHA, creating and updating a Draft PR
+  with a verified description, re-reading the published PR, Draft/Ready,
+  updating the base and resolving conflicts, a separately permitted merge and cleanup
+  after the merge. Apply it when preparing a publishable task, commit, push,
+  creating, updating or re-reading a PR, switching Draft/Ready, resolving
+  conflicts with the base, on a separately permitted merge, on cleanup after the merge and when
+  continuing an already started publication, including through GitHub MCP in an environment without
+  a local git and gh. Do not apply it to a simple explanation of Git, to reading someone else's PR
+  or history without a change, to an ordinary code review and to changing the text of the skill
+  itself as a reason for additional GitHub state changes.
 ---
 
-# Git-процесс рабочей задачи
+# Git process of the work task (Git-процесс рабочей задачи)
 
-## Назначение
+## Purpose (Назначение)
 
-Скилл — **единственный владелец** общей процедуры Git/GitHub для текущей
-рабочей копии: рабочая ветка, индекс, коммит, push, проверка удалённого состояния,
-создание и обновление PR, структурированное описание PR, Draft/Ready, отдельно
-разрешённый merge и очистка после merge.
+The skill is the **single owner** of the shared Git/GitHub procedure for the
+current working copy: the working branch, the index, the commit, push, checking
+the remote state, creating and updating a PR, the structured PR description,
+Draft/Ready, a separately permitted merge and cleanup after the merge.
 
-Скилл не владеет:
+The skill does not own:
 
-- содержанием работы: что именно нужно изменить, определяет сама задача и
-  постоянные документы репозитория (`AGENTS.md`, документация затронутой области);
-- набором проверок репозитория — их владельцы перечислены в `AGENTS.md`
-  (разделы «Проверки» и «Python: LSP и проверки») и в самом CI репозитория;
-- инженерными практиками и независимым ревью — это внешние владельцы (например,
-  Ponytail); они не расширяют полномочия этого скилла и не отменяют согласованный
-  контракт текущей задачи;
-- чужими PR и чужими ветками: скилл обслуживает текущую задачу.
+- the content of the work: what exactly has to change is determined by the task
+  itself and the permanent repository documents (`AGENTS.md`, the documentation of the affected area);
+- the set of repository checks — their owners are listed in `AGENTS.md`
+  (sections "Checks" and "Python: LSP and checks") and in the repository CI itself;
+- engineering practices and an independent review — those are external owners
+  (for example, Ponytail); they do not extend the powers of this skill and do
+  not cancel the agreed contract of the current task;
+- someone else's PRs and someone else's branches: the skill serves the current task.
 
-Не создавай второго владельца этой процедуры в `AGENTS.md` или в другом скилле.
-Скилл не создаёт собственную обёртку над `git`/`gh`, своего CLI, автомата
-состояний, сохраняемого журнала публикации или отдельного хранилища состояния.
-Форма описания PR проверяется содержательно по
-[`references/pr-body.md`](references/pr-body.md); отдельного валидатора и
-специальной проверки формы в CI нет.
-Формат, история и публикация накопительного отчёта CodeRabbit принадлежат
+Do not create a second owner of this procedure in `AGENTS.md` or in another skill.
+The skill does not create its own wrapper over `git`/`gh`, its own CLI, a state
+machine, a persisted publication log or a separate state store.
+The form of the PR description is checked substantively against
+[`references/pr-body.md`](references/pr-body.md); there is no separate validator and no
+special form check in CI.
+The format, history and publication of the CodeRabbit cumulative report belong to
 [`../coderabbit-review/references/review-report.md`](../coderabbit-review/references/review-report.md):
-это отдельный комментарий PR, а не часть описания.
+it is a separate PR comment, not part of the description.
 
-## Контракт маршрутизации
+## Routing contract (Контракт маршрутизации)
 
-Скилл **не требует** буквального имени скилла или специальной фразы. Он
-применяется, когда работа достигает жизненного цикла Git/GitHub:
+The skill **does not require** the literal skill name or a special phrase. It
+applies when the work reaches the Git/GitHub lifecycle:
 
-- создание или продолжение рабочей ветки;
-- подготовка индекса;
+- creating or continuing the working branch;
+- staging;
 - commit;
 - push;
-- создание, обновление или перечитывание PR;
+- creating, updating or re-reading a PR;
 - Draft/Ready;
-- проверка удалённого состояния, CI и ревью перед передачей пользователю;
-- обновление base и разрешение конфликтов;
-- отдельно разрешённый merge;
-- уборка после merge;
-- продолжение уже начатой публикации, в том числе в среде без локального
-  `git`/`gh` — через GitHub MCP/API.
+- checking the remote state, CI and the review before handing over to the user;
+- updating the base and resolving conflicts;
+- a separately permitted merge;
+- cleanup after the merge;
+- continuing an already started publication, including in an environment without a local
+  `git`/`gh` — through GitHub MCP/API.
 
-Явные запросы пользователя — «закоммить», «запушь», «создай PR», «обнови PR»,
-«слей PR», «сделай Draft PR» — маршрутизируются сюда же.
+Explicit user requests — "commit it", "push it", "create a PR", "update the PR",
+"merge the PR", "make a Draft PR" — are routed here as well.
 
-Скилл **не активируется** для:
+The skill is **not activated** for:
 
-- простого объяснения Git/GitHub без изменений;
-- чтения истории, веток или чужого PR только ради исследования, если жизненный
-  цикл Git не выполняется;
-- обычного ревью кода — им владеет ревьюер, а не этот скилл;
-- задачи по изменению самого этого скилла как повода выполнить дополнительные
-  действия GitHub сверх текущей задачи.
+- a simple explanation of Git/GitHub without changes;
+- reading history, branches or someone else's PR only for investigation, if the Git
+  lifecycle is not performed;
+- an ordinary code review — its owner is the reviewer, not this skill;
+- a task to change this skill itself as a reason to perform additional
+  GitHub actions beyond the current task.
 
-## Контракт конечного состояния: коммит не равен публикации
+## Final state contract: a commit is not a publication (Контракт конечного состояния: коммит не равен публикации)
 
-Это главный контракт скилла.
+This is the main contract of the skill.
 
-Если обычная задача репозитория предполагает публикацию результата и пользователь
-явно не ограничил область задачи локальной работой, состояние
-
-```text
-есть новый локальный коммит
-удалённая ветка его не содержит
-```
-
-**не является** завершением задачи. После коммита рабочий процесс обязан без
-дополнительного сообщения пользователя «теперь push» продолжить публикацию и
-довести её до подтверждённого удалённого состояния.
-
-Ожидаемая цепочка обычной публикуемой задачи:
+If an ordinary repository task presupposes the publication of the result and the user
+has not explicitly limited the task scope to local work, the state
 
 ```text
-изменение
-→ применимые проверки
-→ проверенный индекс
-→ коммит
-→ push текущей рабочей ветки
-→ проверка точного удалённого HEAD
-→ создание или актуализация Draft PR с описанием по `references/pr-body.md`
-→ повторное чтение и проверка опубликованного PR
-→ передача пользователю на ревью
+there is a new local commit
+the remote branch does not contain it
 ```
 
-Merge в этот автоматический жизненный цикл **не входит**: он выполняется только
-по отдельной текущей явной команде пользователя (см.
-[`references/pr-lifecycle.md`](references/pr-lifecycle.md), § «Merge»).
+**is not** the completion of the task. After the commit the workflow must, without
+an additional user message "now push", continue the publication and
+bring it to a confirmed remote state.
 
-Допустимое переопределение — только явное указание пользователя в текущем запросе:
-«только локально», «только коммит», «не push». Такое указание ограничивает
-цепочку ровно настолько, насколько сказано, и относится к текущей задаче.
+The expected chain of an ordinary publishable task:
 
-Локальный код возврата push сам по себе не является доказательством конечного
-состояния, и устаревшая ссылка слежения за удалённой веткой — тоже. Публикация
-подтверждена только точным сравнением ожидаемого локального HEAD с фактическим SHA
-соответствующей удалённой ветки, прочитанным из удалённого репозитория (см.
+```text
+change
+→ applicable checks
+→ verified index
+→ commit
+→ push of the current working branch
+→ exact match check of the remote HEAD
+→ creating or updating the Draft PR with a description per `references/pr-body.md`
+→ re-reading and checking the published PR
+→ handing over to the user for review
+```
+
+Merge is **not part of** this automatic lifecycle: it is performed only
+on a separate current explicit user command (see
+[`references/pr-lifecycle.md`](references/pr-lifecycle.md), § "Merge").
+
+The permissible override is only an explicit user instruction in the current request:
+"local only", "commit only", "no push". Such an instruction limits the
+chain exactly as far as it says and applies to the current task.
+
+The local push return code by itself is not proof of the final
+state, and neither is an outdated tracking reference for the remote branch. The publication
+is confirmed only by an exact comparison of the expected local HEAD with the actual SHA
+of the corresponding remote branch, read from the remote repository (see
 [`references/publication.md`](references/publication.md)).
 
-## Штатные инструменты
+## Standard tools (Штатные инструменты)
 
-Интерфейс выбирается по фактическому контракту, а не по названию: наличие
-локальной рабочей копии или CLI само по себе не является ни полномочием, ни
-запретом альтернативы. Штатный инструмент предпочтителен; если он недоступен или не
-обеспечивает гарантию конкретной уже разрешённой операции, самостоятельно исследуй и
-выбери доступный документированный эквивалент с тем же контрактом. Эквивалентность
-определяется фактическими возможностями интерфейса, проверенными по его справке,
-документации и живому поведению, а не по памяти.
+The interface is chosen by the actual contract, not by its name: the presence of a
+local working copy or a CLI is by itself neither a power nor a
+ban on an alternative. The standard tool is preferable; if it is unavailable or does not
+provide the guarantee of a specific already permitted operation, investigate on your own and
+choose an available documented equivalent with the same contract. Equivalence
+is determined by the actual capabilities of the interface, verified against its help,
+documentation and live behaviour, not from memory.
 
-- штатный `git` — локальная история, `status`/`diff`, ветка, подготовка индекса,
-  коммит, fetch, merge/rebase по разрешённой политике, push и чтение удалённой
-  ссылки;
-- `gh` — изменения GitHub текущей задачи: создание/обновление PR, Draft/Ready и
-  разрешённый merge;
-- GitHub MCP/коннектор и GitHub API — структурированное чтение удалённого состояния
-  GitHub, а также публикация коммита и PR или разрешённый merge, если интерфейс
-  обеспечивает те же гарантии: проверку целевой ссылки, точного SHA, структуры
-  описания и повторного чтения; этот путь не обходит ни проверку описания, ни
-  сравнение SHA;
-- `gh ... --json` — допустимый запасной вариант и короткая проверка состояния.
+- the standard `git` — the local history, `status`/`diff`, the branch, staging,
+  the commit, fetch, merge/rebase under the permitted policy, push and reading the remote
+  reference;
+- `gh` — GitHub changes of the current task: creating/updating a PR, Draft/Ready and
+  a permitted merge;
+- GitHub MCP/connector and the GitHub API — structured reading of the remote GitHub
+  state, as well as publishing a commit and a PR or a permitted merge, if the interface
+  provides the same guarantees: checking the target reference, the exact SHA, the description
+  structure and the re-read; this path bypasses neither the description check nor the
+  SHA comparison;
+- `gh ... --json` — a permissible fallback and a short state check.
 
-Гарантии, без которых разрешённая операция не выполняется через любой интерфейс,
-задаёт предметный раздел: для merge — привязка к проверенной ревизии по
-[`references/pr-lifecycle.md`](references/pr-lifecycle.md), § «Merge».
+The guarantees without which a permitted operation is not performed through any interface
+are set by the subject section: for merge — binding to the verified revision per
+[`references/pr-lifecycle.md`](references/pr-lifecycle.md), § "Merge".
 
-Версионно-зависимые операции не описываются как вечный контракт: конкретную
-версию `gh`, имена полей и флаги проверяй по фактическому интерфейсу установленного
-инструмента там, где это действительно нужно, а не по памяти и не по тексту этого
-скилла.
+Version-dependent operations are not described as an eternal contract: verify the specific
+`gh` version, the field names and the flags against the actual interface of the installed
+tool where this is really needed, and not from memory and not from the text of this
+skill.
 
-## Полномочия
+## Powers (Полномочия)
 
-Автоматическая публикация распространяется ровно на коммит и push рабочей ветки
-публикуемой задачи и на создание или актуализацию её Draft PR. Всё остальное
-требует отдельного текущего явного указания пользователя на конкретный PR:
+Automatic publication covers exactly the commit and push of the working branch
+of the publishable task and the creation or updating of its Draft PR. Everything else
+requires a separate current explicit user instruction for a specific PR:
 
-- Ready (снятие Draft) — в том числе когда задача выглядит завершённой;
-- merge — в любом режиме, включая auto-merge и merge queue;
-- force-push и переписывание опубликованной истории — сверх того, с отдельным
-  обоснованным разрешением, а не только по технической причине;
-- смена base, закрытие PR и удаление неизвестных удалённых ветвей.
+- Ready (removing Draft) — including when the task looks complete;
+- merge — in any mode, including auto-merge and merge queue;
+- force-push and rewriting the published history — beyond that, with a separate
+  justified permission, and not only for a technical reason;
+- changing the base, closing a PR and deleting unknown remote branches.
 
-Отсутствие возражений пользователя, зелёный CI, успешный push и сам существующий
-Draft PR полномочий не расширяют. Общее правило и его владелец — `AGENTS.md`,
-раздел «Git и публикация».
+The absence of user objections, a green CI, a successful push and the existing
+Draft PR do not extend the powers. The shared rule and its owner are `AGENTS.md`,
+section "Git and publication".
 
-## Инварианты
+## Invariants (Инварианты)
 
-- Одна самостоятельная публикуемая задача — один локальный каталог артефактов,
-  одна рабочая ветка и один PR. Несколько самостоятельных задач вправе использовать
-  тот же PR, его рабочую ветку и его единственный канонический источник описания:
-  новая задача в уже открытом PR не создаёт второй каталог и не подменяет описание
-  прежних задач. Продолжение использует прежние каталог, ветку и PR;
-  устройство каталога и сохранение материалов — в `references/pr-lifecycle.md`.
-- Единица версионирования — самостоятельная задача, а не PR и не итерация
-  исполнения; уровень SemVer оценивается по `AGENTS.md`, раздел «Версионирование».
-  Границу задаёт закрытость предыдущего результата: после сдачи результата итоговым
-  отчётом следующее прямое поручение владельца — новая задача и отдельное повышение,
-  даже если исправляет дефекты только что сданного результата. Не переклассифицируй
-  названную владельцем отдельную работу в итерацию и не отменяй повышение ссылкой на
-  общий PR, ветку или каталог артефактов.
-- Не работай напрямую в ветке по умолчанию: это постоянное правило репозитория
-  (`AGENTS.md`). Ветки не переключаются молча.
-- Не считай локальный коммит доказательством публикации.
-- Не считай код возврата push доказательством удалённого конечного состояния без
-  чтения фактической удалённой ссылки.
-- Разрешение на коммит и push не разрешает ни Ready, ни merge. Draft — состояние
-  по умолчанию; Ready и merge — только по отдельному текущему явному указанию
-  пользователя (§ «Полномочия»).
-- Не создавай дублирующий PR для того же репозитория/base/head.
-- Не закрепляй в тексте номер PR, имя ветки, SHA, номер этапа, абсолютные локальные
-  пути и имя пользователя: ни в этом скилле, ни в его справочных документах.
-- Не подмешивай и не уничтожай неизвестные пользовательские изменения и чужую
-  подготовку индекса.
-- Force-push и переписывание опубликованной истории требуют отдельного
-  обоснованного разрешения в текущем запросе: одного технического основания —
-  расхождения, конфликта или удобства — для них недостаточно. Удаление неизвестных
-  удалённых ветвей — того же порядка.
-- Описание PR передаётся проверенным файлом; в режиме без локального CLI —
-  проверенным полным значением через API с обязательным повторным чтением.
-- Не ослабляй применимые проверки репозитория и не выдумывай фиктивные проверки
-  ради зелёного результата. Обход проверок запрещён.
-- Не считай успешный прогон проверки доказательством для другой редакции описания
-  или другого HEAD.
-- Не расширяй область ответственности скилла инфраструктурой «на будущее».
+- One independent publishable task — one local artefact directory,
+  one working branch and one PR. Several independent tasks may use
+  the same PR, its working branch and its single canonical description source:
+  a new task in an already open PR does not create a second directory and does not replace
+  the description of the previous tasks. A continuation uses the previous directory, branch and PR;
+  the directory layout and the preservation of materials are in `references/pr-lifecycle.md`.
+- The unit of versioning is an independent task, not a PR and not an execution
+  iteration; the SemVer level is assessed per `AGENTS.md`, section "Versioning".
+  The boundary is set by the closure of the previous result: after the result is delivered with the final
+  report, the next direct assignment of the owner is a new task and a separate bump,
+  even if it fixes defects of the result just delivered. Do not reclassify
+  a separate piece of work named by the owner as an iteration and do not cancel a bump by referring to
+  a common PR, branch or artefact directory.
+- Do not work directly in the default branch: this is a permanent repository rule
+  (`AGENTS.md`). Branches are not switched silently.
+- Do not treat a local commit as proof of publication.
+- Do not treat the push return code as proof of the remote final state without
+  reading the actual remote reference.
+- Permission for commit and push does not permit Ready or merge. Draft is the default
+  state; Ready and merge — only on a separate current explicit user
+  instruction (§ "Powers").
+- Do not create a duplicate PR for the same repository/base/head.
+- Do not fix in the text a PR number, a branch name, a SHA, a stage number, absolute local
+  paths and a user name: neither in this skill nor in its reference documents.
+- Do not mix in or destroy unknown user changes and someone else's
+  staging.
+- Force-push and rewriting the published history require a separate
+  justified permission in the current request: a single technical ground —
+  a divergence, a conflict or convenience — is not enough for them. Deleting unknown
+  remote branches is of the same order.
+- The PR description is passed as a verified file; in the mode without a local CLI —
+  as a verified full value through the API with a mandatory re-read.
+- Do not weaken the applicable repository checks and do not invent fictitious checks
+  for the sake of a green result. Bypassing checks is forbidden.
+- Do not treat a successful check run as proof for another revision of the description
+  or another HEAD.
+- Do not extend the responsibility scope of the skill with "for the future" infrastructure.
 
-## Подробный порядок действий
+## Detailed order of actions (Подробный порядок действий)
 
-- [`references/publication.md`](references/publication.md) — ветка, подготовка
-  индекса, коммит, push, точная проверка удалённого состояния, протокол
-  неизвестного результата сетевой операции и запрещённые операции публикации.
-- [`references/pr-body.md`](references/pr-body.md) — содержательная структура
-  описания PR, пять обязательных разделов, правила непустоты, предел 10 000
-  кодовых точек Unicode и самостоятельная проверка описания без отдельного
-  валидатора.
-- [`references/pr-lifecycle.md`](references/pr-lifecycle.md) — артефакты задачи,
-  идентификация PR, источник описания, публикация и повторное чтение, Ready, merge,
-  конфликты с base, очистка и роль CI.
+- [`references/publication.md`](references/publication.md) — the branch, staging,
+  the commit, push, an exact check of the remote state, the protocol for an
+  unknown result of a network operation and the forbidden publication operations.
+- [`references/pr-body.md`](references/pr-body.md) — the substantive structure
+  of the PR description, the five mandatory sections, the non-emptiness rules, the 10 000
+  Unicode code point limit and the independent check of the description without a separate
+  validator.
+- [`references/pr-lifecycle.md`](references/pr-lifecycle.md) — task artefacts,
+  PR identification, the description source, publication and re-reading, Ready, merge,
+  conflicts with the base, cleanup and the role of CI.
 
-Читай нужный справочный документ перед выполнением соответствующего шага:
-`SKILL.md` задаёт контракт и границы, справочные документы владеют порядком действий.
+Read the needed reference document before performing the corresponding step:
+`SKILL.md` sets the contract and the scope, the reference documents own the order of actions.
 
 ---
 
-*Процесс перенесён и адаптирован из `anki-deck-toolkit` под GNU AGPL v3.*
+*The process was transferred and adapted from `anki-deck-toolkit` under GNU AGPL v3.*

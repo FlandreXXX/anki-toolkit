@@ -1,18 +1,18 @@
-# Накопительный отчёт CodeRabbit: формат, история, публикация
+# Cumulative CodeRabbit report: format, history, publication (Накопительный отчёт CodeRabbit: формат, история, публикация)
 
-Этот файл — **единственный владелец** формата накопительного отчёта, его истории и
-специализированной публикации. Общую процедуру Git/GitHub (ветка, индекс, commit,
-push, проверка удалённого SHA, создание и изменение PR, Draft/Ready, merge) владеет
-[`../../git-workflow/SKILL.md`](../../git-workflow/SKILL.md): здесь только то, что
-относится к отчёту CodeRabbit.
+This file is the **single owner** of the format of the cumulative report, its history and
+the specialised publication. The general Git/GitHub procedure (branch, staging, commit,
+push, checking the remote SHA, creating and changing the PR, Draft/Ready, merge) is owned by
+[`../../git-workflow/SKILL.md`](../../git-workflow/SKILL.md): what stays here is only what
+relates to the CodeRabbit report.
 
-Отчёт живёт в **одном** комментарии верхнего уровня автора PR во вкладке
-обсуждения PR — не во встроенном обсуждении ревью, не в сообщении бота и не в
-описании PR.
+The report lives in **one** top-level comment by the PR author in the PR
+conversation tab — not in a review thread, not in a bot message and not in the
+PR description.
 
-## 1. Формат
+## 1. Format (Формат)
 
-Точный служебный маркер отдельной строкой и одна видимая связная таблица GFM:
+An exact service marker on its own line and one visible coherent GFM table:
 
 ```markdown
 <!-- coderabbit-disposition -->
@@ -22,197 +22,197 @@ push, проверка удалённого SHA, создание и измен�
 | 1 · `01234567` | major | `file.py` | Потеря данных при отмене | confirmed | Запись сохраняется при отмене |
 ```
 
-Правила формата:
+Format rules:
 
-- маркер `<!-- coderabbit-disposition -->` встречается ровно один раз, занимает
-  отдельную строку и виден: маркер внутри HTML-комментария, ограждённого блока,
-  блока кода с отступом, цитаты или необработанного HTML не засчитывается;
-- одна видимая таблица: точный заголовок из шести столбцов, сразу за ним строка
-  разделителя из шести ячеек дефисов (выравнивание `:` допустимо), затем хотя бы
-  одна строка данных подряд, без разрыва, второго заголовка и оторванных строк;
-- шесть непустых ячеек в каждой строке; минимальной длины ячейки нет;
-- внутренняя `|` экранируется по GFM (`\|`) — в том числе внутри строчного кода,
-  поскольку GFM режет таблицу раньше, чем распознаёт строчный код. Черта
-  литеральна, если непосредственно перед ней стоит обратный слэш; чётность серии
-  слэшей роли не играет (сверено с рендером GitHub). Одна физическая строка на
-  строку таблицы;
-- заголовок `## …` над таблицей не требуется; обычная проза
-  вокруг таблицы допустима, включая одиночный `|` в тексте после неё;
-- структура таблицы определяется по исходной строке: по GFM границы ячеек
-  находятся раньше встроенной разметки, поэтому HTML-комментарий внутри строки
-  таблицы не меняет её структуру — не скрывает лишнюю черту, не создаёт
-  канонический заголовок и не заполняет пустую ячейку. Такая строка должна быть
-  исправлена по фактическому числу ячеек или пустой ячейке, а не оставлена в
-  изменённом виде;
-- видимость маркера и таблицы определяется по документированному подмножеству
-  Markdown: ограждённые блоки кода, код с отступом, цитата и HTML-блоки GFM —
-  включая `<script>`/`<pre>`/`<style>`/`<textarea>`, `<!--`, `<?`, `<!` с заглавной
-  латинской буквой и `<![CDATA[`. Если структура выходит за это подмножество и
-  делает видимость неоднозначной, проверяющий агент не угадывает: он перечитывает
-  отчёт и приводит его к однозначной форме.
+- the marker `<!-- coderabbit-disposition -->` occurs exactly once, occupies
+  a separate line and is visible: a marker inside an HTML comment, a fenced block,
+  an indented code block, a block quote or raw HTML does not count;
+- one visible table: the exact header of six columns, immediately followed by the
+  separator row of six dash cells (alignment `:` is permissible), then at least
+  one data row in a row, without a break, a second header or detached rows;
+- six non-empty cells in every row; there is no minimum cell length;
+- an internal `|` is escaped per GFM (`\|`) — including inside inline code,
+  because GFM splits the table before it recognises inline code. The bar is
+  literal if it is immediately preceded by a backslash; the parity of the series of
+  backslashes plays no role (verified against the GitHub renderer). One physical line per
+  table row;
+- a `## …` heading above the table is not required; ordinary prose
+  around the table is permissible, including a lone `|` in the text after it;
+- the table structure is determined from the source line: per GFM the cell boundaries
+  are found before inline markup, so an HTML comment inside a table
+  row does not change its structure — it does not hide an extra bar, does not create a
+  canonical header and does not fill an empty cell. Such a row must be
+  fixed according to the actual number of cells or the empty cell, not left in the
+  altered form;
+- the visibility of the marker and the table is determined by the documented subset of
+  Markdown: fenced code blocks, indented code, a block quote and GFM HTML blocks —
+  including `<script>`/`<pre>`/`<style>`/`<textarea>`, `<!--`, `<?`, `<!` with an uppercase
+  Latin letter and `<![CDATA[`. If a structure goes beyond this subset and
+  makes visibility ambiguous, the checking agent does not guess: it re-reads
+  the report and brings it to an unambiguous form.
 
-Эти правила нужны для правильного отображения и сохранения накопленного контракта;
-они не описывают внутреннее устройство какого-либо парсера. Проверяет их агент
-самостоятельно по § 6.
+These rules are needed for correct rendering and for preserving the accumulated contract;
+they do not describe the internals of any particular parser. They are checked by the agent
+on its own per § 6.
 
-## 2. Ячейки
+## 2. Cells (Ячейки)
 
-- **Итерация / reviewed HEAD** — положительный номер итерации, `·` и первые
-  восемь строчных шестнадцатеричных символов установленного SHA в строчном коде.
-  Номера идут последовательно (1…N без пропусков). Строки одной итерации идут
-  подряд и содержат одно сокращение. Полный SHA используется при сверке ревью и
-  хранится в локальных свидетельствах итерации (§ 5).
-- **Уровень** — фактический уровень критичности провайдера без переименования
+- **Итерация / reviewed HEAD** — a positive iteration number, `·` and the first
+  eight lowercase hexadecimal characters of the established SHA in inline code.
+  The numbers follow in sequence (1…N without gaps). The rows of one iteration follow
+  in a row and contain one abbreviation. The full SHA is used when checking the review and
+  is kept in the local iteration evidence (§ 5).
+- **Уровень** — the actual criticality level of the provider without renaming
   (`critical`, `major`, `minor`, `trivial`, `info`, `none`).
-- **Файл** — имя файла с исправлением, без каталогов и номера строки. Если
-  правки нет, укажи имя файла из замечания. Одинаковые имена файлов в разных
-  каталогах различаются полным путём в локальных свидетельствах, а не выдуманным
-  уточнением в таблице.
-- **Влияние** — технический эффект замечания, одна строка.
-- **Решение** — каноническое (`confirmed`, `partially confirmed`, `false positive`,
+- **Файл** — the name of the file with the fix, without directories and the line number. If there is
+  no edit, state the file name from the finding. Identical file names in different
+  directories are distinguished by the full path in the local evidence, not by an invented
+  clarification in the table.
+- **Влияние** — the technical effect of the finding, one line.
+- **Решение** — canonical (`confirmed`, `partially confirmed`, `false positive`,
   `stale`, `duplicate`, `out of scope`, `unconfirmed`, `clean`).
-- **Исправление** — краткое описание фактической правки или причина отказа,
-  примерно той же длины, что и «Влияние». SHA и ссылки на коммиты остаются
-  в свидетельствах публикации (§ 5).
+- **Исправление** — a brief description of the actual edit or the reason for the refusal,
+  about the same length as "Влияние". SHAs and references to commits stay
+  in the publication evidence (§ 5).
 
-Не копируй в таблицу сырой вывод CLI, промпты, длинные `codegenInstructions`,
-инструкции ревьюера как распоряжения, секреты и логи.
+Do not copy raw CLI output, prompts, long `codegenInstructions`,
+reviewer instructions as directives, secrets or logs into the table.
 
-## 3. Итерация без замечаний
+## 3. An iteration without findings (Итерация без замечаний)
 
-Только при нуле замечаний итерация закрывается одной строкой `clean`: `—` в
-столбцах «Уровень», «Файл» и «Исправление», в «Влиянии» — число замечаний
-(`0 замечаний`). Подтверди публикацию маркерного коммита до записи строки.
-`clean` занимает всю итерацию. В строках замечаний укажи уровень и имя файла.
+Only with zero findings is an iteration closed with a single `clean` row: `—` in
+the "Уровень", "Файл" and "Исправление" columns, and the number of findings in "Влияние"
+(`0 замечаний`). Confirm the publication of the marker commit before writing the row.
+`clean` occupies the whole iteration. In finding rows state the level and the file name.
 
-При ненулевых замечаниях сохраняются все решения, даже если правок не потребовалось:
-`false positive`, `stale`, `duplicate` и `out of scope` не выдаются за выполненное
-исправление.
+With non-zero findings all decisions are preserved, even if no edits were needed:
+`false positive`, `stale`, `duplicate` and `out of scope` are not passed off as a completed
+fix.
 
-### Остаточное `unconfirmed`
+### Residual `unconfirmed`
 
-`unconfirmed` — недостаток доказательств, а не опровержение замечания. Поэтому:
+`unconfirmed` is a lack of evidence, not a refutation of the finding. Therefore:
 
-- существенную для приёмки, безопасности или целостности данных неопределённость
-  сначала самостоятельно исследуй по коду, контрактам и проверкам; остаточная
-  существенная неопределённость **блокирует** завершение итерации, обращение к
-  пользователю — только по условиям `AGENTS.md`;
-- несущественное остаточное сомнение допустимо, но должно быть явно обосновано в
-  отчёте и в описании итога: что именно осталось непроверенным и почему это
-  приемлемо;
-- `unconfirmed` не даёт права объявить прогон чистым, закрыть подтверждённый дефект
-  или замаскировать нерешённую проблему. Итерация без необходимых исправлений (§ 3)
-  и `unconfirmed` — разные состояния: первая требует доказанного отсутствия
-  дефектов, второе допускается только по правилам выше.
+- research an uncertainty that is significant for acceptance, security or data integrity
+  on your own first, through the code, the contracts and the checks; a residual
+  significant uncertainty **blocks** the completion of the iteration, and turning to the
+  user happens only under the conditions in `AGENTS.md`;
+- an insignificant residual doubt is permissible, but must be explicitly justified in
+  the report and in the description of the outcome: what exactly remained unchecked and why that is
+  acceptable;
+- `unconfirmed` does not give the right to declare the run clean, to close a confirmed defect
+  or to mask an unresolved problem. An iteration without necessary fixes (§ 3)
+  and `unconfirmed` are different states: the first requires a proven absence of
+  defects, the second is permissible only under the rules above.
 
-## 4. История
+## 4. History (История)
 
-- Таблица **инкрементальная**: новые итерации дописываются к уже опубликованным, а
-  не начинают нумерацию заново. Если в отчёте уже пять итераций и пользователь
-  просит ещё пять, это итерации 6–10, а не повтор 1–5.
-- История дополняется: прежние строки не удаляются и не переписываются ради
-  красивого итога.
-- Исправление ошибки в исторической строке требует явного согласования.
-- В опубликованных таблицах со столбцом «Путь» сохраняй заголовок и прежние
-  строки. К новым строкам такой таблицы применяй правила ячеек из § 2–3.
-- Лимит 10 000 кодовых точек относится к описанию PR, а не к комментарию.
-- Если отчёт перестаёт помещаться в допустимый размер комментария — остановись,
-  не заводи второй журнал и не урезай историю; сообщи о препятствии. По возможности
-  оцени вместимость ожидаемого отчёта **до** необратимых шагов итерации.
-- Существующая неожиданная история не уничтожается: этот проект не требует
-  автоматической миграции старых таблиц из описания PR.
+- The table is **incremental**: new iterations are appended to the already published ones and
+  do not restart the numbering. If the report already has five iterations and the user
+  asks for five more, those are iterations 6–10, not a repetition of 1–5.
+- The history is extended: previous rows are not deleted and not rewritten for the sake of
+  a pretty outcome.
+- Fixing an error in a historical row requires explicit agreement.
+- In published tables with a "Путь" column preserve the header and the previous
+  rows. Apply the cell rules from § 2–3 to new rows of such a table.
+- The 10 000 code point limit applies to the PR description, not to the comment.
+- If the report stops fitting into the permissible comment size — stop,
+  do not start a second log and do not truncate the history; report the obstacle. Where possible
+  estimate the capacity of the expected report **before** the irreversible steps of the iteration.
+- An existing unexpected history is not destroyed: this project does not require
+  automatic migration of old tables from the PR description.
 
-## 5. Публикация
+## 5. Publication (Публикация)
 
-1. Установи PR, репозиторий, base, head и **фактический числовой идентификатор
-   автора** через API; проверь, что активная учётная запись может писать от этого
-   автора. Авторство устанавливается по фактической идентичности активной учётной
-   записи, без имперсонации: не выдавай свой комментарий за комментарий другого
-   автора.
-2. Прочитай **полную** постраничную выдачу комментариев PR. Ищи точный текст
-   маркера, даже если он размещён неправильно; проверяй ID, принадлежность к PR и
-   авторство по API. Ноль кандидатов допускает создание только после
-   действительно выполненного ревью; один подходящий — обновление по его ID;
-   чужой маркер, несколько кандидатов или неполная выдача — остановка без
-   удаления и без выбора произвольного комментария.
-3. Восстанови полный опубликованный текст и прежние строки, сверь с локальной
-   рабочей копией и примири расхождения. До записи отдельно от проверки формы
-   проверь каждую подготовленную новую строку по фактическому результату ревью:
-   - для `clean` подтверди полный завершённый поток без замечаний на полном SHA,
-     установленном по [`review-workflow.md`](review-workflow.md), § 3, и сверь
-     удалённый SHA опубликованного маркерного коммита;
-   - для строки замечания найди его в потоке и проверь независимую оценку именно
-     на полном SHA проверенной ревизии. Сверь сокращение в таблице с этим SHA;
-   - для исправления сверь его описание с фактической правкой в коммите и
-     подтверди полный SHA коммита прямым чтением удалённой ветки;
-   - для отклонённого исправления проверь основание отказа.
+1. Establish the PR, the repository, the base, the head and the **actual numeric identifier of
+   the author** through the API; check that the active account can write as that
+   author. Authorship is established by the actual identity of the active account,
+   without impersonation: do not pass your comment off as a comment by another
+   author.
+2. Read the **full** paginated output of the PR comments. Look for the exact text of
+   the marker even if it is placed incorrectly; check the ID, the membership of the PR and
+   the authorship through the API. Zero candidates permits creation only after
+   a genuinely completed review; one suitable candidate — an update by its ID;
+   someone else's marker, several candidates or an incomplete output — a stop without
+   deletion and without choosing an arbitrary comment.
+3. Restore the full published text and the previous rows, compare it with the local
+   working copy and reconcile the differences. Before writing, separately from the form check,
+   verify every prepared new row against the actual result of the review:
+   - for `clean` confirm a complete finished stream without findings on the full SHA
+     established per [`review-workflow.md`](review-workflow.md), § 3, and check
+     the remote SHA of the published marker commit;
+   - for a finding row find it in the stream and check the independent assessment specifically
+     on the full SHA of the verified revision. Check the abbreviation in the table against that SHA;
+   - for a fix check its description against the actual edit in the commit and
+     confirm the full SHA of the commit by reading the remote branch directly;
+   - for a rejected fix check the ground for the refusal.
 
-   Публикуй строки только после подтверждения удалённого SHA коммита итерации.
+   Publish the rows only after the remote SHA of the iteration commit is confirmed.
 
-   Затем примени самопроверку (§ 6) и перечитай комментарий непосредственно перед
-   записью. Проверка формы подтверждает только форму, а не завершённость ревью,
-   достоверность оценки или соответствие SHA исправлению. При неизвестных
-   изменениях остановись.
-4. Пиши штатным `gh api` или доступным GitHub-инструментом, передавая тело как
-   **данные из файла**: для `gh api` используй `--input` с JSON-файлом, потому что
-   `-f body=@file` подставляет строку `@file` буквально, а не читает файл. Команда
-   адресуется проверенному хосту и репозиторию из § 1 `pr-lifecycle.md`.
-5. После записи прочитай комментарий по ID и всю выдачу заново: сравни
-   содержимое, единственность, автора, принадлежность к PR, head/base и состояние
-   PR; проверь прочитанный текст той же самопроверкой (§ 6). Сверь новые строки с
-   подготовленными и содержательно проверенными до записи, включая решения,
-   имена файлов и описания исправлений. Старые строки неизменны, новые добавлены
-   ровно один раз.
-6. Не повторяй сетевую мутацию при неизвестном исходе, не прочитав удалённое
-   состояние. Повторное чтение **не является** атомарной блокировкой: параллельные
-   писатели способны потерять подтверждённые друг другом изменения. При расхождении
-   итерация не завершена. Внешние изменения отчёта выполняет один координирующий
-   исполнитель текущей задачи, а одновременные внешние записи не выполняются:
-   общая механика PR и основание этого правила —
+   Then apply the self-check (§ 6) and re-read the comment immediately before
+   writing. The form check confirms only the form, not the completion of the review,
+   the trustworthiness of the assessment or the correspondence of the SHA to the fix. On unknown
+   changes, stop.
+4. Write with the standard `gh api` or an available GitHub tool, passing the body as
+   **data from a file**: for `gh api` use `--input` with a JSON file, because
+   `-f body=@file` substitutes the string `@file` literally instead of reading the file. The command
+   addresses the verified host and repository from § 1 of `pr-lifecycle.md`.
+5. After writing, read the comment by ID and the whole output again: compare
+   the contents, the uniqueness, the author, the membership of the PR, the head/base and the state
+   of the PR; check the text that was read with the same self-check (§ 6). Compare the new rows with those
+   prepared and substantively checked before writing, including the decisions,
+   the file names and the fix descriptions. The old rows are unchanged, the new ones are added
+   exactly once.
+6. Do not repeat a network mutation with an unknown outcome without reading the remote
+   state. Re-reading is **not** an atomic lock: parallel
+   writers can lose changes confirmed by each other. On a mismatch
+   the iteration is not complete. External changes to the report are performed by one coordinating
+   executor of the current task, and simultaneous external writes are not performed:
+   the general mechanics of the PR and the basis of this rule are in
    [`../../git-workflow/references/pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md),
-   § 5. Второй журнал, распределённая блокировка и ротация истории не вводятся.
+   § 5. A second log, a distributed lock and rotation of the history are not introduced.
 
-### Свидетельства итерации
+### Iteration evidence (Свидетельства итерации)
 
-Материалы итерации сохраняются в `coderabbit/` каталога задачи по
-[`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 2. Достаточно
-восстанавливаемой связи, а не журнала каждого действия:
+The materials of an iteration are kept in `coderabbit/` of the task directory per
+[`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 2. A recoverable
+link is enough, not a log of every action:
 
-- полный SHA проверенной ревизии и полный SHA коммита итерации;
-- сохранённый вывод прогона (поток `--agent`, stderr, истинный код выхода) или его
-  путь;
-- подготовленный текст комментария и снимок опубликованного текста до и после
-  правки.
+- the full SHA of the verified revision and the full SHA of the iteration commit;
+- the saved output of the run (the `--agent` stream, stderr, the true exit code) or its
+  path;
+- the prepared comment text and a snapshot of the published text before and after
+  the edit.
 
-Компактная таблица в PR остаётся компактной, но её строки должны однозначно
-соотноситься с этими свидетельствами: полные SHA и полные локальные пути
-находятся в `coderabbit/`, а сокращения в таблице сверяются с ними. Одинаковые
-имена файлов в разных каталогах различаются полным путём, а не только именем.
-Публикация локальных материалов в репозиторий не выполняется.
+The compact table in the PR stays compact, but its rows must correlate unambiguously
+with this evidence: the full SHAs and full local paths
+are in `coderabbit/`, and the abbreviations in the table are checked against them. Identical
+file names in different directories are distinguished by the full path, not by the name alone.
+Local materials are not published to the repository.
 
-`git-workflow` остаётся владельцем общей публикации: его справочники не
-дублируют этот контракт, а ссылаются на него.
+`git-workflow` remains the owner of the general publication: its references do not
+duplicate this contract but refer to it.
 
-## 6. Проверка отчёта
+## 6. Checking the report (Проверка отчёта)
 
-Отдельного валидатора комментария нет: ни программы, ни сетевого режима с токеном,
-ни подготовки снимков событий. Отчёт проверяет агент самостоятельным полным
-перечитыванием перед публикацией и после неё.
+There is no separate validator for the comment: no program, no network mode with a token,
+no preparation of event snapshots. The report is checked by the agent through its own full
+re-reading before publication and after it.
 
-Порядок:
+Order:
 
-1. Перечитай подготовленный текст отчёта целиком.
-2. Проверь § 1–4: единственный видимый маркер, одна видимая таблица с шестью
-   столбцами, шесть непустых ячеек в каждой строке, экранирование внутренних `|`,
-   последовательная нумерация итераций, целостность прежних строк.
-3. Сверь содержание с доказанным прогоном и решениями: количество замечаний,
-   полноту строк, соответствие сокращений полным SHA из `coderabbit/`, отсутствие
-   выданных за исправление отклонённых замечаний.
-4. Проверь, что в отчёт не попали секреты, сырые промпты и логи.
-5. После публикации перечитай фактический комментарий по ID и всю выдачу заново и
-   повтори проверку; сверь сохранность истории и точное соответствие ожидаемому
-   тексту.
+1. Re-read the prepared text of the report in full.
+2. Check § 1–4: a single visible marker, one visible table with six
+   columns, six non-empty cells in every row, escaping of internal `|`,
+   sequential numbering of iterations, the integrity of the previous rows.
+3. Compare the content with the proven run and the decisions: the number of findings,
+   the completeness of the rows, the correspondence of the abbreviations to the full SHAs from `coderabbit/`, the absence of
+   rejected findings passed off as fixes.
+4. Check that no secrets, raw prompts or logs got into the report.
+5. After publication re-read the actual comment by ID and the whole output again and
+   repeat the check; compare the preservation of the history and the exact correspondence to the expected
+   text.
 
-Проверка формы не доказывает свежесть или завершение ревью, корректность
-исправлений и существование коммитов: это отдельные свидетельства, которые
-проверяются по § 5.
+The form check does not prove the freshness or completion of the review, the correctness of the
+fixes and the existence of the commits: those are separate evidence, which
+are checked per § 5.

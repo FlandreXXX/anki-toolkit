@@ -1,103 +1,103 @@
-# Практики и организация Python-тестов
+# Python test practices and organisation (Практики и организация Python-тестов)
 
-Этот справочник добавляет Python-специфику к [проектированию тестов](test-design.md):
-размещение, фикстуры, параметризацию и запуск. Гарантию и уровень проверки выбирай
-там же; проверки проекта и команды — у фактической конфигурации проекта, а не здесь.
+This reference adds Python specifics to [test design](test-design.md):
+placement, fixtures, parametrisation and running. Choose the guarantee and the level of checking
+there as well; the project checks and commands come from the actual project configuration, not from here.
 
-## Размещение
+## Placement (Размещение)
 
-- Модульные и компонентные тесты размещай в `tests/` (или в принятом в проекте
-  каталоге) отдельно от приложения; структура `tests/` обычно повторяет структуру
-  проверяемого пакета. Точное расположение бери из конфигурации проекта
-  (`testpaths`, `pythonpath`, настройки `pytest`).
-- Интеграционные и E2E-сценарии — отдельные каталоги (`tests/integration/`,
-  `tests/e2e/`), когда границы сценария этого требуют.
-- Тестовые данные — небольшие файлы рядом с тестами или в общем каталоге
-  `tests/data/`; не порождай их генератором ради «чистоты», если фикстура
-  естественно создаётся кодом. Секреты и реальные пользовательские данные в
-  тесты не попадают.
-- Имя файла — `test_<предмет>.py`, имя функции — `test_<наблюдаемое поведение>`;
-  нестандартный поиск задаётся `python_files`/`python_functions` в конфигурации.
+- Place unit and component tests in `tests/` (or the directory adopted in the project)
+  separately from the application; the `tests/` structure usually mirrors the structure of the
+  package under test. Take the exact location from the project configuration
+  (`testpaths`, `pythonpath`, the `pytest` settings).
+- Integration and E2E scenarios go in separate directories (`tests/integration/`,
+  `tests/e2e/`) when the boundaries of the scenario require it.
+- Test data are small files next to the tests or in a shared directory
+  `tests/data/`; do not generate them with a generator for the sake of "purity" if the fixture
+  is naturally created by code. Secrets and real user data must not
+  end up in tests.
+- The file name is `test_<subject>.py`, the function name is `test_<observable behaviour>`;
+  non-standard discovery is configured through `python_files`/`python_functions` in the configuration.
 
-## Фикстуры
+## Fixtures (Фикстуры)
 
-- Фикстура выражает подготовку и освобождение ресурса, а не «общий помощник».
-  Оформляй её на том уровне, где она действительно нужна: локально в модуле, в
-  `conftest.py` каталога — для нескольких модулей, в корневом `conftest.py` — только
-  для действительно общих ресурсов.
-- Всё созданное вне теста-владельца освобождай: файл, соединение, временный каталог,
-  процесс. `yield`-фикстура гарантирует освобождение при падении теста, поэтому
-  предпочитай её ручному `try/finally` в тесте.
-- Область жизни (`scope`) выбирай по стоимости ресурса и по его изоляции:
-  `function` — безопасный по умолчанию вариант; `session`/`module` — только если
-  тесты не разделяют изменяемого состояния через этот ресурс. Разделяемый
-  изменяемый объект в фикстуре широкой области — частый источник «плавающих»
-  тестов.
-- Не прячь смысл сценария в фикстуре с неявными побочными эффектами: тест должен
-  читаться как проверяемое поведение. Фабричная фикстура (функция, возвращающая
-  объект) уместна, когда сценариям нужны разные конфигурации одного ресурса.
-- `tmp_path` — для временного каталога в тесте; `monkeypatch` — для подмены
-  атрибута, переменной окружения или рабочего каталога с автоматическим
-  восстановлением. Глобальное состояние между тестами не остаётся.
+- A fixture expresses the setup and release of a resource, not a "shared helper".
+  Shape it at the level where it is actually needed: locally in the module, in the
+  `conftest.py` of a directory for several modules, in the root `conftest.py` only
+  for genuinely shared resources.
+- Release everything created outside the owning test: a file, a connection, a temporary directory,
+  a process. A `yield` fixture guarantees release when the test fails, so
+  prefer it to a manual `try/finally` in the test.
+- Choose the lifetime (`scope`) by the cost of the resource and by its isolation:
+  `function` is the safe default; `session`/`module` only if
+  the tests do not share mutable state through that resource. A shared
+  mutable object in a wide-scope fixture is a frequent source of "flaky"
+  tests.
+- Do not hide the meaning of the scenario in a fixture with implicit side effects: the test must
+  read as the behaviour under test. A factory fixture (a function returning
+  an object) is appropriate when the scenarios need different configurations of one resource.
+- Use `tmp_path` for a temporary directory in the test and `monkeypatch` to replace
+  an attribute, an environment variable or the working directory with automatic
+  restoration. No global state remains between tests.
 
-## Параметризация
+## Parametrisation (Параметризация)
 
-- `@pytest.mark.parametrize` — когда случаи проверяют общее правило общей логикой.
-  Дай подслучаям `ids`, отражающие условие или границу, чтобы падение было
-  читаемым.
-- Не объединяй в одну таблицу разные контракты и существенно различную логику: это
-  затрудняет диагностику и скрывает, какая гарантия нарушена.
-- Границы и классы эквивалентности — по [проектированию тестов](test-design.md).
-  Не раздувай набор эквивалентными входами; отдельная строка должна доказывать
-  новую гарантию.
-- Ожидаемое значение выводи из контракта, а не тем же алгоритмом, который
-  проверяется. Самостоятельно вычисленный «эталон» внутри теста не является
-  независимым свидетельством.
+- Use `@pytest.mark.parametrize` when the cases check a shared rule with shared logic.
+  Give the sub-cases `ids` that reflect the condition or the boundary so that a failure is
+  readable.
+- Do not merge different contracts and substantially different logic into one table: that
+  makes diagnosis harder and hides which guarantee was violated.
+- Boundaries and equivalence classes follow [test design](test-design.md).
+  Do not inflate the set with equivalent inputs; a separate row must prove
+  a new guarantee.
+- Derive the expected value from the contract, not with the same algorithm that is
+  under test. A "reference" computed inside the test is not
+  independent evidence.
 
-## Проверки поведения и отказов
+## Checking behaviour and failures (Проверки поведения и отказов)
 
-- Проверяй наблюдаемый результат, итоговое состояние и семантику отказа; для
-  исключений — `pytest.raises` с конкретным типом и, при необходимости, с
-  проверкой сообщения/атрибутов. Голый `except`-подобный перехват любого исключения
-  не доказывает нужную семантику.
-- Проверяй внешние границы на подходящем уровне: реальный HTTP-слой — через
-  тестовый клиент приложения, файловую систему — через временный каталог. Заменитель
-  допустим по [выбору реализации зависимости](test-design.md) и обязан сохранять
-  поведение, от которого зависит гарантия.
-- Не ослабляй утверждение ради успеха и не расширяй допуски без причины. Пропуск
-  (`pytest.skip`) обосновывай условием, а не результатом.
+- Check the observable result, the final state and the failure semantics; for
+  exceptions use `pytest.raises` with the specific type and, where needed, with
+  a check of the message or attributes. A bare `except`-like interception of any exception
+  does not prove the required semantics.
+- Check external boundaries at a suitable level: the real HTTP layer through the
+  application's test client, the filesystem through a temporary directory. A test double
+  is permissible per [choosing the implementation of a dependency](test-design.md) and must preserve
+  the behaviour on which the guarantee depends.
+- Do not weaken the assertion for the sake of success and do not widen tolerances without a reason. Justify a skip
+  (`pytest.skip`) with a condition, not with a result.
 
-## Запуск и интерпретация
+## Running and interpretation (Запуск и интерпретация)
 
-- Команду и флаги бери из фактической конфигурации проекта (`pyproject.toml`,
-  `pytest.ini`, `tox.ini`, `noxfile.py`, `Makefile`, CI). Типичный точечный запуск —
-  `pytest path/to/test_module.py::test_name`; полный прогон — когда он нужен для
-  проверки изменения.
-- Читай отчёт целиком: падения, ошибки подготовки, пропуски, предупреждения и
-  ошибки окружения — разные состояния, и не все из них означают дефект кода.
-  Отсутствие собранных тестов (`collected 0 items`) не является успешным прогоном.
-- Изоляция и состояние: тесты не должны зависеть от порядка запуска, ранее
-  созданных файлов, текущего рабочего каталога и пользовательской конфигурации.
-  Недетерминированный тест диагностируй, а не «стабилизируй» повтором до успеха.
-- Покрытие — указатель на риск, а не цель: правила интерпретации —
-  [регрессии и покрытие](regression-and-coverage.md). Порог и требование прироста
-  применяй только если их задаёт проект.
+- Take the command and the flags from the actual project configuration (`pyproject.toml`,
+  `pytest.ini`, `tox.ini`, `noxfile.py`, `Makefile`, CI). A typical pointwise run is
+  `pytest path/to/test_module.py::test_name`; a full run is for when it is needed to
+  verify the change.
+- Read the report in full: failures, setup errors, skips, warnings and
+  environment errors are different states, and not all of them mean a code defect.
+  The absence of collected tests (`collected 0 items`) is not a successful run.
+- Isolation and state: tests must not depend on the run order, files created
+  earlier, the current working directory or the user configuration.
+  Diagnose a non-deterministic test instead of "stabilising" it by retrying until it passes.
+- Coverage is an indicator of risk, not a goal: the interpretation rules are in
+  [regressions and coverage](regression-and-coverage.md). Apply a threshold and a growth requirement
+  only if the project sets them.
 
-## Нужны реальные внешние компоненты
+## Real external components are needed (Нужны реальные внешние компоненты)
 
-Если гарантию нельзя подтвердить без настоящего окружения, используй изолированный
-стенд по [жизненному циклу Docker-стендов](docker-e2e-stands.md). Docker не нужен
-для каждого модульного и компонентного теста и не заменяет более узкий уровень,
-который достоверно проверяет тот же контракт.
+If the guarantee cannot be confirmed without a real environment, use an isolated
+stand per the [Docker stand lifecycle](docker-e2e-stands.md). Docker is not needed
+for every unit and component test and does not replace a narrower level
+that reliably checks the same contract.
 
-## Сверка с версией и первичные источники
+## Checking against the version and primary sources (Сверка с версией и первичные источники)
 
-Сверяй доступный API, флаги и поведение с фактической версией `pytest` в окружении
-проекта, а не по памяти: возможности и значения по умолчанию меняются между
-версиями. Точный набор плагинов и настроек — из конфигурации проекта.
+Check the available API, flags and behaviour against the actual version of `pytest` in the project
+environment, not from memory: capabilities and defaults change between
+versions. The exact set of plugins and settings comes from the project configuration.
 
-- [Документация pytest](https://docs.pytest.org/) — фикстуры, параметризация,
-  временные каталоги, `monkeypatch`.
-- [Стандартная библиотека: `unittest`](https://docs.python.org/3/library/unittest.html)
-  и [`tempfile`](https://docs.python.org/3/library/tempfile.html) — если проект
-  использует их вместо `pytest`.
+- [pytest documentation](https://docs.pytest.org/) — fixtures, parametrisation,
+  temporary directories, `monkeypatch`.
+- [Standard library: `unittest`](https://docs.python.org/3/library/unittest.html)
+  and [`tempfile`](https://docs.python.org/3/library/tempfile.html) — if the project
+  uses them instead of `pytest`.

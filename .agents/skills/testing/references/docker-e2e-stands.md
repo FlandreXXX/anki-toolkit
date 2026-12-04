@@ -1,112 +1,112 @@
-# Изолированные Docker-стенды для E2E
+# Isolated Docker stands for E2E (Изолированные Docker-стенды для E2E)
 
-Этот справочник владеет жизненным циклом E2E-стенда: изоляция, готовность,
-свидетельства, адресная очистка. Выбор уровня проверки и достоверность
-свидетельств — в [проектировании тестов](test-design.md); проверки проекта — у их
-фактических владельцев.
+This reference owns the lifecycle of an E2E stand: isolation, readiness,
+evidence, targeted cleanup. The choice of checking level and the trustworthiness of
+evidence are in [test design](test-design.md); the project checks belong to their
+actual owners.
 
-## Когда стенд нужен
+## When a stand is needed (Когда стенд нужен)
 
-Изолированный Docker-стенд предпочтителен, когда E2E-гарантию нельзя достоверно
-подтвердить более узкой проверкой. Для модульных и компонентных тестов Docker не
-нужен: стенд не заменяет более дешёвый уровень, который проверяет тот же контракт.
+An isolated Docker stand is preferable when an E2E guarantee cannot reliably
+be confirmed by a narrower check. For unit and component tests Docker is not
+needed: the stand does not replace a cheaper level that checks the same contract.
 
-Не используй уже работающие на компьютере пользователя сервисы как стенд: их
-состояние, данные и порты не принадлежат задаче. Проверки, которым действительно
-нужна нативная среда Windows или приложение вроде Anki, не выдавай за проверенные
-в контейнере: это отдельный, честно названный класс проверок. Доступ к
-пользовательской среде и изменение её состояния требуют соответствующих
-полномочий.
+Do not use services already running on the user's machine as a stand: their
+state, data and ports do not belong to the task. Do not present checks that genuinely
+need a native Windows environment or an application such as Anki as verified
+in a container: that is a separate, honestly named class of checks. Access to the
+user environment and changing its state require the corresponding
+powers.
 
-Реальные компоненты стенда поднимай и проверяй настоящими. Поведение продукта
-вспомогательным скриптом не подменяй, успешный результат не имитируй, для
-визуальных проверок анализируй настоящий вывод приложения, а не картинку,
-сгенерированную вместо него.
+Raise and check the real components of the stand with real ones. Do not replace the product's
+behaviour with a helper script, do not imitate a successful result, and for
+visual checks analyse the actual output of the application rather than an image
+generated in its place.
 
-## Доступность Docker на этой машине
+## Docker availability on this machine (Доступность Docker на этой машине)
 
-Docker установлен нативно в WSL2. Фактическое окружение устанавливай, а не
-предполагай:
+Docker is installed natively in WSL2. Establish the actual environment, do not
+assume it:
 
-- из Linux — штатный Docker CLI;
-- из Windows — обращение к фактическому WSL-дистрибутиву, например
-  `wsl.exe -d <дистрибутив> -- docker ...`, или равноценный штатный способ.
+- from Linux — the standard Docker CLI;
+- from Windows — access to the actual WSL distribution, for example
+  `wsl.exe -d <distribution> -- docker ...`, or an equivalent standard way.
 
-Имя дистрибутива и доступность daemon проверяются фактом (например
-`wsl.exe -l -v` и короткая проверка `docker version`). Учитывай преобразование
-путей и bind mounts между Windows и WSL: путь Windows в аргументе `-v` нужно
-передавать в форме, которую понимает daemon, а не в форме хостовой оболочки.
+The distribution name and the availability of the daemon are verified by fact (for example
+`wsl.exe -l -v` and a short `docker version` check). Take the conversion of
+paths and bind mounts between Windows and WSL into account: a Windows path in the `-v` argument must be
+passed in the form the daemon understands, not in the host shell's form.
 
-Не устанавливай Docker Desktop, не поднимай второй daemon, не открывай Docker TCP
-API и не меняй сетевую, пользовательскую или системную конфигурацию. При
-недоступности существующего Docker не обходи ограничение изменением окружения:
-сообщи ограничение и назови проверку невыполненной.
+Do not install Docker Desktop, do not raise a second daemon, do not open the Docker TCP
+API and do not change the network, user or system configuration. If the existing Docker is
+unavailable, do not bypass the restriction by changing the environment:
+report the limitation and name the check as not performed.
 
-Docker Compose не обязателен: для одной команды достаточно обычного CLI. Имя
-проекта Compose, если он используется, задавай явно (`-p <уникальное-имя>` или
-`COMPOSE_PROJECT_NAME`), чтобы ресурсы прогона не пересекались с чужими.
+Docker Compose is not mandatory: for one command the ordinary CLI is enough. Set the
+Compose project name explicitly if it is used (`-p <unique-name>` or
+`COMPOSE_PROJECT_NAME`) so that the run's resources do not collide with someone else's.
 
-## Жизненный цикл
+## Lifecycle (Жизненный цикл)
 
-### 1. Изоляция ресурсов прогона
+### 1. Isolation of the run's resources (Изоляция ресурсов прогона)
 
-До запуска закрепи принадлежность ресурсов текущему прогону: уникальное имя или
-метка контейнеров, отдельный Compose project, собственные сети, тома и порты.
-Порты публикуй на свободный порт, а не на предположительно свободный: конфликт с
-пользовательским сервисом недопустим. Временные образы собирай с меткой прогона,
-если они нужны. К рабочим и пользовательским сервисам не подключайся и чужие данные
-не изменяй.
+Before starting, pin the ownership of the resources to the current run: a unique name or
+label for the containers, a separate Compose project, its own networks, volumes and ports.
+Publish ports on a free port rather than a presumably free one: a conflict with a
+user service is inadmissible. Build temporary images with the run's label
+if they are needed. Do not connect to work and user services and do not change
+someone else's data.
 
-Все созданные ресурсы должны быть перечислимы по этому признаку: иначе адресная
-очистка (п. 4) невозможна, и стенд не запускается.
+All created resources must be enumerable by that marker: otherwise the targeted
+cleanup (point 4) is impossible, and the stand is not started.
 
-### 2. Готовность
+### 2. Readiness (Готовность)
 
-Подними реальные необходимые компоненты и **докажи** их готовность: успешный запуск
-контейнера не равен готовности сервиса. Дождись наблюдаемого состояния —
-отвечающего порта, готовой схемы, доступного healthcheck — с ограниченным
-таймаутом и понятной диагностикой при истечении.
+Raise the real required components and **prove** their readiness: a successful container
+start does not equal service readiness. Wait for the observable state —
+a responding port, a ready schema, an available healthcheck — with a bounded
+timeout and clear diagnostics on expiry.
 
-### 3. Свидетельства
+### 3. Evidence (Свидетельства)
 
-До удаления ресурсов сохрани то, что нужно для разбора: логи контейнеров, коды
-выхода, отчёты теста, дампы состояния, скриншоты настоящего вывода. Место —
-каталог `reports/` задачи по
-[`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 2 или другое
-предусмотренное проектом. Свидетельства сохраняй и при падении теста: именно тогда
-они нужнее всего. Секреты в свидетельства не попадают.
+Before deleting the resources, preserve what is needed for the review: container logs, exit
+codes, test reports, state dumps, screenshots of the real output. The place is the
+task's `reports/` directory per
+[`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 2 or another
+one provided by the project. Preserve the evidence also when the test fails: that is exactly when
+it is needed most. Secrets must not end up in the evidence.
 
-### 4. Адресная очистка
+### 4. Targeted cleanup (Адресная очистка)
 
-По окончании прогона удали **все** ресурсы, принадлежащие этому стенду:
+At the end of the run delete **all** resources belonging to this stand:
 
-- контейнеры, включая остановленные;
-- временные тома, созданные для стенда;
-- сети и временные образы, собранные исключительно для стенда.
+- containers, including stopped ones;
+- temporary volumes created for the stand;
+- networks and temporary images built exclusively for the stand.
 
-Не оставляй ресурсы только потому, что тест завершился ошибкой. Очистка
-выполняется и при успехе, и при падении, и при частичном запуске; при
-прерывании — насколько позволяет среда.
+Do not leave resources behind just because the test finished with an error. Cleanup
+is performed both on success and on failure and on a partial run; on
+interruption — as far as the environment allows.
 
-Глобальные `docker system prune`, `docker volume prune`, `docker image prune -a` и
-аналогичные операции для уборки отдельного стенда **запрещены**. `compose down`
-сам по себе не является доказательством полной очистки: отдельно учитывай тома
-(`down -v`) и созданные образы. Не удаляй безусловно все образы сервисов, если они
-общие или существовали раньше.
+Global `docker system prune`, `docker volume prune`, `docker image prune -a` and
+similar operations for cleaning up a single stand are **forbidden**. `compose down`
+by itself is not proof of complete cleanup: account separately for volumes
+(`down -v`) and for the images created. Do not delete all service images
+unconditionally if they are shared or existed before.
 
-Не удаляй ресурс, принадлежность которого не доказана. При сомнении оставь его и
-сообщи.
+Do not delete a resource whose ownership is not proven. When in doubt, leave it and
+report it.
 
-### 5. Проверка результата очистки
+### 5. Verifying the cleanup result (Проверка результата очистки)
 
-Проверь фактическое отсутствие именно этих ресурсов тем же признаком
-принадлежности, по которому они создавались. Если очистка не подтверждена —
-отдельно укажи оставшиеся ресурсы и причину. Успешный тест не означает успешно
-завершённый жизненный цикл.
+Verify the actual absence of exactly these resources by the same ownership marker
+by which they were created. If the cleanup is not confirmed,
+state the remaining resources and the reason separately. A successful test does not mean a successfully
+completed lifecycle.
 
-### 6. Возобновление после аварии
+### 6. Resuming after a crash (Возобновление после аварии)
 
-При возобновлении после аварийного завершения сначала проверь оставшиеся ресурсы
-прежнего прогона и устрани только доказанно принадлежащие ему. Не обещай
-гарантированную очистку после полного аварийного прекращения среды: если daemon
-или хост недоступны, очистка невозможна, и это нужно назвать, а не скрыть.
+When resuming after an emergency termination, first check the remaining resources of the
+previous run and remove only those that provably belong to it. Do not promise
+guaranteed cleanup after a complete emergency termination of the environment: if the daemon
+or the host is unavailable, cleanup is impossible, and that must be stated, not hidden.

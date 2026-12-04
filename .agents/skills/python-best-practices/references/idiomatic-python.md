@@ -1,62 +1,62 @@
-# Идиоматичный Python
+# Idiomatic Python (Идиоматичный Python)
 
-Выбирай конструкцию по её семантике и минимальной поддерживаемой версии Python. Сверяйся с кодом рядом и контрактом задачи. [PEP 8](https://peps.python.org/pep-0008/) задаёт базовый стиль, а [The Zen of Python](https://peps.python.org/pep-0020/) — ориентиры читаемости, но ни то, ни другое не отменяет требования проекта и принятые в нём настройки линтера.
+Choose a construct by its semantics and by the minimum Python version you support. Check it against the surrounding code and the task contract. [PEP 8](https://peps.python.org/pep-0008/) defines the baseline style and [The Zen of Python](https://peps.python.org/pep-0020/) gives readability guidance, but neither overrides the project requirements and the linter settings adopted in it.
 
-## Модули, пакеты и публичный API
+## Modules, packages and the public API (Модули, пакеты и публичный API)
 
-- Держи связанные типы и поведение вместе. Имя модуля должно быть коротким и предметным. Подпакет оправдан, когда у него есть собственная ответственность. Не создавай `utils`, `helpers`, `common` или `misc` как места для несвязанных функций: такой модуль становится свалкой и источником циклических импортов.
-- Экспортируй наружу только нужные имена. Отсутствие явного `__all__` не делает внутренние имена приватными, а `__all__` без необходимости лишь расширяет публичную поверхность. Соглашение о приватности (`_internal`) соблюдай последовательно.
-- Избегай тяжёлой работы на импорте: чтения файлов, сети, запуска процессов, изменения глобального состояния. Импорт модуля не должен быть скрытым побочным эффектом. Ленивую инициализацию делай явной.
-- Не борись с циклическими импортами хаками вида `import` внутри функции, пока цикл не подтверждён. Цикл указывает на неверную границу ответственности; исправляй границу.
+- Keep related types and behaviour together. A module name should be short and specific. A subpackage is justified when it has its own responsibility. Do not create `utils`, `helpers`, `common` or `misc` as a home for unrelated functions: such a module turns into a dumping ground and a source of circular imports.
+- Export only the names that are needed. The absence of an explicit `__all__` does not make internal names private, and an unnecessary `__all__` only widens the public surface. Follow the privacy convention (`_internal`) consistently.
+- Avoid heavy work at import time: reading files, network access, starting processes, changing global state. Importing a module must not be a hidden side effect. Make lazy initialisation explicit.
+- Do not fight circular imports with hacks such as an `import` inside a function until the cycle is confirmed. A cycle points to a wrong responsibility boundary; fix the boundary.
 
-## Аннотации типов
+## Type annotations (Аннотации типов)
 
-- Аннотируй публичные функции и методы, структуры данных и нетривиальные внутренние границы. Тривиальные локальные переменные можно не аннотировать, если тип очевиден.
-- Проверка типов — отдельный слой, а не гарантия времени выполнения. Аннотации не валидируют вход, не выполняют приведение и не заменяют проверки на границе недоверенных данных.
-- Выбирай современный синтаксис, если он доступен минимальной версии проекта: `list[int]` вместо `typing.List` (3.9+), `X | None` вместо `Optional[X]` в аннотациях (3.10+), `typing.Self` (3.11+), оператор `type` для псевдонимов и `typing.override` (3.12+). Не смешивай в одном файле оба стиля без причины — ориентируйся на остальной код.
-- Используй `Protocol` для структурного контракта, `ABC` — когда нужна общая реализация или явная иерархия, `TypedDict` — для словарей с фиксированным набором ключей, `Literal` — для закрытых наборов значений, `Final` — для констант, `Annotated` — для метаданных без изменения типа.
-- Семантика аннотаций во времени выполнения зависит от версии: до появления ленивого вычисления ([PEP 649](https://peps.python.org/pep-0649/), Python 3.14) аннотации вычисляются при определении функции. Если код читает `__annotations__` (dataclasses, pydantic, FastAPI, DI-контейнеры), проверь поведение именно на целевой версии, а не полагайся на память.
-- `from __future__ import annotations` включай осознанно: он превращает аннотации в строки и меняет результат `typing.get_type_hints` в неочевидных случаях. Не добавляй его механически.
-- `Any`, `# type: ignore` и `cast` — это утверждения, которые отключают проверку. Оставляй их точечными, обоснованными и, где принято, с указанием причины.
+- Annotate public functions and methods, data structures and non-trivial internal boundaries. Trivial local variables may stay unannotated when the type is obvious.
+- Type checking is a separate layer, not a runtime guarantee. Annotations do not validate input, do not perform coercion and do not replace checks at the boundary of untrusted data.
+- Choose modern syntax when the project's minimum version supports it: `list[int]` instead of `typing.List` (3.9+), `X | None` instead of `Optional[X]` in annotations (3.10+), `typing.Self` (3.11+), the `type` operator for aliases and `typing.override` (3.12+). Do not mix both styles in one file without a reason — follow the rest of the code.
+- Use `Protocol` for a structural contract, `ABC` when a shared implementation or an explicit hierarchy is needed, `TypedDict` for dictionaries with a fixed set of keys, `Literal` for closed sets of values, `Final` for constants, `Annotated` for metadata that does not change the type.
+- The runtime semantics of annotations depend on the version: before lazy evaluation appeared ([PEP 649](https://peps.python.org/pep-0649/), Python 3.14) annotations are evaluated when the function is defined. If the code reads `__annotations__` (dataclasses, pydantic, FastAPI, DI containers), check the behaviour on the target version rather than relying on memory.
+- Enable `from __future__ import annotations` deliberately: it turns annotations into strings and changes the result of `typing.get_type_hints` in non-obvious cases. Do not add it mechanically.
+- `Any`, `# type: ignore` and `cast` are assertions that disable checking. Keep them pointwise, justified and, where that is the convention, with the reason stated.
 
-## Значения, изменяемость и владение
+## Values, mutability and ownership (Значения, изменяемость и владение)
 
-- Не используй изменяемое значение как значение по умолчанию (`[]`, `{}`, `set()`): объект создаётся один раз и разделяется между вызовами. Значение по умолчанию — `None` с явным созданием внутри функции.
-- Аргументы передаются по ссылке на объект. Функция, меняющая переданный список или словарь, меняет данные вызывающего. Если изменение не входит в контракт, работай с копией осознанно: `list(x)`, `dict(x)`, `copy.copy` для поверхностной копии и `copy.deepcopy` для глубокой. Глубокая копия дорога и не всегда нужна.
-- Различай поверхностную и глубокую копию при вложенных структурах: копия внешнего списка оставляет внутренние объекты общими.
-- Атрибуты класса, объявленные изменяемыми значениями, разделяются всеми экземплярами. Изменяемое состояние экземпляра создавай в `__init__`.
-- `is` сравнивает идентичность, `==` — значение. Для `None`, `True` и `False` используй `is`/`is not`. Для чисел, строк и остальных значений — `==`. Не полагайся на кэширование малых целых и интернирование строк как на контракт.
-- Различай «отсутствует» и «пустое»: `None` и `[]` — разные состояния. Если контракт их различает, проверяй явно `is None`, а не через истинность значения.
-- Сравнение с `float`: точное равенство почти всегда ошибка. Сравнивай с допуском (`math.isclose`) или используй `decimal.Decimal` там, где нужна десятичная арифметика, например для денег.
+- Do not use a mutable value as a default (`[]`, `{}`, `set()`): the object is created once and shared between calls. The default is `None` with explicit creation inside the function.
+- Arguments are passed by reference to an object. A function that mutates a passed list or dictionary mutates the caller's data. If the mutation is not part of the contract, work on a copy deliberately: `list(x)`, `dict(x)`, `copy.copy` for a shallow copy and `copy.deepcopy` for a deep one. A deep copy is expensive and not always needed.
+- Distinguish shallow and deep copies for nested structures: a copy of the outer list leaves the inner objects shared.
+- Class attributes declared with mutable values are shared by all instances. Create mutable instance state in `__init__`.
+- `is` compares identity, `==` compares value. For `None`, `True` and `False` use `is`/`is not`. For numbers, strings and other values use `==`. Do not rely on small-integer caching and string interning as a contract.
+- Distinguish "absent" from "empty": `None` and `[]` are different states. If the contract distinguishes them, check `is None` explicitly rather than through the truthiness of the value.
+- Comparison with `float`: exact equality is almost always a mistake. Compare with a tolerance (`math.isclose`) or use `decimal.Decimal` where decimal arithmetic is needed, for example for money.
 
-## Модели данных и коллекции
+## Data models and collections (Модели данных и коллекции)
 
-- Выбирай модель данных по потребности: `dataclass` — для агрегата полей, при необходимости `frozen=True`, `slots=True` и `order=True`; `NamedTuple` — для лёгкой неизменяемой структуры с поведением кортежа; обычный класс — когда нужны инварианты в конструкторе и собственная логика; `Enum` — для закрытого набора значений вместо «магических» строк и чисел.
-- Внешнюю валидацию и приведение типов не смешивай с доменной моделью без причины: библиотека валидации (например, pydantic) уместна на границе недоверенных данных, а не как универсальная замена dataclass во всём коде.
-- Понимания списков, множеств и словарей предпочитай ручному накоплению в простых преобразованиях. Для больших или ранних выходов используй генераторные выражения и `itertools`, чтобы не материализовать всю последовательность в памяти.
-- Используй подходящие структуры вместо ручной эмуляции: `collections.defaultdict`, `Counter`, `deque` (двусторонняя очередь), `heapq` (приоритетная очередь), `bisect` (поиск в отсортированном списке), `array`/`numpy` (плотные числовые данные). Не изобретай их поверх списка, если задача совпадает.
-- Для итерации по индексу используй `enumerate`, для параллельного обхода — `zip` (при необходимости `strict=True`, 3.10+). Не индексируй коллекцию вручную, если нужен только элемент.
-- Порядок элементов словаря сохраняется с Python 3.7, но не полагайся на порядок там, где он не часть контракта. Для множеств порядок не определён: если порядок влияет на вывод, задай его явно.
+- Choose the data model by need: `dataclass` for an aggregate of fields, with `frozen=True`, `slots=True` and `order=True` when needed; `NamedTuple` for a lightweight immutable structure with tuple behaviour; a regular class when invariants in the constructor and custom logic are needed; `Enum` for a closed set of values instead of "magic" strings and numbers.
+- Do not mix external validation and type coercion with the domain model without a reason: a validation library (for example pydantic) belongs at the boundary of untrusted data, not as a universal replacement for dataclass throughout the code.
+- Prefer list, set and dictionary comprehensions to manual accumulation in simple transformations. For large or early exits use generator expressions and `itertools` so that the whole sequence is not materialised in memory.
+- Use the appropriate structures instead of hand-rolled emulation: `collections.defaultdict`, `Counter`, `deque` (double-ended queue), `heapq` (priority queue), `bisect` (search in a sorted list), `array`/`numpy` (dense numeric data). Do not reinvent them on top of a list when the task matches.
+- Use `enumerate` to iterate by index and `zip` for parallel traversal (with `strict=True` where needed, 3.10+). Do not index a collection manually when only the element is needed.
+- Dictionary element order has been preserved since Python 3.7, but do not rely on order where it is not part of the contract. For sets the order is undefined: if order affects the output, set it explicitly.
 
-## Строки, пути и вывод
+## Strings, paths and output (Строки, пути и вывод)
 
-- Предпочитай f-строки для форматирования. Для логов используй ленивое форматирование средствами `logging` (`logger.info("x=%s", x)`), чтобы не строить строку при отключённом уровне.
-- Для путей используй `pathlib.Path`, а не ручную склейку строк с разделителями. Различай путь файловой системы и путь формата или URL. `Path.resolve()` приводит путь к абсолютному, но сам по себе не доказывает, что он остаётся внутри разрешённого корня — проверяй это отдельно.
-- Для чтения и записи задавай кодировку явно (`encoding="utf-8"`), не полагайся на локаль машины. Для бинарных данных используй режимы `rb`/`wb`.
-- `assert` предназначен для проверки инвариантов разработчика и отключается при запуске с `-O`. Никогда не используй его для валидации пользовательского ввода или проверки прав.
+- Prefer f-strings for formatting. For logs use lazy formatting through `logging` (`logger.info("x=%s", x)`) so that the string is not built while the level is disabled.
+- For paths use `pathlib.Path` rather than manually joining strings with separators. Distinguish a filesystem path from a format path or URL. `Path.resolve()` makes a path absolute, but by itself does not prove that it stays inside the permitted root — check that separately.
+- For reading and writing specify the encoding explicitly (`encoding="utf-8"`); do not rely on the machine locale. For binary data use the `rb`/`wb` modes.
+- `assert` is meant for checking developer invariants and is disabled when running with `-O`. Never use it to validate user input or to check permissions.
 
-## Сериализация и внешние данные
+## Serialisation and external data (Сериализация и внешние данные)
 
-- Модуль `json` не сериализует `datetime`, `Decimal`, множества, dataclass без явного преобразования и произвольные объекты. Преобразование делай явным, а не через `default=str`: неявное приведение теряет тип и маскирует ошибки схемы.
-- Стандартный `json` пишет `NaN` и `Infinity`, которые не входят в спецификацию JSON. Для обмена с внешними системами это может нарушить совместимость.
-- Сохраняй различие `null`, отсутствующего ключа и пустой коллекции: для внешней схемы это разные состояния. Не нормализуй их молча.
-- При разборе чисел учитывай точность: по умолчанию `json` разбирает дробные числа в `float`. Для денег и больших целых используй `parse_float=Decimal`, `parse_int` или явную схему.
-- Не разбирай `pickle`, `yaml.load`, XML и архивы из недоверенных источников без безопасного режима. Подробности — в материале о надёжности и безопасности.
-- `tomllib` (3.11+) читает TOML, но не пишет его. Не используй это как аргумент за собственный парсер, если нужна запись: возьми поддерживаемую библиотеку проекта.
+- The `json` module does not serialise `datetime`, `Decimal`, sets, dataclass without explicit conversion or arbitrary objects. Do the conversion explicitly rather than with `default=str`: implicit coercion loses the type and masks schema errors.
+- The standard `json` writes `NaN` and `Infinity`, which are outside the JSON specification. For exchange with external systems this can break compatibility.
+- Preserve the distinction between `null`, an absent key and an empty collection: for an external schema these are different states. Do not normalise them silently.
+- When parsing numbers take precision into account: by default `json` parses fractional numbers into `float`. For money and large integers use `parse_float=Decimal`, `parse_int` or an explicit schema.
+- Do not parse `pickle`, `yaml.load`, XML and archives from untrusted sources without a safe mode. Details are in the material on reliability and security.
+- `tomllib` (3.11+) reads TOML but does not write it. Do not use that as an argument for your own parser if writing is needed: take the library the project supports.
 
-## Совместимость с версией Python
+## Compatibility with the Python version (Совместимость с версией Python)
 
-- Проверяй минимальную поддерживаемую версию в `requires-python` в `pyproject.toml` (или `python_requires` в `setup.py`), `target-version` в конфигурации ruff, матрице CI и целевых окружениях. Используй только синтаксис и API, доступные этой версии.
-- Классификаторы `Programming Language :: Python :: X.Y`, `requires-python` и фактически тестируемая матрица должны согласовываться. Расхождение — дефект конфигурации, а не деталь оформления.
-- Не повышай минимальную версию только потому, что новая возможность удобна. Повышение `requires-python` — изменение публичного контракта пакета.
-- Не закрепляй текущую версию Python в этом руководстве как постоянное требование.
+- Check the minimum supported version in `requires-python` in `pyproject.toml` (or `python_requires` in `setup.py`), `target-version` in the ruff configuration, the CI matrix and the target environments. Use only syntax and APIs available in that version.
+- The `Programming Language :: Python :: X.Y` classifiers, `requires-python` and the matrix actually tested must agree. A mismatch is a configuration defect, not a formatting detail.
+- Do not raise the minimum version just because a new feature is convenient. Raising `requires-python` is a change to the package's public contract.
+- Do not fix the current Python version in this guide as a permanent requirement.
