@@ -31,6 +31,10 @@ def _public_dict(fields: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _public = partial(asdict, dict_factory=_public_dict)
+match_payload = partial(
+    asdict,
+    dict_factory=lambda fields: {key: value for key, value in fields if key != "user_contours"},
+)
 
 
 def add_commands(
@@ -85,10 +89,14 @@ def add_commands(
         ("edit", "изменить запись"),
         ("remove", "удалить запись"),
         ("preview", "проверить морный контур перед сохранением"),
+        ("identify-contours", "указать известную семантику сохранённого архива"),
     ):
         command = entries.add_parser(action, help=description, description=description)
         add_common(command)
-        if action != "list":
+        if action == "identify-contours":
+            command.add_argument("--sha256", required=True, help="SHA-256 установленного архива")
+            command.add_argument("--semantics", required=True, choices=("legacy", "current"))
+        elif action != "list":
             command.add_argument("term", metavar="НАПИСАНИЕ")
             command.add_argument("reading", metavar="ЧТЕНИЕ")
         if action in {"add", "edit", "preview"}:
@@ -138,7 +146,7 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
                     "reading_mismatch": EXIT_NOT_FOUND,
                     "no_dictionary": EXIT_UNAVAILABLE,
                 }[found.status]
-                return code, asdict(found)
+                return code, match_payload(found)
             case "check-updates":
                 checks = service.check_updates(args.id)
                 code = max(
@@ -172,6 +180,9 @@ def _user_command(
     action = args.user_command
     if action == "list":
         return 0, {"entries": [asdict(item) for item in service.user_entries()]}
+    if action == "identify-contours":
+        service.set_user_contour_semantics(args.sha256, args.semantics)
+        return 0, {"status": "identified", "sha256": args.sha256, "semantics": args.semantics}
     previous = None
     if action in {"edit", "remove"}:
         key = term_key(args.term), reading_key(args.reading)

@@ -20,7 +20,6 @@ from anki_toolkit.modules.pitch_accent import (
     interpret,
     segment_morae,
 )
-from anki_toolkit.modules.pitch_accent.tones import interpret_stored
 
 from . import dictionary_directory
 from .preview import contour_html
@@ -426,7 +425,7 @@ class EntryDialog(_qt.QDialog):
         self._invalidate()
         tones = (None,) * self.table.columnCount()
         if position is not None:
-            contour = interpret_stored(position, self.morae)
+            contour = interpret(position, len(self.morae))
             tones = (*contour.tones, contour.following_tone)
         row = self.table.rowCount()
         self.table.insertRow(row)

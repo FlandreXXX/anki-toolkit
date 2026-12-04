@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -7,7 +9,6 @@ import pytest
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
-from anki_toolkit.dictionaries.user import UserEntry
 from anki_toolkit.modules.pitch_accent import analyze, interpret, parse_input, segment_morae
 from anki_toolkit.modules.pitch_accent.reading import parse_request
 
@@ -75,21 +76,76 @@ def test_user_dictionary_matches_latin_terms_across_widths(tmp_path: Path) -> No
     assert service.user_entries() == ()
 
 
-def test_legacy_user_contour_with_split_morae(tmp_path: Path) -> None:
-    data = tmp_path / "data"
-    entry = UserEntry("客", "きャく", ("LHLH", "HL"))
-    DictionaryService(data)._save_user_entries(None, (entry,))
-    service = DictionaryService(data)
+def test_current_user_contour_with_mixed_kana(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path)
+    entry = service.save_user_entry("客", "きャく", ("HHL", 2, "HL"))
+    service = DictionaryService(tmp_path)
     assert service.user_entries() == (entry,)
     for spelling in ("きャく", "きゃく"):
         result = analyze(f"{spelling}{{客}}", service)
         assert result.status == "found" and result.selected == 0
         assert [variant.contour for variant in result.variants] == [
-            interpret("LLH", 2),
+            interpret("HHL", 2),
+            interpret(2, 2),
             interpret("HL", 2),
         ]
     with pytest.raises(DictionaryError):
-        service.save_user_entry(entry.term, entry.reading, entry.positions, previous=entry)
+        service.save_user_entry(entry.term, entry.reading, ("LHLH",), previous=entry)
+
+
+def test_identify_unmarked_current_archive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    service = DictionaryService(tmp_path)
+    entry = service.save_user_entry("客", "きャく", ("HHL", 0))
+    digest = service.verify("user").archive.sha256
+    with closing(sqlite3.connect(tmp_path / ARCHIVES_NAME)) as db, db:
+        db.execute("UPDATE sources SET manifest = json_remove(manifest, '$.user_contours')")
+    result = analyze("きゃく{客}", service)
+    ambiguous, identical = result.variants
+    assert ambiguous.contour is None and ambiguous.diagnostic is not None
+    assert "не установлена версия" in ambiguous.diagnostic.message
+    assert identical.contour == interpret(0, 2)
+    assert result.selected == 1
+    with pytest.raises(DictionaryError, match="客"):
+        service.user_entries()
+    options = ["--data-dir", str(tmp_path), "--json"]
+    assert (
+        main(
+            [
+                "dictionary",
+                "user",
+                "identify-contours",
+                "--sha256",
+                digest,
+                "--semantics",
+                "current",
+                *options,
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["status"] == "identified"
+    assert service.verify("user").archive.sha256 == digest
+    assert service.user_entries() == (entry,)
+    with pytest.raises(DictionaryError, match="уже установлена"):
+        service.set_user_contour_semantics(digest, "legacy")
+    assert main(["pitch", "analyze", "きゃく{客}", *options]) == 0
+    result_json = json.loads(capsys.readouterr().out)
+    assert result_json["schema_version"] == 1 and result_json["selected"] == 0
+    match = result_json["variants"][0]["match"]
+    assert set(match) == {
+        "term",
+        "reading",
+        "pitch",
+        "source_id",
+        "revision",
+        "priority",
+        "record_order",
+        "variant_order",
+    }
+    assert main(["dictionary", "lookup", "--term", "客", "--reading", "きゃく", *options]) == 0
+    assert json.loads(capsys.readouterr().out)["matches"][0] == match
 
 
 @pytest.mark.parametrize(

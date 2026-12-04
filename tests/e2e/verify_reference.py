@@ -326,6 +326,7 @@ def main() -> None:
                 "native_config_action",
                 "import_confirmation",
                 "multi_reading_analysis",
+                "user_reading_priority",
                 "strict_input",
                 "filter",
                 "create",

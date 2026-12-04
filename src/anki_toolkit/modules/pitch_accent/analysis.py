@@ -51,9 +51,12 @@ class Analysis:
 
 def _interpret_match(match: Match, mora_count: int) -> Variant:
     try:
-        if match.source_id == "user":
+        if match.user_contours is not None:
             reading = normalize_kana_width(strip_japanese_field(match.reading))
-            return Variant(match, interpret_stored(match.pitch["position"], segment_morae(reading)))
+            contour = interpret_stored(
+                match.pitch["position"], segment_morae(reading), match.user_contours
+            )
+            return Variant(match, contour)
         return Variant(match, interpret(match.pitch["position"], mora_count))
     except ValueError as error:
         return Variant(match, diagnostic=Diagnostic("invalid_position", str(error)))

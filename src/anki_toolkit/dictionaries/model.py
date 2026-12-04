@@ -5,7 +5,10 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, Required, TypedDict
+from typing import TYPE_CHECKING, Literal, Required, TypedDict
+
+if TYPE_CHECKING:
+    from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 
@@ -167,6 +170,7 @@ class Match:
     priority: int
     record_order: int
     variant_order: int
+    user_contours: "ContourSemantics | None" = None
 
 
 @dataclass(frozen=True, slots=True)

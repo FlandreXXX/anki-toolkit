@@ -12,6 +12,7 @@ from tempfile import TemporaryFile
 from typing import IO, Any, Literal, cast
 
 from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key, term_pattern
+from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
 from .archive import CHUNK, MAX_ARCHIVE, Record, parse_stored_pitch, read_json
 from .lexical import LexicalEntry, ReadingFacts, ReadingLookup, facts, spelling_keys
@@ -313,6 +314,18 @@ class Stored:
     key: int
     token: str
     installation: Installation
+    user_contours: ContourSemantics | None = None
+
+
+def _user_contours(manifest: dict[str, Any], source: Source) -> ContourSemantics | None:
+    semantics = manifest.get("user_contours", "unknown")
+    if source.format == USER_SOURCE.format and source.id == USER_SOURCE.id:
+        if semantics in ("current", "legacy", "unknown"):
+            return semantics
+        raise ValueError("Неизвестный формат пользовательских контуров.")
+    if "user_contours" in manifest:
+        raise ValueError("Семантика пользовательских контуров указана у другого источника.")
+    return None
 
 
 def _stored(row: sqlite3.Row) -> Stored:
@@ -322,6 +335,7 @@ def _stored(row: sqlite3.Row) -> Stored:
             raise ValueError("метаданные должны быть текстом")
         manifest = read_json(raw.encode("utf-8"), "manifest")
         source = _source(manifest["source"])
+        semantics = _user_contours(manifest, source)
         report = manifest["archive"]
         archive = ArchiveReport(
             _archive_index(report["index"]),
@@ -358,7 +372,7 @@ def _stored(row: sqlite3.Row) -> Stored:
         raise DictionaryError(
             ErrorKind.METADATA_MISMATCH, "Повреждены сведения об установленном словаре.", row["id"]
         ) from error
-    return Stored(row["key"], row["token"], installation)
+    return Stored(row["key"], row["token"], installation, semantics)
 
 
 def _source(value: Any) -> Source:
@@ -484,6 +498,13 @@ def require(db: sqlite3.Connection, source_id: str) -> Stored:
     raise DictionaryError(ErrorKind.UNKNOWN_SOURCE, "Источник не установлен.", source_id)
 
 
+def set_user_contours(db: sqlite3.Connection, current: Stored, semantics: ContourSemantics) -> None:
+    db.execute(
+        "UPDATE main.sources SET manifest = json_set(manifest, '$.user_contours', ?) WHERE key = ?",
+        (semantics, current.key),
+    )
+
+
 def save(
     db: sqlite3.Connection,
     current: Stored | None,
@@ -496,6 +517,8 @@ def save(
     serialized.pop("priority")
     serialized.pop("state")
     serialized.pop("issue")
+    if installation.source.format == USER_SOURCE.format:
+        serialized["user_contours"] = "current"
     manifest = json_text(serialized)
     if current is None:
         key = db.execute(
@@ -718,7 +741,7 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
     # Обе стороны: и отсутствующий маркер источника, и лишний маркер удалённого.
     check_markers(db)
     # Манифест разбирается один раз на источник: строк вариантов у него может быть много.
-    revisions: dict[str, str] = {}
+    sources: dict[str, tuple[str, ContourSemantics | None]] = {}
     matches: list[Match] = []
     condition, search_term = _term_search(db, term_key, index_version(db))
     match_query, exists_query, _ = _TERM_QUERIES[condition]
@@ -731,22 +754,29 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
                 raise DictionaryError(
                     ErrorKind.INDEX_MISMATCH, "У точной акцентной записи отсутствуют варианты."
                 )
-            if source_id not in revisions:
-                revision = json.loads(manifest)["archive"]["index"]["revision"]
+            if source_id not in sources:
+                document = json.loads(manifest)
+                index = document["archive"]["index"]
+                revision = index["revision"]
                 if not isinstance(revision, str) or not revision.strip():
                     raise ValueError("Некорректная ревизия словаря.")
                 revision.encode("utf-8")
-                revisions[source_id] = revision
+                source = _source(document["source"])
+                if source.id != source_id or source.format != index["format"]:
+                    raise ValueError("Формат или ID источника расходится с манифестом.")
+                sources[source_id] = revision, _user_contours(document, source)
+            revision, semantics = sources[source_id]
             matches.append(
                 Match(
                     term,
                     reading,
                     parse_stored_pitch(pitch),
                     source_id,
-                    revisions[source_id],
+                    revision,
                     priority,
                     ordinal,
                     variant,
+                    semantics,
                 )
             )
     except DictionaryError as error:

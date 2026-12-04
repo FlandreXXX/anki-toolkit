@@ -1,8 +1,16 @@
+import json
+import sqlite3
+from contextlib import closing
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 
+from anki_toolkit.cli.main import main
+from tests.dictionary_fixtures import ARTICLE, READING_ARTICLES, archive, index, jmdict_file, pitch
+from tests.e2e.build_reference import build
 from tests.e2e.verify_reference import (
     UserPairs,
     _check_coverage,
@@ -10,6 +18,136 @@ from tests.e2e.verify_reference import (
     _check_request,
     _coverage,
 )
+
+
+def test_reference_from_apkg_crowdanki_and_raw_dictionaries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    values = {
+        "blank": " \u3000\t\n",
+        "restricted": "{標記}",
+        "ordinary": "{表記}",
+        "kana": "{ひょう}",
+        "tie": "{工場}",
+        "all": "*{工場}",
+    }
+    db_path = tmp_path / "source.sqlite3"
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("CREATE TABLE col(models TEXT)")
+        db.execute("CREATE TABLE notes(id INTEGER, guid TEXT, mid INTEGER, flds TEXT)")
+        db.execute("CREATE TABLE cards(id INTEGER, nid INTEGER)")
+        db.execute(
+            "INSERT INTO col VALUES (?)",
+            (json.dumps({"7": {"name": "Слова", "flds": [{"name": "Акцент", "ord": 1}]}}),),
+        )
+        db.executemany(
+            "INSERT INTO notes VALUES (?, ?, 7, ?)",
+            [
+                (i, guid, "Другое поле\x1f" + value)
+                for i, (guid, value) in enumerate(values.items())
+            ],
+        )
+        db.executemany("INSERT INTO cards VALUES (?, ?)", enumerate((1, 1, 2, 3, 4, 5)))
+    apkg = tmp_path / "source.apkg"
+    with ZipFile(apkg, "w") as package:
+        package.write(db_path, "collection.anki2")
+    crowd = tmp_path / "deck.json"
+    document = {
+        "note_models": [
+            {
+                "crowdanki_uuid": "model",
+                "name": "Слова",
+                "flds": [{"name": "X"}, {"name": "Акцент"}],
+            }
+        ],
+        "notes": [],
+        "children": [
+            {
+                "notes": [
+                    {"guid": guid, "note_model_uuid": "model", "fields": ["X", value]}
+                    for guid, value in values.items()
+                ],
+                "children": [],
+            }
+        ],
+    }
+    crowd.write_text(json.dumps(document), encoding="utf-8")
+    lexical = jmdict_file(tmp_path / "jm.xml", ARTICLE + READING_ARTICLES)
+    accent = archive(
+        tmp_path / "accent.zip", index("test"), [pitch(0, term="工場", reading="こうば")]
+    )
+    user = tmp_path / "user.json"
+    user.write_text(
+        json.dumps([{"term": "標記", "reading": "しるし", "positions": [0], "source": "Фикстура"}]),
+        encoding="utf-8",
+    )
+    edges = ["", " ", "\u3000", "\t\n", "-bad"]
+    config = {"note_types": {"Слова": "Акцент"}, "edge_inputs": edges}
+    reference = build(apkg, crowd, lexical, accent, config, user, {})
+    assert reference["cards"] == {
+        "blank": 0,
+        "restricted": 2,
+        "ordinary": 1,
+        "kana": 1,
+        "tie": 1,
+        "all": 1,
+    }
+    notes = reference["notes"]
+    assert {guid: note["value"] for guid, note in notes.items()} == values
+    assert notes["blank"]["mode"] == "empty_input"
+    assert notes["blank"]["readings"] == []
+    assert [record["mode"] for record in reference["edge"]] == ["invalid_input"] * len(edges)
+    assert [record["value"] for record in reference["edge"]] == edges
+    assert build(apkg, crowd, lexical, accent, config | {"edge_inputs": []}, user, {})["edge"] == []
+
+    def candidates(guid: str) -> list[tuple[str, str]]:
+        return [(item["reading"], item["decision"]) for item in notes[guid]["candidates"]]
+
+    assert candidates("restricted") == [("ひょうき", "limited"), ("しるし", "selected")]
+    assert notes["restricted"]["readings"] == ["しるし"]
+    assert notes["restricted"]["reason"] == "user_priority"
+    first, second = notes["restricted"]["candidates"]
+    assert first["facts"][0]["reading_priorities"] == ["ichi1"]
+    assert [fact["origin"] for fact in second["facts"]] == ["lexical", "user"]
+    [(ordinal, sense)] = second["facts"][0]["senses"]
+    assert (ordinal, sense["spellings"], sense["readings"]) == (1, ["標記"], ["しるし"])
+    assert sense["glosses"] == [{"text": "しるし", "language": "jpn", "type": None}]
+    assert candidates("ordinary") == [("ひょうき", "selected")]
+    assert candidates("kana") == [("ひょう", "selected")]
+    assert notes["kana"]["candidates"][0]["facts"][0]["senses"][0][0] == 2
+    assert candidates("tie") == [("こうば", "selected"), ("こうじょう", "ambiguous")]
+    assert notes["tie"]["reason"] == "source_order"
+    assert notes["all"]["reason"] == "all"
+    assert notes["all"]["readings"] == ["こうば", "こうじょう"]
+    assert candidates("all") == [("こうば", "selected"), ("こうじょう", "selected")]
+
+    empty = {
+        "guid": "blank",
+        "input": None,
+        "field_value": values["blank"],
+        "reason": "empty_input",
+    }
+    status, pairs = _check_request(empty | {"analysis": None}, notes["blank"], {}, {}, {})
+    assert (status, pairs) == ("empty_input", [])
+    _check_exit(None, status)
+    for value, expected in zip(edges, reference["edge"], strict=True):
+        code = main(["pitch", "analyze", "--data-dir", str(tmp_path), "--json", "--", value])
+        report = json.loads(capsys.readouterr().out)
+        edge = {"guid": value, "input": None, "field_value": value, "reason": "invalid_input"}
+        status, _ = _check_request(edge | {"analysis": report}, expected, {}, {}, {})
+        assert status == "invalid_input" and code == 5
+        _check_exit(code, status)
+        with pytest.raises(AssertionError):
+            _check_exit(0, status)
+        with pytest.raises(AssertionError):
+            _check_request(
+                edge | {"analysis": report | {"status": "empty_input"}}, expected, {}, {}, {}
+            )
+
+    document["children"][0]["notes"][0]["fields"][1] = "Другое значение"
+    crowd.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(AssertionError, match="APKG и CrowdAnki расходятся"):
+        build(apkg, crowd, lexical, accent, config, user, {})
 
 
 def test_multiple_explicit_readings_count_as_one_resolved_note() -> None:

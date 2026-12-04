@@ -23,6 +23,7 @@ _REVISIONS = {
     2: "4f363dfae4f89e20ba15b6a26edd275ab255d1e2",
     3: "5285fa5728c6693a6257efcb1452c263d4e92e71",
 }
+_FIXTURE = Path(__file__).with_name("historical-storage.zip")
 
 
 def _historical(root: Path, version: int, code: str, *paths: Path) -> None:
@@ -47,15 +48,21 @@ def _archives(data: Path) -> list[tuple[str, bytes]]:
         return db.execute("SELECT sha256, data FROM archives ORDER BY source").fetchall()
 
 
-def check(root: Path, version: int) -> None:
+def _generate(root: Path, version: int) -> None:
     data = root / f"data-{version}"
     fullwidth = "Ａ" * 10_000
-    ascii_key = "A" * len(fullwidth)
     accent = root / "pitch.zip"
     with ZipFile(accent, "w") as archive:
         archive.writestr("index.json", json.dumps(index("history")))
         rows = [pitch(0, term=fullwidth, reading="ご"), pitch(0, term="Ｔ[*?]語", reading="ご")]
         archive.writestr("term_meta_bank_1.json", json.dumps(rows, ensure_ascii=False))
+    external = root / "external.zip"
+    with ZipFile(external, "w") as archive:
+        archive.writestr("index.json", json.dumps(index("external-user")))
+        archive.writestr(
+            "term_meta_bank_1.json",
+            json.dumps([pitch(3, term="客", reading="きャく")], ensure_ascii=False),
+        )
     xml = root / "lexical.xml"
     xml.write_text(
         f"<JMdict><entry><ent_seq>1</ent_seq><k_ele><keb>{fullwidth}</keb></k_ele>"
@@ -76,14 +83,23 @@ service = DictionaryService(data)
 service.import_archive(accent, source_id="history")
 if argv[4] != "1":
     service.import_archive(lexical)
+else:
+    service.import_archive(Path(argv[5]), source_id="user")
 if argv[4] == "3":
-    service.save_user_entry("仮名", "きャ", ("HLL",))
+    service.save_user_entry("客", "きャく", ("HHL", "LHLH", 2))
 """,
         data,
         accent,
         xml,
         Path(str(version)),
+        external,
     )
+
+
+def check(root: Path, version: int) -> None:
+    data = root / f"data-{version}"
+    fullwidth = "Ａ" * 10_000
+    ascii_key = "A" * len(fullwidth)
     with closing(sqlite3.connect(data / INDEX_NAME)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == version
     service = DictionaryService(data)
@@ -121,12 +137,37 @@ if argv[4] == "3":
         assert (accent_reading.source_id, lexical.source_id) == ("history", "jmdict")
         qualifiers = lexical.senses[0][1].get("qualifiers")
         assert qualifiers is not None and qualifiers["fields"] == ["ling"]
+    else:
+        result = analyze("きゃく{客}", reopened)
+        assert result.status == "invalid_accent"
+        assert result.variants[0].match.source_id == "user"
+        assert result.variants[0].match.user_contours is None
     if version == 3:
+        archive = reopened.verify("user").archive
+        assert analyze("きゃく{客}", reopened).status == "invalid_accent"
+        assert _archives(data) == before
+        try:
+            reopened.set_user_contour_semantics(
+                archive.sha256, "legacy", operation=Operation(cancelled=cancel)
+            )
+        except DictionaryError as error:
+            assert error.kind == ErrorKind.CANCELLED
+        else:
+            raise AssertionError("Определение семантики не остановилось при отмене.")
+        assert analyze("きゃく{客}", reopened).status == "invalid_accent"
+        for _ in range(2):
+            reopened.set_user_contour_semantics(archive.sha256, "legacy")
+            reopened.rebuild("user")
+            assert reopened.verify("user").archive == archive
+            assert _archives(data) == before
         original = reopened.user_entries()
-        assert len(original) == 1 and original[0].positions == ("HLL",)
-        result = analyze("きゃ{仮名}", reopened)
-        assert result.status == "found" and result.selected == 0
-        assert result.variants[0].contour == interpret("HL", 1)
+        assert len(original) == 1 and original[0].positions == ("HL", "LLH", "LLL")
+        for reading in ("きャく", "きゃく"):
+            result = analyze(f"{reading}{{客}}", DictionaryService(data))
+            assert result.status == "found" and result.selected == 0
+            assert [variant.contour for variant in result.variants] == [
+                interpret(position, 2) for position in ("HL", "LLH", "LLL")
+            ]
         addition = reopened.save_user_entry("別", "べつ", (0,))
         assert reopened.user_entries() == (*original, addition)
         reopened.verify("user")
@@ -135,8 +176,20 @@ if argv[4] == "3":
 
 def main() -> None:
     with TemporaryDirectory() as work:
+        root = Path(work)
+        if sys.argv[1:] == ["--regenerate"]:
+            from zipfile import ZIP_DEFLATED
+
+            with ZipFile(_FIXTURE, "w", compression=ZIP_DEFLATED, compresslevel=9) as fixture:
+                for version in _REVISIONS:
+                    _generate(root, version)
+                    for path in sorted((root / f"data-{version}").glob("*.sqlite3")):
+                        fixture.write(path, path.relative_to(root))
+            return
+        with ZipFile(_FIXTURE) as fixture:
+            fixture.extractall(root)
         for version in _REVISIONS:
-            check(Path(work), version)
+            check(root, version)
 
 
 if __name__ == "__main__":

@@ -86,7 +86,11 @@ class _Archive(Protocol):
 
 @contextmanager
 def _open_source(
-    stream: IO[bytes], operation: Operation, format: SourceFormat | None = None
+    stream: IO[bytes],
+    operation: Operation,
+    format: SourceFormat | None = None,
+    *,
+    user_contours: user.ContourSemantics | None = None,
 ) -> Iterator[_Archive]:
     stream.seek(0)
     header = b""
@@ -96,7 +100,7 @@ def _open_source(
             chunk = stream.read(CHUNK)
     stream.seek(0)
     if format == "user":
-        yield user.UserArchive(stream, operation)
+        yield user.UserArchive(stream, operation, user_contours or "unknown")
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
     else:
@@ -352,7 +356,11 @@ class DictionaryService:
                     raise DictionaryError(
                         ErrorKind.CONFLICT, "ID уже занят источником другого формата.", source.id
                     )
-                if old.archive.sha256 == archive.digest and old.publication == publication:
+                if (
+                    old.archive.sha256 == archive.digest
+                    and old.publication == publication
+                    and current.user_contours in (None, "current")
+                ):
                     try:
                         return self._unchanged(db, current, operation)
                     except DictionaryError as error:
@@ -487,9 +495,11 @@ class DictionaryService:
                 if current.installation.source.format != "user":
                     raise DictionaryError(ErrorKind.CONFLICT, "ID user уже занят другим словарём.")
                 with storage.archive_copy(db, current, _DEFAULT_OPERATION) as stream:
-                    archive = user.UserArchive(stream, _DEFAULT_OPERATION)
+                    archive = user.UserArchive(
+                        stream, _DEFAULT_OPERATION, current.user_contours or "unknown"
+                    )
                     self._match_report(current, archive.scan())
-                    return current, archive.entries
+                    return current, archive.editable_entries()
         except DictionaryError as error:
             if error.kind == ErrorKind.STORAGE_MISSING:
                 return None, ()
@@ -497,6 +507,31 @@ class DictionaryService:
 
     def user_entries(self) -> tuple[user.UserEntry, ...]:
         return self._user_snapshot()[1]
+
+    def set_user_contour_semantics(
+        self,
+        digest: str,
+        semantics: Literal["legacy", "current"],
+        *,
+        operation: Operation = _DEFAULT_OPERATION,
+    ) -> None:
+        """Уточнить происхождение существующего архива без изменения его байтов."""
+        if semantics not in ("legacy", "current"):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите формат legacy или current.")
+        with self._storage.connect() as db, storage.transaction(db, write=True):
+            current = storage.require(db, user.SOURCE.id)
+            if current.user_contours is None or current.installation.archive.sha256 != digest:
+                raise DictionaryError(
+                    ErrorKind.CONFLICT, "Нет пользовательского архива с таким SHA-256."
+                )
+            if current.user_contours not in ("unknown", semantics):
+                raise DictionaryError(ErrorKind.CONFLICT, "Семантика этого архива уже установлена.")
+            with storage.archive_copy(db, current, operation) as stream:
+                archive = user.UserArchive(stream, operation, semantics)
+                self._match_report(current, archive.scan())
+            operation.check()
+            if current.user_contours == "unknown":
+                storage.set_user_contours(db, current, semantics)
 
     def save_user_entry(
         self,
@@ -546,7 +581,7 @@ class DictionaryService:
         self, current: storage.Stored | None, entries: tuple[user.UserEntry, ...]
     ) -> None:
         with BytesIO(storage.json_text([asdict(item) for item in entries]).encode("utf-8")) as raw:
-            archive = user.UserArchive(raw, _DEFAULT_OPERATION)
+            archive = user.UserArchive(raw, _DEFAULT_OPERATION, "current")
             self._publish(
                 raw,
                 archive,
@@ -610,7 +645,9 @@ class DictionaryService:
         try:
             with (
                 storage.archive_copy(db, current, operation) as stream,
-                _open_source(stream, operation, expected.index.format) as archive,
+                _open_source(
+                    stream, operation, expected.index.format, user_contours=current.user_contours
+                ) as archive,
             ):
                 if archive.digest != expected.sha256:
                     raise DictionaryError(

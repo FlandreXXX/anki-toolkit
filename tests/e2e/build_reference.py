@@ -46,8 +46,6 @@ def _can_read(reading: str) -> bool:
 
 
 def _parse(value: str) -> tuple[str, str | None, list[str]]:
-    if not value.strip():
-        return "empty_input", None, []
     prefix, bracket, tail = value.strip(" \u3000").partition("{")
     term = tail[:-1].strip(" \u3000")
     invalid = ("invalid_input", None, [])
@@ -370,8 +368,10 @@ def build(
         payload = json.dumps(stored, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         revisions["user"] = sha256(payload.encode()).hexdigest()
 
-    def expectation(value: str) -> dict[str, Any]:
-        mode, term, readings = parsed[value]
+    def expectation(value: str, *, note: bool = False) -> dict[str, Any]:
+        mode, term, readings = (
+            ("empty_input", None, []) if note and not value.strip() else parsed[value]
+        )
         candidates = []
         reason = "explicit" if mode == "multiple" else None
         if mode in {"auto", "all"} and term is not None:
@@ -399,7 +399,7 @@ def build(
         "revisions": revisions,
         "criteria": criteria,
         "cards": cards,
-        "notes": {guid: expectation(value) for guid, value in notes.items()},
+        "notes": {guid: expectation(value, note=True) for guid, value in notes.items()},
         "edge": [expectation(value) for value in edge],
     }
 

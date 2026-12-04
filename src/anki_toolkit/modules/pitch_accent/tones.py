@@ -7,6 +7,7 @@ from typing import Literal, cast
 from .reading import Mora
 
 type Tone = Literal["H", "L"]
+type ContourSemantics = Literal["current", "legacy", "unknown"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,23 +52,58 @@ def interpret(position: int | str, mora_count: int) -> Contour:
     )
 
 
-def interpret_stored(position: int | str, morae: tuple[Mora, ...]) -> Contour:
-    """Привести прежний контур со смешанными морами к текущей сегментации."""
-    try:
+def _legacy_widths(morae: tuple[Mora, ...]) -> tuple[int, ...]:
+    return tuple(
+        2 if len(mora.text) == 2 and (mora.text[0] < "ァ") != (mora.text[1] < "ァ") else 1
+        for mora in morae
+    )
+
+
+def _legacy_contour(position: int | str, widths: tuple[int, ...]) -> Contour:
+    former = interpret(position, sum(widths))
+    # У объединённой моры остаётся тон её начала. Следующий тон хранится отдельно.
+    offset = 0
+    tones: list[str] = []
+    for width in widths:
+        tones.append(former.tones[offset])
+        offset += width
+    return interpret("".join(tones) + (former.following_tone or ""), len(widths))
+
+
+def interpret_stored(
+    position: int | str, morae: tuple[Mora, ...], semantics: ContourSemantics
+) -> Contour:
+    """Вернуть контур только при установленной или однозначной семантике."""
+    if semantics == "current":
         return interpret(position, len(morae))
+    widths = _legacy_widths(morae)
+    if sum(widths) == len(morae):
+        return interpret(position, len(morae))
+    if semantics == "legacy":
+        return _legacy_contour(position, widths)
+    try:
+        current = interpret(position, len(morae))
+        if current == _legacy_contour(position, widths):
+            return current
+    except ValueError as error:
+        raise ValueError(_UNKNOWN_SEMANTICS) from error
+    raise ValueError(_UNKNOWN_SEMANTICS)
+
+
+_UNKNOWN_SEMANTICS = (
+    "Для сохранённого контура не установлена версия деления на моры. "
+    "Укажите семантику исходного пользовательского архива по его происхождению."
+)
+
+
+def validate_stored(
+    position: int | str, morae: tuple[Mora, ...], semantics: ContourSemantics
+) -> None:
+    if semantics != "unknown":
+        interpret_stored(position, morae, semantics)
+        return
+    # Для проверки целостности достаточно допустимости хотя бы в одном формате.
+    try:
+        interpret(position, len(morae))
     except ValueError:
-        # У объединённой моры остаётся тон её начала. Следующий тон хранится отдельно.
-        widths = tuple(
-            2 if len(mora.text) == 2 and (mora.text[0] < "ァ") != (mora.text[1] < "ァ") else 1
-            for mora in morae
-        )
-        former_count = sum(widths)
-        if former_count == len(morae):
-            raise
-        former = interpret(position, former_count)
-        offset = 0
-        tones: list[str] = []
-        for width in widths:
-            tones.append(former.tones[offset])
-            offset += width
-        return interpret("".join(tones) + (former.following_tone or ""), len(morae))
+        interpret(position, sum(_legacy_widths(morae)))

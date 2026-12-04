@@ -10,10 +10,12 @@ from hashlib import file_digest, sha256
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from anki_toolkit import __version__
 from anki_toolkit.anki import dictionary_directory
@@ -92,11 +94,35 @@ def _contour_rows(view: Any) -> list[tuple[str, ...]]:
     ]
 
 
-def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool]:
+def _configuration(data_dir: Path) -> dict[str, bool]:
+    before = _files(data_dir)
+    with TemporaryDirectory() as work:
+        isolated = Path(work) / "dictionaries"
+        copytree(data_dir, isolated)
+        with ZipFile(Path(__file__).with_name("historical-storage.zip")) as fixture:
+            fixture.extractall(
+                work, [name for name in fixture.namelist() if name.startswith("data-3/")]
+            )
+        historical = DictionaryService(Path(work) / "data-3")
+        historical.set_user_contour_semantics(historical.verify("user").archive.sha256, "legacy")
+        (legacy,) = historical.user_entries()
+        outcome = _configuration_copy(DictionaryService(isolated), isolated, legacy)
+    assert _files(data_dir) == before
+    return outcome
+
+
+def _configuration_copy(
+    service: DictionaryService, data_dir: Path, legacy: UserEntry
+) -> dict[str, bool]:
     adapter = import_module("anki_toolkit.anki.config_dialog")
+    dialog_type = adapter.ConfigDialog
     action = _AQ.mw.addonManager.configAction("anki_toolkit_config")
     assert action is not None
     failures: list[str] = []
+    initial = service.user_entries()
+    for entry in initial:
+        if entry.key[0] == "工場":
+            service.remove_user_entry(entry)
     existing = service.user_entries()
     existing_terms = {item.term for item in existing}
     term = "お嬢さん"
@@ -199,11 +225,11 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
     def exercise() -> None:
         dialog = _QT.QApplication.activeModalWidget()
         try:
-            legacy = adapter.EntryDialog(UserEntry("客", "きャく", ("LHLH",)), dialog)
-            click(legacy, "previewEntry")
-            assert _contour_rows(legacy.view) == [("··●", "●●·")]
-            assert legacy.entry.positions == ("LLH",)
-            legacy.reject()
+            entry = adapter.EntryDialog(legacy, dialog)
+            click(entry, "previewEntry")
+            assert _contour_rows(entry.view) == [("●··", "·●·"), ("··●", "●●·"), ("···", "●●●")]
+            assert entry.entry.positions == ("HL", "LLH", "LLL")
+            entry.reject()
 
             def unexpected_failure() -> None:
                 raise RuntimeError("Проверка фонового отказа.")
@@ -213,14 +239,10 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
             assert dialog.isEnabled()
             assert dialog.status.text() == "Словарная операция завершилась с ошибкой."
 
-            assert isinstance(dialog, adapter.ConfigDialog)
+            assert isinstance(dialog, dialog_type)
             assert dialog.service.user_entries() == (*existing, other)
             assert set(dialog.ids) == {item.source.id for item in service.list()}
             check_import(dialog)
-            assert (
-                dictionary_directory(Path(_AQ.mw.addonManager.addonsFolder("anki_toolkit_config")))
-                == data_dir
-            )
             tabs = dialog.findChild(_QT.QTabWidget)
             tabs.setCurrentWidget(dialog.findChild(_QT.QWidget, "analysisTab"))
             analysis_input = dialog.findChild(_QT.QLineEdit, "analysisInput")
@@ -238,6 +260,17 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
             first_contour, second_contour = sections.split("工場 — こうば", 1)
             assert "じょ" in first_contour and "ば" in second_contour
             assert _contour_rows(result_view) == [("·●●··", "●··●●"), ("·●●·", "●··●")]
+            override = service.save_user_entry("工場", "こうば", ("HHHL",))
+            try:
+                analysis_input.setText("{工場}")
+                click(dialog, "analyze")
+                _wait_for_save(dialog)
+                rendered = result_view.toPlainText()
+                assert "工場 — こうば" in rendered
+                assert "Альтернативные чтения — こうじょう" in rendered
+                assert _contour_rows(result_view) == [("●●●·", "···●")]
+            finally:
+                service.remove_user_entry(override)
             analysis_input.setText("工場")
             click(dialog, "analyze")
             _wait_for_save(dialog)
@@ -291,8 +324,14 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
         finally:
             dialog.accept()
 
+    def open_copy(path: Path, parent: Any) -> Any:
+        addon = Path(_AQ.mw.addonManager.addonsFolder("anki_toolkit_config"))
+        assert path == dictionary_directory(addon)
+        return dialog_type(data_dir, parent)
+
     _QT.QTimer.singleShot(20, exercise)
-    action()
+    with patch.object(adapter, "ConfigDialog", open_copy):
+        action()
     service.remove_user_entry(other)
     assert not failures, "\n".join(failures)
     assert service.user_entries() == existing
@@ -301,6 +340,7 @@ def _configuration(service: DictionaryService, data_dir: Path) -> dict[str, bool
             "native_config_action",
             "import_confirmation",
             "multi_reading_analysis",
+            "user_reading_priority",
             "strict_input",
             "filter",
             "create",
@@ -348,7 +388,7 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
     media = _files(Path(col.media.dir()))
     dictionary = DictionaryService(data_dir)
     if phase == "configuration":
-        outcome = _configuration(dictionary, data_dir)
+        outcome = _configuration(data_dir)
         assert _collection_state(col) == original and _files(Path(col.media.dir())) == media
         return outcome
     apkg_hash = _sha(package)

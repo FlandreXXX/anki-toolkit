@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterator
-from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anki_toolkit.core.config import DictionariesConfig
 
-from .dictionary import EXIT_INVALID, EXIT_NOT_FOUND, EXIT_UNAVAILABLE, error_code
+from .dictionary import EXIT_INVALID, EXIT_NOT_FOUND, EXIT_UNAVAILABLE, error_code, match_payload
 
 if TYPE_CHECKING:
     from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis
@@ -85,10 +84,10 @@ def json_document(result: Analysis | RequestAnalysis) -> dict[str, Any]:
     from anki_toolkit.modules.pitch_accent import RequestAnalysis
 
     if isinstance(result, RequestAnalysis):
-        body = asdict(result)
+        body = match_payload(result)
         body["analyses"] = [json_document(item) for item in result.analyses]
         return {"schema_version": 2, **body}
-    body = asdict(result)
+    body = match_payload(result)
     parsed = body.pop("parsed")
     return {
         "schema_version": 1,

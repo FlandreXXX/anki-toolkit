@@ -6,7 +6,12 @@ from typing import IO
 
 from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.modules.pitch_accent.reading import parse_input, segment_morae
-from anki_toolkit.modules.pitch_accent.tones import interpret, interpret_stored
+from anki_toolkit.modules.pitch_accent.tones import (
+    ContourSemantics,
+    interpret,
+    interpret_stored,
+    validate_stored,
+)
 
 from .archive import Record, archive_hash, read_json
 from .model import (
@@ -43,11 +48,11 @@ class UserEntry:
 
 
 def validated(term: str, reading: str, positions: tuple[int | str, ...]) -> UserEntry:
-    return _validate(term, reading, positions, stored=False)
+    return _validate(term, reading, positions, "current")
 
 
 def _validate(
-    term: str, reading: str, positions: tuple[int | str, ...], *, stored: bool
+    term: str, reading: str, positions: tuple[int | str, ...], semantics: ContourSemantics
 ) -> UserEntry:
     if not (isinstance(term, str) and isinstance(reading, str) and isinstance(positions, tuple)):
         raise ValueError("Запись имеет неверный формат.")
@@ -56,16 +61,16 @@ def _validate(
     if not positions:
         raise ValueError("Укажите хотя бы один тональный вариант.")
     for position in positions:
-        if stored:
-            interpret_stored(position, moras)
-        else:
-            interpret(position, len(moras))
+        validate_stored(position, moras, semantics)
     return UserEntry(pair.term, pair.reading, positions)
 
 
 class UserArchive:
-    def __init__(self, stream: IO[bytes], operation: Operation) -> None:
+    def __init__(
+        self, stream: IO[bytes], operation: Operation, semantics: ContourSemantics
+    ) -> None:
         self.operation = operation
+        self.semantics: ContourSemantics = semantics
         self.digest, self.size = archive_hash(stream, operation)
         self.index = ArchiveIndex(
             SOURCE.title, self.digest, "user", None, None, None, None, None, False, None, None
@@ -84,13 +89,36 @@ class UserArchive:
             ):
                 raise ValueError("Сохранённая запись имеет неверный формат.")
             self.entries = tuple(
-                _validate(item["term"], item["reading"], tuple(item["positions"]), stored=True)
+                _validate(item["term"], item["reading"], tuple(item["positions"]), semantics)
                 for item in document
             )
             if len({item.key for item in self.entries}) != len(self.entries):
                 raise ValueError("В словаре найдены одинаковые пары.")
         except ValueError as error:
             raise DictionaryError(ErrorKind.INVALID_ARCHIVE, str(error), SOURCE.id) from error
+
+    def editable_entries(self) -> tuple[UserEntry, ...]:
+        if self.semantics == "current":
+            return self.entries
+        entries = []
+        for item in self.entries:
+            morae = segment_morae(parse_input(f"{item.reading}{{{item.term}}}").display_reading)
+            positions = []
+            for position in item.positions:
+                try:
+                    contour = interpret_stored(position, morae, self.semantics)
+                except ValueError as error:
+                    raise DictionaryError(
+                        ErrorKind.CONFLICT, f"{item.term} — {item.reading}. {error}", SOURCE.id
+                    ) from error
+                explicit = "".join(contour.tones) + (contour.following_tone or "")
+                try:
+                    same = interpret(position, len(morae)) == contour
+                except ValueError:
+                    same = False
+                positions.append(position if same else explicit)
+            entries.append(UserEntry(item.term, item.reading, tuple(positions)))
+        return tuple(entries)
 
     def scan(
         self, consume: Callable[[Record], None] | None = None, *, row_limit: int | None = None
