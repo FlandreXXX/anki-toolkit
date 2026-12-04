@@ -27,6 +27,7 @@ anki-toolkit = "anki_toolkit.cli.main:main"
 dev = [
   "pyright==1.1.414",
   "pytest==9.2.0",
+  "pytest-benchmark==5.3.1",
   "ruff==0.17.6",
 ]
 

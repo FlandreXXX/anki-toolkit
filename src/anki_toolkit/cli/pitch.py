@@ -1,0 +1,127 @@
+"""Команда анализа японского акцента и представление результата."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from anki_toolkit.core.config import DictionariesConfig
+
+from .dictionary import EXIT_INVALID, EXIT_NOT_FOUND, EXIT_UNAVAILABLE, error_code, match_payload
+
+if TYPE_CHECKING:
+    from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis
+
+
+def add_commands(
+    parser: argparse.ArgumentParser, add_common: Callable[[argparse.ArgumentParser], None]
+) -> None:
+    actions = parser.add_subparsers(dest="pitch_command", metavar="<действие>", required=True)
+    command = actions.add_parser("analyze", help="разобрать чтение и найти точный акцент")
+    command.add_argument(
+        "field",
+        metavar="ЗАПРОС",
+        help="{написание}, чтение{написание}, чтение,чтение{написание} или *{написание}",
+    )
+    add_common(command)
+
+
+def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | RequestAnalysis]:
+    from anki_toolkit.dictionaries import DictionaryService, ErrorKind
+    from anki_toolkit.modules.pitch_accent import (
+        Analysis,
+        Diagnostic,
+        RequestAnalysis,
+        analyze_request,
+    )
+    from anki_toolkit.modules.pitch_accent.reading import parse_request
+
+    path = Path(config.data_dir) if config.data_dir is not None else None
+    try:
+        result = analyze_request(value, DictionaryService(path))
+    except KeyboardInterrupt:
+        diagnostic = Diagnostic("cancelled", "Анализ отменён.", ErrorKind.CANCELLED)
+        try:
+            request = parse_request(value)
+        except ValueError:
+            result = RequestAnalysis("dictionary_error", value, diagnostic=diagnostic)
+        else:
+            result = (
+                Analysis("dictionary_unavailable", value, diagnostic=diagnostic)
+                if request.mode == "single"
+                else RequestAnalysis(
+                    "dictionary_error", value, request.mode, request.term, diagnostic=diagnostic
+                )
+            )
+    if result.diagnostic is not None and result.diagnostic.dictionary_kind is not None:
+        return error_code(result.diagnostic.dictionary_kind), result
+    return {
+        "found": 0,
+        "not_found": EXIT_NOT_FOUND,
+        "reading_mismatch": EXIT_NOT_FOUND,
+        "dictionary_unavailable": EXIT_UNAVAILABLE,
+        "invalid_accent": EXIT_INVALID,
+        "invalid_input": EXIT_INVALID,
+        "partial": 0,
+        "no_accent": EXIT_NOT_FOUND,
+        "no_accent_dictionary": EXIT_UNAVAILABLE,
+        "reading_not_found": EXIT_NOT_FOUND,
+        "no_reading_dictionary": EXIT_UNAVAILABLE,
+        "dictionary_error": max(
+            (
+                error_code(item.diagnostic.dictionary_kind)
+                for item in getattr(result, "analyses", ())
+                if item.diagnostic is not None and item.diagnostic.dictionary_kind is not None
+            ),
+            default=EXIT_UNAVAILABLE,
+        ),
+    }[result.status], result
+
+
+def json_document(result: Analysis | RequestAnalysis) -> dict[str, Any]:
+    from anki_toolkit.modules.pitch_accent import RequestAnalysis
+
+    if isinstance(result, RequestAnalysis):
+        body = match_payload(result)
+        body["analyses"] = [json_document(item) for item in result.analyses]
+        return {"schema_version": 2, **body}
+    body = match_payload(result)
+    parsed = body.pop("parsed")
+    return {
+        "schema_version": 1,
+        "term": parsed["term"] if parsed else None,
+        "reading": parsed["reading"] if parsed else None,
+        "normalized_term": parsed["normalized_term"] if parsed else None,
+        "display_reading": parsed["display_reading"] if parsed else None,
+        **body,
+    }
+
+
+def lines(result: Analysis | RequestAnalysis) -> Iterator[str]:
+    from anki_toolkit.modules.pitch_accent import RequestAnalysis
+
+    if isinstance(result, RequestAnalysis):
+        if result.diagnostic is not None:
+            yield result.diagnostic.message
+        alternatives = [item.reading for item in result.candidates if item.decision != "selected"]
+        if alternatives:
+            yield "Другие чтения — " + ", ".join(alternatives)
+        for item in result.analyses:
+            yield from lines(item)
+        return
+    if result.parsed is not None:
+        yield f"{result.parsed.term} — {result.parsed.display_reading}"
+    if result.morae:
+        yield "Моры — " + "・".join(mora.text for mora in result.morae)
+    if result.diagnostic is not None:
+        yield result.diagnostic.message
+    if result.selected is not None:
+        variant = result.variants[result.selected]
+        assert variant.contour is not None
+        following = variant.contour.following_tone or "не задан"
+        yield f"Акцент — {''.join(variant.contour.tones)}, следующий тон — {following}."
+        yield f"Источник — {variant.match.source_id}, ревизия {variant.match.revision}."
+        if result.selected:
+            yield f"Перед выбранным акцентом пропущено непригодных вариантов — {result.selected}."

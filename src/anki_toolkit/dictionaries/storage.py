@@ -3,16 +3,19 @@
 import json
 import re
 import sqlite3
-import unicodedata
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, cast
+
+from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key, term_pattern
+from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
 from .archive import CHUNK, MAX_ARCHIVE, Record, parse_stored_pitch, read_json
+from .lexical import LexicalEntry, ReadingFacts, ReadingLookup, facts, spelling_keys
 from .model import (
     SOURCE_ID,
     ArchiveIndex,
@@ -27,8 +30,10 @@ from .model import (
     Statistics,
     Tag,
 )
+from .user import SOURCE as USER_SOURCE
 
 SCHEMA_VERSION = 1
+_INDEX_VERSION = 3
 BUSY_TIMEOUT = 2.0
 ARCHIVES_NAME = "archives.sqlite3"
 INDEX_NAME = "index.sqlite3"
@@ -64,6 +69,19 @@ _INDEX_SCHEMA = (
          ordinal INTEGER NOT NULL, pitch TEXT NOT NULL, PRIMARY KEY (entry, ordinal)
        ) WITHOUT ROWID""",
 )
+_LEXICAL_SCHEMA = (
+    """CREATE TABLE indexed.lexical_entries (
+         id INTEGER PRIMARY KEY, source TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+         ordinal INTEGER NOT NULL, document TEXT NOT NULL,
+         qualified INTEGER NOT NULL CHECK (qualified IN (0, 1)), UNIQUE (source, ordinal)
+       )""",
+    """CREATE TABLE indexed.lexical_keys (
+         term TEXT NOT NULL,
+         entry INTEGER NOT NULL REFERENCES lexical_entries(id) ON DELETE CASCADE,
+         PRIMARY KEY (term, entry)
+       ) WITHOUT ROWID""",
+    """CREATE INDEX indexed.lexical_entry_keys ON lexical_keys(entry)""",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +112,7 @@ _SCHEMA_QUERIES: dict[_SchemaName, _SchemaQueries] = {
         application_id="PRAGMA indexed.application_id",
         has_objects="SELECT 1 FROM indexed.sqlite_schema LIMIT 1",
         set_application_id=f"PRAGMA indexed.application_id = {_APPLICATION_ID}",
-        set_user_version=f"PRAGMA indexed.user_version = {SCHEMA_VERSION}",
+        set_user_version=f"PRAGMA indexed.user_version = {_INDEX_VERSION}",
         journal_mode="PRAGMA indexed.journal_mode",
         set_synchronous="PRAGMA indexed.synchronous = EXTRA",
     ),
@@ -129,7 +147,11 @@ def _missing(path: Path) -> bool:
 
 
 def _check_schema(
-    db: sqlite3.Connection, schema: _SchemaName, initial: tuple[str, ...] = ()
+    db: sqlite3.Connection,
+    schema: _SchemaName,
+    initial: tuple[str, ...] = (),
+    *,
+    write: bool = False,
 ) -> None:
     queries = _SCHEMA_QUERIES[schema]
     version = db.execute(queries.user_version).fetchone()[0]
@@ -144,7 +166,18 @@ def _check_schema(
             db.execute(statement)
         db.execute(queries.set_application_id)
         db.execute(queries.set_user_version)
-    elif version != SCHEMA_VERSION or application != _APPLICATION_ID:
+    elif schema == "indexed" and version == 2 and application == _APPLICATION_ID:
+        raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс.")
+    elif schema == "indexed" and version == 1 and application == _APPLICATION_ID:
+        if write:
+            for statement in _LEXICAL_SCHEMA:
+                db.execute(statement)
+            db.create_function("normalized_term", 1, term_key, deterministic=True)
+            db.execute("UPDATE indexed.entries SET term_key = normalized_term(term_key)")
+            db.execute(queries.set_user_version)
+    elif version != (_INDEX_VERSION if schema == "indexed" else SCHEMA_VERSION) or (
+        application != _APPLICATION_ID
+    ):
         if (
             schema == "indexed"
             and version == 0
@@ -253,7 +286,12 @@ def transaction(
         if index is not None:
             if index_name(db) != index:
                 raise DictionaryError(ErrorKind.CONFLICT, "Индекс изменился во время операции.")
-            _check_schema(db, "indexed", _INDEX_SCHEMA if initialize_index else ())
+            _check_schema(
+                db,
+                "indexed",
+                _INDEX_SCHEMA + _LEXICAL_SCHEMA if initialize_index else (),
+                write=write,
+            )
         yield
         db.execute("COMMIT")
     finally:
@@ -262,7 +300,7 @@ def transaction(
 
 
 def prepare_index(db: sqlite3.Connection) -> None:
-    _check_schema(db, "indexed", _INDEX_SCHEMA)
+    _check_schema(db, "indexed", _INDEX_SCHEMA + _LEXICAL_SCHEMA, write=True)
 
 
 def json_text(value: Any) -> str:
@@ -276,6 +314,18 @@ class Stored:
     key: int
     token: str
     installation: Installation
+    user_contours: ContourSemantics | None = None
+
+
+def _user_contours(manifest: dict[str, Any], source: Source) -> ContourSemantics | None:
+    semantics = manifest.get("user_contours", "unknown")
+    if source.format == USER_SOURCE.format and source.id == USER_SOURCE.id:
+        if semantics in ("current", "legacy", "unknown"):
+            return semantics
+        raise ValueError("Неизвестный формат пользовательских контуров.")
+    if "user_contours" in manifest:
+        raise ValueError("Семантика пользовательских контуров указана у другого источника.")
+    return None
 
 
 def _stored(row: sqlite3.Row) -> Stored:
@@ -285,6 +335,7 @@ def _stored(row: sqlite3.Row) -> Stored:
             raise ValueError("метаданные должны быть текстом")
         manifest = read_json(raw.encode("utf-8"), "manifest")
         source = _source(manifest["source"])
+        semantics = _user_contours(manifest, source)
         report = manifest["archive"]
         archive = ArchiveReport(
             _archive_index(report["index"]),
@@ -296,6 +347,8 @@ def _stored(row: sqlite3.Row) -> Stored:
             _tags(report["tag_definitions"]),
         )
         _check_report(archive)
+        if source.format != archive.index.format:
+            raise ValueError("форматы источника и архива расходятся")
         if source.id != row["id"]:
             raise ValueError("ID в метаданных не совпадает с ID источника")
         publication = manifest["publication"]
@@ -319,23 +372,37 @@ def _stored(row: sqlite3.Row) -> Stored:
         raise DictionaryError(
             ErrorKind.METADATA_MISMATCH, "Повреждены сведения об установленном словаре.", row["id"]
         ) from error
-    return Stored(row["key"], row["token"], installation)
-
-
-_CHANNELS = {"local", "yomitan", "github_release"}
+    return Stored(row["key"], row["token"], installation, semantics)
 
 
 def _source(value: Any) -> Source:
     """Проверить сохранённые сведения об источнике: типы, допустимые значения и канал."""
     if not isinstance(value, dict):
         raise ValueError("сведения об источнике не являются объектом")
-    source = Source(**value)
+    fields = {key: item for key, item in value.items() if key != "capability"}
+    if "capabilities" in value:
+        if not isinstance(value["capabilities"], list):
+            raise ValueError("возможности источника должны быть списком")
+        fields["capabilities"] = tuple(value["capabilities"])
+    source = Source(**fields)
+    if not _supported_format(source.format):
+        raise ValueError("недопустимый формат источника")
+    expected_channels = {
+        3: {"local", "yomitan", "github_release"},
+        "jmdict": {"local", "edrdg"},
+        "user": {"local"},
+    }
+    expected_capabilities = {
+        3: ("pitch",),
+        "jmdict": ("readings", "meanings"),
+        "user": ("pitch", "readings"),
+    }
     if (
-        source.channel not in _CHANNELS
-        or not _format_v3(source.format)
-        or source.capability != "pitch"
+        source.channel not in expected_channels[source.format]
+        or source.capabilities != expected_capabilities[source.format]
+        or ("capability" in value and value["capability"] != source.capabilities[0])
     ):
-        raise ValueError("недопустимый канал, формат или предметная возможность источника")
+        raise ValueError("формат источника не поддерживает указанный канал или возможность")
     if not isinstance(source.id, str) or not SOURCE_ID.fullmatch(source.id):
         raise ValueError("некорректный ID источника")
     if not isinstance(source.title, str) or not source.title.strip():
@@ -351,13 +418,13 @@ def _source(value: Any) -> Source:
     return source
 
 
-def _format_v3(value: object) -> bool:
-    return type(value) is int and value == 3
+def _supported_format(value: object) -> bool:
+    return (type(value) is int and value == 3) or value in ("jmdict", "user")
 
 
 def _archive_index(value: Any) -> ArchiveIndex:
     index = ArchiveIndex(**value)
-    if not _format_v3(index.format) or not isinstance(index.updatable, bool):
+    if not _supported_format(index.format) or not isinstance(index.updatable, bool):
         raise ValueError("некорректный формат или признак канала ZIP")
     if any(not isinstance(item, str) or not item.strip() for item in (index.title, index.revision)):
         raise ValueError("некорректное название или ревизия ZIP")
@@ -431,6 +498,13 @@ def require(db: sqlite3.Connection, source_id: str) -> Stored:
     raise DictionaryError(ErrorKind.UNKNOWN_SOURCE, "Источник не установлен.", source_id)
 
 
+def set_user_contours(db: sqlite3.Connection, current: Stored, semantics: ContourSemantics) -> None:
+    db.execute(
+        "UPDATE main.sources SET manifest = json_set(manifest, '$.user_contours', ?) WHERE key = ?",
+        (semantics, current.key),
+    )
+
+
 def save(
     db: sqlite3.Connection,
     current: Stored | None,
@@ -443,6 +517,8 @@ def save(
     serialized.pop("priority")
     serialized.pop("state")
     serialized.pop("issue")
+    if installation.source.format == USER_SOURCE.format:
+        serialized["user_contours"] = "current"
     manifest = json_text(serialized)
     if current is None:
         key = db.execute(
@@ -512,22 +588,32 @@ def priorities(db: sqlite3.Connection, ids: tuple[str, ...]) -> None:
     db.executemany("UPDATE main.sources SET priority = ? WHERE id = ?", enumerate(ids))
 
 
-def _width(text: str) -> str:
-    return unicodedata.normalize(
-        "NFC",
-        re.sub(r"[\uff61-\uff9f]+", lambda match: unicodedata.normalize("NFKC", match[0]), text),
-    )
-
-
 def keys(term: str, reading: str) -> tuple[str, str]:
-    return _width(term), unicodedata.normalize(
-        "NFC", unicodedata.normalize("NFD", _width(reading)).translate(_READING_TRANSLATION)
-    )
+    return term_key(term), reading_key(reading)
 
 
-_READING_TRANSLATION = str.maketrans(
-    {chr(code): chr(code - 0x60) for code in (*range(0x30A1, 0x30F7), 0x30FD, 0x30FE)}
-)
+def legacy_keys(term: str, reading: str) -> tuple[str, str]:
+    return normalize_kana_width(term), reading_key(reading)
+
+
+def index_version(db: sqlite3.Connection) -> int:
+    return db.execute("PRAGMA indexed.user_version").fetchone()[0]
+
+
+type _TermCondition = Literal[
+    "e.term_key = ?", "e.term_key GLOB ?", "normalized_term(e.term_key) = ?"
+]
+
+
+def _term_search(db: sqlite3.Connection, term: str, version: int) -> tuple[_TermCondition, str]:
+    """Вернуть условие точного поиска для ключей соответствующей схемы."""
+    if version == _INDEX_VERSION or not any(c.isascii() and c.isalpha() for c in term):
+        return "e.term_key = ?", term
+    pattern = term_pattern(term, limit=db.getlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH))
+    if pattern is not None:
+        return "e.term_key GLOB ?", pattern
+    db.create_function("normalized_term", 1, term_key, deterministic=True)
+    return "normalized_term(e.term_key) = ?", term
 
 
 class IndexWriter:
@@ -548,6 +634,18 @@ class IndexWriter:
         self.db.executemany(
             "INSERT INTO indexed.variants VALUES (?, ?, ?)",
             ((entry, order, json_text(pitch)) for order, pitch in enumerate(pitches)),
+        )
+        self.ordinal += 1
+
+    def add_lexical(self, record: LexicalEntry) -> None:
+        cursor = self.db.execute(
+            "INSERT INTO indexed.lexical_entries(source, ordinal, document, qualified) "
+            "VALUES (?, ?, ?, 1)",
+            (self.source_id, self.ordinal, json_text(record)),
+        )
+        self.db.executemany(
+            "INSERT INTO indexed.lexical_keys VALUES (?, ?)",
+            ((term, cursor.lastrowid) for term in spelling_keys(record)),
         )
         self.ordinal += 1
 
@@ -579,13 +677,16 @@ def check_markers(db: sqlite3.Connection) -> None:
         )
 
 
-def verify_index(db: sqlite3.Connection, source: Stored) -> sqlite3.Cursor:
+def verify_index(db: sqlite3.Connection, source: Stored) -> None:
     check_index(db)
     source_id = source.installation.source.id
     if markers(db).get(source_id) != source.token:
         raise DictionaryError(
             ErrorKind.INDEX_MISMATCH, "Индекс относится к другой ревизии.", source_id
         )
+
+
+def pitch_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
     return db.execute(
         """SELECT e.ordinal, e.term, e.reading, e.term_key, e.reading_key, v.ordinal, v.pitch
            FROM indexed.entries e LEFT JOIN indexed.variants v ON v.entry = e.id
@@ -594,54 +695,176 @@ def verify_index(db: sqlite3.Connection, source: Stored) -> sqlite3.Cursor:
     )
 
 
+def lexical_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
+    return db.execute(
+        """SELECT e.ordinal, e.document, k.term, e.qualified
+           FROM indexed.lexical_entries e LEFT JOIN indexed.lexical_keys k ON k.entry = e.id
+           WHERE e.source = ? ORDER BY e.ordinal, k.term""",
+        (source_id,),
+    )
+
+
 LOOKUP_SQL = """SELECT e.term, e.reading, v.pitch, s.id, s.manifest, s.priority,
                        e.ordinal, v.ordinal
                 FROM indexed.entries e
-                JOIN indexed.variants v ON v.entry = e.id
+                LEFT JOIN indexed.variants v ON v.entry = e.id
                 JOIN indexed.sources i ON i.id = e.source
                 JOIN main.sources s ON s.id = i.id AND s.token = i.token
-                WHERE e.term_key = ? AND e.reading_key = ?
-                ORDER BY s.priority, s.id, e.ordinal, v.ordinal"""
+                WHERE {term_clause} AND e.reading_key = ?
+                ORDER BY CASE WHEN s.id = ? AND json_valid(s.manifest)
+                              THEN json_extract(s.manifest, '$.source.format') IS NOT ?
+                              ELSE 1 END, s.priority, s.id, e.ordinal, v.ordinal"""
+
+_TERM_EXISTS_SQL = """SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
+                      WHERE {term_clause} LIMIT 1"""
+
+_PITCH_READINGS_SQL = """SELECT e.source, e.reading, COUNT(v.entry) AS variants
+                        FROM indexed.entries e
+                        LEFT JOIN indexed.variants v ON v.entry = e.id
+                        JOIN main.sources s ON s.id = e.source
+                        WHERE {term_clause}
+                        GROUP BY e.source, e.reading
+                        ORDER BY s.priority, s.id, MIN(e.ordinal)"""
+
+# Условия задаются кодом для разных версий индекса. Значения поиска передаются отдельно.
+_TERM_QUERIES = {
+    clause: (
+        LOOKUP_SQL.format(term_clause=clause),
+        _TERM_EXISTS_SQL.format(term_clause=clause),
+        _PITCH_READINGS_SQL.format(term_clause=clause),
+    )
+    for clause in ("e.term_key = ?", "e.term_key GLOB ?", "normalized_term(e.term_key) = ?")
+}
 
 
 def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupResult:
-    if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
-        return LookupResult("no_dictionary")
     # Обе стороны: и отсутствующий маркер источника, и лишний маркер удалённого.
     check_markers(db)
     # Манифест разбирается один раз на источник: строк вариантов у него может быть много.
-    revisions: dict[str, str] = {}
+    sources: dict[str, tuple[str, ContourSemantics | None]] = {}
     matches: list[Match] = []
+    condition, search_term = _term_search(db, term_key, index_version(db))
+    match_query, exists_query, _ = _TERM_QUERIES[condition]
     try:
         for term, reading, pitch, source_id, manifest, priority, ordinal, variant in db.execute(
-            LOOKUP_SQL, (term_key, reading_key)
+            match_query,
+            (search_term, reading_key, USER_SOURCE.id, USER_SOURCE.format),
         ):
-            if source_id not in revisions:
-                revision = json.loads(manifest)["archive"]["index"]["revision"]
+            if pitch is None:
+                raise DictionaryError(
+                    ErrorKind.INDEX_MISMATCH, "У точной акцентной записи отсутствуют варианты."
+                )
+            if source_id not in sources:
+                document = json.loads(manifest)
+                index = document["archive"]["index"]
+                revision = index["revision"]
                 if not isinstance(revision, str) or not revision.strip():
                     raise ValueError("Некорректная ревизия словаря.")
                 revision.encode("utf-8")
-                revisions[source_id] = revision
+                source = _source(document["source"])
+                if source.id != source_id or source.format != index["format"]:
+                    raise ValueError("Формат или ID источника расходится с манифестом.")
+                sources[source_id] = revision, _user_contours(document, source)
+            revision, semantics = sources[source_id]
             matches.append(
                 Match(
                     term,
                     reading,
                     parse_stored_pitch(pitch),
                     source_id,
-                    revisions[source_id],
+                    revision,
                     priority,
                     ordinal,
                     variant,
+                    semantics,
                 )
             )
-    except (ValueError, TypeError, KeyError, RecursionError, DictionaryError) as error:
+    except DictionaryError as error:
+        if error.kind == ErrorKind.INDEX_MISMATCH:
+            raise
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
     if matches:
         return LookupResult("match", tuple(matches))
-    if db.execute(
-        """SELECT 1 FROM indexed.entries e JOIN main.sources s ON s.id = e.source
-           WHERE e.term_key = ? LIMIT 1""",
-        (term_key,),
-    ).fetchone():
+    if db.execute(exists_query, (search_term,)).fetchone():
         return LookupResult("reading_mismatch")
+    if not any(
+        "pitch" in item.installation.source.capabilities
+        and item.installation.archive.statistics.variants
+        for item in installations(db)
+    ):
+        return LookupResult("no_dictionary")
     return LookupResult("not_found")
+
+
+def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
+    check_markers(db)
+    installed = installations(db)
+    sources = {
+        item.installation.source.id: item.installation.archive.index.revision
+        for item in installed
+        if (
+            "readings" in item.installation.source.capabilities
+            and item.installation.archive.statistics.records_imported
+        )
+        or (
+            "pitch" in item.installation.source.capabilities
+            and item.installation.archive.statistics.variants
+        )
+    }
+    if not sources:
+        return ReadingLookup("no_dictionary")
+    # Формат источника известен из манифеста: вычисление в SQL давало json_extract на строку.
+    user_sources = {
+        item.installation.source.id
+        for item in installed
+        if item.installation.source.format == "user"
+    }
+    source_order = {item.installation.source.id: order for order, item in enumerate(installed)}
+    result: list[ReadingFacts] = []
+    version = index_version(db)
+    condition, search_term = _term_search(db, term_key, version)
+    try:
+        if version != 1:
+            rows = db.execute(
+                """SELECT e.source, e.document FROM indexed.lexical_keys k
+                       JOIN indexed.lexical_entries e ON e.id = k.entry
+                       JOIN main.sources s ON s.id = e.source
+                       WHERE k.term = ?
+                       GROUP BY e.id ORDER BY s.priority, s.id, e.ordinal""",
+                (term_key,),
+            )
+            for source_id, document in rows:
+                result.extend(
+                    facts(
+                        term_key,
+                        cast(LexicalEntry, json.loads(document)),
+                        source_id,
+                        sources[source_id],
+                    )
+                )
+        _, _, pitch_query = _TERM_QUERIES[condition]
+        rows = db.execute(pitch_query, (search_term,))
+        for source_id, reading, variants in rows:
+            if not variants:
+                raise DictionaryError(
+                    ErrorKind.INDEX_MISMATCH,
+                    "У точной акцентной записи отсутствуют варианты.",
+                )
+            result.append(
+                ReadingFacts(
+                    source_id,
+                    sources[source_id],
+                    reading,
+                    origin="user" if source_id in user_sources else "pitch",
+                )
+            )
+    except DictionaryError as error:
+        if error.kind == ErrorKind.INDEX_MISMATCH:
+            raise
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные чтений.") from error
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError) as error:
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные чтений.") from error
+    result.sort(key=lambda item: source_order[item.source_id])
+    return ReadingLookup("found" if result else "not_found", tuple(result))

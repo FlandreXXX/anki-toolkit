@@ -6,9 +6,13 @@ from collections.abc import Callable
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from anki_toolkit.core.config import DictionariesConfig
+from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
+
+if TYPE_CHECKING:
+    from anki_toolkit.dictionaries import DictionaryService
 
 EXIT_NOT_FOUND = 3
 EXIT_UNAVAILABLE = 4
@@ -17,6 +21,8 @@ EXIT_INVALID = 5
 
 def _public_dict(fields: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(fields)
+    if "capabilities" in result:
+        result["capability"] = result["capabilities"][0]
     for key in ("index_url", "download_url", "origin", "url"):
         if isinstance(value := result.get(key), str):
             location = value.partition("#")[0].partition("?")[0]
@@ -25,6 +31,10 @@ def _public_dict(fields: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 _public = partial(asdict, dict_factory=_public_dict)
+match_payload = partial(
+    asdict,
+    dict_factory=lambda fields: {key: value for key, value in fields if key != "user_contours"},
+)
 
 
 def add_commands(
@@ -34,9 +44,9 @@ def add_commands(
     for name, description in (
         ("catalog", "показать каталог источников"),
         ("list", "показать установленные источники"),
-        ("import", "проверить и импортировать локальный ZIP"),
+        ("import", "проверить и импортировать локальный архив или XML JMdict"),
         ("install", "скачать и установить источник из каталога"),
-        ("verify", "проверить ZIP или установленный словарь"),
+        ("verify", "проверить исходный файл или установленный словарь"),
         ("lookup", "найти акценты по написанию и чтению"),
         ("check-updates", "проверить наличие новых публикаций"),
         ("update", "применить проверенную публикацию"),
@@ -49,10 +59,10 @@ def add_commands(
         if name == "import":
             command.add_argument("archive", type=Path, metavar="ARCHIVE")
             command.add_argument("--id", metavar="ID", help="устойчивый ID источника")
-            command.add_argument("--replace", action="store_true", help="подтвердить замену ZIP")
+            command.add_argument("--replace", action="store_true", help="подтвердить замену данных")
         elif name == "verify":
             target = command.add_mutually_exclusive_group(required=True)
-            target.add_argument("--archive", type=Path, metavar="ARCHIVE", help="локальный ZIP")
+            target.add_argument("--archive", type=Path, metavar="ARCHIVE", help="локальный файл")
             target.add_argument("--id", metavar="ID", help="установленный источник")
         elif name == "lookup":
             command.add_argument("--term", required=True, metavar="TERM", help="написание")
@@ -71,6 +81,35 @@ def add_commands(
                     action="store_true",
                     help="подтвердить замену содержимого с той же ревизией",
                 )
+    user = actions.add_parser("user", help="пользовательские словарные записи")
+    entries = user.add_subparsers(dest="user_command", metavar="<действие>", required=True)
+    for action, description in (
+        ("list", "показать записи"),
+        ("add", "добавить запись"),
+        ("edit", "изменить запись"),
+        ("remove", "удалить запись"),
+        ("preview", "проверить морный контур перед сохранением"),
+        ("identify-contours", "указать известную семантику сохранённого архива"),
+    ):
+        command = entries.add_parser(action, help=description, description=description)
+        add_common(command)
+        if action == "identify-contours":
+            command.add_argument("--sha256", required=True, help="SHA-256 установленного архива")
+            command.add_argument("--semantics", required=True, choices=("legacy", "current"))
+        elif action != "list":
+            command.add_argument("term", metavar="НАПИСАНИЕ")
+            command.add_argument("reading", metavar="ЧТЕНИЕ")
+        if action in {"add", "edit", "preview"}:
+            command.add_argument(
+                "--position",
+                required=True,
+                action="append",
+                metavar="H/L",
+                help="тон каждой моры, с дополнительным следующим тоном, или позиция падения",
+            )
+        if action == "edit":
+            command.add_argument("--term", dest="new_term", metavar="НАПИСАНИЕ")
+            command.add_argument("--reading", dest="new_reading", metavar="ЧТЕНИЕ")
 
 
 def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict[str, Any]]:
@@ -107,17 +146,17 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
                     "reading_mismatch": EXIT_NOT_FOUND,
                     "no_dictionary": EXIT_UNAVAILABLE,
                 }[found.status]
-                return code, asdict(found)
+                return code, match_payload(found)
             case "check-updates":
                 checks = service.check_updates(args.id)
                 code = max(
-                    (_error_code(item.error["kind"]) for item in checks if item.error), default=0
+                    (error_code(item.error["kind"]) for item in checks if item.error), default=0
                 )
                 return code, {"updates": [asdict(item) for item in checks]}
             case "update":
                 updated = service.update(args.id, replace_same_revision=args.replace)
                 error = updated.check.error
-                code = _error_code(error["kind"]) if error and updated.result is None else 0
+                code = error_code(error["kind"]) if error and updated.result is None else 0
                 return code, _public(updated)
             case "rebuild":
                 return 0, _public(service.rebuild(args.id))
@@ -125,15 +164,61 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
                 return 0, {"status": "removed", "installation": _public(service.remove(args.id))}
             case "priority":
                 return 0, {"order": service.priority(tuple(args.ids) if args.ids else None)}
+            case "user":
+                return _user_command(args, service)
         raise AssertionError(args.dictionary_command)
     except KeyboardInterrupt:
         error = DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
         return EXIT_UNAVAILABLE, {"error": error.to_json()}
     except DictionaryError as error:
-        return _error_code(error.kind), {"error": error.to_json()}
+        return error_code(error.kind), {"error": error.to_json()}
 
 
-def _error_code(kind: str | None) -> int:
+def _user_command(
+    args: argparse.Namespace, service: "DictionaryService"
+) -> tuple[int, dict[str, Any]]:
+    action = args.user_command
+    if action == "list":
+        return 0, {"entries": [asdict(item) for item in service.user_entries()]}
+    if action == "identify-contours":
+        service.set_user_contour_semantics(args.sha256, args.semantics)
+        return 0, {"status": "identified", "sha256": args.sha256, "semantics": args.semantics}
+    previous = None
+    if action in {"edit", "remove"}:
+        key = term_key(args.term), reading_key(args.reading)
+        previous = next((item for item in service.user_entries() if item.key == key), None)
+        if previous is None:
+            return EXIT_NOT_FOUND, {"status": "not_found"}
+        if action == "remove":
+            service.remove_user_entry(previous)
+            return 0, {"status": "removed", "entry": asdict(previous)}
+    positions = tuple(
+        int(item) if re.fullmatch(r"[0-9]{1,9}", item) else item for item in args.position
+    )
+    if action == "preview":
+        from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+        from anki_toolkit.dictionaries.user import validated
+        from anki_toolkit.modules.pitch_accent import interpret, segment_morae
+
+        try:
+            draft = validated(args.term, args.reading, positions)
+        except ValueError as error:
+            raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+        morae = segment_morae(normalize_kana_width(draft.reading))
+        return 0, {
+            "morae": [asdict(mora) for mora in morae],
+            "contours": [asdict(interpret(item, len(morae))) for item in draft.positions],
+        }
+    entry = service.save_user_entry(
+        args.new_term if action == "edit" and args.new_term is not None else args.term,
+        args.new_reading if action == "edit" and args.new_reading is not None else args.reading,
+        positions,
+        previous=previous,
+    )
+    return 0, {"status": "saved", "entry": asdict(entry)}
+
+
+def error_code(kind: str | None) -> int:
     """Код завершения по машинному `kind`; документированные значения 0–5 не меняются."""
     from anki_toolkit.dictionaries import ErrorKind
 

@@ -5,7 +5,10 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, Required, TypedDict
+from typing import TYPE_CHECKING, Literal, Required, TypedDict
+
+if TYPE_CHECKING:
+    from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 
@@ -80,13 +83,15 @@ class Pitch(TypedDict, total=False):
 
 
 type Tag = tuple[str, str, int | float, str, int | float]
+type SourceFormat = Literal[3, "jmdict", "user"]
+type Capability = Literal["pitch", "readings", "meanings"]
 
 
 @dataclass(frozen=True, slots=True)
 class ArchiveIndex:
     title: str
     revision: str
-    format: Literal[3]
+    format: SourceFormat
     author: str | None
     url: str | None
     description: str | None
@@ -123,12 +128,17 @@ class Source:
     title: str
     origin: str | None
     license: str | None
-    channel: Literal["local", "yomitan", "github_release"]
+    channel: Literal["local", "yomitan", "github_release", "edrdg"]
     index_url: str | None = None
     asset: str | None = None
-    format: Literal[3] = 3
-    capability: Literal["pitch"] = "pitch"
+    format: SourceFormat = 3
     attribution: str | None = None
+    capabilities: tuple[Capability, ...] = ("pitch",)
+
+    @property
+    def capability(self) -> Capability:
+        """Первая возможность в прежнем представлении источника."""
+        return self.capabilities[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +170,7 @@ class Match:
     priority: int
     record_order: int
     variant_order: int
+    user_contours: "ContourSemantics | None" = None
 
 
 @dataclass(frozen=True, slots=True)
