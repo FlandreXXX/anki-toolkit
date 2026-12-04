@@ -22,13 +22,13 @@ from .visual_scenarios import (
     NATIVE_SCENARIOS,
     analysis,
     button,
+    choose,
     contains,
     draft,
     element,
     literal,
     perform,
     section,
-    select,
     shown,
 )
 
@@ -393,7 +393,7 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
 
     def exercise(surface: QtSurface, dialog: Any, ready: float) -> None:
         saved.append(ready)
-        select(surface, 'select[aria-label="Тема оформления"]', "dark")
+        choose(surface, "Тема оформления", "Тёмная")
         button(surface, "Сохранить")
         contains(surface, ".notice", "Настройки сохранены")
         assert manager.getConfig(_module)["appearance"]["theme"] == "dark"

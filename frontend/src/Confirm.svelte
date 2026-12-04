@@ -1,21 +1,32 @@
 <script lang="ts">
-  import { AlertDialog } from 'bits-ui';
+  import {
+    AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+    AlertDialogHeader, AlertDialogTitle,
+  } from '$lib/components/ui/alert-dialog/index.js';
+  import { buttonVariants } from '$lib/components/ui/button/index.js';
 
   let { title, description, label = 'Подтвердить', onAnswer }: {
-    title: string; description: string; label?: string; onAnswer: (confirmed: boolean) => void;
+    title: string;
+    description: string;
+    label?: string;
+    onAnswer: (confirmed: boolean) => void;
   } = $props();
+
+  let open = $state(true);
 </script>
 
-<AlertDialog.Root open={true} onOpenChange={(open) => { if (!open) onAnswer(false); }}>
-  <AlertDialog.Portal>
-    <AlertDialog.Overlay class="dialog-overlay" />
-    <AlertDialog.Content class="dialog-content" data-slot="alert-dialog-content">
-      <AlertDialog.Title class="dialog-title">{title}</AlertDialog.Title>
-      <AlertDialog.Description class="muted">{description}</AlertDialog.Description>
-      <div class="actions dialog-actions">
-        <AlertDialog.Cancel class="button" onclick={() => onAnswer(false)}>Отмена</AlertDialog.Cancel>
-        <button class="button primary" onclick={() => onAnswer(true)}>{label}</button>
-      </div>
-    </AlertDialog.Content>
-  </AlertDialog.Portal>
-</AlertDialog.Root>
+<AlertDialog
+  bind:open
+  onOpenChange={(next) => { if (!next) onAnswer(false); }}
+>
+  <AlertDialogContent>
+    <AlertDialogHeader>
+      <AlertDialogTitle>{title}</AlertDialogTitle>
+      <AlertDialogDescription class="text-[13px]">{description}</AlertDialogDescription>
+    </AlertDialogHeader>
+    <AlertDialogFooter>
+      <button class={buttonVariants({ variant: 'outline', size: 'sm' })} onclick={() => onAnswer(false)}>Отмена</button>
+      <button class={buttonVariants({ variant: 'default', size: 'sm' })} onclick={() => onAnswer(true)}>{label}</button>
+    </AlertDialogFooter>
+  </AlertDialogContent>
+</AlertDialog>

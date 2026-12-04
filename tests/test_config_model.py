@@ -67,7 +67,7 @@ def test_nested_override_keeps_sibling_keys() -> None:
     config = Config.from_mapping({"display": {"padding": 10.0}, "appearance": {"theme": "dark"}})
 
     assert config.display.padding == 10.0
-    assert config.display.outline_width == 1.0
+    assert config.display.outline_width == 2.5
     assert config.display.high_tone_color == "#f06292"
     assert config.appearance.theme == "dark"
 

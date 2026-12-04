@@ -69,9 +69,9 @@
   "display": {
     "high_tone_color": "#f06292",
     "low_tone_color": "#42a5f5",
-    "outline_width": 1.0,
-    "corner_radius": 4.0,
-    "padding": 2.0,
+    "outline_width": 2.5,
+    "corner_radius": 6.0,
+    "padding": 10.0,
     "font_scale": 1.0
   },
   "appearance": {"theme": "inherit"}
@@ -299,9 +299,9 @@ dictionaries.data_dir = null
 dictionaries.check_for_updates = true
 display.high_tone_color = "#f06292"
 display.low_tone_color = "#42a5f5"
-display.outline_width = 1.0
-display.corner_radius = 4.0
-display.padding = 2.0
+display.outline_width = 2.5
+display.corner_radius = 6.0
+display.padding = 10.0
 display.font_scale = 1.0
 appearance.theme = "inherit"
 ```
@@ -338,9 +338,9 @@ $ uv run anki-toolkit config show --json
   "display": {
     "high_tone_color": "#f06292",
     "low_tone_color": "#42a5f5",
-    "outline_width": 1.0,
-    "corner_radius": 4.0,
-    "padding": 2.0,
+    "outline_width": 2.5,
+    "corner_radius": 6.0,
+    "padding": 10.0,
     "font_scale": 1.0
   },
   "appearance": {

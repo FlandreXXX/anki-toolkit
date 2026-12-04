@@ -1,12 +1,16 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, Plus, Search, Trash2 } from '@lucide/svelte';
-  import { call, message, type Entry, type EntryPage, type EntryView } from './bridge';
+  import { ArrowLeft, ArrowRight, Ellipsis, Pencil, Plus, Search, Trash2 } from '@lucide/svelte';
+  import { call, message, type Entry, type EntryPage, type EntryView, type Tone } from './bridge';
   import Confirm from './Confirm.svelte';
-  import Graph from './Graph.svelte';
+  import PitchContour from '$lib/components/PitchContour.svelte';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 
   let { query = $bindable(), page = $bindable(), onEdit }: {
     query: string; page: number; onEdit: (entry?: EntryView) => void;
   } = $props();
+
   let result = $state<EntryPage | null>(null);
   let loading = $state(true);
   let removing = $state(false);
@@ -35,7 +39,7 @@
       } finally {
         if (current === request) loading = false;
       }
-    }, first ? 0 : 120);
+    }, first ? 0 : 130);
     return () => { clearTimeout(timer); request++; };
   });
 
@@ -60,59 +64,171 @@
       error = message(reason);
     }
   }
+
+  const contour = (row: EntryView) => ({
+    morae: row.morae,
+    tones: (row.contours[0]?.tones ?? []) as readonly Tone[],
+    following: row.contours[0]?.following_tone ?? null,
+  });
 </script>
 
-<header class="section-header row-between">
-  <div><h1>Мои слова</h1><p>Собственные чтения и варианты акцента.</p></div>
-  <button class="button primary" onclick={() => onEdit()}><Plus size={17} /> Добавить слово</button>
-</header>
-<div class="search">
-  <Search size={17} aria-hidden="true" />
-  <input aria-label="Поиск по написанию или чтению" placeholder="Поиск по написанию или чтению…"
-    value={query} oninput={(event) => { query = event.currentTarget.value; page = 0; }}>
-</div>
-{#if error}
-  <p class="notice error" role="alert">{error}</p>
-  <button class="button" onclick={() => { first = true; revision++; }}>Повторить</button>
-{/if}
-{#if loading && !result}<p class="muted" role="status">Загружаем записи…</p>
-{:else if result}
-  <p class="list-count" data-testid="word-count" aria-live="polite">
-    {query.trim() ? `Найдено ${result.matched} из ${result.total}` : `Записей: ${result.total}`}
-  </p>
-  {#if !result.total}
-    <p class="empty">Ваш словарь пока пуст. Добавьте слово или откройте редактор из проверки.</p>
-  {:else if !result.matched}
-    <div class="empty"><p>По этому запросу ничего не найдено.</p>
-      <button class="button" onclick={() => { query = ''; page = 0; }}>Очистить поиск</button>
+<div class="grid gap-4">
+  <header class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0">
+      <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">Мои слова</h1>
+      <p class="text-meta mt-1">Собственные чтения и варианты акцента. Изменения применяются сразу.</p>
     </div>
-  {:else}
-    <ul class="clean-list" aria-busy={loading}>
-      {#each result.entries as row (JSON.stringify([row.entry.term, row.entry.reading]))}
-        <li class="word-row">
-          <div class="word-pair"><strong lang="ja">{row.entry.term}</strong><span lang="ja">{row.entry.reading}</span></div>
-          <div class="word-preview">
-            <Graph mini morae={row.morae} tones={row.contours[0].tones} following={row.contours[0].following_tone} />
-            {#if row.entry.positions.length > 1}<small>{row.entry.positions.length} вар.</small>{/if}
-          </div>
-          <div class="actions">
-            <button class="button" disabled={removing} onclick={() => void edit(row)}>Изменить</button>
-            <button class="button icon ghost" title="Удалить запись" aria-label={`Удалить ${row.entry.term} — ${row.entry.reading}`}
-              disabled={removing} onclick={() => toRemove = row.entry}><Trash2 size={16} /></button>
-          </div>
-        </li>
-      {/each}
-    </ul>
-    {#if result.matched > result.page_size}
-      <div class="pagination actions">
-        <button class="button icon" aria-label="Предыдущая страница" disabled={!page || loading} onclick={() => page--}><ArrowLeft size={16} /></button>
-        <span>{result.page + 1} из {Math.ceil(result.matched / result.page_size)}</span>
-        <button class="button icon" aria-label="Следующая страница" disabled={(page + 1) * result.page_size >= result.matched || loading} onclick={() => page++}><ArrowRight size={16} /></button>
+    <Button size="sm" onclick={() => onEdit()}><Plus size={15} /> Добавить слово</Button>
+  </header>
+
+  <label class="relative block">
+    <Search size={16} class="text-muted-foreground pointer-events-none absolute top-1/2 left-3 -translate-y-1/2" aria-hidden="true" />
+    <span class="sr-only">Поиск по написанию или чтению</span>
+    <Input class="h-9 pl-9" aria-label="Поиск по написанию или чтению"
+      placeholder="Поиск по написанию или чтению…"
+      value={query} oninput={(event) => { query = event.currentTarget.value; page = 0; }} />
+  </label>
+
+  {#if error}
+    <div class="notice error flex flex-wrap items-center justify-between gap-2" role="alert">
+      <span>{error}</span>
+      <Button variant="outline" size="sm" onclick={() => { first = true; revision++; }}>Повторить</Button>
+    </div>
+  {/if}
+
+  {#if loading && !result}
+    <p class="text-meta" role="status">Загружаем записи…</p>
+  {:else if result}
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <p class="text-meta tabular-nums" data-testid="word-count" aria-live="polite">
+        {query.trim() ? `Найдено ${result.matched} из ${result.total}` : `Записей: ${result.total}`}
+      </p>
+    </div>
+
+    {#if !result.total}
+      <div class="border-border bg-card rounded-xl border px-4 py-10 text-center">
+        <p class="text-[13.5px]">Ваш словарь пока пуст.</p>
+        <p class="text-meta mt-1">Добавьте слово или откройте редактор из проверки.</p>
+        <Button class="mt-3" size="sm" onclick={() => onEdit()}><Plus size={15} /> Добавить слово</Button>
       </div>
+    {:else if !result.matched}
+      <div class="border-border bg-card rounded-xl border px-4 py-10 text-center empty">
+        <p class="text-[13.5px]">По этому запросу ничего не найдено.</p>
+        <Button class="mt-3" variant="outline" size="sm" onclick={() => { query = ''; page = 0; }}>Очистить поиск</Button>
+      </div>
+    {:else}
+      <div class="border-border overflow-hidden rounded-xl border" aria-busy={loading}>
+        <table class="w-full border-collapse text-[13.5px]">
+          <thead>
+            <tr class="bg-card text-muted-foreground text-left text-[12px] uppercase tracking-wide">
+              <th class="px-4 py-2 font-medium">Написание</th>
+              <th class="px-4 py-2 font-medium">Чтение</th>
+              <th class="px-4 py-2 font-medium">Акцент</th>
+              <th class="px-2 py-2"><span class="sr-only">Действия</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each result.entries as row (JSON.stringify([row.entry.term, row.entry.reading]))}
+              <tr class="border-border hover:bg-accent/40 border-t align-middle">
+                <td class="px-4 py-2">
+                  <div class="word-pair flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <strong class="text-[16px] font-semibold" lang="ja">{row.entry.term}</strong>
+                  </div>
+                </td>
+                <td class="px-4 py-2">
+                  <span class="text-muted-foreground text-[14px]" lang="ja">{row.entry.reading}</span>
+                </td>
+                <td class="px-4 py-2">
+                  <div class="flex items-center gap-2">
+                    {#if row.contours.length && row.morae.length}
+                      <PitchContour
+                        morae={row.morae}
+                        tones={contour(row).tones}
+                        following={contour(row).following}
+                        size="compact"
+                        label={`${row.entry.reading}: ${row.contours[0]?.tones.join('') ?? 'без акцента'}`}
+                      />
+                    {:else}
+                      <span class="text-meta">—</span>
+                    {/if}
+                    {#if row.entry.positions.length > 1}
+                      <span class="bg-muted text-muted-foreground rounded-full px-1.5 py-0.5 text-[11px] tabular-nums">
+                        {row.entry.positions.length} вар.
+                      </span>
+                    {/if}
+                  </div>
+                </td>
+                <td class="px-2 py-2">
+                  <div class="flex items-center justify-end gap-1">
+                    <Button variant="ghost" size="icon-sm" aria-label={`Изменить ${row.entry.term} — ${row.entry.reading}`}
+                      title="Изменить" disabled={removing} onclick={() => void edit(row)}>
+                      <Pencil size={14} />
+                    </Button>
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger>
+                        {#snippet child({ props })}
+                          <Button {...props} variant="ghost" size="icon-sm"
+                            aria-label={`Действия: ${row.entry.term} — ${row.entry.reading}`} title="Другие действия">
+                            <Ellipsis size={15} />
+                          </Button>
+                        {/snippet}
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Content align="end">
+                        <DropdownMenu.Item disabled={removing}
+                          onSelect={() => toRemove = row.entry}>
+                          <Trash2 size={14} /> Удалить запись…
+                        </DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Root>
+                  </div>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+
+      {#if result.matched > result.page_size}
+        <div class="flex items-center justify-center gap-3">
+          <Button variant="outline" size="icon-sm" aria-label="Предыдущая страница"
+            disabled={!page || loading} onclick={() => page--}><ArrowLeft size={15} /></Button>
+          <span class="text-meta tabular-nums">{result.page + 1} из {Math.ceil(result.matched / result.page_size)}</span>
+          <Button variant="outline" size="icon-sm" aria-label="Следующая страница"
+            disabled={(page + 1) * result.page_size >= result.matched || loading}
+            onclick={() => page++}><ArrowRight size={15} /></Button>
+        </div>
+      {/if}
     {/if}
   {/if}
-{/if}
+</div>
+
 {#if toRemove}
   <Confirm title="Удалить слово?" description={`Запись «${toRemove.term} — ${toRemove.reading}» будет удалена из ваших слов.`}
     label="Удалить" onAnswer={(confirmed) => { if (confirmed && toRemove) void remove(toRemove); toRemove = null; }} />
 {/if}
+
+<style>
+  .notice {
+    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    padding: 11px 14px;
+    font-size: 13px;
+  }
+
+  .notice.error {
+    border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
+    color: var(--destructive);
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+</style>

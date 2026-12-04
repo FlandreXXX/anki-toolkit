@@ -118,7 +118,7 @@ def test_show_defaults_human(capsys: pytest.CaptureFixture[str]) -> None:
     assert code == 0
     assert "dictionaries.data_dir = null" in captured.out
     assert 'appearance.theme = "inherit"' in captured.out
-    assert "display.outline_width = 1.0" in captured.out
+    assert "display.outline_width = 2.5" in captured.out
     assert captured.err == ""
 
 
