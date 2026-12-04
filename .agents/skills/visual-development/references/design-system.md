@@ -30,6 +30,62 @@ A reference becomes the approved direction only when the owner says so or an
 agreed decision records it; a picture in a message, a tool output or a file in a
 design folder is a proposal until then.
 
+## Reading the current surface
+
+The current implementation is the only accurate description of what exists. Before
+you reuse, extend or rework a surface, establish its actual composition from the
+sources, not from this skill and not from memory:
+
+- the shell and the layout: which regions exist, what is persistent and what
+  changes between sections, where navigation and the main actions live;
+- the component inventory: which elements are shared, which are local, and which
+  states each of them defines;
+- the tokens in force: colours and their semantic roles, surfaces and borders,
+  spacing and radii, type sizes and line heights, and the themes they define;
+- the typography in practice: the interface scale, the treatment of Japanese and
+  Russian text and the font fallback chain that decides whether glyphs render at
+  all;
+- the domain graphics: where a data visual appears and what it encodes.
+
+What the repository actually contains wins over any expectation of what an
+interface "usually" has. A region, a token or a component that this reference does
+not mention is found the same way, and a documented one that no longer exists is
+not restored.
+
+The two "wins over" rules answer different questions and do not compete: the
+approved direction governs where the surface is going, the current implementation
+governs what it is now. A decision retrieved from project memory is neither: it
+counts as an agreed decision only while it is confirmed by the current sources, as
+[tool integration](tool-integration.md) defines for past decisions.
+
+### How to analyse the surface
+
+Judge and describe the surface through these categories. They are the stable part
+of the method; the concrete elements behind them change with the product:
+
+| Category | The question to answer from the sources |
+| --- | --- |
+| Hierarchy | Which regions are persistent, which change, and what is the visual order between them? |
+| Navigation | How does the user move between sections and return, and which control carries the current position? |
+| Actions | Which actions exist per section, which is primary, which are destructive, and where do they live? |
+| Palette | Which semantic roles exist, which values serve them, and how do the themes redefine them? |
+| Typography | Which scale and weights are in force, and how are Japanese and Russian content treated? |
+| Geometry | Which grid, spacing scale, sizing and breakpoints or window bounds govern the layout? |
+| Components | Which components exist, which variants and states does each define, and which are shared? |
+| Themes | Which themes are supported, and which mode the platform decides rather than the interface? |
+| Graphics | Which data visuals exist, what do they encode and which parameters are user-controlled? |
+| Interactive states | Which feedback states exist per control, and which are missing? |
+
+The project-specific features that stay relevant regardless of redesign are the
+Anki integration, the Japanese and Russian content with its long-text behaviour,
+and the tone accent plot in the preview, the editor variants and the rendered
+card. They are named here because they are the domain of this product; their
+implementation is still read from the sources.
+
+The categories are analysis lenses, not a list of things the product is expected
+to contain: a category with nothing behind it in the current sources is recorded
+as absent, and its absence is not filled with a plausible default.
+
 ## Do not freeze a poor current state
 
 A token that exists because it was convenient, a spacing value copied from an
@@ -51,8 +107,9 @@ When the design system is healthy, most visual work is assembly:
   focus-visible, disabled, loading, error, empty;
 - the existing icon set and its size and weight conventions rather than a mixed
   collection;
-- the existing layout primitives — the shell, the section header, the settings
-  row, the panel — rather than a parallel grid.
+- the existing layout primitives of the shell — whatever the implementation uses
+  for the section container, the settings row and the panel — rather than a
+  parallel grid.
 
 Introduce a new token or component only when the existing ones genuinely cannot
 express the agreed result, and then define it in one place and reuse it.
@@ -73,31 +130,6 @@ override that shadows a shared rule for one screen is a legitimate tool when the
 shared rule is correct for everything else, but it must be a decision, not an
 accident of specificity.
 
-## Areas the loop will meet
-
-The interface of this project contains, and future visual work will meet:
-
-- a visual hierarchy: a top bar with the product and the theme, a navigation rail,
-  a main section, a persistent action footer;
-- a palette with semantic roles: canvas, navigation, surface, border, input
-  border, text, muted text, accent, on-accent, selected, error, track — with a
-  light and a dark definition, and an inherited mode where the platform decides;
-- typography with an interface scale and a separate treatment for Japanese
-  content, where the fallback chain decides whether the text renders at all;
-- a spacing and geometry scale expressed in the components and the layout
-  primitives;
-- components: buttons with primary, ghost, icon and danger variants, switches,
-  inputs, selects, ranges, panels, notices, empty states, dialogs, operation
-  progress;
-- themes: light, dark and inherited from Anki;
-- graphics: the tone accent plot in the preview, in the editor variants and on
-  the rendered card;
-- states: empty, loading, error, selected, disabled, invalid input, long text in
-  Russian and Japanese, large lists, extreme plot parameters.
-
-Treat this list as a map of what exists, not as a specification of values. The
-values are read from the actual sources.
-
 ## Themes
 
 Every surface is judged in the themes the product supports for it. A colour that
@@ -115,11 +147,11 @@ sits on.
   references or the task notes: link to it and cite the parts used.
 - It must not run design-system initialisation commands that generate those
   files merely to demonstrate the skill or to give itself a context.
-- It must not promote a captured frame to an approved visual baseline without a
-  separate decision by the owner.
 
-Staying clear of the canonical files keeps them usable by the tooling that owns
-them, and keeps this skill a method rather than a second source of truth.
+Approving a captured frame as a new visual baseline is a separate decision, ruled
+by [visual acceptance](visual-acceptance.md). Staying clear of the canonical files
+keeps them usable by the tooling that owns them, and keeps this skill a method
+rather than a second source of truth.
 
 ## When the design system is missing or contradictory
 

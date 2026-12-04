@@ -91,11 +91,32 @@ no significant defect is unfixed within the task. Minor findings are fixed when
 they are cheap and in scope, otherwise they are reported. Cosmetic ones never
 block.
 
-A significant defect that lies inside the affected surface but outside the agreed
-goal of the task is reported to the owner with its priority and is not silently
-fixed, because the scope belongs to the assignment; it is not counted as the
-task's own unfinished work, and it is not hidden by declaring the task complete
-without mentioning it.
+### A regression of this change versus a pre-existing defect
+
+Two situations look alike in an image and have different owners:
+
+- **A regression introduced by the current change.** A defect that did not exist
+  before this work and that the work caused — for example, an edit to a shared
+  token that breaks a neighbouring section which was not the original goal. It
+  belongs to the task, even when the damaged surface was not named in the
+  assignment. Fix it at the owner of the changed contract — the token, the shared
+  component, the layout rule — or change the implementation so that the
+  regression does not arise at all. Do not justify it by the fact that the
+  affected surface was outside the assigned goal, and do not close the task on it.
+- **A pre-existing defect.** A defect that was already in the current build
+  before the change, on a surface the change does not touch. It is reported to the
+  owner with its priority and is not silently fixed, because the scope belongs to
+  the assignment; it is not counted as the task's own unfinished work, and it is
+  not hidden by declaring the task complete without mentioning it.
+
+Establish which one it is from the baseline capture and from the sources, not from
+convenience. When the baseline of the damaged surface does not exist and the
+change can plausibly have caused it, treat it as a regression until the evidence
+shows otherwise, and record the evidence for the judgement.
+
+If removing the defect needs a separate product decision, the task does not get an
+invented decision: report the consequence, keep the affected part open, and follow
+the boundaries of `AGENTS.md`.
 
 
 ## Levels of proof
@@ -140,7 +161,16 @@ compare two frames because their conditions differ, it is right and the answer i
 not to force the comparison. Zero changed pixels between two runs of the same
 conditions proves that the capture is reproducible, not that the design is good.
 
-
+The first comparison is only as strong as the established comparability of the
+two frames: which scenario and interaction state, which inputs, which effective
+theme, size, DPI and engine. A successful diff command, a partial metadata match or
+a tool that reports it could not verify the metadata does not establish that the
+frames are in the same conditions. When a significant condition is unknown or
+differs, the pixel difference does not prove a regression or its absence, and the
+conclusion falls back to what the images themselves support: a studied qualitative
+analysis is allowed, a statement about exact agreement or reproducibility in
+identical conditions is not. The conditions themselves are established as
+[visual workflow](visual-workflow.md) requires.
 ## Accessibility as a floor, not a certificate
 
 WCAG 2.2 AA is the reference for accessibility, in particular a contrast ratio

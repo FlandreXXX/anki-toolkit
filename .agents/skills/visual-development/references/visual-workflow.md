@@ -1,8 +1,9 @@
 # The visual workflow step by step
 
-This reference owns the order of the loop. The contract and the completion rule
-are in `SKILL.md`; the method of reading images is in
-[visual review](visual-review.md); the evidence rules are in
+This reference owns the order of the loop and the conditions that make a captured
+frame interpretable. The contract and the completion rule are in `SKILL.md`; the
+method of reading images is in [visual review](visual-review.md); the acceptance
+criteria and evidence storage are in
 [visual acceptance](visual-acceptance.md).
 
 ## 1. Baseline
@@ -30,10 +31,11 @@ Distinguish two things that are often confused:
 - the **target reference** — an approved comp, a design file, a screenshot of a
   desired state, or the agreed direction in words.
 
-They are stored separately and never merged into one image. For a surface that
-does not exist yet, there is no baseline render: study the surrounding
-environment and the established patterns of the application instead of inventing
-a previous state.
+They are stored separately and never merged into one image. A surface that does
+not exist yet has no baseline render: study the surrounding environment, the
+established patterns of the application and the agreed direction instead of
+inventing a previous state, and do not treat the missing baseline as a reason to
+delay the surface. The first capture of a new surface becomes its baseline.
 
 If the baseline shows a defect, that defect is evidence, not a permitted
 standard: see [design system](design-system.md) about not freezing a poor
@@ -79,14 +81,34 @@ Obtain the actual state from the actual build:
 1. build the implementation with the project's own build;
 2. capture the affected states with the project's visual stand, using its
    documented commands, scenarios and inputs;
-3. verify that the frame is ready and that its provenance is known.
+3. verify that the frame is ready and that the conditions below are established.
 
-The provenance of a frame is the set of conditions that must be reconstructible:
-which build, which scenario, which inputs and data, which theme, which window
-size, which DPI, which engine. The stand records this itself; read it, do not
-assume it. A frame that arrived before the state settled shows the previous
-state even when the DOM has already changed: treat it as a defect of the
-capture, not as a finding about the interface.
+A frame that arrived before the state settled shows the previous state even when
+the DOM has already changed: treat it as a defect of the capture, not as a
+finding about the interface.
+
+### Conditions that make a frame interpretable
+
+This section owns the provenance of a frame. A frame is evidence for a claim only
+when the conditions the claim depends on are established:
+
+- which build, identified as the build or the version it came from;
+- which scenario and which interaction state within it;
+- which inputs and data;
+- which effective theme — resolved, not the one that was requested;
+- which window or viewport size and which DPI or device scale factor;
+- which engine and, for the native run, the application version.
+
+The stand records these itself; read its metadata for every run and keep it with
+the images. Treat the metadata as the primary source and check that it is
+sufficient for the comparison in hand — it is a record of what the tool captured,
+not a proof that nothing significant was left out. When a condition the claim
+depends on is missing from it, establish it from allowed sources: the scenario
+definition, the capture command, the resolved styles and tokens, the application
+version, the task notes. When it cannot be established, record it as a limitation
+and let that limit the claim, as [visual review](visual-review.md) requires for
+comparisons. The stand's metadata plus the task notes are the record; do not
+create a new mandatory manifest for it.
 
 For comparable runs, keep the same conditions as the baseline. When a condition
 must change (a different window size is the subject of the check), that is a new
@@ -95,7 +117,8 @@ run with its own baseline, not a comparison.
 Chromium is the fast loop. The native Anki window is the final source of visual
 evidence for the interface inside Anki. Neither replaces the other; a browser
 frame cannot prove how the Qt window, the native dialogs or the real card preview
-look.
+look. Which native check is mandatory and what closes it is owned by
+[visual acceptance](visual-acceptance.md).
 
 ## 5. Full re-analysis
 
@@ -121,8 +144,8 @@ the earlier acceptance evidence of the affected surface stale; re-capture and
 re-analyse what the edit can affect.
 
 Run the final visual acceptance on the final build with the sufficient set of
-states, including the real Anki window for the affected interface. If a
-significant defect appears there, return to the loop and then repeat the
+states, including the required automated native run for the affected interface.
+If a significant defect appears there, return to the loop and then repeat the
 affected checks.
 
 ## Iteration boundaries
@@ -139,7 +162,6 @@ disabled and error states, and the surfaces that share the same token — becaus
 those are the things that can break when that colour changes. A change that
 touches nothing else has a small group; that is a property of the change, not a
 permission to skip the loop.
-
 
 The number, the grouping and the depth are chosen from:
 
@@ -175,8 +197,10 @@ at is a review of the sources.
 ## Reference approval
 
 The target reference is approved by the owner or by an agreed decision recorded in
-the task materials. It is not approved by the fact that it was sent in a message,
-produced by a tool or found in a design file. Without an approved reference the
+the task materials. What approves it is that decision, not the file: a reference is
+not approved by the fact that it was sent in a message, produced by a tool or found
+in a design file. When the owner sends a reference together with an explicit
+statement that this is the target, that statement is the decision and is recorded
+as such; an attachment without it is a proposal. Without an approved reference the
 work proceeds on the agreed direction, and the images of the result are judged on
 their own merits; proposing a new direction is reported, not adopted.
-
