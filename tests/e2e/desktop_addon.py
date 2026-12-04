@@ -268,7 +268,8 @@ def _configuration_copy(
                 rendered = result_view.toPlainText()
                 assert "工場 — こうば" in rendered
                 assert "Альтернативные чтения — こうじょう" in rendered
-                assert _contour_rows(result_view) == [("●●●·", "···●")]
+                assert "Выбранный вариант 1 — user" in rendered
+                assert _contour_rows(result_view) == [("●●●·", "···●"), ("·●●·", "●··●")]
             finally:
                 service.remove_user_entry(override)
             analysis_input.setText("工場")
