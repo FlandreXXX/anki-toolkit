@@ -47,19 +47,43 @@ jobs:
         run: uv lock --check
 
       - name: Синхронизация окружения из uv.lock
-        run: uv sync --locked
+        run: uv sync --locked --group visual
+
+      - name: Установка Node.js для сборки окна Anki
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+
+      - name: Установка pnpm
+        run: npm install --global pnpm@12.26.0
+
+      - name: Установка зависимостей интерфейса из lock-файла
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Проверка типов и сборка интерфейса
+        run: pnpm --dir frontend check && pnpm --dir frontend build
 
       - name: Проверка форматирования (ruff format)
-        run: uv run ruff format --check
+        run: uv run --group visual ruff format --check
 
       - name: Линт (ruff check)
-        run: uv run ruff check
+        run: uv run --group visual ruff check
 
       - name: Проверка типов (pyright)
-        run: uv run pyright
+        run: uv run --group visual pyright
 
       - name: Тесты (pytest)
-        run: uv run pytest
+        run: uv run --group visual pytest
+
+      - name: Установка Chromium для автономной проверки
+        if: runner.os == 'Linux'
+        run: uv run --group visual playwright install --with-deps chromium
+
+      - name: Сценарии собранного интерфейса в Chromium
+        if: runner.os == 'Linux'
+        env:
+          ANKI_TOOLKIT_BROWSER_CHECK: '1'
+        run: uv run --group visual pytest tests/test_visual_browser.py
 
       - name: Сборка дистрибутивов (uv build)
         run: uv build
@@ -103,6 +127,10 @@ jobs:
       - name: CLI config validate из каталога вне репозитория
         working-directory: ${{ runner.temp }}
         run: uv run --no-project --python "${{ runner.temp }}/verify-venv" anki-toolkit config validate
+
+      - name: Ресурсы окна из установленного колеса
+        working-directory: ${{ runner.temp }}
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "from anki_toolkit.core.paths import resources_dir; root=resources_dir()/'configuration'; html=(root/'index.html').read_text(encoding='utf-8'); assert all('./configuration.'+ext in html and (root/('configuration.'+ext)).stat().st_size>0 for ext in ('js','css'))"
 
       - name: Каталог и схемы из установленного колеса
         working-directory: ${{ runner.temp }}

@@ -1,0 +1,18 @@
+/**
+ * Вычислить геометрию контура для входных данных из stdin и напечатать JSON.
+ *
+ * Скрипт нужен тестам: проверка вызывает настоящий продуктовый модуль, а не его
+ * повторную реализацию, и получает чистые координаты без DOM и браузера.
+ * Запуск: `node contour_geometry.mjs` с JSON в стандартном вводе.
+ */
+import { readFileSync } from 'node:fs';
+import { contourLayout } from '../frontend/src/lib/pitch/contour.ts';
+
+const request = JSON.parse(readFileSync(0, 'utf8'));
+const layout = contourLayout(
+  request.boxes,
+  request.ink,
+  request.input,
+  request.style,
+);
+process.stdout.write(JSON.stringify(layout));

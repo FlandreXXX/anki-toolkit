@@ -1,475 +1,333 @@
-"""Управление словарными источниками и пользовательскими записями в Anki."""
+"""Штатное окно конфигурации Anki и ограниченный мост к WebView."""
 
+import json
 import logging
 from collections.abc import Callable
 from concurrent.futures import Future
-from html import escape
+from dataclasses import asdict
 from importlib import import_module
 from pathlib import Path
+from threading import Event
+from time import monotonic
 from typing import Any
+from urllib.parse import quote
 
-from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
-from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
-from anki_toolkit.dictionaries.jmdict import ATTRIBUTION
-from anki_toolkit.dictionaries.user import UserEntry, validated
-from anki_toolkit.modules.pitch_accent import (
-    Analysis,
-    Mora,
-    RequestAnalysis,
-    analyze_request,
-    interpret,
-    segment_morae,
-)
+from anki_toolkit import __version__
+from anki_toolkit.core.config import Config, default_config
+from anki_toolkit.core.errors import ConfigError
+from anki_toolkit.core.paths import resources_dir
+from anki_toolkit.dictionaries import DictionaryError
+from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import dictionary_directory
-from .preview import contour_html
+from .ui_model import UiModel, examples, segmentation, source_id
 
 _aqt = import_module("aqt")
 _qt = import_module("aqt.qt")
+_webview = import_module("aqt.webview")
+_theme = import_module("aqt.theme")
 _utils = import_module("aqt.utils")
+_LOG = logging.getLogger(__name__)
+_ASSET_DIR = "vendor/anki_toolkit/resources/configuration"
+_PREFIX = "anki-toolkit:"
+_BACKGROUND = {
+    "sources": "sources",
+    "entries": "entries",
+    "entry": "entry",
+    "existing": "entry",
+    "analyze": "analysis",
+    "priority": "mutation",
+    "saveEntry": "mutation",
+    "removeEntry": "mutation",
+    "install": "mutation",
+    "verify": "mutation",
+    "rebuild": "mutation",
+    "removeSource": "mutation",
+    "update": "mutation",
+    "check": "updates",
+}
 
 
 def register(module: str) -> None:
     manager = _aqt.mw.addonManager
-    directory = dictionary_directory(Path(manager.addonsFolder(module)))
-    manager.setConfigAction(module, lambda: ConfigDialog(directory, _aqt.mw).exec())
+    addon = manager.addonFromModule(module)
+    folder = Path(manager.addonsFolder(addon))
+    manager.setWebExports(addon, rf"^{_ASSET_DIR}/configuration\.(?:css|js)$")
+    defaults = folder / "config.json"
+    if not defaults.exists():
+        try:
+            with defaults.open("x", encoding="utf-8") as stream:
+                json.dump(default_config().to_mapping(), stream, ensure_ascii=False, indent=2)
+        except FileExistsError:
+            pass
+
+    active: ConfigDialog | None = None
+    last_automatic_check: float | None = None
+
+    def claim_check() -> bool:
+        nonlocal last_automatic_check
+        now = monotonic()
+        if last_automatic_check is not None and now - last_automatic_check < 3600:
+            return False
+        last_automatic_check = now
+        return True
+
+    def open_config() -> None:
+        nonlocal active
+        if active is not None:
+            active.raise_()
+            active.activateWindow()
+            return
+        try:
+            stored = manager.getConfig(addon)
+            if stored is None:
+                raise ValueError("Anki не удалось прочитать конфигурацию дополнения.")
+            config = Config.from_mapping(stored)
+        except (ConfigError, ValueError) as error:
+            _utils.showWarning(str(error), parent=_aqt.mw)
+            return
+        if not (resources_dir() / "configuration" / "configuration.js").is_file():
+            _utils.showWarning("В установленной сборке отсутствуют ресурсы окна.", parent=_aqt.mw)
+            return
+        path = (
+            Path(config.dictionaries.data_dir)
+            if config.dictionaries.data_dir
+            else (dictionary_directory(folder))
+        )
+        active = ConfigDialog(addon, path, config, claim_check)
+        try:
+            active.exec()
+        finally:
+            active.deleteLater()
+            active = None
+
+    manager.setConfigAction(addon, open_config)
 
 
-def _button(text: str, action: Callable[[], Any], layout: Any, name: str = "") -> Any:
-    button = _qt.QPushButton(text)
-    button.setObjectName(name)
-    button.clicked.connect(lambda: action())
-    layout.addWidget(button)
-    return button
+def _failure(error: Exception) -> dict[str, Any]:
+    if isinstance(error, ConfigError | DictionaryError):
+        return {"ok": False, "error": error.to_json()}
+    if isinstance(error, ValueError | RecursionError):
+        return {"ok": False, "error": {"kind": "invalid_input", "message": str(error)}}
+    _LOG.error("Ошибка операции окна конфигурации.", exc_info=error)
+    return {
+        "ok": False,
+        "error": {"kind": "unexpected", "message": "Не удалось выполнить операцию."},
+    }
 
 
 class ConfigDialog(_qt.QDialog):
-    def __init__(self, path: Path, parent: Any) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Anki Toolkit — словари")
-        self.resize(790, 560)
-        self.service = DictionaryService(path)
-        self.ids: tuple[str, ...] = ()
-        self.entries: tuple[UserEntry, ...] = ()
-        self.busy = False
+    def __init__(
+        self, addon: str, path: Path, config: Config, claim_check: Callable[[], bool]
+    ) -> None:
+        super().__init__(_aqt.mw)
+        self.addon = addon
+        self.path = path
+        self.config = config
+        self.claim_check = claim_check
+        self.model = UiModel(path)
+        self.jobs: dict[int, tuple[str, Event]] = {}
+        self.last_id = 0
+        self.alive = True
+        self.ready = False
+        self.import_confirmation: Future[bool] | None = None
 
+        self.setWindowTitle("Anki Toolkit")
+        self.setMinimumSize(430, 390)
+        self.resize(1100, 760)
         layout = _qt.QVBoxLayout(self)
-        directory = _qt.QLineEdit(str(path), readOnly=True)
-        layout.addWidget(_qt.QLabel("Каталог словарей"))
-        layout.addWidget(directory)
-        tabs = _qt.QTabWidget()
-        layout.addWidget(tabs)
-        sources = _qt.QWidget()
-        tabs.addTab(sources, "Источники")
-        source_layout = _qt.QVBoxLayout(sources)
-        self.sources = _qt.QListWidget()
-        self.sources.setObjectName("sources")
-        source_layout.addWidget(self.sources)
-        catalogue = _qt.QHBoxLayout()
-        source_layout.addLayout(catalogue)
-        self.catalogue = _qt.QComboBox()
-        catalogue.addWidget(self.catalogue)
-        for item in self.service.catalog():
-            self.catalogue.addItem(item.title, item.id)
-        _button("Установить", self._install, catalogue)
-        _button("Импортировать файл…", self._import, catalogue, "importSource")
-        self.source_details = _qt.QLabel()
-        self.source_details.setTextFormat(_qt.Qt.TextFormat.PlainText)
-        self.source_details.setWordWrap(True)
-        source_layout.addWidget(self.source_details)
-        actions = _qt.QGridLayout()
-        source_layout.addLayout(actions)
-        for i, (label, action) in enumerate(
-            (
-                ("Проверить целостность", lambda: self._source_action(self.service.verify)),
-                ("Перестроить индекс", lambda: self._source_action(self.service.rebuild)),
-                ("Проверить обновления", self._check_update),
-                ("Обновить", self._update),
-                ("Выше", lambda: self._move(-1)),
-                ("Ниже", lambda: self._move(1)),
-                ("Удалить источник", self._remove_source),
-            )
-        ):
-            controls = _qt.QHBoxLayout()
-            actions.addLayout(controls, i // 4, i % 4)
-            _button(label, action, controls)
-        self.replace_revision = _qt.QCheckBox("Разрешить замену той же ревизии")
-        source_layout.addWidget(self.replace_revision)
-
-        users = _qt.QWidget()
-        users.setObjectName("userTab")
-        tabs.addTab(users, "Пользовательские записи")
-        users_layout = _qt.QVBoxLayout(users)
-        self.user_filter = _qt.QLineEdit()
-        self.user_filter.setObjectName("userFilter")
-        self.user_filter.setPlaceholderText("Поиск по написанию или чтению")
-        users_layout.addWidget(self.user_filter)
-        self.users = _qt.QListWidget()
-        self.users.setObjectName("userEntries")
-        users_layout.addWidget(self.users)
-        self.user_filter.textChanged.connect(self._filter_entries)
-        user_actions = _qt.QHBoxLayout()
-        users_layout.addLayout(user_actions)
-        _button("Добавить…", lambda: self._edit(None), user_actions, "addEntry")
-        _button("Изменить…", self._edit_selected, user_actions, "editEntry")
-        _button("Удалить запись", self._remove_entry, user_actions, "removeEntry")
-
-        analysis = _qt.QWidget()
-        analysis.setObjectName("analysisTab")
-        tabs.addTab(analysis, "Анализ")
-        analysis_layout = _qt.QVBoxLayout(analysis)
-        analysis_layout.addWidget(_qt.QLabel("{написание} или чтение{написание}"))
-        self.analysis_input = _qt.QLineEdit()
-        self.analysis_input.setObjectName("analysisInput")
-        self.analysis_input.setPlaceholderText(
-            "{написание}, чтение{написание}, чтение,чтение{написание}, *{написание}"
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.web = _webview.AnkiWebView(parent=self)
+        layout.addWidget(self.web)
+        self.web.set_bridge_command(self._bridge, self)
+        prefix = f"/_addons/{quote(addon, safe='')}/{_ASSET_DIR}"
+        self.web.stdHtml(
+            '<div id="app"></div>',
+            head=(
+                '<meta name="anki-toolkit-host" content="anki">'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                f'<link rel="stylesheet" href="{prefix}/configuration.css">'
+                f'<script type="module" src="{prefix}/configuration.js"></script>'
+            ),
+            default_css=False,
         )
-        analysis_layout.addWidget(self.analysis_input)
-        _button("Разобрать", self._analyze, analysis_layout, "analyze")
-        self.analysis_view = _qt.QTextBrowser()
-        self.analysis_view.setObjectName("analysisResult")
-        analysis_layout.addWidget(self.analysis_view)
-        self.status = _qt.QLabel()
-        self.status.setTextFormat(_qt.Qt.TextFormat.PlainText)
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        footer = _qt.QHBoxLayout()
-        layout.addLayout(footer)
-        _button("Закрыть", self.accept, footer, "closeConfig")
-        self._refresh()
 
     def reject(self) -> None:
-        if not self.busy:
-            super().reject()
-
-    def _refresh(self) -> None:
-        selected = self._selected()
-        self.sources.clear()
-        self.users.clear()
-        self.ids = ()
-        self.entries = ()
-        try:
-            items = self.service.list()
-            self.ids = tuple(item.source.id for item in items)
-            for item in items:
-                details = item.source.attribution or ""
-                if item.source.license:
-                    details += "\nЛицензия — " + item.source.license
-                if item.source.origin:
-                    details += "\nИсточник — " + item.source.origin
-                label = (
-                    f"{item.source.title} ({item.source.id}) — {item.archive.index.revision}"
-                    if item.state == "installed"
-                    else f"{item.source.title} ({item.source.id}) — требуется проверка"
-                )
-                self.sources.addItem(label)
-                self.sources.item(self.sources.count() - 1).setToolTip(details.strip())
-            self.source_details.setText(
-                ATTRIBUTION if any(item.source.format == "jmdict" for item in items) else ""
-            )
-            if self.ids:
-                self.sources.setCurrentRow(self.ids.index(selected) if selected in self.ids else 0)
-            self.entries = self.service.user_entries()
-            for item in self.entries:
-                self.users.addItem(f"{item.term} — {item.reading} ({len(item.positions)})")
-            self._filter_entries()
-        except DictionaryError as error:
-            if error.kind != ErrorKind.STORAGE_MISSING:
-                self.status.setText(error.message)
-
-    def _selected(self) -> str | None:
-        row = self.sources.currentRow()
-        return self.ids[row] if 0 <= row < len(self.ids) else None
-
-    def _entry(self) -> UserEntry | None:
-        row = self.users.currentRow()
-        if 0 <= row < len(self.entries) and not self.users.item(row).isHidden():
-            return self.entries[row]
-        return None
-
-    def _filter_entries(self) -> None:
-        query = self.user_filter.text().strip()
-        term, reading = term_key(query), reading_key(query)
-        first = -1
-        for row, entry in enumerate(self.entries):
-            visible = term in term_key(entry.term) or reading in reading_key(entry.reading)
-            self.users.item(row).setHidden(not visible)
-            if visible and first == -1:
-                first = row
-        if self._entry() is None:
-            self.users.setCurrentRow(first)
-
-    def _run(self, action: Callable[[], Any], describe: Callable[[Any], str] | None = None) -> None:
-        def finish(task: Future[Any]) -> None:
-            self.busy = False
-            self.setEnabled(True)
-            try:
-                result = task.result()
-                self.status.setText(describe(result) if describe else "Готово.")
-                self._refresh()
-            except DictionaryError as error:
-                self.status.setText(error.message)
-            except Exception:
-                logging.getLogger(__name__).exception("Словарная операция завершилась с ошибкой.")
-                self.status.setText("Словарная операция завершилась с ошибкой.")
-
-        self.busy = True
-        self.status.setText("Выполняется словарная операция…")
-        self.setEnabled(False)
-        _aqt.mw.taskman.run_in_background(action, finish)
-
-    def _source_action(self, action: Callable[[str], Any]) -> None:
-        if (source := self._selected()) is not None:
-            self._run(lambda: action(source))
-
-    def _install(self) -> None:
-        identifier: str = self.catalogue.currentData()
-        self._run(lambda: self.service.install(identifier))
-
-    def _check_update(self) -> None:
-        if (source := self._selected()) is not None:
-            self._run(
-                lambda: self.service.check_updates(source)[0],
-                lambda result: (
-                    result.error["message"]
-                    if result.error
-                    else {
-                        "available": f"Доступна ревизия {result.external_revision}.",
-                        "current": "Установлена актуальная ревизия.",
-                        "unsupported": "Источник обновляется локальной заменой.",
-                        "unknown": "Не удалось определить доступность обновления.",
-                    }[result.status]
-                ),
-            )
-
-    def _update(self) -> None:
-        if (source := self._selected()) is not None:
-            allow_replacement = self.replace_revision.isChecked()
-            self._run(
-                lambda: self.service.update(source, replace_same_revision=allow_replacement),
-                lambda result: (
-                    result.check.error["message"]
-                    if result.check.error
-                    else "Ревизия обновлена."
-                    if result.result
-                    else "Обновление источника недоступно."
-                ),
-            )
-
-    def _analyze(self) -> None:
-        value = self.analysis_input.text()
-        self._run(lambda: analyze_request(value, self.service), self._show_analysis)
-
-    def _show_analysis(self, result: Analysis | RequestAnalysis) -> str:
-        sections = []
-        if isinstance(result, RequestAnalysis):
-            if result.diagnostic is not None:
-                sections.append(f"<p>{escape(result.diagnostic.message)}</p>")
-            if result.mode == "auto" and any(
-                item.decision != "selected" for item in result.candidates
-            ):
-                options = ", ".join(
-                    item.reading for item in result.candidates if item.decision != "selected"
-                )
-                sections.append(f"<p>Альтернативные чтения — {escape(options)}</p>")
-            results = result.analyses
+        if self.ready:
+            self._send("closeRequested", None)
         else:
-            results = (result,)
-        for item in results:
-            if item.parsed is not None:
-                title = f"{item.parsed.term} — {item.parsed.display_reading}"
-                sections.append(f"<h3>{escape(title)}</h3>")
-            if item.diagnostic is not None:
-                sections.append(f"<p>{escape(item.diagnostic.message)}</p>")
-            for index, variant in enumerate(item.variants):
-                source = f"{variant.match.source_id}, ревизия {variant.match.revision}"
-                selected = "Выбранный вариант" if item.selected == index else "Вариант"
-                sections.append(f"<p>{selected} {index + 1} — {escape(source)}</p>")
-                if variant.contour is not None:
-                    sections.append(contour_html(item.morae, variant.contour))
-                elif variant.diagnostic is not None:
-                    sections.append(f"<p>{escape(variant.diagnostic.message)}</p>")
-        self.analysis_view.setHtml("".join(sections))
-        return "Анализ завершён."
+            self.done(0)
 
-    def _import(self) -> None:
-        filename, _ = _qt.QFileDialog.getOpenFileName(self, "Выберите архив или XML JMdict")
-        if not filename:
-            return
-        identifier, ok = _qt.QInputDialog.getText(self, "Импорт словаря", "ID (необязательно)")
-        if not ok:
-            return
-        identifier = identifier.strip()
+    def done(self, result: int) -> None:
+        self.alive = False
+        for _, cancelled in self.jobs.values():
+            cancelled.set()
+        if self.import_confirmation is not None and not self.import_confirmation.done():
+            self.import_confirmation.set_result(False)
+        self.web.cleanup()
+        super().done(result)
 
-        def confirm(source_id: str) -> bool:
-            answer: Future[bool] = Future()
+    def _send(self, name: str, data: Any) -> None:
+        if self.alive:
+            detail = json.dumps(data, ensure_ascii=True, allow_nan=False)
+            self.web.eval(
+                f"window.dispatchEvent(new CustomEvent('anki-toolkit:{name}', {{detail:{detail}}}))"
+            )
+
+    def _bridge(self, command: str) -> dict[str, Any] | None:
+        if not self.alive or not command.startswith(_PREFIX):
+            return None
+        try:
+            if len(command) > 256_000:
+                raise ValueError("Запрос превышает допустимый размер.")
+            request = json.loads(command.removeprefix(_PREFIX))
+            if not isinstance(request, dict) or set(request) != {"id", "action", "args"}:
+                raise ValueError("Неверный формат запроса.")
+            rid, action, args = (request[key] for key in ("id", "action", "args"))
+            if (
+                type(rid) is not int
+                or not self.last_id < rid < 2**53
+                or not isinstance(action, str)
+                or not isinstance(args, dict)
+            ):
+                raise ValueError("Неверный идентификатор или аргументы запроса.")
+            self.last_id = rid
+            if action in _BACKGROUND:
+                self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
+                return None
+            if action == "import":
+                if self._busy("mutation"):
+                    raise ValueError("Дождитесь завершения текущего изменения словаря.")
+                identifier = source_id(args["id"]) if "id" in args else None
+                selected, _ = _qt.QFileDialog.getOpenFileName(
+                    self,
+                    "Выберите архив словаря или XML JMdict",
+                    "",
+                    "Словари (*.zip *.xml *.gz *.jmdict);;Все файлы (*)",
+                )
+                if selected:
+                    self._start(
+                        rid, "mutation", lambda op: self._import(Path(selected), identifier, op)
+                    )
+                    return None
+                return {"ok": True, "value": None}
+            return {"ok": True, "value": self._local(action, args)}
+        except Exception as error:
+            return _failure(error)
+
+    def _local(self, action: str, args: dict[str, Any]) -> Any:
+        match action:
+            case "initialize":
+                self.ready = True
+                default = default_config().to_mapping()
+                return {
+                    "config": self.config.to_mapping(),
+                    "defaults": default,
+                    "dark": bool(_theme.theme_manager.night_mode),
+                    "version": __version__,
+                    "directory": str(self.path),
+                    "examples": examples(),
+                }
+            case "saveConfig":
+                data = args.get("config")
+                if not isinstance(data, dict):
+                    raise ValueError("Не переданы параметры конфигурации.")
+                config = Config.from_mapping(data)
+                if config.dictionaries.data_dir != self.config.dictionaries.data_dir:
+                    raise ValueError("Каталог словарей нельзя менять из черновика оформления.")
+                manager = _aqt.mw.addonManager
+                manager.writeConfig(self.addon, config.to_mapping())
+                confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
+                if confirmed != config:
+                    raise ValueError("Anki не подтвердила сохранение параметров.")
+                self.config = confirmed
+                return confirmed.to_mapping()
+            case "segment":
+                return segmentation(args.get("reading"))
+            case "claimCheck":
+                return self.config.dictionaries.check_for_updates and self.claim_check()
+            case "openDirectory":
+                if not self.path.is_dir():
+                    raise ValueError("Каталог появится после установки словаря.")
+                if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(self.path))):
+                    raise ValueError("Не удалось открыть каталог словарей.")
+                return None
+            case "importDecision":
+                answer = args.get("confirmed")
+                pending = self.import_confirmation
+                if type(answer) is not bool or pending is None or pending.done():
+                    raise ValueError("Нет ожидающего подтверждения импорта.")
+                pending.set_result(answer)
+                return None
+            case "cancel":
+                rid = args.get("id")
+                if type(rid) is not int:
+                    raise ValueError("Недопустимый идентификатор отмены.")
+                if item := self.jobs.get(rid):
+                    item[1].set()
+                    if item[0] == "mutation" and (
+                        (pending := self.import_confirmation) is not None and not pending.done()
+                    ):
+                        pending.set_result(False)
+                return None
+            case "close":
+                _qt.QTimer.singleShot(0, lambda: self.done(0) if self.alive else None)
+                return None
+            case _:
+                raise ValueError("Неизвестная операция.")
+
+    def _busy(self, group: str) -> bool:
+        return any(current == group for current, _ in self.jobs.values())
+
+    def _start(self, rid: int, group: str, execute: Callable[[Operation], Any]) -> None:
+        # Частые запросы чтения применяются на странице только при совпадении их номера.
+        if group in {"mutation", "updates"} and self._busy(group):
+            raise ValueError("Дождитесь завершения текущей операции.")
+        cancelled = Event()
+        self.jobs[rid] = (group, cancelled)
+        taskman = _aqt.mw.taskman
+        last_report = 0.0
+
+        def progress(event: Progress) -> None:
+            nonlocal last_report
+            now = monotonic()
+            if now - last_report >= 0.1 or event.completed == event.total:
+                last_report = now
+                taskman.run_on_main(lambda: self._send("progress", {"id": rid, **asdict(event)}))
+
+        def finish(task: Future[Any]) -> None:
+            self.jobs.pop(rid, None)
+            try:
+                reply = {"ok": True, "value": task.result()}
+            except Exception as error:
+                reply = _failure(error)
+            self._send("reply", {"id": rid, **reply})
+
+        try:
+            taskman.run_in_background(
+                lambda: execute(Operation(progress, cancelled.is_set)),
+                finish,
+                uses_collection=False,
+            )
+        except Exception:
+            self.jobs.pop(rid)
+            raise
+
+    def _import(self, path: Path, identifier: str | None, operation: Operation) -> Any:
+        def confirm(replacement: str) -> bool:
+            pending: Future[bool] = Future()
 
             def ask() -> None:
-                try:
-                    answer.set_result(
-                        _utils.askUser(f"Заменить содержимое источника {source_id}?", self)
-                    )
-                except Exception as error:
-                    answer.set_exception(error)
+                if not self.alive or (operation.cancelled and operation.cancelled()):
+                    pending.set_result(False)
+                    return
+                self.import_confirmation = pending
+                self._send("confirmImport", {"id": replacement})
 
             _aqt.mw.taskman.run_on_main(ask)
-            return answer.result()
+            return pending.result()
 
-        self._run(
-            lambda: self.service.import_archive(
-                Path(filename), source_id=identifier or None, confirm_replace=confirm
-            )
+        result = self.model.service.import_archive(
+            path, source_id=identifier, confirm_replace=confirm, operation=operation
         )
-
-    def _move(self, offset: int) -> None:
-        row = self.sources.currentRow()
-        if row < 0 or not 0 <= row + offset < len(self.ids):
-            return
-        order = list(self.ids)
-        order[row], order[row + offset] = order[row + offset], order[row]
-        self._run(lambda: self.service.priority(tuple(order)))
-
-    def _remove_source(self) -> None:
-        if (source := self._selected()) is not None and _utils.askUser(
-            f"Удалить источник {source} и все его записи?", self
-        ):
-            self._run(lambda: self.service.remove(source))
-
-    def _edit_selected(self) -> None:
-        if (entry := self._entry()) is not None:
-            self._edit(entry)
-
-    def _edit(self, previous: UserEntry | None) -> None:
-        editor = EntryDialog(previous, self)
-        if editor.exec() and (entry := editor.entry) is not None:
-            self._run(
-                lambda: self.service.save_user_entry(
-                    entry.term, entry.reading, entry.positions, previous=previous
-                )
-            )
-
-    def _remove_entry(self) -> None:
-        if (entry := self._entry()) is not None and _utils.askUser(
-            f"Удалить запись {entry.term} — {entry.reading}?", self
-        ):
-            self._run(lambda: self.service.remove_user_entry(entry))
-
-
-class EntryDialog(_qt.QDialog):
-    _UNSET = "Не задан"
-
-    def __init__(self, previous: UserEntry | None, parent: Any) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Пользовательская запись")
-        self.resize(650, 540)
-        self.entry: UserEntry | None = None
-        self.morae: tuple[Mora, ...] = ()
-        self.current_reading = ""
-        layout = _qt.QVBoxLayout(self)
-        fields = _qt.QFormLayout()
-        layout.addLayout(fields)
-        self.term = _qt.QLineEdit(previous.term if previous else "")
-        self.term.setObjectName("term")
-        self.reading = _qt.QLineEdit(previous.reading if previous else "")
-        self.reading.setObjectName("reading")
-        fields.addRow("Написание", self.term)
-        fields.addRow("Чтение", self.reading)
-        _button("Разбить чтение на моры", self._build, layout, "buildMorae")
-        self.table = _qt.QTableWidget()
-        self.table.setObjectName("toneTable")
-        layout.addWidget(self.table)
-        actions = _qt.QHBoxLayout()
-        layout.addLayout(actions)
-        _button("Добавить вариант", self._add, actions, "addVariant")
-        _button("Удалить вариант", self._remove, actions)
-        self.view = _qt.QTextBrowser()
-        self.view.setObjectName("contourPreview")
-        layout.addWidget(self.view)
-        footer = _qt.QHBoxLayout()
-        layout.addLayout(footer)
-        _button("Предпросмотр", self._preview, footer, "previewEntry")
-        self.save = _button("Сохранить", self.accept, footer, "saveEntry")
-        self.save.setEnabled(False)
-        _button("Отмена", self.reject, footer)
-        self.term.textChanged.connect(self._invalidate)
-        self.reading.textChanged.connect(self._invalidate)
-        if previous is not None:
-            self._build(previous.positions)
-
-    def _invalidate(self) -> None:
-        self.entry = None
-        self.save.setEnabled(False)
-        self.view.clear()
-
-    def _build(self, positions: tuple[int | str, ...] = ()) -> None:
-        self._invalidate()
-        try:
-            reading = normalize_kana_width(strip_japanese_field(self.reading.text()))
-            morae = segment_morae(reading)
-        except ValueError as error:
-            self.view.setPlainText(str(error))
-            return
-        if reading == self.current_reading and self.table.rowCount():
-            return
-        self.current_reading, self.morae = reading, morae
-        self.table.setRowCount(0)
-        self.table.setColumnCount(len(morae) + 1)
-        self.table.setHorizontalHeaderLabels([mora.text for mora in morae] + ["Следующий"])
-        for position in positions or (None,):
-            self._add(position)
-        self.table.resizeColumnsToContents()
-
-    def _add(self, position: int | str | None = None) -> None:
-        if not self.morae:
-            return
-        self._invalidate()
-        tones = (None,) * self.table.columnCount()
-        if position is not None:
-            contour = interpret(position, len(self.morae))
-            tones = (*contour.tones, contour.following_tone)
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        for i, tone in enumerate(tones):
-            pick = _qt.QComboBox()
-            pick.addItems([self._UNSET, "H", "L"])
-            pick.setCurrentText(tone or self._UNSET)
-            pick.currentTextChanged.connect(self._invalidate)
-            self.table.setCellWidget(row, i, pick)
-
-    def _remove(self) -> None:
-        if self.table.currentRow() >= 0:
-            self.table.removeRow(self.table.currentRow())
-            self._invalidate()
-
-    def _preview(self) -> None:
-        self._invalidate()
-        reading = normalize_kana_width(strip_japanese_field(self.reading.text()))
-        if reading != self.current_reading or not self.morae:
-            self.view.setPlainText("Разбейте текущее чтение на моры перед предпросмотром.")
-            return
-        positions: list[str] = []
-        for row in range(self.table.rowCount()):
-            tones = [
-                self.table.cellWidget(row, col).currentText()
-                for col in range(self.table.columnCount())
-            ]
-            missing = [str(col) for col, tone in enumerate(tones[:-1], 1) if tone == self._UNSET]
-            if missing:
-                self.view.setPlainText(
-                    f"Задайте тоны мор варианта {row + 1}: {', '.join(missing)}."
-                )
-                return
-            following = tones[-1] if tones[-1] != self._UNSET else ""
-            positions.append("".join(tones[:-1]) + following)
-        try:
-            self.entry = validated(self.term.text(), self.reading.text(), tuple(positions))
-        except ValueError as error:
-            self.view.setPlainText(str(error))
-            return
-        self.view.setHtml(
-            "".join(
-                f"<p>Вариант {i}</p>{contour_html(self.morae, interpret(value, len(self.morae)))}"
-                for i, value in enumerate(positions, 1)
-            )
-        )
-        self.save.setEnabled(True)
+        return asdict(result)

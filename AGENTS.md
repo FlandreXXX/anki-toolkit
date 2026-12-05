@@ -29,6 +29,7 @@ Read the applicable `SKILL.md` and the needed materials as the task proceeds. Re
 - [`git-workflow`](.agents/skills/git-workflow/SKILL.md) — publication, branches, commit/push, remote SHA, PR, permitted Ready/merge and cleanup; not for simply reading Git/PR or an ordinary review.
 - [`testing`](.agents/skills/testing/SKILL.md) — tests, sufficiency of evidence, isolated E2E stands.
 - [`systematic-debugging`](.agents/skills/systematic-debugging/SKILL.md) — defects and unexpected failures; not for routine checks and expected negative scenarios. Does not extend the assignment.
+- [`visual-development`](.agents/skills/visual-development/SKILL.md) — the iterative loop for any user-visible interface work: baseline, one grouped change, a render by the project stand, an actual study of the images, fixes and final visual and native acceptance; not for internal logic without a visual effect, and a review without edit rights stays a review.
 - [`python-best-practices`](.agents/skills/python-best-practices/SKILL.md) — development, refactoring and review of Python code.
 - [`coderabbit-review`](.agents/skills/coderabbit-review/SKILL.md) — the CodeRabbit cycle **only on an explicit positive assignment** to start or continue it; not for an ordinary review, PR preparation, reading results or mentioning it.
 
