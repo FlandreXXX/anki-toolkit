@@ -231,6 +231,9 @@
 <style>
   :global(.preview-reading) {
     max-height: clamp(112px, 30vh, 214px);
+  }
+
+  :global(.preview-reading[data-scroll-y]) {
     --contour-overflow-y: auto;
   }
 

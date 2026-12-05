@@ -48,7 +48,8 @@
   let clientHeight = $state(0);
   let offsetWidth = $state(0);
   let offsetHeight = $state(0);
-  const scrollable = $derived(offsetWidth > clientWidth || offsetHeight > clientHeight);
+  const scrollsVertically = $derived(offsetHeight > clientHeight + 1);
+  const scrollable = $derived(offsetWidth > clientWidth || scrollsVertically);
   let spacing = $state<number[]>([]);
   let measured = $state<{ boxes: MoraBox[]; top: number; bottom: number; lineHeight: number }>();
   let canvas: CanvasRenderingContext2D | null = null;
@@ -142,7 +143,8 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Прокрутка длинного чтения с клавиатуры в WebEngine.) -->
-<div class="contour {className}" data-size={size} role={scrollable ? 'region' : undefined}
+<div class="contour {className}" data-size={size} data-scroll-y={scrollsVertically ? '' : undefined}
+  role={scrollable ? 'region' : undefined}
   aria-label={scrollable ? 'Тональный контур' : undefined} tabindex={scrollable ? 0 : undefined}
   bind:clientWidth bind:clientHeight>
   <div

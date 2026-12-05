@@ -277,6 +277,8 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> None:
             surface.click('button[aria-label="Тональный акцент"]')
             surface.wait("!document.querySelector('.contour-line')")
             shown(surface, ".contour-mora")
+            surface.wait(f"getComputedStyle({element(preview)}).overflowY === 'hidden'")
+            reveal(surface, preview)
         case "appearance-repeat":
             choose(surface, "Пример предпросмотра", "Свой запрос")
             field = 'input[aria-label="Запрос для предпросмотра"]'
