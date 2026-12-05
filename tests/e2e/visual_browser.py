@@ -22,7 +22,7 @@ from anki_toolkit.dictionaries.user import UserEntry
 
 from .user_reference import main as load_words
 from .visual_images import open_frame
-from .visual_scenarios import perform
+from .visual_scenarios import assert_window_width, perform
 
 URL = "http://anki-toolkit.test/"
 ASSETS = {
@@ -187,7 +187,7 @@ def capture(
                 perform(surface, scenario, theme, inputs.get("query", "まゆげ{眉毛}"))
                 ready_frame(page)
                 assert not errors, errors
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert_window_width(surface)
                 effective_theme = page.evaluate("document.documentElement.dataset.theme")
                 frame = output / f"{scenario}-{theme}.png"
                 page.screenshot(path=frame, animations="disabled")

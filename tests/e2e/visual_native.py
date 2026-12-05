@@ -21,6 +21,7 @@ from anki_toolkit.dictionaries import DictionaryService
 from .visual_scenarios import (
     NATIVE_SCENARIOS,
     analysis,
+    assert_window_width,
     button,
     choose,
     contains,
@@ -312,7 +313,7 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                     assert case not in NATIVE_SCENARIOS, case
                     perform(surface, case, theme, settings.get("query", "まゆげ{眉毛}"))
                     surface.frame_ready()
-                    assert surface.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    assert_window_width(surface)
                     _screenshot(dialog, file, surface)
                 results.append(
                     {

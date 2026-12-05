@@ -2,12 +2,15 @@
   import { ArrowLeft, ArrowRight, Ellipsis, Pencil, Plus, Search, Trash2 } from '@lucide/svelte';
   import { call, message, type Entry, type EntryPage, type EntryView, type Tone } from './bridge';
   import Confirm from './Confirm.svelte';
+  import type { ContourStyle } from '$lib/pitch/contour';
   import PitchContour from '$lib/components/PitchContour.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 
-  let { query = $bindable(), page = $bindable(), onEdit }: {
+  let { query = $bindable(), page = $bindable(), onEdit, contourStyle, enabled }: {
+    contourStyle: ContourStyle;
+    enabled: boolean;
     query: string; page: number; onEdit: (entry?: EntryView) => void;
   } = $props();
 
@@ -117,49 +120,47 @@
         <Button class="mt-3" variant="outline" size="sm" onclick={() => { query = ''; page = 0; }}>Очистить поиск</Button>
       </div>
     {:else}
-      <div class="border-border overflow-hidden rounded-xl border" aria-busy={loading}>
-        <table class="w-full border-collapse text-[13.5px]">
+      <div class="border-border rounded-xl border" aria-busy={loading}>
+        <table class="w-full table-fixed border-collapse text-[13.5px]">
           <thead>
             <tr class="bg-card text-muted-foreground text-left text-[12px] uppercase tracking-wide">
-              <th class="px-4 py-2 font-medium">Написание</th>
-              <th class="px-4 py-2 font-medium">Чтение</th>
-              <th class="px-4 py-2 font-medium">Акцент</th>
-              <th class="px-2 py-2"><span class="sr-only">Действия</span></th>
+              <th class="w-[30%] px-3 py-2 font-medium">Написание</th>
+              <th class="px-2 py-2 font-medium">Чтение и акцент</th>
+              <th class="w-[72px] px-2 py-2"><span class="sr-only">Действия</span></th>
             </tr>
           </thead>
           <tbody>
             {#each result.entries as row (JSON.stringify([row.entry.term, row.entry.reading]))}
               <tr class="border-border hover:bg-accent/40 border-t align-middle">
-                <td class="px-4 py-2">
+                <td class="px-3 py-1 wrap-anywhere">
                   <div class="word-pair flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                     <strong class="text-[16px] font-semibold" lang="ja">{row.entry.term}</strong>
                   </div>
                 </td>
-                <td class="px-4 py-2">
-                  <span class="text-muted-foreground text-[14px]" lang="ja">{row.entry.reading}</span>
-                </td>
-                <td class="px-4 py-2">
-                  <div class="flex items-center gap-2">
+                <td class="px-2 py-1">
+                  <div class="flex min-w-0 items-center gap-2">
                     {#if row.contours.length && row.morae.length}
                       <PitchContour
                         morae={row.morae}
                         tones={contour(row).tones}
                         following={contour(row).following}
                         size="compact"
+                        style={contourStyle}
+                        {enabled}
                         label={`${row.entry.reading}: ${row.contours[0]?.tones.join('') ?? 'без акцента'}`}
                       />
                     {:else}
-                      <span class="text-meta">—</span>
+                      <span class="wrap-anywhere text-[14px]" lang="ja">{row.entry.reading}</span>
                     {/if}
                     {#if row.entry.positions.length > 1}
-                      <span class="bg-muted text-muted-foreground rounded-full px-1.5 py-0.5 text-[11px] tabular-nums">
+                      <span class="bg-muted text-muted-foreground flex-none rounded-full px-1.5 py-0.5 text-[11px] tabular-nums">
                         {row.entry.positions.length} вар.
                       </span>
                     {/if}
                   </div>
                 </td>
                 <td class="px-2 py-2">
-                  <div class="flex items-center justify-end gap-1">
+                  <div class="flex items-center justify-end">
                     <Button variant="ghost" size="icon-sm" aria-label={`Изменить ${row.entry.term} — ${row.entry.reading}`}
                       title="Изменить" disabled={removing} onclick={() => void edit(row)}>
                       <Pencil size={14} />

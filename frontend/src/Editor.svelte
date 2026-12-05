@@ -3,6 +3,7 @@
   import { ArrowLeft, Plus, Trash2, ArrowUp, ArrowDown, CircleAlert, CircleCheck, CircleDashed, CircleHelp } from '@lucide/svelte';
   import { call, message, type Entry, type EntryView, type Position, type Tone } from './bridge';
   import Confirm from './Confirm.svelte';
+  import type { ContourStyle } from '$lib/pitch/contour';
   import PitchContour from '$lib/components/PitchContour.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -10,7 +11,8 @@
 
   type Draft = { id: number; tones: (Tone | null)[]; following: Tone | null; original?: Position };
 
-  let { initial, previous, returnTo = 'words', onDone, onDirty }: {
+  let { initial, previous, returnTo = 'words', onDone, onDirty, contourStyle }: {
+    contourStyle: ContourStyle;
     initial?: EntryView;
     previous: Entry | null;
     returnTo?: 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'about';
@@ -53,7 +55,6 @@
   const baseline = snapshot({ term: starting?.entry.term ?? '', reading: starting?.entry.reading ?? '', rows: initialRows() });
   const dirty = $derived(snapshot({ term, reading, rows }) !== baseline);
   const hasTones = $derived(rows.some((row) => row.following || row.tones.some(Boolean)));
-  const zoom = $derived(morae.length > 8 ? 0.62 : morae.length > 5 ? 0.8 : 1);
 
   $effect(() => {
     onDirty?.(dirty);
@@ -135,7 +136,7 @@
   }
 </script>
 
-<div class="grid gap-4">
+<div class="grid max-w-3xl grid-cols-[minmax(0,1fr)] gap-4">
   <button class="text-muted-foreground hover:text-foreground inline-flex w-fit items-center gap-1.5 text-[13px]"
     onclick={leave} disabled={busy}>
     <ArrowLeft size={15} /> {backLabels[returnTo] ?? 'Мои слова'}
@@ -148,7 +149,7 @@
     <p class="text-meta mt-1">Написание, чтение и тон каждой моры. Запись сохраняется отдельной кнопкой.</p>
   </header>
 
-  <form class="grid gap-4" onsubmit={(event) => { event.preventDefault(); void save(); }}>
+  <form class="grid grid-cols-[minmax(0,1fr)] gap-4" onsubmit={(event) => { event.preventDefault(); void save(); }}>
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="grid gap-1.5">
         <span class="text-[13px] font-medium">Написание</span>
@@ -193,34 +194,36 @@
           </div>
         </header>
 
-        <div class="flex justify-center px-4 pt-4">
-          <PitchContour
-            {morae}
-            tones={row.tones}
-            following={row.following}
-            style={{ fontScale: zoom }}
-            interactive
-            label={`Вариант ${index + 1}: тоны ${row.tones.map((tone) => tone ?? '—').join(' ')}`}
-            onTone={(position, tone) => {
-              if (row.tones[position] !== tone) row.original = undefined;
-              row.tones[position] = tone;
-            }}
-          />
-        </div>
+        <div class="variant-body grid min-w-0 items-center gap-3 px-4 py-3">
+          <div class="min-w-0">
+            <PitchContour
+              {morae}
+              tones={row.tones}
+              following={row.following}
+              style={contourStyle}
+              interactive
+              label={`Вариант ${index + 1}: тоны ${row.tones.map((tone) => tone ?? '—').join(' ')}`}
+              onTone={(position, tone) => {
+                if (row.tones[position] !== tone) row.original = undefined;
+                row.tones[position] = tone;
+              }}
+            />
+          </div>
 
-        <div class="flex flex-wrap items-center gap-2 px-4 py-4">
-          <span class="text-meta">Тон после слова</span>
-          <div class="flex flex-wrap gap-1.5" role="group" aria-label={`Тон после слова, вариант ${index + 1}`}>
-            {#each [{ value: 'H' as Tone, label: 'Высокий' }, { value: 'L' as Tone, label: 'Низкий' },
-              { value: null, label: 'Неизвестен' }] as tone}
-              <button type="button"
-                class={cn('h-7 rounded-md border px-2 text-[12px] transition-colors',
-                  row.following === tone.value
-                    ? 'border-primary bg-selected text-primary font-medium'
-                    : 'border-border text-muted-foreground hover:bg-accent')}
-                aria-pressed={row.following === tone.value}
-                onclick={() => setFollowing(row, tone.value)}>{tone.label}</button>
-            {/each}
+          <div class="grid min-w-0 gap-1.5">
+            <span class="text-meta">Тон после слова</span>
+            <div class="flex flex-wrap gap-1.5" role="group" aria-label={`Тон после слова, вариант ${index + 1}`}>
+              {#each [{ value: 'H' as Tone, label: 'Высокий' }, { value: 'L' as Tone, label: 'Низкий' },
+                { value: null, label: 'Неизвестен' }] as tone}
+                <button type="button"
+                  class={cn('h-7 rounded-md border px-2 text-[12px] transition-colors',
+                    row.following === tone.value
+                      ? 'border-primary bg-selected text-primary font-medium'
+                      : 'border-border text-muted-foreground hover:bg-accent')}
+                  aria-pressed={row.following === tone.value}
+                  onclick={() => setFollowing(row, tone.value)}>{tone.label}</button>
+              {/each}
+            </div>
           </div>
         </div>
         {#if attempted && row.tones.includes(null)}
@@ -261,6 +264,12 @@
 {/if}
 
 <style>
+  @media (min-width: 760px) {
+    .variant-body {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+  }
+
   .notice {
     border-radius: 10px;
     background: var(--card);

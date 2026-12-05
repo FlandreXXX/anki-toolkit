@@ -12,7 +12,7 @@
     SunMoon,
     Waves,
   } from '@lucide/svelte';
-  import AnalysisPanel from './Analysis.svelte';
+  import AnalysisPanel, { type AnalysisForm } from './Analysis.svelte';
   import Appearance from './Appearance.svelte';
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
@@ -64,11 +64,20 @@
   let progress = $state<Progress | null>(null);
   let query = $state('');
   let page = $state(0);
+  let analysisForm = $state<AnalysisForm>({ mode: 'auto', term: '', readings: '', raw: '' });
   let analysisQuery = $state('');
   let analysisResult = $state<Analysis | null>(null);
   let editor = $state<{ initial?: EntryView; previous: Entry | null; returnTo: Page } | null>(null);
   let editorDirty = $state(false);
 
+  const contourStyle = $derived(config && {
+    highColor: config.display.high_tone_color,
+    lowColor: config.display.low_tone_color,
+    width: config.display.outline_width,
+    radius: config.display.corner_radius,
+    padding: config.display.padding,
+    fontScale: config.display.font_scale,
+  });
   const dirty = $derived(config !== null && JSON.stringify(config) !== saved);
   const valid = $derived(config !== null && Object.values(config.display).every((value) =>
     typeof value === 'string' ? /^#[0-9a-f]{6}$/i.test(value) : Number.isFinite(value)));
@@ -251,12 +260,15 @@
     if (written) {
       notice = 'Запись сохранена.';
       if (returnTo === 'analysis' && analysisQuery) {
+        const value = analysisQuery;
+        const previous = analysisResult;
         try {
-          const value = analysisQuery;
           const result = await call('analyze', { query: value });
-          if (current === 'analysis' && analysisQuery === value) analysisResult = result;
+          if (analysisQuery === value && analysisResult === previous) analysisResult = result;
         } catch (reason) {
-          error = message(reason);
+          if (current === 'analysis' && analysisQuery === value && analysisResult === previous) {
+            error = message(reason);
+          }
         }
       }
     }
@@ -270,7 +282,7 @@
   }
 }} />
 
-{#if initial && config}
+{#if initial && config && contourStyle}
   <div class="shell" data-ready="true">
     <header class="border-border bg-background flex h-14 flex-none items-center justify-between gap-4 border-b px-4">
       <div class="flex min-w-0 items-center gap-2.5">
@@ -358,6 +370,7 @@
           {/if}
           {#if editor}
             <Editor
+              {contourStyle}
               initial={editor.initial}
               previous={editor.previous}
               returnTo={editor.returnTo}
@@ -365,7 +378,7 @@
               onDone={(written) => written ? void completeEditor(true) : leaveEditor()}
             />
           {:else if current === 'appearance'}
-            <Appearance bind:config examples={initial.examples} />
+            <Appearance {contourStyle} bind:config examples={initial.examples} />
           {:else if current === 'dictionaries'}
             <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)} {checking}
               onAction={sourceAction} onCheck={(id) => void checkUpdates(id)}
@@ -377,9 +390,9 @@
               <Button variant="outline" onclick={() => void reloadSources(true)}>Повторить</Button>
             {/if}
           {:else if current === 'words'}
-            <Words bind:query bind:page onEdit={openEditor} />
+            <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page onEdit={openEditor} />
           {:else if current === 'analysis'}
-            <AnalysisPanel bind:query={analysisQuery} bind:result={analysisResult} onEdit={openEditor} />
+            <AnalysisPanel bind:form={analysisForm} {contourStyle} bind:query={analysisQuery} bind:result={analysisResult} onEdit={openEditor} />
           {:else}
             <div class="grid max-w-[640px] gap-5">
               <header>
@@ -417,7 +430,7 @@
               <dl class="border-border grid gap-2 rounded-xl border px-4 py-3 text-[13px]">
                 <div class="flex flex-wrap justify-between gap-2">
                   <dt class="text-muted-foreground">Каталог словарей</dt>
-                  <dd class="max-w-full overflow-wrap-anywhere font-mono text-[12px]">{initial.directory}</dd>
+                  <dd class="max-w-full wrap-anywhere min-w-0 font-mono text-[12px]">{initial.directory}</dd>
                 </div>
               </dl>
             </div>
@@ -427,18 +440,20 @@
     </div>
 
     {#if !editor}
-      <footer class="border-border bg-background flex min-h-[52px] flex-none items-center gap-2 border-t px-4 py-1.5">
+      <footer class="border-border bg-background action-bar flex min-h-[52px] flex-none items-center gap-2 border-t px-4 py-1.5">
         <span class="footer-note text-meta flex min-w-0 items-center gap-1.5 truncate" aria-live="polite">
           {#if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> Есть несохранённые настройки
           {:else if immediate}Операции этого раздела применяются сразу
           {:else}Настройки сохранены{/if}
         </span>
-        <div class="ml-auto flex flex-none items-center gap-1.5">
+        <div class="footer-actions ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {#if dirty}
-            <Button variant="ghost" size="sm" class="hidden sm:inline-flex" disabled={saving}
+            <Button variant="ghost" size="sm" disabled={saving}
               onclick={() => confirmation = 'reset'}>По умолчанию</Button>
             <Button variant="outline" size="sm" disabled={saving}
-              onclick={() => confirmation = 'discard-settings'}>Отменить правки</Button>
+              aria-label="Отменить правки" onclick={() => confirmation = 'discard-settings'}>
+              <span class="discard-long">Отменить правки</span><span class="discard-short">Отменить</span>
+            </Button>
             <Button size="sm" disabled={!valid || saving} onclick={() => void save()}>
               {saving ? 'Сохранение…' : 'Сохранить'}
             </Button>
@@ -569,11 +584,35 @@
     }
   }
 
-  @media (max-width: 560px) {
-    .footer-note {
+  .discard-short {
+    display: none;
+  }
+
+  @media (max-width: 700px) {
+    .discard-short {
+      display: inline;
+    }
+
+    .discard-long {
       display: none;
     }
 
+    .action-bar {
+      display: grid;
+      gap: 4px;
+      padding-inline: 8px;
+    }
+
+    .footer-note {
+      padding-inline: 4px;
+    }
+
+    .footer-actions :global(button) {
+      padding-inline: 8px;
+    }
+  }
+
+  @media (max-width: 560px) {
     .content {
       padding: 14px 12px 18px;
     }

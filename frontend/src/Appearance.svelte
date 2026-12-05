@@ -2,6 +2,7 @@
   import { call, message, type Config, type EntryView, type Reading, type Tone } from './bridge';
   import ColorField from '$lib/components/ColorField.svelte';
   import NumberControl from '$lib/components/NumberControl.svelte';
+  import type { ContourStyle } from '$lib/pitch/contour';
   import PitchContour from '$lib/components/PitchContour.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -9,7 +10,7 @@
   import { Switch } from '$lib/components/ui/switch/index.js';
   import { cn } from '$lib/utils';
 
-  let { config = $bindable(), examples }: { config: Config; examples: EntryView[] } = $props();
+  let { config = $bindable(), examples, contourStyle }: { config: Config; examples: EntryView[]; contourStyle: ContourStyle } = $props();
 
   type Sample = {
     id: string; term: string; reading: string; morae: string[];
@@ -72,19 +73,11 @@
     };
   });
 
-  const ready = $derived(preview.morae.length > 0 && preview.tones.length === preview.morae.length);
+  const ready = $derived(preview.morae.length > 0);
   const valid = $derived(
     /^#[0-9a-f]{6}$/i.test(config.display.high_tone_color)
     && /^#[0-9a-f]{6}$/i.test(config.display.low_tone_color),
   );
-  const contourStyle = $derived({
-    highColor: config.display.high_tone_color,
-    lowColor: config.display.low_tone_color,
-    width: config.display.outline_width,
-    radius: config.display.corner_radius,
-    padding: config.display.padding,
-    fontScale: config.display.font_scale,
-  });
   const hidden = $derived(
     !config.pitch_accent.enabled
       ? 'Модуль выключен: контур не рисуется, чтение остаётся.'
@@ -94,19 +87,26 @@
   );
 
   const options = $derived([
-    ...samples.map((item) => ({ value: item.id, label: `${item.term} · ${item.reading}` })),
+    ...samples.map((item) => ({ value: item.id, label: item.term })),
     ...(examples.length ? [{ value: 'example', label: 'Из моих слов' }] : []),
     { value: 'custom', label: 'Свой запрос' },
   ]);
-  const percent = $derived(Math.round(config.display.font_scale * 100));
+
+  function clearPreview() {
+    request++;
+    response = null;
+    error = '';
+    waiting = false;
+  }
 
   async function load() {
-    const current = ++request;
-    error = '';
-    response = null;
+    const query = custom.trim();
+    if (!query) return;
+    clearPreview();
+    const current = request;
     waiting = true;
     try {
-      const result = await call('analyze', { query: custom });
+      const result = await call('analyze', { query });
       if (current !== request) return;
       const found = result.readings.find((item) => item.selected !== null) ?? result.readings[0] ?? null;
       response = found;
@@ -137,15 +137,15 @@
           {config.pitch_accent.enabled ? 'включён' : 'выключен'}
         </span>
       </div>
-      <p class="text-meta mt-0.5">Контур в окне дополнения. Карточный фильтр Anki ещё не подключён.</p>
+      <p class="text-meta mt-0.5">Показывать контур в предпросмотре и списке слов.</p>
     </div>
     <Switch aria-label="Тональный акцент" bind:checked={config.pitch_accent.enabled} />
   </div>
 
-  <section class="border-border bg-card overflow-hidden rounded-xl border" aria-label="Предпросмотр">
+  <section class="border-border bg-card min-w-0 rounded-xl border" aria-label="Предпросмотр">
     <div class="border-border flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5">
       <span class="text-muted-foreground text-[13px] font-medium">Предпросмотр</span>
-      <Select.Root type="single" value={choice} onValueChange={(next) => { if (next) choice = next; }}>
+      <Select.Root type="single" value={choice} onValueChange={(next) => { if (next && choice !== next) { choice = next; clearPreview(); } }}>
         <Select.Trigger class="h-8 w-[min(240px,56vw)] justify-between text-[13px]" aria-label="Пример предпросмотра">
           {options.find((item) => item.value === choice)?.label ?? 'Пример'}
         </Select.Trigger>
@@ -157,17 +157,15 @@
       </Select.Root>
     </div>
 
-    <div data-testid="appearance-preview" class="grid min-h-[140px] place-items-center gap-0 px-4 py-2.5">
-      {#if choice === 'custom' && !response}
-        <form class="flex w-full max-w-md gap-2" onsubmit={(event) => { event.preventDefault(); void load(); }}>
-          <Input aria-label="Запрос для предпросмотра" placeholder={'Например, {眉毛}'}
-            lang="ja" bind:value={custom} />
+    <div data-testid="appearance-preview" class="grid min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-2 px-4 py-3 text-center">
+      {#if choice === 'custom'}
+        <form class="mx-auto flex w-full max-w-md gap-2" onsubmit={(event) => { event.preventDefault(); void load(); }}>
+          <Input class="min-w-0" aria-label="Запрос для предпросмотра" placeholder={'Например, {眉毛}'}
+            lang="ja" bind:value={custom} oninput={clearPreview} />
           <Button type="submit" disabled={waiting || !custom.trim()}>{waiting ? 'Ищем…' : 'Показать'}</Button>
         </form>
-        <p class="text-meta mt-2" role={error ? 'alert' : 'status'}>
-          {error || (waiting ? 'Ищем акцент…' : 'Введите запрос, чтобы увидеть его контур.')}
-        </p>
-      {:else if ready}
+      {/if}
+      {#if ready}
         <PitchContour
           morae={preview.morae}
           tones={preview.tones}
@@ -175,18 +173,24 @@
           size="hero"
           style={contourStyle}
           enabled={config.pitch_accent.enabled}
+          class="preview-reading"
           label={`${preview.reading ?? ''}: ${preview.tones.map((tone) => tone ?? '—').join(' ')}`}
         />
-        <div class="mt-2 grid justify-items-center gap-0">
-          {#if preview.reading}<p class="text-muted-foreground text-[14px]" lang="ja">{preview.reading}</p>{/if}
-          {#if preview.term}<p class="text-[12.5px] text-muted-foreground/75" lang="ja">{preview.term}</p>{/if}
-        </div>
-        {#if hidden}<p class="text-meta mt-1">{hidden}</p>
-        {:else if preview.note}<p class="text-meta mt-1">{preview.note}</p>{/if}
-      {:else}
-        <p class="text-meta" role="status">
-          {error || (waiting ? 'Ищем акцент…' : 'Для выбранного примера акцент недоступен.')}
+        {#if preview.term}<p class="wrap-anywhere text-[19px] text-muted-foreground" lang="ja">{preview.term}</p>{/if}
+      {/if}
+      {#if error || waiting || !ready}
+        <p class="text-meta wrap-anywhere" role={error ? 'alert' : 'status'}>
+          {error || (waiting ? 'Ищем акцент…' : choice === 'custom'
+            ? 'Введите запрос для предпросмотра.'
+            : 'Для выбранного примера акцент недоступен.')}
         </p>
+      {:else if hidden}
+        <p class="text-meta">{hidden}</p>
+      {:else if preview.note}
+        <details class="text-meta mx-auto text-left">
+          <summary class="cursor-pointer">Рисунок акцента</summary>
+          <p>{preview.note}</p>
+        </details>
       {/if}
     </div>
   </section>
@@ -197,26 +201,25 @@
   </div>
 
   <div class="border-border grid gap-0 rounded-xl border px-4 py-0.5">
-    <div class="border-border flex items-center gap-4 border-b py-1.5">
+    <div class="border-border setting-row flex items-center gap-4 border-b py-1.5">
       <span class="w-[128px] flex-none text-[13.5px] font-medium">Толщина линии</span>
       <NumberControl id="outline_width" label="Толщина" bind:value={config.display.outline_width}
         min={0} max={8} step={0.1} unit="px" />
     </div>
-    <div class="border-border flex items-center gap-4 border-b py-1.5">
+    <div class="border-border setting-row flex items-center gap-4 border-b py-1.5">
       <span class="w-[128px] flex-none text-[13.5px] font-medium">Скругление</span>
       <NumberControl id="corner_radius" label="Скругление" bind:value={config.display.corner_radius}
         min={0} max={24} step={0.5} unit="px" />
     </div>
-    <div class="border-border flex items-center gap-4 border-b py-1.5">
+    <div class="border-border setting-row flex items-center gap-4 border-b py-1.5">
       <span class="w-[128px] flex-none text-[13.5px] font-medium">Отступ от текста</span>
       <NumberControl id="padding" label="Отступ" bind:value={config.display.padding}
         min={0} max={32} step={0.5} unit="px" />
     </div>
-    <div class="flex items-center gap-4 py-1.5">
+    <div class="setting-row flex items-center gap-4 py-1.5">
       <span class="w-[128px] flex-none text-[13.5px] font-medium">Масштаб</span>
       <NumberControl id="font_scale" label="Масштаб" bind:value={config.display.font_scale}
         min={0.5} max={3} step={0.01} unit="×" />
-      <span class="text-meta w-10 flex-none text-right tabular-nums">{percent}%</span>
     </div>
   </div>
 
@@ -224,3 +227,20 @@
     <p class="text-destructive text-[13px]" role="alert">Проверьте цвета: нужен формат #RRGGBB.</p>
   {/if}
 </div>
+
+<style>
+  :global(.preview-reading) {
+    max-height: clamp(112px, 30vh, 214px);
+    --contour-overflow-y: auto;
+  }
+
+  @media (max-width: 560px) {
+    .setting-row {
+      gap: 8px;
+    }
+
+    .setting-row > span {
+      width: 7em;
+    }
+  }
+</style>

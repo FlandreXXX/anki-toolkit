@@ -40,12 +40,11 @@ export type MoraBox = { left: number; right: number };
 /** Видимые границы текста по вертикали относительно верха строки, в CSS px. */
 export type InkBox = { top: number; bottom: number };
 
-/** Кегль, при котором `padding` понимается буквально, в CSS px. */
-const BASE_FONT = 24;
-
 export type ContourLayout = {
-  /** Отступ полотна за строку чтения по всем сторонам. */
+  /** Запас по горизонтали для концов штриха. */
   inset: number;
+  /** Запас над и под чернилами, включая толщину штриха. */
+  inkInset: number;
   width: number;
   height: number;
   /** Единый путь контура. */
@@ -72,8 +71,9 @@ type Point = { x: number; y: number };
 const TAIL = 0.5;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
-const round = (value: number) => (Math.round(value * 100) / 100).toString();
-const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) || 1;
+const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+
+export const CORNER_CLEARANCE = 1;
 
 /**
  * Свести соседние моры одного тона в непрерывные участки.
@@ -112,56 +112,40 @@ export function contourLayout(
 
   const levels = tones as Tone[];
   const stroke = clamp(style.width, 0, 8);
-  const radius = clamp(style.radius, 0, 24);
   const padding = clamp(style.padding, 0, 32);
+  const radius = Math.min(clamp(style.radius, 0, 24), padding + CORNER_CLEARANCE);
 
   const origin = boxes[0].left;
   const textWidth = Math.max(boxes[boxes.length - 1].right - origin, 1);
   const advance = textWidth / morae.length;
-  const tailWidth = following ? advance * TAIL : 0;
+  const tailWidth = following ? Math.max(stroke, advance * TAIL) : 0;
 
-  // Отступ отсчитывается от видимых границ глифов, а не от прямоугольника строки:
-  // у японского шрифта метрики строки заметно выше чернил, и линия иначе липнет
-  // к тексту. Значение `padding` задано в единицах базового кегля и растёт вместе
-  // с чтением, поэтому зазор сохраняет пропорцию при любом масштабе.
-  const inkHeight = ink.bottom - ink.top;
-  const gap = padding * (inkHeight / BASE_FONT);
-  const inset = gap + stroke / 2;
+  const inset = stroke / 2;
+  const inkInset = padding + stroke;
   const width = textWidth + tailWidth + inset * 2;
-  const height = inkHeight + inset * 2;
+  const height = ink.bottom - ink.top + inkInset * 2;
   const highY = stroke / 2;
   const lowY = height - stroke / 2;
   const level = (tone: Tone) => (tone === 'H' ? highY : lowY);
   const edge = (index: number) => boxes[index].left - origin + inset;
 
-  const items: { tone: Tone; x1: number; x2: number }[] = contourRuns(levels).map((run) => ({
-    tone: run.tone,
-    x1: edge(run.first),
-    x2: edge(run.last) + (boxes[run.last].right - boxes[run.last].left),
-  }));
-  // Известное продолжение показывается коротким участком после последней моры:
-  // без него LHHH, LHHL и неизвестный тон выглядели бы одинаково. Неизвестный
-  // тон не дорисовывается.
-  if (following) {
-    items.push({ tone: following, x1: textWidth + inset, x2: textWidth + inset + tailWidth });
+  const runs = contourRuns(levels);
+  const points: Point[] = [{ x: inset, y: level(levels[0]) }];
+  for (const [index, run] of runs.entries()) {
+    if (index === 0) continue;
+    const x = edge(run.first);
+    points.push({ x, y: level(runs[index - 1].tone) }, { x, y: level(run.tone) });
   }
-
-  // Одна непрерывная линия: горизонтальные участки соединены вертикальными
-  // ступенями на границах мор, поэтому штрихи не накладываются и не расходятся.
-  const points: Point[] = [];
-  items.forEach((item, index) => {
-    const y = level(item.tone);
-    const previous = index > 0 ? items[index - 1] : null;
-    if (previous) {
-      points.push({ x: item.x1, y: level(previous.tone) }, { x: item.x1, y });
-    } else {
-      points.push({ x: item.x1, y });
-    }
-    points.push({ x: item.x2, y });
-  });
+  const last = levels[levels.length - 1];
+  if (following && following !== last) {
+    const x = textWidth + inset;
+    points.push({ x, y: level(last) }, { x, y: level(following) });
+  }
+  points.push({ x: textWidth + inset + tailWidth, y: level(following ?? last) });
 
   return {
     inset,
+    inkInset,
     width,
     height,
     path: polyline(points, radius),
@@ -169,8 +153,8 @@ export function contourLayout(
     // получает цвет своего уровня, а сама ступень — согласованный переход между
     // цветами. Отдельные несогласованные обводки не появляются.
     gradient: { from: highY, to: lowY, high: style.highColor, low: style.lowColor },
-    runs: contourRuns(levels),
-    stroke: stroke > 0.01 ? stroke : 0,
+    runs,
+    stroke,
     highY,
     lowY,
     textWidth,
@@ -182,37 +166,29 @@ export function contourLayout(
 /**
  * Собрать путь по точкам, скругляя только повороты.
  *
- * Радиус каждого угла ограничен половиной прилегающих сегментов, поэтому
- * скругление не выходит за мору, не накладывает штрихи и не смещает ступень
- * при любых поддерживаемых значениях толщины и радиуса. Нулевой радиус даёт
- * прямоугольные повороты, как у референсов.
+ * На каждом сегменте остаётся прямой участок даже между двумя поворотами.
  */
 function polyline(points: readonly Point[], radius: number): string {
   if (points.length < 2) return '';
-  const parts = [`M ${round(points[0].x)} ${round(points[0].y)}`];
+  const parts = [`M ${points[0].x} ${points[0].y}`];
   for (let index = 1; index < points.length - 1; index += 1) {
     const current = points[index];
     const before = points[index - 1];
     const after = points[index + 1];
-    const turns = Math.abs(before.x - current.x) > 0.01 && Math.abs(after.y - current.y) > 0.01;
-    if (!turns) {
-      parts.push(`L ${round(current.x)} ${round(current.y)}`);
-      continue;
-    }
-    const limit = Math.min(radius, distance(current, before) / 2, distance(current, after) / 2);
-    if (limit <= 0.01) {
-      parts.push(`L ${round(current.x)} ${round(current.y)}`);
+    const limit = Math.min(radius, distance(current, before) / 3, distance(current, after) / 3);
+    if (limit === 0) {
+      parts.push(`L ${current.x} ${current.y}`);
       continue;
     }
     const enter = towards(current, before, limit);
     const leave = towards(current, after, limit);
     parts.push(
-      `L ${round(enter.x)} ${round(enter.y)}`,
-      `Q ${round(current.x)} ${round(current.y)} ${round(leave.x)} ${round(leave.y)}`,
+      `L ${enter.x} ${enter.y}`,
+      `Q ${current.x} ${current.y} ${leave.x} ${leave.y}`,
     );
   }
   const last = points[points.length - 1];
-  parts.push(`L ${round(last.x)} ${round(last.y)}`);
+  parts.push(`L ${last.x} ${last.y}`);
   return parts.join(' ');
 }
 

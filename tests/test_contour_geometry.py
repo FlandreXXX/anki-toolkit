@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -59,19 +60,35 @@ def geometry(tones: str, following: str | None = None, *, style: dict | None = N
     )
 
 
+type Point = tuple[float, float]
+
+
+def path_points(layout: dict) -> list[Point]:
+    """Прямые участки и точки на траектории кривых, включая их концы."""
+    points: list[Point] = []
+    for command, args in re.findall(r"([MLQ])([^MLQ]+)", layout["path"]):
+        coords = list(map(float, args.split()))
+        end = (coords[-2], coords[-1])
+        if command == "Q":
+            start = points[-1]
+            control = coords[:2]
+            for step in range(1, 16):
+                t = step / 16
+                x, y = (
+                    (1 - t) ** 2 * a + 2 * t * (1 - t) * b + t**2 * c
+                    for a, b, c in zip(start, control, end, strict=True)
+                )
+                points.append((x, y))
+        points.append(end)
+    return points
+
+
 def levels(layout: dict) -> list[tuple[float, float, float]]:
     """Горизонтальные участки пути как (x начала, x конца, y уровня)."""
-    numbers: list[float] = []
-    for token in layout["path"].replace("M", " ").replace("L", " ").replace("Q", " ").split():
-        try:
-            numbers.append(float(token))
-        except ValueError:
-            continue
-    points = list(zip(numbers[0::2], numbers[1::2], strict=False))
     return [
         (start[0], end[0], start[1])
-        for start, end in itertools.pairwise(points)
-        if abs(start[1] - end[1]) < 0.01
+        for start, end in itertools.pairwise(path_points(layout))
+        if start[1] == end[1]
     ]
 
 
@@ -96,6 +113,13 @@ def test_runs_follow_known_shapes(tones: str, following: str | None, expected: l
     for run, (tone, first, last) in zip(runs, expected, strict=True):
         assert run["tone"] == tone
         assert (run["first"], run["last"]) == (first, last - 1)
+    horizontal = levels(layout)
+    for index, tone in enumerate(tones):
+        x = layout["inset"] + (index + 0.5) * ADVANCE
+        y = layout["highY"] if tone == "H" else layout["lowY"]
+        assert any(
+            start < x < end and height == pytest.approx(y) for start, end, height in horizontal
+        )
 
 
 def test_high_level_is_above_low_level() -> None:
@@ -115,11 +139,11 @@ def test_line_sits_outside_the_glyph_ink() -> None:
     текста, не сверяясь с вычисленными уровнями.
     """
     layout = geometry("HL")
-    # Полотно выше чернил на `inset`: высокий уровень в координатах текста — это
+    # Полотно выше чернил на `inkInset`: высокий уровень в координатах текста — это
     # `highY - inset`, низкий — `lowY - inset`. Сравнение идёт с известными
     # границами чернил, а не с вычисленными уровнями.
-    high_in_text_space = layout["highY"] - layout["inset"]
-    low_in_text_space = layout["lowY"] - layout["inset"]
+    high_in_text_space = layout["highY"] - layout["inkInset"]
+    low_in_text_space = layout["lowY"] - layout["inkInset"]
 
     assert high_in_text_space < INK["top"], "высокий уровень должен быть над глифами"
     assert low_in_text_space > INK["bottom"], "низкий уровень должен быть под глифами"
@@ -127,7 +151,7 @@ def test_line_sits_outside_the_glyph_ink() -> None:
 
 def test_staggered_transition_stands_on_mora_boundary() -> None:
     """Вертикальный переход стоит на границе мор, а не в центре моры."""
-    layout = geometry("HL")
+    layout = geometry("HL", style={**STYLE, "radius": 0.0})
     inset = layout["inset"]
 
     horizontal = levels(layout)
@@ -146,9 +170,10 @@ def test_padding_moves_the_line_away_from_the_text() -> None:
     tight = geometry("HL", style={**STYLE, "padding": 0.0})
     wide = geometry("HL", style={**STYLE, "padding": 20.0})
 
-    assert wide["inset"] > tight["inset"]
-    # Полотно растёт вместе с отступом: линия не приближается к тексту.
-    assert wide["height"] > tight["height"]
+    assert wide["inset"] == tight["inset"]
+    for layout, gap in ((tight, 0), (wide, 20)):
+        top_stroke_edge = layout["highY"] - layout["inkInset"] + layout["stroke"] / 2
+        assert top_stroke_edge == pytest.approx(INK["top"] - gap)
 
 
 def test_zero_width_hides_the_line_but_keeps_geometry() -> None:
@@ -198,13 +223,65 @@ def test_compound_mora_keeps_one_boundary() -> None:
         {
             "boxes": [
                 {"left": 0, "right": ADVANCE},
-                {"left": ADVANCE, "right": ADVANCE * 2},
-                {"left": ADVANCE * 2, "right": ADVANCE * 3},
+                {"left": ADVANCE, "right": ADVANCE * 1.5},
             ],
             "ink": INK,
-            "input": {"morae": ["き", "ゃ", "く"], "tones": ["L", "H", "L"], "following": "L"},
+            "input": {"morae": ["きゃ", "く"], "tones": ["L", "H"], "following": "H"},
             "style": STYLE,
         }
     )
 
-    assert [run["first"] for run in layout["runs"]] == [0, 1, 2]
+    assert [run["first"] for run in layout["runs"]] == [0, 1]
+    assert any(
+        start[0] == end[0] == pytest.approx(ADVANCE + layout["inset"]) and start[1] > end[1]
+        for start, end in itertools.pairwise(path_points(layout))
+    )
+
+
+@pytest.mark.parametrize("tones", ["HL", "LH", "LHHLL", "LHLH"])
+def test_radius_rounds_every_turn_including_tail(tones: str) -> None:
+    following = "H" if tones[-1] == "L" else "L"
+    sharp = geometry(tones, following, style={**STYLE, "radius": 0.0})
+    rounded = geometry(tones, following)
+    points = path_points(rounded)
+    turns = [index for index in range(1, len(tones)) if tones[index] != tones[index - 1]]
+    turns.append(len(tones))
+    for index in turns:
+        boundary = sharp["inset"] + index * ADVANCE
+        for y in (sharp["highY"], sharp["lowY"]):
+            assert (boundary, y) in path_points(sharp)
+            assert all(abs(px - boundary) + abs(py - y) > 0.5 for px, py in points)
+        assert any(
+            px == qx == pytest.approx(boundary) and abs(py - qy) > 1
+            for (px, py), (qx, qy) in itertools.pairwise(points)
+        )
+    for (px, py), (qx, qy) in itertools.pairwise(points):
+        assert qx >= px and (px, py) != (qx, qy)
+
+
+def test_tight_alternating_morae_keep_nonzero_segments() -> None:
+    layout = run(
+        {
+            "boxes": [{"left": 2 * i, "right": 2 * (i + 1)} for i in range(4)],
+            "ink": INK,
+            "input": {
+                "morae": ["っ", "ディ", "ファ", "ー"],
+                "tones": list("LHLH"),
+                "following": "H",
+            },
+            "style": {**STYLE, "radius": 24, "padding": 0, "width": 8},
+        }
+    )
+    for (px, py), (qx, qy) in itertools.pairwise(path_points(layout)):
+        assert qx >= px and (px, py) != (qx, qy)
+    assert sum(1 for _ in levels(layout)) == 4
+
+
+def test_fractional_stroke_and_radius_are_respected() -> None:
+    style = {**STYLE, "width": 0.005, "radius": 0.001}
+    rounded = geometry("HL", style=style)
+    sharp = geometry("HL", style={**style, "radius": 0.0})
+    assert rounded["stroke"] == style["width"]
+    corner = (sharp["inset"] + ADVANCE, sharp["highY"])
+    assert corner in path_points(sharp)
+    assert corner not in path_points(rounded)

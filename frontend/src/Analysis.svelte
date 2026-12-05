@@ -1,20 +1,26 @@
+<script module lang="ts">
+  type Mode = 'auto' | 'single' | 'all' | 'raw';
+  export type AnalysisForm = { mode: Mode; term: string; readings: string; raw: string };
+</script>
+
 <script lang="ts">
   import {
     ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleHelp, Plus, Search,
   } from '@lucide/svelte';
   import { call, message, type Analysis, type EntryView, type Reading, type Variant } from './bridge';
+  import type { ContourStyle } from '$lib/pitch/contour';
   import PitchContour from '$lib/components/PitchContour.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { cn } from '$lib/utils';
 
-  let { query = $bindable(), result = $bindable(), onEdit }: {
+  let { form = $bindable(), query = $bindable(), result = $bindable(), onEdit, contourStyle }: {
+    contourStyle: ContourStyle;
+    form: AnalysisForm;
     query: string;
     result: Analysis | null;
     onEdit: (entry: EntryView, existing: boolean) => void;
   } = $props();
-
-  type Mode = 'auto' | 'single' | 'all' | 'raw';
 
   const labels: Record<string, string> = {
     found: 'Акцент найден',
@@ -44,10 +50,6 @@
     dictionary_error: { kind: 'error', icon: CircleAlert },
   };
 
-  let mode = $state<Mode>('auto');
-  let term = $state('');
-  let readings = $state('');
-  let raw = $state('');
   let pending = $state(false);
   let error = $state('');
   let request = 0;
@@ -57,26 +59,27 @@
 
   /** Сформировать запрос на существующем строгом контракте ядра, не меняя лингвистику. */
   const composed = $derived.by(() => {
-    if (mode === 'raw') return raw;
-    const name = term.trim();
+    if (form.mode === 'raw') return form.raw;
+    const name = form.term.trim();
     if (!name) return '';
-    if (mode === 'auto') return `{${name}}`;
-    if (mode === 'all') return `*{${name}}`;
-    const list = readings.split(',').map((item) => item.trim()).filter(Boolean).join(',');
+    if (form.mode === 'auto') return `{${name}}`;
+    if (form.mode === 'all') return `*{${name}}`;
+    const list = form.readings.split(',').map((item) => item.trim()).filter(Boolean).join(',');
     return list ? `${list}{${name}}` : '';
   });
-  const ready = $derived(Boolean(composed && (mode !== 'single' || readings.trim())));
+  const ready = $derived(Boolean(composed.trim()));
   const status = $derived(result ? (tones[result.status] ?? { kind: 'info' as const, icon: CircleHelp }) : null);
 
   async function check() {
     if (!composed) return;
-    const current = ++request;
+    const submitted = composed;
+    invalidate();
+    const current = request;
     pending = true;
-    error = '';
     try {
-      const analyzed = await call('analyze', { query: composed });
+      const analyzed = await call('analyze', { query: submitted });
       if (alive && current === request) {
-        query = composed;
+        query = submitted;
         result = analyzed;
       }
     } catch (reason) {
@@ -93,26 +96,32 @@
     const { term: name, reading } = row;
     const contour = variant.contour;
     if (!name || !reading || !contour) return;
+    const current = request;
     error = '';
     try {
       const existing = await call('existing', { term: name, reading });
-      if (!alive) return;
+      if (!alive || current !== request) return;
       const view: EntryView = {
         entry: { term: name, reading, positions: [contour.tones.join('') + (contour.following_tone ?? '')] },
         morae: row.morae, contours: [contour],
       };
       onEdit(existing ?? view, Boolean(existing));
     } catch (reason) {
-      if (alive) error = message(reason);
+      if (alive && current === request) error = message(reason);
     }
   }
 
-  function reset() {
+  function invalidate() {
+    request++;
+    pending = false;
+    query = '';
     result = null;
     error = '';
-    term = '';
-    readings = '';
-    raw = '';
+  }
+
+  function reset() {
+    invalidate();
+    form.term = form.readings = form.raw = '';
   }
 
   const toneClasses: Record<string, string> = {
@@ -130,50 +139,51 @@
   </header>
 
   <form class="border-border bg-card grid gap-3 rounded-xl border p-4" onsubmit={(event) => { event.preventDefault(); void check(); }}>
-    <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-      <label class="grid gap-1.5">
-        <span class="text-[13px] font-medium">Написание</span>
-        <Input class="h-9 text-[15px]" id="analysis-term" lang="ja" bind:value={term} maxlength={1024}
-          placeholder="Например, 眉毛" disabled={mode === 'raw'} />
-      </label>
-      <fieldset class="grid gap-1.5">
-        <legend class="text-[13px] font-medium">Режим поиска</legend>
-        <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Режим поиска">
-          {#each [
-            { value: 'auto', label: 'Авто' },
-            { value: 'single', label: 'Указать чтение' },
-            { value: 'all', label: 'Все чтения' },
-            { value: 'raw', label: 'Исходный запрос' },
-          ] as option}
-            <label
-              data-mode={option.value}
-              class={cn(
-                'flex h-9 cursor-pointer items-center rounded-lg border px-2.5 text-[12.5px] transition-colors',
-                mode === option.value
-                  ? 'border-primary bg-selected text-primary font-medium'
-                  : 'border-border text-muted-foreground hover:bg-accent',
-              )}
-            >
-              <input class="sr-only" type="radio" name="analysis-mode" value={option.value}
-                checked={mode === option.value} onchange={() => { mode = option.value as Mode; result = null; }} />
-              {option.label}
-            </label>
-          {/each}
-        </div>
-      </fieldset>
-    </div>
+    <fieldset class="grid min-w-0 gap-1.5">
+      <legend class="text-[13px] font-medium">Режим поиска</legend>
+      <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Режим поиска">
+        {#each [
+          { value: 'auto', label: 'Авто' },
+          { value: 'single', label: 'Указать чтение' },
+          { value: 'all', label: 'Все чтения' },
+          { value: 'raw', label: 'Исходный запрос' },
+        ] as option}
+          <label
+            data-mode={option.value}
+            class={cn(
+              'flex h-9 cursor-pointer items-center rounded-lg border px-2.5 text-[12.5px] transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring',
+              form.mode === option.value
+                ? 'border-primary bg-selected text-primary font-medium'
+                : 'border-border text-muted-foreground hover:bg-accent',
+            )}
+          >
+            <input class="sr-only" type="radio" name="analysis-mode" value={option.value}
+              checked={form.mode === option.value} onchange={() => { form.mode = option.value as Mode; invalidate(); }} />
+            {option.label}
+          </label>
+        {/each}
+      </div>
+    </fieldset>
 
-    {#if mode === 'single'}
+    {#if form.mode !== 'raw'}
+      <label class="grid min-w-0 gap-1.5">
+        <span class="text-[13px] font-medium">Написание</span>
+        <Input class="h-9 text-[15px]" id="analysis-term" lang="ja" bind:value={form.term} maxlength={1024}
+          placeholder="Например, 眉毛" oninput={invalidate} />
+      </label>
+    {/if}
+
+    {#if form.mode === 'single'}
       <label class="grid gap-1.5">
         <span class="text-[13px] font-medium">Чтения</span>
-        <Input lang="ja" bind:value={readings} placeholder="Например, はな,はなび"
+        <Input lang="ja" bind:value={form.readings} oninput={invalidate} placeholder="Например, はな,はなび"
           aria-label="Чтения через запятую" />
         <span class="text-meta">Несколько чтений разделяйте запятой.</span>
       </label>
-    {:else if mode === 'raw'}
+    {:else if form.mode === 'raw'}
       <label class="grid gap-1.5">
         <span class="text-[13px] font-medium">Запрос</span>
-        <Input lang="ja" id="analysis-input" bind:value={raw} maxlength={8192} placeholder={'Например, まゆげ{眉毛}'}
+        <Input lang="ja" id="analysis-input" bind:value={form.raw} oninput={invalidate} maxlength={8192} placeholder={'Например, まゆげ{眉毛}'}
           aria-label="Исходный запрос" />
         <span class="text-meta">
           Формы <code>{'{眉毛}'}</code>, <code>{'まゆげ{眉毛}'}</code>, <code>{'はな,はなび{花}'}</code>, <code>{'*{花}'}</code>
@@ -181,12 +191,9 @@
       </label>
     {/if}
 
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <p class="text-meta min-w-0 truncate">
-        Запрос: <code class="text-foreground">{composed || '—'}</code>
-      </p>
+    <div class="flex flex-wrap items-center justify-end gap-2">
       <div class="flex items-center gap-2">
-        {#if result || error}
+        {#if result || error || composed || pending}
           <Button type="button" variant="ghost" size="sm" onclick={reset}>Очистить</Button>
         {/if}
         <Button type="submit" disabled={!ready || pending}><Search size={15} /> {pending ? 'Проверяем…' : 'Проверить'}</Button>
@@ -199,7 +206,7 @@
   {/if}
 
   {#if result}
-    <section class="analysis-results grid gap-3" aria-live="polite">
+    <section class="analysis-results grid min-w-0 wrap-anywhere gap-3" aria-live="polite">
       <div
         class={cn('flex items-start gap-2.5 rounded-xl border px-4 py-3', toneClasses[status?.kind ?? 'info'])}
         data-testid="analysis-result"
@@ -224,7 +231,9 @@
             <header class="border-border flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
               <div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                 <strong class="text-[18px] font-semibold" lang="ja">{row.term}</strong>
-                <span class="text-muted-foreground text-[14px]" lang="ja">{row.display_reading}</span>
+                {#if !preferred?.contour}
+                  <span class="text-muted-foreground text-[14px]" lang="ja">{row.display_reading}</span>
+                {/if}
               </div>
               {#if preferred?.contour}
                 <Button variant="outline" size="sm" onclick={() => void edit(row, preferred)}>
@@ -236,8 +245,8 @@
             {#if preferred?.contour}
               <div class="flex justify-center px-4 pt-4">
                 <PitchContour morae={row.morae} tones={preferred.contour.tones}
-                  following={preferred.contour.following_tone}
-                  style={{ fontScale: row.morae.length > 8 ? 0.62 : row.morae.length > 5 ? 0.8 : 1 }} />
+                  following={preferred.contour.following_tone} size="hero"
+                  style={contourStyle} />
               </div>
               <p class="text-meta px-4 pt-3 pb-4">
                 Источник — {preferred.source}{preferred.source !== 'user' ? ` · ${preferred.revision}` : ''}
@@ -267,7 +276,7 @@
                           <div class="flex justify-center py-2">
                             <PitchContour morae={row.morae} tones={variant.contour.tones}
                               following={variant.contour.following_tone}
-                              style={{ fontScale: row.morae.length > 8 ? 0.58 : row.morae.length > 5 ? 0.74 : 0.9 }} />
+                              style={contourStyle} />
                           </div>
                         {:else}
                           <p class="text-meta">{variant.diagnostic?.message ?? 'Контур недоступен.'}</p>

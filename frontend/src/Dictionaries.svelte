@@ -98,26 +98,26 @@
         {@const update = updates[source.id]}
         {@const local = source.format === 'user'}
         {@const state = states[source.state] ?? { label: 'Требуется проверка', tone: 'wait' as const }}
-        <li class="source-row border-border bg-card rounded-xl border px-4 py-3">
-          <div class="flex flex-wrap items-start gap-3">
-            <span class="bg-muted text-muted-foreground grid size-9 flex-none place-items-center rounded-lg">
+        <li class="source-row border-border bg-card rounded-xl border px-3 py-2.5">
+          <div class="flex flex-wrap items-start gap-2.5">
+            <span class="bg-muted text-muted-foreground grid size-8 flex-none place-items-center rounded-lg">
               {#if source.capabilities.includes('pitch')}<BookOpen size={17} />{:else}<Library size={17} />{/if}
             </span>
 
-            <div class="min-w-0 flex-1">
+            <div class="min-w-0 flex-1 wrap-anywhere">
               <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <h2 class="text-[14.5px] font-semibold">{source.title}</h2>
-                {#if source.revision && !local}
-                  <span class="text-meta font-mono">· {source.revision}</span>
-                {/if}
               </div>
               <p class="text-meta mt-0.5">{source.capabilities.map((item) => capabilities[item]).join(' · ')}</p>
               <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]" data-state={source.state}>
                 <span class="inline-flex items-center gap-1.5">
                   <span class={cn('size-1.5 rounded-full',
-                    state.tone === 'ok' ? 'bg-primary' : state.tone === 'bad' ? 'bg-destructive' : 'bg-input')}></span>
+                    state.tone === 'ok' ? 'bg-emerald-500 dark:bg-emerald-400' : state.tone === 'bad' ? 'bg-destructive' : 'bg-input')}></span>
                   {state.label}
                 </span>
+                {#if source.revision && !local}
+                  <span class="text-meta font-mono">{source.revision}</span>
+                {/if}
                 {#if checking === source.id || checking === '*'}
                   <span class="text-muted-foreground">· Проверяем обновления…</span>
                 {:else if update}
@@ -177,11 +177,11 @@
           </div>
 
           {#if source.archive || source.attribution || source.origin || source.license}
-            <details class="source-details border-border mt-2.5 border-t pt-2.5">
+            <details class="source-details border-border mt-1.5 open:border-t open:pt-1.5">
               <summary class="text-muted-foreground hover:text-foreground flex w-fit cursor-pointer items-center gap-1 text-[12.5px]">
                 <ChevronDown size={13} aria-hidden="true" /> Сведения
               </summary>
-              <div class="grid gap-1.5 pt-2 text-[12.5px]">
+              <div class="grid wrap-anywhere gap-1.5 pt-2 text-[12.5px]">
                 {#if source.attribution}<p class="text-muted-foreground">{source.attribution}</p>{/if}
                 <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
                   <dt class="text-muted-foreground">Идентификатор</dt><dd class="font-mono break-all">{source.id}</dd>
@@ -211,7 +211,7 @@
           {#each data.priority as id, i (id)}
             {@const source = data.sources.find((item) => item.id === id)}
             <li class="border-border flex items-center justify-between gap-2 border-b py-1.5 last:border-0">
-              <span class="flex items-baseline gap-2 text-[13px]">
+              <span class="flex min-w-0 items-baseline gap-2 text-[13px]">
                 <span class="text-muted-foreground tabular-nums">{i + 1}.</span>
                 <span class="truncate">{source?.title ?? id}</span>
               </span>

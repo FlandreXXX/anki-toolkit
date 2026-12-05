@@ -19,16 +19,13 @@
 </script>
 
 <div class="grid gap-2">
-  <div class="flex items-center justify-between gap-2">
-    <span class="text-[13.5px] font-medium">{label}</span>
-    <span class="text-meta font-mono uppercase">{safe}</span>
-  </div>
+  <span class="text-[13.5px] font-medium">{label}</span>
   <div class="flex flex-wrap items-center gap-1.5">
     {#each presets as preset (preset)}
       <button
         type="button"
         class={cn(
-          'size-7 rounded-full border-2 transition-transform hover:scale-105',
+          'size-7 rounded-lg border-2 transition-transform outline-offset-2 hover:scale-105 focus-visible:outline-2 focus-visible:outline-ring',
           preset.toLowerCase() === value.toLowerCase()
             ? 'border-foreground' : 'border-transparent',
         )}
@@ -40,7 +37,7 @@
     {/each}
     <label
       class={cn(
-        'border-border relative grid size-7 cursor-pointer place-items-center overflow-hidden rounded-full border-2 border-dashed',
+        'border-border relative grid size-7 cursor-pointer place-items-center overflow-hidden rounded-lg border-2 border-dashed outline-offset-2 focus-within:outline-2 focus-within:outline-ring',
         selected && 'opacity-60',
       )}
       title="Произвольный цвет"
