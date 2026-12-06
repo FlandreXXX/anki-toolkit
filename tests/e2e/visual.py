@@ -2,10 +2,13 @@
 
 import argparse
 import json
+import re
 import subprocess
 from collections.abc import Sequence
 from hashlib import file_digest, sha256
+from io import BytesIO
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
@@ -18,6 +21,15 @@ from .visual_scenarios import NATIVE_SCENARIOS, SCENARIOS
 
 _HARNESS = Path(__file__).parent
 _INPUT_FILES = ("anki", "wheel", "requirements", "kanjium", "jmdict", "package", "words")
+_DESKTOP_FILES = (
+    "run_desktop.sh",
+    "desktop_addon.py",
+    "deck_reference.py",
+    "visual_native.py",
+    "visual_scenarios.py",
+    "historical-storage.zip",
+    "user_reference.py",
+)
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -55,10 +67,17 @@ def _source_state() -> dict[str, Any]:
         paths = (":/src", ":/frontend", ":/tests/e2e", ":/pyproject.toml", ":/uv.lock")
         status = git("status", "--porcelain=v1", "--untracked-files=all", "--", *paths)
         diff = git("diff", "--binary", "HEAD", "--", *paths)
+        untracked = git(
+            "ls-files", "--full-name", "--others", "--exclude-standard", "-z", "--", *paths
+        )
+        root = Path(git("rev-parse", "--show-toplevel").decode("utf-8").strip())
         return {
             "head": git("rev-parse", "HEAD").decode("ascii").strip(),
             "dirty": bool(status),
             "tracked_diff_sha256": sha256(diff).hexdigest(),
+            "untracked_sha256": {
+                name: _sha(root / name) for name in untracked.decode("utf-8").split("\0") if name
+            },
             "status": status.decode("utf-8", errors="replace").splitlines(),
         }
     except (OSError, subprocess.SubprocessError):
@@ -78,7 +97,7 @@ def _inputs(file: Path | None) -> dict[str, Any]:
 
 def _native(
     args: argparse.Namespace, settings: dict[str, Any], inputs: dict[str, Any]
-) -> list[Path]:
+) -> dict[str, Any]:
     if not args.image:
         raise ValueError("Для режима native укажите Docker-образ через --image.")
     required = ("anki", "wheel", "wheelhouse", "requirements", "kanjium", "jmdict", "package")
@@ -97,12 +116,34 @@ def _native(
         )
         return result.decode("utf-8").strip()
 
-    hashes = {key: _sha(inputs[key]) for key in _INPUT_FILES if key in inputs}
+    reference = None
     if "crowdanki" in inputs:
         deck = inputs["crowdanki"]
-        hashes["crowdanki"] = _sha(deck / "deck.json" if deck.is_dir() else deck)
+        reference = _sha(deck / "deck.json" if deck.is_dir() else deck)
     with TemporaryDirectory() as work:
-        native = Path(work) / "visual.json"
+        stage = Path(work)
+        snapshots = {}
+        for key in _INPUT_FILES:
+            if key in inputs:
+                root = stage / key
+                root.mkdir()
+                path = root / inputs[key].name
+                copyfile(inputs[key], path)
+                snapshots[key] = path
+        hashes = {key: _sha(path) for key, path in snapshots.items()}
+        bundled = _wheel_assets(snapshots["wheel"], ("configuration.css", "configuration.js"))
+        font = "system"
+        font_path = None
+        if args.font:
+            font_path = stage / "font.ttc"
+            copyfile(args.font, font_path)
+            font = _sha(font_path)
+
+        harness = stage / "harness"
+        (harness / "fixtures").mkdir(parents=True)
+        for name in _DESKTOP_FILES:
+            copyfile(_HARNESS / name, harness / name)
+        native = stage / "visual.json"
         native.write_text(
             json.dumps(
                 {
@@ -122,20 +163,23 @@ def _native(
             "jmdict": "/input/jmdict.gz",
             "package": "/input/package.apkg",
         }
-        mounts = {translate(inputs[key]): f"{path}:ro" for key, path in files.items()}
+        mounts = {
+            translate(snapshots[key] if key in snapshots else inputs[key]): f"{path}:ro"
+            for key, path in files.items()
+        }
         mounts.update(
             {
                 translate(native): "/input/visual.json:ro",
                 translate(output): "/output",
-                translate(_HARNESS): "/harness:ro",
+                translate(harness): "/harness:ro",
             }
         )
         env = ["-e", "ANKI_PITCH_E2E_VISUAL_ONLY=1"]
         if "words" in inputs:
-            mounts[translate(inputs["words"])] = "/input/words.json:ro"
+            mounts[translate(snapshots["words"])] = "/input/words.json:ro"
             env.extend(["-e", "ANKI_PITCH_E2E_USER_ENTRIES=/input/words.json"])
-        if args.font:
-            mounts[translate(args.font)] = "/usr/share/fonts/truetype/visual-japanese.ttc:ro"
+        if font_path is not None:
+            mounts[translate(font_path)] = "/usr/share/fonts/truetype/visual-japanese.ttc:ro"
         bind = [param for path, target in mounts.items() for param in ("-v", f"{path}:{target}")]
         command = [
             *docker,
@@ -185,21 +229,33 @@ def _native(
         raise ValueError(report["error"])
     if report["wheel_sha256"] != hashes.pop("wheel"):
         raise ValueError("Установленное колесо отличается от переданного стенду.")
-    if report["bundle"] != _wheel_assets(
-        inputs["wheel"], ("configuration.css", "configuration.js")
-    ):
+    if report["bundle"] != bundled:
         raise ValueError("Установленные ресурсы Anki отличаются от ресурсов колеса.")
+    if report["package_sha256"] != hashes["package"]:
+        raise ValueError("Загруженный APKG отличается от переданного стенду.")
     report.update(
+        data="real",
         input_sha256=hashes,
+        input_origins=dict.fromkeys(hashes, "real"),
+        reference_sha256={"crowdanki": reference} if reference else {},
         image=args.image,
-        font_sha256=_sha(args.font) if args.font else "system",
+        font_sha256=font,
         query_sha256=sha256(settings["query"].encode("utf-8")).hexdigest(),
     )
-    (output / "capture.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
-    paths = [output / frame["file"] for frame in report["frames"]]
-    for path in paths:
-        open_frame(path)
-    return paths
+    fixture_hashes = {}
+    for frame in report["frames"]:
+        frame["input_sha256"] = hashes.copy()
+        frame["input_origins"] = report["input_origins"].copy()
+        if fixture := frame.pop("isolated_fixture", None):
+            name = frame["scenario"]
+            frame["input_sha256"][name] = fixture
+            frame["input_origins"][name] = "synthetic"
+            fixture_hashes[name] = fixture
+    if fixture_hashes:
+        report["data"] = "mixed"
+        hashes.update(fixture_hashes)
+        report["input_origins"].update(dict.fromkeys(fixture_hashes, "synthetic"))
+    return report
 
 
 def _capture(args: argparse.Namespace) -> None:
@@ -217,8 +273,8 @@ def _capture(args: argparse.Namespace) -> None:
     inputs = _inputs(args.inputs)
     source = _source_state()
     args.output.mkdir(parents=True, exist_ok=True)
-    if (args.output / "capture.json").exists() or (args.output / "desktop-visual.json").exists():
-        raise ValueError("Выберите отдельный каталог для нового прогона.")
+    if any(args.output.iterdir()):
+        raise ValueError("Выберите пустой каталог для нового прогона.")
     if args.mode == "native":
         settings = {
             "scenarios": names,
@@ -229,31 +285,44 @@ def _capture(args: argparse.Namespace) -> None:
             "card_index": inputs.get("card_index", 0),
             "anki_dark": args.anki_dark,
         }
-        paths = _native(args, settings, inputs)
+        details = _native(args, settings, inputs)
     else:
         from .visual_browser import capture
 
-        paths = capture(
+        wheel = inputs["wheel"].read_bytes() if "wheel" in inputs else None
+        details = capture(
             args.bundle, names, args.theme, (width, height), args.dpi, inputs, args.output
         )
-        if "wheel" in inputs:
-            bundled = _wheel_assets(
-                inputs["wheel"], ("index.html", "configuration.css", "configuration.js")
-            )
-            for name, digest in bundled.items():
-                if digest != _sha(args.bundle / name):
-                    raise ValueError(f"Файл {name} не совпадает с ресурсом указанного колеса.")
+        if wheel is not None:
+            with ZipFile(BytesIO(wheel)) as packaged:
+                for name, digest in details["bundle_sha256"].items():
+                    if (
+                        digest
+                        != sha256(
+                            packaged.read(f"anki_toolkit/resources/configuration/{name}")
+                        ).hexdigest()
+                    ):
+                        raise ValueError(f"Файл {name} не совпадает с ресурсом указанного колеса.")
+            details["wheel_sha256"] = sha256(wheel).hexdigest()
     report_path = args.output / "capture.json"
-    details = _read(report_path)
-    if source != _source_state():
-        raise ValueError("Состояние исходников изменилось во время захвата.")
-    details.update(source=source, git_head=source["head"])
-    if "wheel" in inputs:
-        details["wheel_sha256"] = _sha(inputs["wheel"])
-    report_path.write_text(json.dumps(details, ensure_ascii=False, indent=2), "utf-8")
+    frames = details.get("frames", details.get("scenarios", ()))
+    if len(frames) != len(names) or {frame["scenario"] for frame in frames} != set(names):
+        raise ValueError("Выполнены не все запрошенные сценарии захвата.")
+    snapshots = {}
+    for frame in frames:
+        filename = f"{frame['scenario']}-{args.theme}.png"
+        if frame["file"] != filename:
+            raise ValueError(f"Непредусмотренное имя кадра: {frame['file']}")
+        frame_path = args.output / filename
+        data = frame_path.read_bytes()
+        if frame["sha256"] != sha256(data).hexdigest():
+            raise ValueError(f"Изменилась контрольная сумма кадра: {frame_path}")
+        open_frame(frame_path, data=data)
+        snapshots[frame_path] = data
+    paths = list(snapshots)
     sheet = args.output / "contact-sheet.png"
     if args.command == "capture-batch":
-        contact_sheet(paths, sheet)
+        contact_sheet(paths, sheet, snapshots=snapshots)
     result = {
         "mode": args.mode,
         "images": list(map(str, paths)),
@@ -261,53 +330,125 @@ def _capture(args: argparse.Namespace) -> None:
     }
     if sheet.is_file():
         result["contact_sheet"] = str(sheet)
-    _write(args.output / "result.json", result)
+    serialized = json.dumps(result, ensure_ascii=False, indent=2)
+    (args.output / "result.json").write_text(serialized, "utf-8")
+    if source["head"] is None or source != _source_state():
+        raise ValueError("Не удалось подтвердить неизменность исходников во время захвата.")
+    details.update(source=source, git_head=source["head"], complete=True)
+    pending = report_path.with_suffix(".tmp")
+    try:
+        pending.write_text(json.dumps(details, ensure_ascii=False, indent=2), "utf-8")
+        pending.replace(report_path)
+    finally:
+        pending.unlink(missing_ok=True)
+    print(serialized)
 
 
-def _frame_conditions(path: Path) -> dict[str, Any] | None:
+def _digest(value: object, size: int = 64) -> bool:
+    return isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{size}}}", value) is not None
+
+
+def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[str, Any], bool]:
     record = path.parent / "capture.json"
-    if not record.is_file():
-        return None
-    data = _read(record)
+    try:
+        data = _read(record)
+    except (OSError, ValueError):
+        return {}, {}, False
+    bundle = data.get("bundle", data.get("bundle_sha256"))
+    build = {
+        "git_head": data.get("git_head"),
+        "source": data.get("source"),
+        "wheel_sha256": data.get("wheel_sha256"),
+        "bundle_sha256": bundle,
+    }
     mode = data.get("mode")
-    if mode not in {"native", "chromium"}:
-        return None
-    required = ("mode", "os", "chromium", "theme", "input_sha256", "font_sha256")
+    if mode not in ("native", "chromium"):
+        return {}, build, False
+    required = ("mode", "os", "chromium", "theme", "host_theme", "font_sha256", "viewport", "dpi")
     if mode == "native":
         required += ("anki", "qt", "webengine", "host_theme")
-    else:
-        required += ("data", "host_theme")
+    frames = data.get("frames", data.get("scenarios"))
+    if not isinstance(frames, list):
+        return {}, build, False
     matches = [
-        frame
-        for frame in data.get("frames", data.get("scenarios", ()))
-        if frame.get("file") == path.name
+        frame for frame in frames if isinstance(frame, dict) and frame.get("file") == path.name
     ]
     if len(matches) != 1:
-        return None
+        return {}, build, False
     frame = matches[0]
-    frame_keys = ("scenario", "effective_theme", "viewport", "dpr", "dpi", "font", "request_sha256")
-    if mode == "native":
-        frame_keys += ("glyph_family",)
-    if str(frame.get("scenario")).startswith("card-"):
-        frame_keys += ("card_index", "card_id", "side")
-    conditions = {key: data.get(key) for key in required}
-    conditions.update({key: frame.get(key) for key in frame_keys})
-    if any(value is None for value in conditions.values()) or frame.get("sha256") != _sha(path):
-        return None
-    return conditions
+    if frame.get("sha256") != sha256(image).hexdigest():
+        return {}, build, False
+
+    hashes = frame.get("input_sha256", data.get("input_sha256"))
+    origins = frame.get("input_origins", data.get("input_origins"))
+    requested = frame.get("requested")
+    conditions = {key: data[key] for key in required if data.get(key) is not None}
+    conditions.update(
+        {key: frame[key] for key in ("scenario", "dpr") if frame.get(key) is not None}
+    )
+    valid_request = _digest(frame.get("request_sha256")) and isinstance(requested, dict)
+    if valid_request:
+        conditions.update(requested=requested, request_sha256=frame["request_sha256"])
+    valid_inputs = (
+        isinstance(hashes, dict)
+        and all(map(_digest, hashes.values()))
+        and isinstance(origins, dict)
+        and hashes.keys() == origins.keys()
+        and all(value in ("real", "synthetic") for value in origins.values())
+    )
+    if valid_inputs:
+        conditions.update(input_sha256=hashes, input_origins=origins)
+    keys = {"configuration.css", "configuration.js"}
+    if mode == "chromium":
+        keys.add("index.html")
+    source = build["source"]
+    valid_build = (
+        isinstance(bundle, dict)
+        and bundle.keys() == keys
+        and all(map(_digest, bundle.values()))
+        and _digest(build["git_head"], 40)
+        and isinstance(source, dict)
+        and source.get("head") == build["git_head"]
+        and _digest(source.get("tracked_diff_sha256"))
+        and (
+            (mode == "chromium" and build["wheel_sha256"] is None) or _digest(build["wheel_sha256"])
+        )
+    )
+    valid_frame = (
+        frame.get("effective_theme") in ("dark", "light")
+        and bool(frame.get("font"))
+        and type(frame.get("dpi")) in (int, float)
+        and type(frame.get("dpr")) in (int, float)
+        and isinstance(frame.get("viewport"), list)
+        and len(frame["viewport"]) == 2
+        and isinstance(frame.get("scenario"), str)
+        and frame["scenario"] in (SCENARIOS | NATIVE_SCENARIOS)
+    )
+    verified = (
+        data.get("complete") is True
+        and all(key in conditions for key in required)
+        and valid_build
+        and valid_frame
+        and valid_request
+        and valid_inputs
+    )
+    return conditions, build, verified
 
 
 def _compare(args: argparse.Namespace) -> None:
-    first, second = map(_frame_conditions, (args.before, args.after))
-    verified = first is not None and second is not None
-    if first is not None and second is not None:
-        mismatch = sorted(
-            key for key in first.keys() | second.keys() if first.get(key) != second.get(key)
-        )
-        if mismatch:
-            raise ValueError("У кадров разные условия захвата: " + ", ".join(mismatch))
-    result = compare(args.before, args.after, args.output)
-    result["compared_capture_metadata"] = verified
+    before = args.before.read_bytes()
+    after = before if args.before.samefile(args.after) else args.after.read_bytes()
+    first, first_build, first_verified = _frame_conditions(args.before, before)
+    second, second_build, second_verified = _frame_conditions(args.after, after)
+    mismatch = sorted(key for key in first.keys() & second.keys() if first[key] != second[key])
+    if mismatch:
+        raise ValueError("У кадров разные условия захвата: " + ", ".join(mismatch))
+    result = compare(args.before, args.after, args.output, snapshots=(before, after))
+    result.update(
+        compared_capture_metadata=first_verified and second_verified,
+        before_build=first_build,
+        after_build=second_build,
+    )
     _write(args.output / "comparison.json", result)
 
 

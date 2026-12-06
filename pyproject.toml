@@ -31,7 +31,7 @@ dev = [
   "ruff==0.17.6",
 ]
 visual = [
-    "pillow>=12,<13",
+    "pillow>=13.0.0,<14",
     "playwright==1.65.3",
 ]
 

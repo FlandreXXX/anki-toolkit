@@ -486,7 +486,10 @@ class DictionaryService:
             with storage.transaction(db, index=index):
                 return storage.lookup_readings(db, term_key(term))
 
-    def _user_snapshot(self) -> tuple[storage.Stored | None, tuple[user.UserEntry, ...]]:
+    def user_entries_snapshot(
+        self, cached: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None
+    ) -> tuple[storage.Stored | None, tuple[user.UserEntry, ...]]:
+        """Прочитать метаданные и записи в одном снимке, переиспользуя неизменный архив."""
         try:
             with self._storage.connect() as db, storage.transaction(db):
                 current = storage.find(db, user.SOURCE.id)
@@ -494,6 +497,8 @@ class DictionaryService:
                     return None, ()
                 if current.installation.source.format != "user":
                     raise DictionaryError(ErrorKind.CONFLICT, "ID user уже занят другим словарём.")
+                if cached is not None and current == cached[0]:
+                    return cached
                 with storage.archive_copy(db, current, _DEFAULT_OPERATION) as stream:
                     archive = user.UserArchive(
                         stream, _DEFAULT_OPERATION, current.user_contours or "unknown"
@@ -506,7 +511,7 @@ class DictionaryService:
             raise
 
     def user_entries(self) -> tuple[user.UserEntry, ...]:
-        return self._user_snapshot()[1]
+        return self.user_entries_snapshot()[1]
 
     def set_user_contour_semantics(
         self,
@@ -558,7 +563,7 @@ class DictionaryService:
             raise DictionaryError(ErrorKind.INVALID_INPUT, "Для правки укажите одну новую запись.")
         if not additions:
             return ()
-        current, entries = self._user_snapshot()
+        current, entries = self.user_entries_snapshot()
         indexed = {item.key: item for item in entries}
         if previous is not None:
             if indexed.get(previous.key) != previous:
@@ -572,7 +577,7 @@ class DictionaryService:
         return additions
 
     def remove_user_entry(self, entry: user.UserEntry) -> None:
-        current, entries = self._user_snapshot()
+        current, entries = self.user_entries_snapshot()
         if entry not in entries:
             raise DictionaryError(ErrorKind.CONFLICT, "Запись изменилась или была удалена.")
         self._save_user_entries(current, tuple(item for item in entries if item != entry))

@@ -55,15 +55,17 @@
   let notice = $state('');
   let saving = $state(false);
   let confirmation = $state<'close' | 'discard-settings' | 'reset' | null>(null);
-  let importReplacement = $state<string | null>(null);
+  let importReplacement = $state<{ id: number; source: string } | null>(null);
   let content = $state<HTMLElement>();
   let sourceData = $state<Sources | null>(null);
   let updates = $state<Record<string, Update>>({});
-  let checking = $state<string | null>(null);
+  let checking = $state<{ source: string; generation: number } | null>(null);
   let operation = $state<{ id: number; label: string; cancellable: boolean } | null>(null);
   let progress = $state<Progress | null>(null);
   let query = $state('');
   let page = $state(0);
+  let previewChoice = $state('mayuge');
+  let previewQuery = $state('');
   let analysisForm = $state<AnalysisForm>({ mode: 'auto', term: '', readings: '', raw: '' });
   let analysisQuery = $state('');
   let analysisResult = $state<Analysis | null>(null);
@@ -71,6 +73,9 @@
   let editorDirty = $state(false);
   let editorSaving = $state(false);
   let dictionaryRevision = $state(0);
+  let sourceRequest = $state(0);
+  let checkRequest = 0;
+  let closing = $state(false);
 
   const contourStyle = $derived(config && {
     highColor: config.display.high_tone_color,
@@ -111,12 +116,21 @@
       if (item.id === operation?.id) progress = item;
     }
     function onReplacement(event: Event) {
-      importReplacement = (event as CustomEvent<{ id: string }>).detail.id;
+      const replacement = (event as CustomEvent<{ id: number; source: string }>).detail;
+      if (replacement.id === operation?.id && !closing) importReplacement = replacement;
     }
+    function onKeydown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && (event.isComposing || event.keyCode === 229)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }
+    window.addEventListener('keydown', onKeydown, true);
     window.addEventListener('anki-toolkit:closeRequested', requestClose);
     window.addEventListener('anki-toolkit:progress', onProgress);
     window.addEventListener('anki-toolkit:confirmImport', onReplacement);
     return () => {
+      window.removeEventListener('keydown', onKeydown, true);
       window.removeEventListener('anki-toolkit:closeRequested', requestClose);
       window.removeEventListener('anki-toolkit:progress', onProgress);
       window.removeEventListener('anki-toolkit:confirmImport', onReplacement);
@@ -131,13 +145,19 @@
   }
 
   async function reloadSources(automatic = false) {
+    const request = ++sourceRequest;
+    const check = checkRequest;
     try {
-      sourceData = await call('sources', {});
-      if (automatic && checking === null && JSON.parse(saved).dictionaries.check_for_updates
-        && sourceData.sources.some((item) => item.revision && item.channel !== 'local')
-        && await call('claimCheck', {})) void checkUpdates();
+      const data = await call('sources', {});
+      if (request !== sourceRequest) return;
+      sourceData = data;
+      const canCheck = () => request === sourceRequest && check === checkRequest
+        && current === 'dictionaries' && !operation && checking === null;
+      if (automatic && canCheck() && JSON.parse(saved).dictionaries.check_for_updates
+        && data.sources.some((item) => item.revision && item.channel !== 'local')
+        && await call('claimCheck', {}) && canCheck()) void checkUpdates();
     } catch (reason) {
-      error = message(reason);
+      if (request === sourceRequest && check === checkRequest && current === 'dictionaries') error = message(reason);
     }
   }
 
@@ -168,7 +188,7 @@
   }
 
   function requestClose() {
-    if (saving || editorSaving) return;
+    if (saving || editorSaving || closing) return;
     if (document.querySelector('[role="alertdialog"]')) return;
     if (dirty || editorDirty || operation) confirmation = 'close';
     else void call('close', {});
@@ -183,7 +203,12 @@
     const action = confirmation;
     confirmation = null;
     if (!confirmed) return;
-    if (action === 'close') void call('close', {});
+    if (action === 'close') {
+      if (operation) {
+        closing = true;
+        if (operation.cancellable) void cancelOperation(operation.id);
+      } else void call('close', {});
+    }
     if (action === 'discard-settings') {
       config = JSON.parse(saved) as Config;
       error = '';
@@ -196,34 +221,65 @@
   }
 
   async function checkUpdates(id?: string) {
-    if (checking !== null) return;
-    checking = id ?? '*';
+    if (checking !== null || operation) return;
+    const request = ++checkRequest;
+    const sources = sourceRequest;
+    const isCurrent = () => request === checkRequest && sources === sourceRequest;
+    checking = { source: id ?? '*', generation: sources };
     try {
-      for (const item of await call('check', id ? { id } : {})) updates[item.source_id] = item;
+      const items = await call('check', id ? { id } : {});
+      if (isCurrent()) for (const item of items) updates[item.source_id] = item;
     } catch (reason) {
-      if (!(reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled')) error = message(reason);
+      if (isCurrent() && current === 'dictionaries'
+          && !(reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled')) error = message(reason);
     } finally {
-      checking = null;
+      if (request === checkRequest) checking = null;
     }
+  }
+
+  async function cancelOperation(id: number) {
+    try {
+      await call('cancel', { id });
+      if (importReplacement?.id === id) importReplacement = null;
+    } catch (reason) {
+      closing = false;
+      error = message(reason);
+    }
+  }
+
+  function finishOperation(id: number) {
+    if (operation?.id !== id) return;
+    if (importReplacement?.id === id) importReplacement = null;
+    operation = progress = null;
+    if (closing) void call('close', {});
+  }
+
+  function dictionaryChanged() {
+    dictionaryRevision++;
+    sourceRequest++;
   }
 
   async function runOperation<T>(
     label: string, task: { id: number; result: Promise<T> }, cancellable: boolean,
-    success: (value: T) => string = () => 'Изменения применены.',
+    success: (value: T) => string | null = () => 'Изменения применены.',
   ) {
+    sourceRequest++;
     operation = { id: task.id, label, cancellable };
     progress = null;
     error = notice = '';
     try {
-      notice = success(await task.result);
-      dictionaryRevision++;
-      await reloadSources();
+      const result = success(await task.result);
+      if (operation) operation.cancellable = false;
+      if (result !== null) {
+        notice = result;
+        dictionaryChanged();
+      }
+      if (!closing) await reloadSources();
     } catch (reason) {
       if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = 'Операция отменена.';
       else error = message(reason);
     } finally {
-      operation = progress = null;
-      importReplacement = null;
+      finishOperation(task.id);
     }
   }
 
@@ -231,11 +287,14 @@
     if (operation) return;
     if (action === 'update') {
       void runOperation('Обновление словаря', start('update', { id, replace }), true, (value) => {
+        if (value.result) {
+          delete updates[id];
+          return 'Словарь обновлён.';
+        }
         updates[id] = value.check;
         if (value.check.error) throw new Error(value.check.error.message);
-        if (!value.result) return 'Обновление недоступно.';
-        delete updates[id];
-        return 'Словарь обновлён.';
+        notice = 'Обновление недоступно.';
+        return null;
       });
       return;
     }
@@ -245,8 +304,24 @@
       rebuild: ['Восстановление словаря', 'Словарь восстановлен.'],
       removeSource: ['Удаление словаря', 'Словарь удалён.'],
     } as const;
-    if (action === 'removeSource') delete updates[id];
-    void runOperation(labels[action][0], start(action, { id }), action !== 'removeSource', () => labels[action][1]);
+    void runOperation(labels[action][0], start(action, { id }), action !== 'removeSource', () => {
+      if (action === 'removeSource' || action === 'install') delete updates[id];
+      return labels[action][1];
+    });
+  }
+
+  async function removeEntry(entry: Entry) {
+    if (operation) throw new Error('Дождитесь завершения текущего изменения словаря.');
+    sourceRequest++;
+    const task = start('removeEntry', { entry });
+    operation = { id: task.id, label: 'Удаление записи', cancellable: false };
+    try {
+      await task.result;
+      dictionaryChanged();
+      if (current === 'dictionaries' && !closing) await reloadSources();
+    } finally {
+      finishOperation(task.id);
+    }
   }
 
   function openEditor(item?: EntryView, existing = Boolean(item)) {
@@ -260,6 +335,7 @@
     const returnTo = editor?.returnTo ?? 'words';
     editor = null;
     editorDirty = false;
+    if (written) dictionaryChanged();
     navigate(returnTo);
     if (written) {
       notice = 'Запись сохранена.';
@@ -366,7 +442,8 @@
                 {:else}<progress aria-label="Ход операции"></progress>{/if}
               </div>
               {#if operation.cancellable}
-                <Button variant="outline" size="sm" onclick={() => operation && void call('cancel', { id: operation.id })}>
+                <Button variant="outline" size="sm" disabled={closing}
+                  onclick={() => operation && void cancelOperation(operation.id)}>
                   Прервать
                 </Button>
               {/if}
@@ -383,19 +460,31 @@
               onDone={(written) => written ? void completeEditor(true) : leaveEditor()}
             />
           {:else if current === 'appearance'}
-            <Appearance {contourStyle} bind:config {dictionaryRevision} />
+            <Appearance {contourStyle} bind:config {dictionaryRevision}
+              bind:choice={previewChoice} bind:custom={previewQuery} />
           {:else if current === 'dictionaries'}
-            <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)} {checking}
+            <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)}
+              checking={checking?.generation === sourceRequest ? checking.source : null}
+              checkBusy={checking !== null}
               onAction={sourceAction} onCheck={(id) => void checkUpdates(id)}
-              onOrder={(order) => void runOperation('Изменение приоритета', start('priority', { order }), false)}
-              onImport={(id) => void runOperation('Импорт словаря', start('import', id ? { id } : {}),
-                true, (value) => value ? 'Словарь импортирован.' : 'Импорт отменён.')}
+              onOrder={(order) => {
+                if (!operation) void runOperation('Изменение приоритета', start('priority', { order }), false);
+              }}
+              onImport={(id) => {
+                if (!operation) void runOperation('Импорт словаря', start('import', id ? { id } : {}),
+                  true, (value) => {
+                    if (value) { updates = {}; return 'Словарь импортирован.'; }
+                    notice = 'Импорт отменён.';
+                    return null;
+                  });
+              }}
               onWords={() => navigate('words')} />
             {#if !sourceData && error}
               <Button variant="outline" onclick={() => void reloadSources(true)}>Повторить</Button>
             {/if}
           {:else if current === 'words'}
-            <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page onEdit={openEditor} />
+            <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
+              {dictionaryRevision} busy={Boolean(operation)} onEdit={openEditor} onRemove={removeEntry} />
           {:else if current === 'analysis'}
             <AnalysisPanel bind:form={analysisForm} {contourStyle} bind:query={analysisQuery} bind:result={analysisResult} onEdit={openEditor} />
           {:else}
@@ -466,7 +555,7 @@
             <Button variant="outline" size="sm" disabled={saving}
               onclick={() => confirmation = 'reset'}>По умолчанию</Button>
           {/if}
-          <Button variant="ghost" size="sm" disabled={saving} onclick={requestClose}>Закрыть</Button>
+          <Button variant="ghost" size="sm" disabled={saving || closing} onclick={requestClose}>Закрыть</Button>
         </div>
       </footer>
     {/if}
@@ -481,7 +570,9 @@
 {#if confirmation === 'close'}
   <Confirm title="Закрыть окно?" label="Закрыть"
     description={operation
-      ? 'Выполняющаяся операция получит запрос на отмену. Несохранённые правки будут потеряны.'
+      ? operation.cancellable
+        ? 'Окно закроется после завершения операции. Отменить можно только ещё не применённые изменения. Несохранённые правки будут потеряны.'
+        : 'Окно закроется после завершения операции. Несохранённые правки будут потеряны.'
       : editorDirty
         ? 'Несохранённая запись будет потеряна.'
         : 'Несохранённые правки будут потеряны.'} onAnswer={handleConfirmation} />
@@ -495,8 +586,17 @@
     onAnswer={handleConfirmation} />
 {:else if importReplacement}
   <Confirm title="Заменить установленный словарь?" label="Заменить"
-    description={`Файл заменит данные источника «${importReplacement}» после успешной проверки.`}
-    onAnswer={(confirmed) => { importReplacement = null; void call('importDecision', { confirmed }); }} />
+    description={`Файл заменит данные источника «${importReplacement.source}» после успешной проверки.`}
+    onAnswer={async (confirmed) => {
+      const id = importReplacement?.id;
+      if (id === undefined) return;
+      try {
+        await call('importDecision', { id, confirmed });
+        if (importReplacement?.id === id) importReplacement = null;
+      } catch (reason) {
+        if (importReplacement?.id === id) error = message(reason);
+      }
+    }} />
 {/if}
 
 <style>

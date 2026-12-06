@@ -10,15 +10,19 @@ from importlib import import_module
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import perf_counter
 from typing import Any
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from anki_toolkit import Config, __version__
+from anki_toolkit.anki.config_dialog import ConfigDialog
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryService
 
 from .visual_scenarios import (
+    ISOLATED_SCENARIOS,
     NATIVE_SCENARIOS,
     analysis,
     assert_window_width,
@@ -32,6 +36,7 @@ from .visual_scenarios import (
     literal,
     menu,
     perform,
+    prepare_isolated,
     request_sha256,
     section,
     shown,
@@ -115,30 +120,39 @@ def _open(exercise: Callable[[QtSurface, Any, float], None], viewport: list[int]
     action = manager.configAction(_module)
     assert action is not None
     failure: list[str] = []
+    completed = False
     started = perf_counter()
+    previous = _qt.QApplication.activeModalWidget()
+    timer = _qt.QTimer()
 
-    def visible(attempt: int = 0) -> None:
+    def visible() -> None:
+        nonlocal completed
         dialog = _qt.QApplication.activeModalWidget()
-        if dialog is None and attempt < 100:
-            _qt.QTimer.singleShot(20, lambda: visible(attempt + 1))
+        if dialog is previous or not isinstance(dialog, ConfigDialog):
             return
+        timer.stop()
         try:
-            assert dialog is not None and dialog.windowTitle() == "Anki Toolkit"
             dialog.resize(*viewport)
             dialog.raise_()
             surface = QtSurface(dialog.web)
             shown(surface, "[data-ready]")
             surface.frame_ready()
             exercise(surface, dialog, perf_counter() - started)
+            completed = True
         except Exception:
             failure.append(traceback.format_exc())
         finally:
-            if dialog is not None and dialog.isVisible():
+            if dialog.isVisible():
                 dialog.done(0)
 
-    _qt.QTimer.singleShot(0, visible)
-    action()
+    timer.timeout.connect(visible)
+    timer.start(20)
+    try:
+        action()
+    finally:
+        timer.stop()
     assert not failure, "\n".join(failure)
+    assert completed, "Действие конфигурации не завершило сценарий в окне Anki Toolkit."
 
 
 def _native_pixmap(widget: Any) -> Any:
@@ -250,22 +264,33 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
         if context is preview:
             tags.clear()
 
+    def mark_rendered(html: str, card: Any, context: str) -> str:
+        if card.id == original.id and context in {"previewQuestion", "previewAnswer"}:
+            html += (
+                "<script>onShownHook.push(() => {"
+                f"document.documentElement.dataset.toolkitSide = {literal(context)};"
+                "});</script>"
+            )
+        return html
+
     _aqt.gui_hooks.av_player_will_play_tags.append(mute_preview)
+    _aqt.gui_hooks.card_will_show.append(mark_rendered)
     try:
         preview.open()
         preview.resize(*settings["viewport"])
         preview.move(preview.screen().availableGeometry().center() - preview.rect().center())
         surface = QtSurface(preview._web)
-        surface.wait("Boolean(document.querySelector('#qa')?.innerHTML.trim())")
-        question = surface.evaluate("document.querySelector('#qa').innerHTML")
+        rendered = "document.documentElement.dataset.toolkitSide"
+        surface.wait(f"{rendered} === 'previewQuestion'")
         for side in ("front", "back"):
             scenario = f"card-{side}"
+            if scenario not in settings["scenarios"]:
+                continue
             if side == "back":
                 assert preview._next.isEnabled()
                 _qtest.mouseClick(preview._next, _qt.Qt.MouseButton.LeftButton)
-                surface.wait(f"document.querySelector('#qa').innerHTML !== {literal(question)}")
-            if scenario not in settings["scenarios"]:
-                continue
+                surface.wait(f"{rendered} === 'previewAnswer'")
+            assert preview.state() == ("question" if side == "front" else "answer")
             surface.wait(
                 "Array.from(document.querySelectorAll('#qa img')).every(img => img.complete)"
             )
@@ -281,6 +306,7 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                     "file": file.name,
                     "sha256": _hash(file),
                     "request_sha256": request_sha256(scenario, settings["query"]),
+                    "requested": {"card_index": selected, "side": side},
                     "card_index": selected,
                     "card_id": original.id,
                     "side": preview.state(),
@@ -303,6 +329,7 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                 }
             )
     finally:
+        _aqt.gui_hooks.card_will_show.remove(mark_rendered)
         _aqt.gui_hooks.av_player_will_play_tags.remove(mute_preview)
         preview.close()
     return output
@@ -343,13 +370,18 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                 if case == "file-dialog":
                     section(surface, "Словари")
                     native_metrics = _file_dialog(surface, None, file)
+                    requested = {}
                 else:
                     assert case not in NATIVE_SCENARIOS, case
-                    perform(surface, case, theme, settings.get("query", "まゆげ{眉毛}"))
+                    requested = perform(surface, case, theme, settings["query"])
                     surface.frame_ready()
                     assert_window_width(surface)
                     _screenshot(dialog, file, surface)
-                metrics = frame_metrics(surface, japanese=has_japanese(case))
+                japanese = has_japanese(case) or (
+                    case == "words"
+                    and surface.evaluate("Boolean(document.querySelector('tbody tr'))")
+                )
+                metrics = frame_metrics(surface, japanese=japanese)
                 if theme == "inherit":
                     assert metrics["effective_theme"] == ("dark" if dark else "light")
                 if case == "file-dialog":
@@ -360,6 +392,7 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                         "file": file.name,
                         "sha256": _hash(file),
                         "request_sha256": request_sha256(case, settings["query"]),
+                        "requested": requested,
                         "ready_seconds": ready,
                         "interaction_and_capture_seconds": perf_counter() - started,
                         **metrics,
@@ -367,7 +400,20 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                     }
                 )
 
-            _open(exercise, settings["viewport"])
+            if scenario in ISOLATED_SCENARIOS:
+                with TemporaryDirectory() as work:
+                    data = Path(work) / "dictionaries"
+                    digest = prepare_isolated(scenario, data)
+                    isolated_config["dictionaries"]["data_dir"] = str(data)
+                    manager.writeConfig(_module, isolated_config)
+                    try:
+                        _open(exercise, settings["viewport"])
+                        results[-1]["isolated_fixture"] = digest
+                    finally:
+                        isolated_config["dictionaries"]["data_dir"] = None
+                        manager.writeConfig(_module, isolated_config)
+            else:
+                _open(exercise, settings["viewport"])
     finally:
         manager.writeConfig(_module, previous)
     bundle = resources_dir() / "configuration"
@@ -428,6 +474,27 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
     manager = _aqt.mw.addonManager
     assert legacy.positions == ("HL", "LLH", "LLL")
     saved: list[float] = []
+
+    def failing_exercise(_surface: QtSurface, _dialog: Any, _ready: float) -> None:
+        raise ValueError("Искусственный отказ сценария")
+
+    action = manager.configAction(_module)
+    manager.setConfigAction(_module, lambda: None)
+    try:
+        try:
+            _open(failing_exercise, [430, 390])
+        except AssertionError as error:
+            assert "не завершило сценарий" in str(error)
+        else:
+            raise AssertionError("Возврат без окна принят за успешный запуск.")
+    finally:
+        manager.setConfigAction(_module, action)
+    try:
+        _open(failing_exercise, [430, 390])
+    except AssertionError as error:
+        assert "Искусственный отказ сценария" in str(error)
+    else:
+        raise AssertionError("Отказ сценария принят за успех.")
 
     def exercise(surface: QtSurface, dialog: Any, ready: float) -> None:
         saved.append(ready)
@@ -526,9 +593,43 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
         expected = f"Найдено 0 из {len(remaining)}"
         contains(surface, '[data-testid="word-count"]', expected)
         assert not any(item.term == term for item in remaining)
-        button(surface, "Закрыть", "footer button")
+        # Удаление выполняется тем же сервисом, что и при обычной работе окна.
+        local = service.import_archive(root / "local-accent.zip", source_id="close-test")
+        close_title = local.installation.source.title
+        entered, release = Event(), Event()
+        remove = dialog.model.service.remove
+
+        def delayed_remove(identifier: str) -> Any:
+            entered.set()
+            assert release.wait(20), "Не получено разрешение завершить удаление."
+            return remove(identifier)
+
+        with patch.object(dialog.model.service, "remove", delayed_remove):
+            try:
+                section(surface, "Словари")
+                menu(surface, f"Действия: {close_title}")
+                button(surface, "Удалить…", '[role="menuitem"]')
+                button(surface, "Удалить", "[role=alertdialog] button")
+                deadline = perf_counter() + 5
+                while not entered.is_set() and perf_counter() < deadline:
+                    _qtest.qWait(20)
+                assert entered.is_set()
+                button(surface, "Закрыть", "footer button")
+                contains(surface, "[role=alertdialog]", "после завершения операции")
+                assert "отмен" not in surface.evaluate(
+                    "document.querySelector('[data-slot=alert-dialog-description]').textContent"
+                )
+                button(surface, "Закрыть", "[role=alertdialog] button")
+                assert dialog.isVisible() and "close-test" in service.priority()
+            finally:
+                release.set()
+            deadline = perf_counter() + 5
+            while dialog.isVisible() and perf_counter() < deadline:
+                _qtest.qWait(20)
+            assert not dialog.isVisible() and "close-test" not in service.priority()
 
     _open(exercise, [1100, 760])
+    _identical_card_faces(root)
 
     def reopen(surface: QtSurface, dialog: Any, ready: float) -> None:
         saved.append(ready)
@@ -553,6 +654,9 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
     return dict.fromkeys(
         (
             "native_config_action",
+            "native_action_failures_rejected",
+            "noncancellable_close_waited",
+            "identical_card_faces",
             "import_confirmation",
             "multi_reading_analysis",
             "user_reading_priority",
@@ -569,6 +673,39 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
         "historical_positions": legacy.positions,
         "resources": resources,
     }
+
+
+def _identical_card_faces(root: Path) -> None:
+    collection = import_module("anki.collection").Collection(str(root / "same-faces.anki2"))
+    try:
+        note_type = collection.models.current()
+        template = note_type["tmpls"][0]
+        template["qfmt"] = template["afmt"] = "<div>{{Front}}</div>"
+        collection.models.update_dict(note_type)
+        note = collection.new_note(note_type)
+        note["Front"] = "Одинаковое содержимое"
+        collection.add_note(note, 1)
+        card = note.cards()[0]
+        assert card.question() == card.answer()
+        for sides in (["front"], ["back"], ["front", "back"]):
+            output = root / "-".join(sides)
+            output.mkdir()
+            frames = _card(
+                collection,
+                [card.id],
+                {
+                    "scenarios": [f"card-{side}" for side in sides],
+                    "viewport": [430, 390],
+                    "theme": "inherit",
+                    "query": "",
+                },
+                output,
+            )
+            assert [frame["side"] for frame in frames] == [
+                {"front": "question", "back": "answer"}[side] for side in sides
+            ]
+    finally:
+        collection.close()
 
 
 def _dictionary_workflow(surface: QtSurface, service: DictionaryService, root: Path) -> None:

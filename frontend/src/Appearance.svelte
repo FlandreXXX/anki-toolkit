@@ -10,8 +10,8 @@
   import { Switch } from '$lib/components/ui/switch/index.js';
   import { cn } from '$lib/utils';
 
-  let { config = $bindable(), dictionaryRevision, contourStyle }: {
-    config: Config; dictionaryRevision: number; contourStyle: ContourStyle;
+  let { config = $bindable(), dictionaryRevision, contourStyle, choice = $bindable(), custom = $bindable() }: {
+    config: Config; dictionaryRevision: number; contourStyle: ContourStyle; choice: string; custom: string;
   } = $props();
 
   type Sample = {
@@ -34,8 +34,6 @@
   const presetsHigh = ['#f1a3bf', '#f06292', '#e05575', lightContrast.high, '#d9b9c7'];
   const presetsLow = ['#7fb4e8', '#42a5f5', '#5d8fd6', lightContrast.low, '#9aa7b8'];
 
-  let choice = $state('mayuge');
-  let custom = $state('');
   let response = $state<Reading | null>(null);
   let error = $state('');
   let waiting = $state(false);

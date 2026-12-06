@@ -324,6 +324,9 @@ def main() -> None:
             for check in (
                 "ok",
                 "native_config_action",
+                "native_action_failures_rejected",
+                "noncancellable_close_waited",
+                "identical_card_faces",
                 "import_confirmation",
                 "multi_reading_analysis",
                 "user_reading_priority",

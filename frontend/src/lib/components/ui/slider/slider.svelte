@@ -13,8 +13,8 @@
 </script>
 
 <!--
-Discriminated Unions + Destructing (required for bindable) do not
-get along, so we shut typescript up by casting `value` to `never`.
+Деструктуризация для bind:value теряет связь между type и value
+в дискриминированном объединении, поэтому value приводится к never.
 -->
 <SliderPrimitive.Root
 	bind:ref

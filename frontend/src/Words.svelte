@@ -8,16 +8,18 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 
-  let { query = $bindable(), page = $bindable(), onEdit, contourStyle, enabled }: {
+  let { query = $bindable(), page = $bindable(), onEdit, onRemove, contourStyle, enabled, dictionaryRevision, busy }: {
     contourStyle: ContourStyle;
     enabled: boolean;
-    query: string; page: number; onEdit: (entry?: EntryView) => void;
+    query: string; page: number; dictionaryRevision: number; busy: boolean;
+    onEdit: (entry?: EntryView) => void; onRemove: (entry: Entry) => Promise<void>;
   } = $props();
 
   let result = $state<EntryPage | null>(null);
   let loading = $state(true);
   let removing = $state(false);
-  let error = $state('');
+  let searchError = $state('');
+  let actionError = $state<{ message: string; label: string; retry: () => void } | null>(null);
   let toRemove = $state<Entry | null>(null);
   let composing = false;
   let reload = $state(0);
@@ -31,41 +33,39 @@
     const value = query;
     const index = page;
     const refresh = first;
-    const timer = scheduleSearch(value, index, refresh, reload);
+    const timer = scheduleSearch(value, index, refresh, reload, dictionaryRevision);
     return () => { clearTimeout(timer); request++; };
   });
 
-  function scheduleSearch(value: string, index: number, refresh: boolean, reloadCount: number) {
+  function scheduleSearch(value: string, index: number, refresh: boolean, reloadCount: number, revision: number) {
     const current = ++request;
     return setTimeout(async () => {
-      if (current !== request || reloadCount !== reload) return;
-      error = '';
+      if (current !== request || reloadCount !== reload || revision !== dictionaryRevision) return;
+      searchError = '';
       loading = true;
       try {
         const response = await call('entries', { query: value, page: index, refresh });
-        if (current !== request) return;
+        if (current !== request || revision !== dictionaryRevision) return;
         first = false;
         result = response;
         if (response.page !== index) page = response.page;
       } catch (reason) {
-        if (current === request) error = message(reason);
+        if (current === request && revision === dictionaryRevision) searchError = message(reason);
       } finally {
-        if (current === request) loading = false;
+        if (current === request && revision === dictionaryRevision) loading = false;
       }
     }, first ? 0 : 130);
   }
 
   async function remove(entry: Entry) {
     editRequest++;
-    error = '';
+    actionError = null;
     removing = true;
     try {
-      await call('removeEntry', { entry });
-      first = true;
-      request++;
-      reload++;
+      await onRemove(entry);
     } catch (reason) {
-      error = message(reason);
+      actionError = { message: message(reason), label: 'Повторить удаление…',
+        retry: () => toRemove = entry };
     } finally {
       removing = false;
     }
@@ -73,11 +73,14 @@
 
   async function edit(row: EntryView) {
     const current = ++editRequest;
+    const revision = dictionaryRevision;
+    actionError = null;
     try {
       const item = await call('entry', { entry: row.entry });
-      if (current === editRequest) onEdit(item);
+      if (current === editRequest && revision === dictionaryRevision) onEdit(item);
     } catch (reason) {
-      if (current === editRequest) error = message(reason);
+      if (current === editRequest && revision === dictionaryRevision) actionError = { message: message(reason),
+        label: 'Повторить открытие', retry: () => void edit(row) };
     }
   }
 
@@ -119,10 +122,16 @@
       }} />
   </label>
 
-  {#if error}
+  {#if actionError}
     <div class="notice error flex flex-wrap items-center justify-between gap-2" role="alert">
-      <span>{error}</span>
-      <Button variant="outline" size="sm" onclick={() => { first = true; reload++; }}>Повторить</Button>
+      <span class="min-w-0 wrap-anywhere">{actionError.message}</span>
+      <Button variant="outline" size="sm" disabled={busy || removing} onclick={actionError.retry}>{actionError.label}</Button>
+    </div>
+  {/if}
+  {#if searchError}
+    <div class="notice error flex flex-wrap items-center justify-between gap-2" role="alert">
+      <span class="min-w-0 wrap-anywhere">{searchError}</span>
+      <Button variant="outline" size="sm" onclick={() => { first = true; reload++; }}>Обновить список</Button>
     </div>
   {/if}
 
@@ -189,7 +198,7 @@
                 <td class="px-2 py-2">
                   <div class="flex items-center justify-end">
                     <Button variant="ghost" size="icon-sm" aria-label={`Изменить ${row.entry.term} — ${row.entry.reading}`}
-                      title="Изменить" disabled={removing} onclick={() => void edit(row)}>
+                      title="Изменить" disabled={busy || removing} onclick={() => void edit(row)}>
                       <Pencil size={14} />
                     </Button>
                     <DropdownMenu.Root>
@@ -202,7 +211,7 @@
                         {/snippet}
                       </DropdownMenu.Trigger>
                       <DropdownMenu.Content align="end">
-                        <DropdownMenu.Item disabled={removing}
+                        <DropdownMenu.Item disabled={busy || removing}
                           onSelect={() => toRemove = row.entry}>
                           <Trash2 size={14} /> Удалить запись…
                         </DropdownMenu.Item>

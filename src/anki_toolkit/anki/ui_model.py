@@ -8,20 +8,22 @@ from typing import Any
 from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.model import SOURCE_ID, Installation, Operation, Source
+from anki_toolkit.dictionaries.storage import Stored
 from anki_toolkit.dictionaries.user import UserEntry, validated
 from anki_toolkit.modules.pitch_accent import (
     Analysis,
     RequestAnalysis,
     analyze_request,
     interpret,
+    parse_input,
     segment_morae,
 )
 
 PAGE_SIZE = 24
 
 
-def text(value: object, limit: int = 1024) -> str:
-    if not isinstance(value, str) or len(value) > limit or "\0" in value:
+def text(value: object, limit: int | None = None) -> str:
+    if not isinstance(value, str) or (limit is not None and len(value) > limit) or "\0" in value:
         raise ValueError("Недопустимый текстовый параметр.")
     try:
         value.encode("utf-8")
@@ -49,12 +51,16 @@ def entry(value: object) -> UserEntry:
 
 
 def segmentation(value: object) -> dict[str, Any]:
-    reading = normalize_kana_width(strip_japanese_field(text(value)))
-    return {"morae": [mora.text for mora in segment_morae(reading)]}
+    return {"morae": _morae(text(value))}
+
+
+def _morae(reading: str) -> list[str]:
+    normalized = normalize_kana_width(strip_japanese_field(reading))
+    return [mora.text for mora in segment_morae(normalized)]
 
 
 def entry_view(item: UserEntry, *, compact: bool = False) -> dict[str, Any]:
-    morae = segmentation(item.reading)["morae"]
+    morae = _morae(item.reading)
     positions = item.positions[:1] if compact else item.positions
     return {
         "entry": asdict(item),
@@ -116,7 +122,7 @@ def _source(source: Source, installed: Installation | None = None) -> dict[str, 
 class UiModel:
     def __init__(self, path: Path) -> None:
         self.service = DictionaryService(path)
-        self._entry_snapshot: tuple[UserEntry, ...] | None = None
+        self._entry_snapshot: tuple[Stored | None, tuple[UserEntry, ...]] | None = None
         self._entry_revision = 0
         self._entry_lock = Lock()
 
@@ -144,14 +150,14 @@ class UiModel:
         while True:
             with self._entry_lock:
                 cached, revision = self._entry_snapshot, self._entry_revision
-                if cached is not None and not refresh:
-                    return cached, revision
-            entries = self.service.user_entries()
+            snapshot = self.service.user_entries_snapshot(None if refresh else cached)
             with self._entry_lock:
-                if revision != self._entry_revision:
+                if revision != self._entry_revision or cached is not self._entry_snapshot:
                     continue
-                self._entry_snapshot = entries
-                return entries, revision
+                if cached is None or cached[0] != snapshot[0]:
+                    self._entry_revision += 1
+                self._entry_snapshot = snapshot
+                return snapshot[1], self._entry_revision
 
     def entries(self, query: str, page: int, *, refresh: bool) -> dict[str, Any]:
         term, reading = term_key(query.strip()), reading_key(query.strip())
@@ -176,7 +182,9 @@ class UiModel:
                     }
 
     def existing(self, term: str, reading: str) -> dict[str, Any] | None:
-        key = term_key(term), reading_key(reading)
+        pair = parse_input(f"{reading}{{{term}}}")
+        segment_morae(pair.display_reading)
+        key = pair.normalized_term, reading_key(pair.reading)
         for item in self.service.user_entries():
             if item.key == key:
                 return entry_view(item)

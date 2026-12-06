@@ -13,9 +13,10 @@
 
   type Action = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
 
-  let { config = $bindable(), data, updates, busy, checking, onAction, onCheck, onOrder, onImport, onWords }: {
+  let { config = $bindable(), data, updates, busy, checking, checkBusy, onAction, onCheck, onOrder, onImport, onWords }: {
     config: Config; data: Sources | null; updates: Record<string, Update>; busy: boolean;
     checking: string | null;
+    checkBusy: boolean;
     onAction: (action: Action, id: string, replace?: boolean) => void;
     onCheck: (id: string) => void; onOrder: (order: string[]) => void;
     onImport: (id?: string) => void; onWords: () => void;
@@ -130,6 +131,11 @@
             <div class="source-actions flex flex-none flex-wrap items-center gap-1.5">
               {#if local}
                 <Button variant="outline" size="sm" onclick={onWords}>Мои слова</Button>
+                {#if ['index_missing', 'index_mismatch', 'index_unavailable'].includes(source.state)}
+                  <Button variant="outline" size="sm" disabled={busy} onclick={() => onAction('rebuild', source.id)}>
+                    Восстановить
+                  </Button>
+                {/if}
               {:else if source.state === 'absent'}
                 <Button size="sm" disabled={busy} onclick={() => onAction('install', source.id)}>
                   <Download size={14} /> Установить
@@ -158,7 +164,7 @@
                     {/snippet}
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Content align="end" class="w-56">
-                    <DropdownMenu.Item disabled={checking !== null}
+                    <DropdownMenu.Item disabled={busy || checkBusy}
                       onSelect={() => onCheck(source.id)}>Проверить обновления</DropdownMenu.Item>
                     <DropdownMenu.Item disabled={busy}
                       onSelect={() => onAction('verify', source.id)}>Проверить целостность</DropdownMenu.Item>

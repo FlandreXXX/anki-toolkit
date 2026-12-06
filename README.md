@@ -178,9 +178,9 @@ display.high_tone_color = "#f06292"
   "display": {
     "high_tone_color": "#f06292",
     "low_tone_color": "#42a5f5",
-    "outline_width": 1.0,
-    "corner_radius": 4.0,
-    "padding": 2.0,
+    "outline_width": 2.5,
+    "corner_radius": 6.0,
+    "padding": 10.0,
     "font_scale": 1.0
   },
   "appearance": {"theme": "inherit"}

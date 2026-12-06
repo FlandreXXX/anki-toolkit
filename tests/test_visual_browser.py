@@ -1,8 +1,10 @@
 """Действия в настоящем собранном интерфейсе, без локальных данных владельца."""
 
+import json
 import os
 import re
 from collections.abc import Iterator
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from playwright.sync_api import Page, expect, sync_playwright
 
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+from anki_toolkit.dictionaries.storage import INDEX_NAME
+from tests.e2e import visual_browser
 from tests.e2e.visual_browser import URL, ChromiumSurface, Transport, provide_bundle, ready_frame
 from tests.e2e.visual_scenarios import (
     CUSTOM_COLORS,
@@ -23,7 +27,11 @@ from tests.e2e.visual_scenarios import (
     contour_metrics,
     custom_style,
     numeric,
+    perform,
 )
+
+from .dictionary_fixtures import archive, jmdict_file, pitch
+from .dictionary_fixtures import index as dictionary_index
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("ANKI_TOOLKIT_BROWSER_CHECK") != "1", reason="Отдельный прогон Chromium."
@@ -36,7 +44,7 @@ def visual_page(tmp_path: Path) -> Iterator[tuple[Page, Transport]]:
         browser = playwright.chromium.launch()
         context = browser.new_context(viewport={"width": 650, "height": 520})
         transport = Transport(tmp_path / "dict", {"empty": True})
-        provide_bundle(context, resources_dir() / "configuration", transport)
+        provide_bundle(context, resources_dir() / "configuration", transport.send)
         page = context.new_page()
         page.goto(URL, wait_until="domcontentloaded")
         page.wait_for_selector("[data-ready]")
@@ -127,6 +135,7 @@ def delay_bridge(page: Page, action: str) -> None:
           window.ankiToolkitTransport = (request, receive) => {
             if (request.action === action) {
               window.heldRequests.push({
+                request,
                 run: () => new Promise(resolve => send(request, reply => {
                   receive(reply);
                   resolve();
@@ -220,6 +229,297 @@ def test_personal_preview_follows_the_real_dictionary(visual_page: tuple[Page, T
     )
 
 
+def test_removing_last_entry_refreshes_reopened_words_and_personal_preview(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.model.service.save_user_entry("客", "きゃく", (1,))
+    nav = page.get_by_role("navigation")
+    words = nav.get_by_role("button", name="Мои слова")
+    appearance = nav.get_by_role("button", name="Оформление")
+    preview = page.get_by_test_id("appearance-preview")
+    choose(ChromiumSurface(page), "Пример предпросмотра", "Из моих слов")
+    expect(preview.get_by_role("img")).to_be_visible()
+    numeric(ChromiumSurface(page), "Толщина", "4.125")
+    words.click()
+    page.get_by_label("Поиск по написанию или чтению").fill("客")
+    page.get_by_role("button", name="Действия: 客 — きゃく").click()
+    page.get_by_role("menuitem", name="Удалить запись…").click()
+    delay_bridge(page, "removeEntry")
+    page.get_by_role("button", name="Удалить", exact=True).click()
+    appearance.click()
+    words.click()
+    expect(page.get_by_test_id("word-count")).to_have_text("Найдено 1 из 1")
+    page.evaluate("window.heldRequests[0].run()")
+    expect(page.get_by_text("Ваш словарь пока пуст.")).to_be_visible()
+    expect(page.get_by_label("Поиск по написанию или чтению")).to_have_value("客")
+    appearance.click()
+    expect(preview).to_contain_text("пока нет записей")
+    expect(page.get_by_label("Толщина, точное значение")).to_have_value("4.125")
+
+
+def test_sources_ignore_an_older_snapshot_after_reload(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    service = transport.model.service
+    service.save_user_entry("客", "きゃく", (1,))
+    old = transport.model.sources()
+    nav = page.get_by_role("navigation")
+    dictionaries = nav.get_by_role("button", name="Словари")
+    delay_bridge(page, "sources")
+    dictionaries.click()
+    service.remove("user")
+    nav.get_by_role("button", name="Мои слова").click()
+    dictionaries.click()
+    page.evaluate("window.heldRequests[1].run()")
+    expect(page.get_by_text("Словари ещё не установлены.", exact=False)).to_be_visible()
+    page.evaluate("old => window.heldRequests[0].receive({ok: true, value: old})", old)
+    expect(page.get_by_text("Пользовательский словарь")).to_have_count(0)
+
+
+def test_confirmed_replacement_wins_over_preflight_and_old_check(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    page, transport = visual_page
+    jmdict = jmdict_file(tmp_path / "source.gz")
+    transport.model.service.import_archive(jmdict)
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    row = page.locator(".source-row").filter(has_text="JMdict")
+    actions = row.get_by_role("button", name="Действия: JMdict")
+    options = page.get_by_role("menuitem", name="Проверить обновления")
+    check = {
+        "source_id": "jmdict",
+        "status": "unknown",
+        "external_revision": "2026-01-01",
+        "error": {"kind": "conflict", "message": "Та же дата, но другой SHA-256."},
+    }
+
+    def replace() -> None:
+        actions.click()
+        page.get_by_role("menuitem", name="Заменить ту же ревизию…").click()
+        page.get_by_role("alertdialog").get_by_role("button", name="Заменить").click()
+
+    delay_bridge(page, "update")
+    replace()
+    page.evaluate(
+        "check => window.heldRequests[0].receive({ok: true, value: {check, result: null}})", check
+    )
+    expect(row).to_contain_text(check["error"]["message"])  # type: ignore[index]
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'check') window.oldCheck = receive;
+        else send(request, receive);
+      };
+    }""")
+    actions.click()
+    options.click()
+    expect(row).to_contain_text("Проверяем обновления…")
+    replace()
+    assert page.evaluate("window.heldRequests[1].request.args.replace === true")
+    page.evaluate(
+        "check => window.heldRequests[1].receive({ok: true, value: {check, result: {}}})", check
+    )
+    expect(page.get_by_text("Словарь обновлён.")).to_be_visible()
+    page.evaluate("check => window.oldCheck({ok: true, value: [check]})", check)
+    expect(row).not_to_contain_text("Та же дата, но другой SHA-256.")
+    expect(row).not_to_contain_text("Проверяем обновления…")
+
+
+def test_late_automatic_claim_does_not_start_a_check(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    page, transport = visual_page
+    jmdict = jmdict_file(tmp_path / "source.gz")
+    transport.model.service.import_archive(jmdict)
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.claims = [];
+      window.checks = 0;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'sources') send(request, reply => {
+          reply.value.sources.find(source => source.id === 'jmdict').channel = 'edrdg';
+          receive(reply);
+        });
+        else if (request.action === 'claimCheck') window.claims.push(receive);
+        else {
+          if (request.action === 'check') window.checks++;
+          send(request, receive);
+        }
+      };
+    }""")
+    nav = page.get_by_role("navigation")
+    dictionaries = nav.get_by_role("button", name="Словари")
+    dictionaries.click()
+    page.wait_for_function("window.claims.length === 1")
+    nav.get_by_role("button", name="Мои слова").click()
+    dictionaries.click()
+    page.wait_for_function("window.claims.length === 2")
+    page.evaluate("window.claims[1]({ok: true, value: false})")
+    page.evaluate("window.claims[0]({ok: true, value: true})")
+    assert page.evaluate("window.checks") == 0
+
+
+def test_import_waits_for_matching_decision_and_late_reply(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, _ = visual_page
+    page.clock.install()
+    delay_bridge(page, "import")
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    page.get_by_role("button", name="Импортировать файл…").click()
+    page.evaluate("""() => {
+      const request = window.heldRequests[0].request;
+      window.dispatchEvent(new CustomEvent('anki-toolkit:confirmImport', {
+        detail: {id: request.id + 1, source: 'устаревший'}
+      }));
+    }""")
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'importDecision') window.importDecision = request.args;
+        send(request, receive);
+      };
+      window.dispatchEvent(new CustomEvent('anki-toolkit:confirmImport', {
+        detail: {id: window.heldRequests[0].request.id, source: 'существующий'}
+      }));
+    }""")
+    expect(page.get_by_role("alertdialog")).to_contain_text("существующий")
+    page.clock.fast_forward(601_000)
+    expect(page.get_by_role("alertdialog")).to_contain_text("существующий")
+    page.get_by_role("button", name="Заменить", exact=True).click()
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
+    assert page.evaluate("""window.importDecision.confirmed &&
+        window.importDecision.id === window.heldRequests[0].request.id""")
+    page.evaluate("window.heldRequests[0].receive({ok: true, value: {installation: {}}})")
+    expect(page.get_by_text("Словарь импортирован.")).to_be_visible()
+
+
+@pytest.mark.parametrize("operation", ["entries", "entry", "removeEntry"])
+def test_words_failure_retries_the_right_operation(
+    visual_page: tuple[Page, Transport], operation: str
+) -> None:
+    page, transport = visual_page
+    saved = transport.model.service.save_user_entry("客", "きゃく", (1,))
+    if operation == "entries":
+        delay_bridge(page, operation)
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    if operation != "entries":
+        page.get_by_test_id("word-count").wait_for()
+        delay_bridge(page, operation)
+        if operation == "entry":
+            page.get_by_role("button", name="Изменить 客 — きゃく").click()
+        else:
+            page.get_by_role("button", name="Действия: 客 — きゃく").click()
+            page.get_by_role("menuitem", name="Удалить запись…").click()
+            page.get_by_role("button", name="Удалить", exact=True).click()
+    page.wait_for_function("window.heldRequests.length === 1")
+    page.evaluate("""window.heldRequests[0].receive({
+      ok: false, error: {kind: 'test', message: 'Временный отказ.'}
+    })""")
+    alert = page.get_by_role("alert")
+    expect(alert).to_contain_text("Временный отказ.")
+    labels = {
+        "entries": "Обновить список",
+        "entry": "Повторить открытие",
+        "removeEntry": "Повторить удаление…",
+    }
+    alert.get_by_role("button", name=labels[operation]).click()
+    if operation == "removeEntry":
+        expect(page.get_by_role("alertdialog")).to_be_visible()
+        assert transport.model.service.user_entries() == (saved,)
+        page.get_by_role("button", name="Удалить", exact=True).click()
+    page.wait_for_function("window.heldRequests.length === 2")
+    page.evaluate("window.heldRequests[1].run()")
+    if operation == "entries":
+        expect(page.get_by_test_id("word-count")).to_have_text("Записей: 1")
+    elif operation == "entry":
+        expect(page.get_by_role("heading", name="Редактирование записи")).to_be_visible()
+    else:
+        expect(page.get_by_text("Ваш словарь пока пуст.")).to_be_visible()
+
+
+def test_transport_distinguishes_used_real_and_synthetic_inputs(tmp_path: Path) -> None:
+    words = tmp_path / "words.json"
+    words.write_text(
+        json.dumps([{"term": "語", "reading": "ご", "positions": [1], "source": "Проверка"}]),
+        "utf-8",
+    )
+    kanjium = archive(tmp_path / "kanjium.zip", dictionary_index("1"), [pitch()])
+    empty = Transport(tmp_path / "empty", {"empty": True, "words": tmp_path / "missing.json"})
+    assert empty.data == "empty" and not empty.input_hashes
+    assert not empty.model.service.user_entries()
+    synthetic = Transport(tmp_path / "synthetic", {})
+    assert synthetic.data == "synthetic"
+    assert synthetic.input_hashes == Transport(tmp_path / "repeat", {}).input_hashes
+    mixed = Transport(tmp_path / "mixed", {"words": words})
+    assert mixed.data == "mixed" and mixed.origins == {"words": "real", "kanjium": "synthetic"}
+    real = Transport(tmp_path / "real", {"words": words, "kanjium": kanjium})
+    assert real.data == "real" and set(real.origins.values()) == {"real"}
+    assert real.input_hashes["words"] == mixed.input_hashes["words"]
+    assert real.model.service.user_entries()[0].term == "語"
+
+
+def test_capture_serves_the_bundle_bytes_it_hashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    for name in visual_browser.ASSETS:
+        (bundle / name).write_bytes((resources_dir() / "configuration" / name).read_bytes())
+    css = bundle / "configuration.css"
+    expected = sha256(css.read_bytes()).hexdigest()
+
+    def replace_before_serving(context, assets, send):
+        css.write_bytes(b"body { display: none !important }")
+        provide_bundle(context, assets, send)
+
+    monkeypatch.setattr(visual_browser, "provide_bundle", replace_before_serving)
+    report = visual_browser.capture(
+        bundle, ["appearance"], "light", (430, 390), 120, {"empty": True}, tmp_path / "capture"
+    )
+    assert report["bundle_sha256"]["configuration.css"] == expected
+    assert sha256(css.read_bytes()).hexdigest() != expected
+    assert report["scenarios"][0]["japanese_glyphs"]
+
+
+@pytest.mark.parametrize("status", ["invalid_input", "dictionary_error"])
+def test_missing_accent_scenario_rejects_errors(
+    visual_page: tuple[Page, Transport], status: str
+) -> None:
+    page, transport = visual_page
+    transport.model.service.save_user_entry("来客", "らいきゃく", (1,))
+    surface = ChromiumSurface(page)
+    perform(surface, "analysis-missing", "light", "")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.evaluate(
+        """status => {
+      const send = window.ankiToolkitTransport;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'analyze') {
+          receive({ok: true, value: {status, readings: [], candidates: [], diagnostic: null}});
+        } else send(request, receive);
+      };
+    }""",
+        status,
+    )
+    with pytest.raises(AssertionError, match=status):
+        perform(surface, "analysis-missing", "light", "")
+
+
+def test_exact_width_scenario_measures_painted_stroke(visual_page: tuple[Page, Transport]) -> None:
+    page, _ = visual_page
+    surface = ChromiumSurface(page)
+    perform(surface, "appearance-edit", "light", "")
+    page.add_style_tag(content=f"{PREVIEW} .contour-line path {{ stroke-width: 4px }}")
+    with pytest.raises(AssertionError, match=r"'paint': 4"):
+        perform(surface, "appearance-edit", "light", "")
+    expect(page.get_by_label("Толщина, точное значение")).to_have_value("4.125")
+
+
 def test_exact_input_round_trips_and_rejects_empty_or_out_of_range(
     visual_page: tuple[Page, Transport],
 ) -> None:
@@ -274,6 +574,95 @@ def test_japanese_composition_waits_for_confirmed_text(visual_page: tuple[Page, 
     expect(reading).to_have_value("きゃく")
     expect(page.get_by_role("button", name="Сохранить запись")).to_be_enabled()
     assert transport.model.service.user_entries() == (saved,)
+
+
+def test_escape_leaves_composition_and_local_layers_in_control(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, _ = visual_page
+    numeric(ChromiumSurface(page), "Толщина", "4.125")
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    search = page.get_by_label("Поиск по написанию или чтению")
+    search.dispatch_event("compositionstart")
+    search.dispatch_event(
+        "keydown", {"key": "Escape", "isComposing": True, "bubbles": True, "cancelable": True}
+    )
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
+    search.dispatch_event("compositionend")
+    search.press("Escape")
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("Закрыть окно?")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    themes = page.locator('button[aria-label="Тема оформления"]')
+    themes.click()
+    expect(themes).to_have_attribute("aria-expanded", "true")
+    page.keyboard.press("Escape")
+    expect(themes).to_have_attribute("aria-expanded", "false")
+    expect(dialog).to_have_count(0)
+
+
+def test_rebuild_user_index_from_the_interface(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    page, transport = visual_page
+    service = transport.model.service
+    initial = service.save_user_entry("客", "きゃく", (1,))
+    (tmp_path / "dict" / INDEX_NAME).unlink()
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    row = page.locator(".source-row").filter(has_text="Пользовательский словарь")
+    expect(row).to_contain_text("Индекс отсутствует")
+    row.get_by_role("button", name="Восстановить").click()
+    expect(row.locator("[data-state]")).to_have_attribute("data-state", "installed")
+    row.get_by_role("button", name="Мои слова").click()
+    page.get_by_role("button", name="Изменить 客 — きゃく").click()
+    page.get_by_label("Написание").fill("来客")
+    page.get_by_role("button", name="Сохранить запись").click()
+    expect(page.get_by_text("Запись сохранена.")).to_be_visible()
+    assert service.user_entries()[0].reading == initial.reading
+    page.get_by_role("button", name="Действия: 来客 — きゃく").click()
+    page.get_by_role("menuitem", name="Удалить запись…").click()
+    page.get_by_role("button", name="Удалить", exact=True).click()
+    expect(page.get_by_text("Ваш словарь пока пуст.")).to_be_visible()
+    assert not service.user_entries()
+
+
+def test_long_stored_entry_can_be_edited_and_removed_in_a_compact_window(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    page.set_viewport_size({"width": 430, "height": 390})
+    service = transport.model.service
+    entry = service.save_user_entry("客", "あ" * 1025, (0,))
+    service.save_user_entry("語", "ご", (0,))
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    expect(page.get_by_test_id("word-count")).to_have_text("Записей: 2")
+    scroller = page.locator("tbody tr").filter(has_text=entry.term).locator(".contour")
+    assert scroller.evaluate("(el) => el.scrollWidth > el.clientWidth")
+    page.get_by_label("Поиск по написанию или чтению").fill(entry.reading)
+    expect(page.get_by_test_id("word-count")).to_have_text("Найдено 1 из 2")
+    page.get_by_role("button", name=f"Изменить {entry.term} — {entry.reading}").click()
+    expect(page.get_by_label("Чтение")).to_have_value(entry.reading)
+    page.get_by_label("Написание").fill("来客")
+    page.get_by_role("button", name="Сохранить запись").click()
+    expect(page.get_by_text("Запись сохранена.")).to_be_visible()
+    page.locator('button[aria-label^="Действия: 来客"]').click()
+    page.get_by_role("menuitem", name="Удалить запись…").click()
+    dialog = page.get_by_role("alertdialog")
+    text = dialog.locator('[data-slot="alert-dialog-header"]')
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-slot=alert-dialog-header]');
+            return el && el.scrollHeight > el.clientHeight;
+        }"""
+    )
+    expect(text).to_contain_text(entry.reading)
+    for label in ("Отмена", "Удалить"):
+        expect(dialog.get_by_role("button", name=label, exact=True)).to_be_in_viewport()
+    assert_window_width(ChromiumSurface(page))
+    dialog.get_by_role("button", name="Удалить", exact=True).focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("По этому запросу ничего не найдено.")).to_be_visible()
 
 
 def test_small_light_contour_keeps_accessible_colors_and_dialog_focus(
@@ -374,6 +763,14 @@ def test_analysis_reports_a_service_failure_and_can_retry(
 def assert_ink_clear(page: Page) -> None:
     """Сравнить растровые маски линии и глифов, отрисованные самим Chromium."""
     contour = page.locator(PREVIEW)
+    normal = Image.open(BytesIO(contour.screenshot())).convert("RGB")
+    for selector in (".contour-line", ".contour-row"):
+        hidden = page.add_style_tag(content=f"{PREVIEW} {selector} {{ visibility: hidden }}")
+        try:
+            without = Image.open(BytesIO(contour.screenshot())).convert("RGB")
+            assert ImageChops.difference(normal, without).getbbox(), f"Не отрисован {selector}"
+        finally:
+            hidden.evaluate("(sheet) => sheet.remove()")
     css = page.add_style_tag(
         content='[data-testid="appearance-preview"] { background: black } '
         f"{PREVIEW} {{ background: black }} "
@@ -390,7 +787,10 @@ def assert_ink_clear(page: Page) -> None:
     )
     stroke = Image.open(BytesIO(contour.screenshot())).convert("L")
     css.evaluate("(sheet) => sheet.remove()")
-    assert ImageChops.darker(text, stroke).point([0] * 32 + [255] * 224).getbbox() is None
+    threshold = [0] * 32 + [255] * 224
+    assert text.point(threshold).getbbox(), "Пустая маска текста"
+    assert stroke.point(threshold).getbbox(), "Пустая маска линии"
+    assert ImageChops.darker(text, stroke).point(threshold).getbbox() is None
 
 
 def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Transport]) -> None:
@@ -420,6 +820,12 @@ def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Trans
     numeric(surface, "Толщина", "8")
     numeric(surface, "Отступ", "0")
     assert_ink_clear(page)
+    hidden = page.add_style_tag(content=f"{PREVIEW} .contour-line {{ visibility: hidden }}")
+    try:
+        with pytest.raises(AssertionError, match=r"Не отрисован \.contour-line"):
+            assert_ink_clear(page)
+    finally:
+        hidden.evaluate("(sheet) => sheet.remove()")
     numeric(surface, "Масштаб", "50")
     assert geometry()["font"] == pytest.approx(default["font"] * 0.5)
     assert_ink_clear(page)
@@ -477,6 +883,16 @@ def test_six_style_parameters_reach_all_four_surfaces(
     assert all(not frame["turns"] for frame in default.values())
     assert all(len(frame["turns"]) == 2 and min(frame["turns"]) > 0.5 for frame in rounded.values())
 
+    numeric(surface, "Отступ", "20")
+    padded = all_surfaces()
+    for name, frame in padded.items():
+        original = rounded[name]
+        assert frame["paint"] == original["paint"] and frame["stops"] == original["stops"], name
+        assert frame["font"] == original["font"], name
+        assert frame["bottom"] - frame["top"] == pytest.approx(
+            original["bottom"] - original["top"] + 20, abs=0.1
+        ), name
+
     custom_style(surface)
     custom = all_surfaces()
     for name, frame in custom.items():
@@ -484,7 +900,6 @@ def test_six_style_parameters_reach_all_four_surfaces(
         assert frame["paint"] == 4, name
         assert len(frame["turns"]) == 2 and min(frame["turns"]) > 1.25, name
         assert frame["font"] == pytest.approx(default[name]["font"] * 1.25), name
-        assert frame["bottom"] - frame["top"] > default[name]["bottom"] - default[name]["top"] + 12
 
     page.get_by_role("switch", name="Тональный акцент").click()
     expect(page.locator(f"{PREVIEW} .contour-line")).to_have_count(0)

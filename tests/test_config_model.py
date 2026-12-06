@@ -64,11 +64,11 @@ def test_partial_override_keeps_other_settings() -> None:
 
 def test_nested_override_keeps_sibling_keys() -> None:
     """Переопределение одного ключа внутри секции не сбрасывает соседние."""
+    original = default_config().to_mapping()["display"]
     config = Config.from_mapping({"display": {"padding": 13.25}, "appearance": {"theme": "dark"}})
 
-    assert config.display.padding == 13.25
-    assert config.display.outline_width == 2.5
-    assert config.display.high_tone_color == "#f06292"
+    assert original["padding"] != 13.25
+    assert config.to_mapping()["display"] == original | {"padding": 13.25}
     assert config.appearance.theme == "dark"
 
 

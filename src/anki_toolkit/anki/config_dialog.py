@@ -2,12 +2,15 @@
 
 import json
 import logging
+import os
 import re
 from collections.abc import Callable
 from concurrent.futures import Future
+from contextlib import suppress
 from dataclasses import asdict
 from importlib import import_module
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Event
 from time import monotonic
 from typing import Any
@@ -51,6 +54,30 @@ _BACKGROUND = {
 }
 
 
+def _initialize_defaults(path: Path) -> None:
+    if path.exists():
+        return
+    temporary = None
+    try:
+        with NamedTemporaryFile(
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            mode="w",
+            encoding="utf-8",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(default_config().to_mapping(), stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        with suppress(FileExistsError):
+            path.hardlink_to(temporary)
+    finally:
+        if temporary is not None:
+            temporary.unlink()
+
+
 def register(module: str) -> None:
     manager = _aqt.mw.addonManager
     addon = manager.addonFromModule(module)
@@ -58,13 +85,7 @@ def register(module: str) -> None:
     asset_dir = _ASSETS.resolve().relative_to(folder.resolve()).as_posix()
     files = "|".join(map(re.escape, _ASSET_NAMES))
     manager.setWebExports(addon, rf"^{re.escape(asset_dir)}/(?:{files})$")
-    defaults = folder / "config.json"
-    if not defaults.exists():
-        try:
-            with defaults.open("x", encoding="utf-8") as stream:
-                json.dump(default_config().to_mapping(), stream, ensure_ascii=False, indent=2)
-        except FileExistsError:
-            pass
+    _initialize_defaults(folder / "config.json")
 
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
@@ -140,7 +161,7 @@ class ConfigDialog(_qt.QDialog):
         self.last_id = 0
         self.alive = True
         self.ready = False
-        self.import_confirmation: Future[bool] | None = None
+        self.import_confirmation: tuple[int, Future[bool]] | None = None
 
         self.setWindowTitle("Anki Toolkit")
         self.setMinimumSize(430, 390)
@@ -173,8 +194,7 @@ class ConfigDialog(_qt.QDialog):
         self.alive = False
         for _, cancelled in self.jobs.values():
             cancelled.set()
-        if self.import_confirmation is not None and not self.import_confirmation.done():
-            self.import_confirmation.set_result(False)
+        self._dismiss_import()
         self.web.cleanup()
         super().done(result)
 
@@ -218,7 +238,9 @@ class ConfigDialog(_qt.QDialog):
                 )
                 if selected:
                     self._start(
-                        rid, "mutation", lambda op: self._import(Path(selected), identifier, op)
+                        rid,
+                        "mutation",
+                        lambda op: self._import(rid, Path(selected), identifier, op),
                     )
                     return None
                 return {"ok": True, "value": None}
@@ -263,11 +285,13 @@ class ConfigDialog(_qt.QDialog):
                     raise ValueError("Не удалось открыть каталог словарей.")
                 return None
             case "importDecision":
-                answer = args.get("confirmed")
+                rid, answer = args.get("id"), args.get("confirmed")
                 pending = self.import_confirmation
-                if type(answer) is not bool or pending is None or pending.done():
+                if type(rid) is not int or type(answer) is not bool:
+                    raise ValueError("Недопустимое подтверждение импорта.")
+                if pending is None or pending[0] != rid:
                     raise ValueError("Нет ожидающего подтверждения импорта.")
-                pending.set_result(answer)
+                self._dismiss_import(answer)
                 return None
             case "cancel":
                 rid = args.get("id")
@@ -275,10 +299,8 @@ class ConfigDialog(_qt.QDialog):
                     raise ValueError("Недопустимый идентификатор отмены.")
                 if item := self.jobs.get(rid):
                     item[1].set()
-                    if item[0] == "mutation" and (
-                        (pending := self.import_confirmation) is not None and not pending.done()
-                    ):
-                        pending.set_result(False)
+                    if self.import_confirmation is not None and self.import_confirmation[0] == rid:
+                        self._dismiss_import()
                 return None
             case "close":
                 _qt.QTimer.singleShot(0, lambda: self.done(0) if self.alive else None)
@@ -323,7 +345,13 @@ class ConfigDialog(_qt.QDialog):
             self.jobs.pop(rid)
             raise
 
-    def _import(self, path: Path, identifier: str | None, operation: Operation) -> Any:
+    def _dismiss_import(self, answer: bool = False) -> None:
+        if self.import_confirmation is not None:
+            _, pending = self.import_confirmation
+            self.import_confirmation = None
+            pending.set_result(answer)
+
+    def _import(self, rid: int, path: Path, identifier: str | None, operation: Operation) -> Any:
         def confirm(replacement: str) -> bool:
             pending: Future[bool] = Future()
 
@@ -331,8 +359,12 @@ class ConfigDialog(_qt.QDialog):
                 if not self.alive or (operation.cancelled and operation.cancelled()):
                     pending.set_result(False)
                     return
-                self.import_confirmation = pending
-                self._send("confirmImport", {"id": replacement})
+                self.import_confirmation = rid, pending
+                try:
+                    self._send("confirmImport", {"id": rid, "source": replacement})
+                except Exception as error:
+                    self.import_confirmation = None
+                    pending.set_exception(error)
 
             _aqt.mw.taskman.run_on_main(ask)
             return pending.result()

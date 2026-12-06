@@ -68,7 +68,7 @@ type Contract = {
   close: [NoArgs, null];
   openDirectory: [NoArgs, null];
   cancel: [{ id: number }, null];
-  importDecision: [{ confirmed: boolean }, null];
+  importDecision: [{ id: number; confirmed: boolean }, null];
   import: [{ id?: string }, object | null];
   sources: [NoArgs, Sources];
   entries: [{ query: string; page: number; refresh: boolean }, EntryPage];
@@ -121,18 +121,19 @@ export function start<K extends keyof Contract>(action: K, args: Contract[K][0])
   const result = new Promise<Contract[K][1]>((resolve, reject) => {
     const receive = (reply: Reply | null) => {
       if (!reply || !pending.delete(id)) return;
-      clearTimeout(timer);
       if (reply.ok) resolve(reply.value as Contract[K][1]);
       else reject(new BridgeError(reply.error));
     };
-    const timer = setTimeout(() => receive({
-      ok: false, error: { kind: 'timeout', message: 'Время ожидания операции истекло.' },
-    }), 10 * 60 * 1000);
     pending.set(id, receive);
     const request = { id, action, args };
-    if (host.pycmd) host.pycmd('anki-toolkit:' + JSON.stringify(request), receive);
-    else if (host.ankiToolkitTransport) host.ankiToolkitTransport(request, receive);
-    else receive({ ok: false, error: { kind: 'host_missing', message: 'Нет связи с Anki.' } });
+    try {
+      if (host.pycmd) host.pycmd('anki-toolkit:' + JSON.stringify(request), receive);
+      else if (host.ankiToolkitTransport) host.ankiToolkitTransport(request, receive);
+      else receive({ ok: false, error: { kind: 'host_missing', message: 'Нет связи с Anki.' } });
+    } catch (reason) {
+      pending.delete(id);
+      reject(reason);
+    }
   });
   return { id, result };
 }

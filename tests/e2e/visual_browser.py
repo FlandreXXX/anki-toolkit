@@ -2,14 +2,16 @@
 
 import json
 import platform
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from hashlib import file_digest, sha256
 from importlib.metadata import version
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from playwright.sync_api import BrowserContext, Page, Route, sync_playwright
 
@@ -21,12 +23,13 @@ from anki_toolkit.dictionaries.model import Operation
 from anki_toolkit.dictionaries.user import UserEntry
 
 from .user_reference import main as load_words
-from .visual_images import open_frame
 from .visual_scenarios import (
+    ISOLATED_SCENARIOS,
     assert_window_width,
     frame_metrics,
     has_japanese,
     perform,
+    prepare_isolated,
     request_sha256,
 )
 
@@ -62,31 +65,49 @@ class Transport:
         self.config = default_config()
         self.model = UiModel(directory)
         self.inputs = inputs
+        self.input_hashes: dict[str, str] = {}
+        self.origins: dict[str, str] = {}
         if not inputs.get("empty", False):
-            for name in ("kanjium", "jmdict"):
-                if path := inputs.get(name):
-                    self.model.service.import_archive(Path(path))
-            if path := inputs.get("words"):
-                load_words(Path(path), directory)
-            else:
-                self.model.service.save_user_entries(
+            with TemporaryDirectory(dir=directory.parent) as work:
+                for name in ("kanjium", "jmdict", "words"):
+                    if path := inputs.get(name):
+                        snapshot = Path(work) / (name + Path(path).suffix)
+                        copyfile(path, snapshot)
+                        self.input_hashes[name] = sha(snapshot)
+                        self.origins[name] = "real"
+                        if name == "words":
+                            load_words(snapshot, directory)
+                        else:
+                            self.model.service.import_archive(snapshot)
+            if "words" not in self.origins:
+                entries = self.model.service.save_user_entries(
                     (UserEntry("眉毛", "まゆげ", ("HLL",)), UserEntry("来客", "きゃく", (0, "HL")))
                 )
-            if "kanjium" not in inputs:
-                self._fixture(dictionary=directory.parent / "dictionary.zip")
+                self.origins["words"] = "synthetic"
+                self.input_hashes["words"] = sha256(
+                    json.dumps([asdict(item) for item in entries], sort_keys=True).encode()
+                ).hexdigest()
+            if "kanjium" not in self.origins:
+                self.origins["kanjium"] = "synthetic"
+                self.input_hashes["kanjium"] = self._fixture(directory.parent / "dictionary.zip")
 
-    def _fixture(self, dictionary: Path) -> None:
+    @property
+    def data(self) -> str:
+        return data_mode(self.origins)
+
+    def _fixture(self, dictionary: Path) -> str:
         with ZipFile(dictionary, "w") as archive:
             archive.writestr(
-                "index.json",
+                ZipInfo("index.json"),
                 json.dumps({"title": "Словарь примеров", "format": 3, "revision": "1"}),
             )
             pitches = [{"position": 0}, {"position": "HLL"}]
             archive.writestr(
-                "term_meta_bank_1.json",
+                ZipInfo("term_meta_bank_1.json"),
                 json.dumps([["眉毛", "pitch", {"reading": "まゆげ", "pitches": pitches}]]),
             )
         self.model.service.import_archive(dictionary, source_id="fixture")
+        return sha(dictionary)
 
     def send(self, request: dict[str, Any]) -> dict[str, Any]:
         action, args = request["action"], request["args"]
@@ -131,17 +152,32 @@ def sha(path: Path) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
-def provide_bundle(context: BrowserContext, bundle: Path, transport: Transport) -> None:
+def data_mode(origins: Mapping[str, str]) -> str:
+    kinds = set(origins.values())
+    return "mixed" if len(kinds) > 1 else next(iter(kinds), "empty")
+
+
+def provide_bundle(
+    context: BrowserContext,
+    bundle: Path | Mapping[str, bytes],
+    send: Callable[[dict[str, Any]], dict[str, Any]],
+) -> None:
+    assets = (
+        {name: (bundle / name).read_bytes() for name in ASSETS}
+        if isinstance(bundle, Path)
+        else bundle
+    )
+
     def serve(route: Route) -> None:
         url = route.request.url
         name = url.removeprefix(URL) or "index.html"
         if url.startswith(URL) and name in ASSETS:
-            route.fulfill(path=bundle / name, content_type=ASSETS[name])
+            route.fulfill(body=assets[name], content_type=ASSETS[name])
         else:
             route.abort()
 
     context.route("**/*", serve)
-    context.expose_function("visualRequest", transport.send)
+    context.expose_function("visualRequest", send)
     context.add_init_script(
         "window.ankiToolkitTransport = (request, receive) => "
         "window.visualRequest(request).then(receive)"
@@ -165,24 +201,33 @@ def capture(
     dpi: int,
     inputs: dict[str, Any],
     output: Path,
-) -> list[Path]:
-    hashes = {name: sha(bundle / name) for name in sorted(ASSETS)}
-    input_hashes = {
-        key: sha(Path(path)) for key in ("kanjium", "jmdict", "words") if (path := inputs.get(key))
-    }
+) -> dict[str, Any]:
+    assets = {name: (bundle / name).read_bytes() for name in ASSETS}
+    hashes = {name: sha256(data).hexdigest() for name, data in assets.items()}
     output.mkdir(parents=True, exist_ok=True)
     request = inputs.get("query", "まゆげ{眉毛}")
-    results, paths = [], []
+    results = []
     with TemporaryDirectory() as work, sync_playwright() as playwright:
-        transport = Transport(Path(work) / "dictionaries", inputs)
+        base = (
+            inputs if any(case not in ISOLATED_SCENARIOS for case in scenarios) else {"empty": True}
+        )
+        transport = Transport(Path(work) / "dictionaries", base)
+        active = transport
         browser = playwright.chromium.launch()
         context = browser.new_context(
             viewport={"width": viewport[0], "height": viewport[1]},
             device_scale_factor=dpi / 96,
             reduced_motion="reduce",
         )
-        provide_bundle(context, bundle, transport)
+        provide_bundle(context, assets, lambda request: active.send(request))
         for scenario in scenarios:
+            active = transport
+            if scenario in ISOLATED_SCENARIOS:
+                root = Path(work) / scenario
+                digest = prepare_isolated(scenario, root)
+                active = Transport(root, {"dark": inputs.get("dark", False), "empty": True})
+                active.input_hashes[scenario] = digest
+                active.origins[scenario] = "synthetic"
             page = context.new_page()
             errors: list[str] = []
             page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
@@ -209,15 +254,16 @@ def capture(
                 assert loaded == ASSETS.keys(), f"Не загружены ресурсы: {ASSETS.keys() - loaded}"
                 ready = perf_counter() - started
                 started = perf_counter()
-                perform(surface, scenario, theme, request)
+                requested = perform(surface, scenario, theme, request)
                 ready_frame(page)
                 assert not errors, errors
                 assert_window_width(surface)
-                metrics = frame_metrics(surface, japanese=has_japanese(scenario))
+                japanese = has_japanese(scenario) or (
+                    scenario == "words" and page.locator("tbody tr").count() > 0
+                )
+                metrics = frame_metrics(surface, japanese=japanese)
                 frame = output / f"{scenario}-{theme}.png"
                 page.screenshot(path=frame, animations="disabled")
-                open_frame(frame)
-                paths.append(frame)
                 results.append(
                     {
                         "scenario": scenario,
@@ -225,6 +271,9 @@ def capture(
                         **metrics,
                         "sha256": sha(frame),
                         "request_sha256": request_sha256(scenario, request),
+                        "requested": requested,
+                        "input_sha256": active.input_hashes,
+                        "input_origins": active.origins,
                         "ready_seconds": ready,
                         "interaction_and_capture_seconds": perf_counter() - started,
                         "errors": errors,
@@ -232,30 +281,28 @@ def capture(
                 )
             finally:
                 page.close()
-        (output / "capture.json").write_text(
-            json.dumps(
-                {
-                    "mode": "chromium",
-                    "data": "local-inputs" if input_hashes else "synthetic",
-                    "os": platform.platform(),
-                    "bundle_sha256": hashes,
-                    "input_sha256": input_hashes,
-                    "query_sha256": sha256(request.encode("utf-8")).hexdigest(),
-                    "font_sha256": "system",
-                    "host_theme": "dark" if inputs.get("dark") else "light",
-                    "project_version": __version__,
-                    "playwright": version("playwright"),
-                    "chromium": browser.version,
-                    "theme": theme,
-                    "viewport": viewport,
-                    "dpi": dpi,
-                    "dpr": dpi / 96,
-                    "scenarios": results,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        input_hashes = {
+            key: value for frame in results for key, value in frame["input_sha256"].items()
+        }
+        origins = {key: value for frame in results for key, value in frame["input_origins"].items()}
+        report = {
+            "mode": "chromium",
+            "data": data_mode(origins),
+            "os": platform.platform(),
+            "bundle_sha256": hashes,
+            "input_sha256": input_hashes,
+            "input_origins": origins,
+            "query_sha256": sha256(request.encode("utf-8")).hexdigest(),
+            "font_sha256": "system",
+            "host_theme": "dark" if inputs.get("dark") else "light",
+            "project_version": __version__,
+            "playwright": version("playwright"),
+            "chromium": browser.version,
+            "theme": theme,
+            "viewport": viewport,
+            "dpi": dpi,
+            "dpr": dpi / 96,
+            "scenarios": results,
+        }
         browser.close()
-    return paths
+    return report

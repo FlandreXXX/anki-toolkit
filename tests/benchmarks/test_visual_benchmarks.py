@@ -37,7 +37,7 @@ def browser_page(tmp_path: Path, benchmark: BenchmarkFixture) -> Iterator[Page]:
         context = browser.new_context(
             viewport={"width": 1100, "height": 760}, reduced_motion="reduce"
         )
-        provide_bundle(context, bundle, Transport(tmp_path / "dict", {"empty": True}))
+        provide_bundle(context, bundle, Transport(tmp_path / "dict", {"empty": True}).send)
         benchmark.extra_info.update(
             browser=browser.version,
             bundle_sha256=sha(bundle / "configuration.js"),
