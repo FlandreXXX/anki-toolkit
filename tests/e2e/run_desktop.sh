@@ -96,10 +96,12 @@ manager.setupMeta()
 manager.set_update_check(False)
 manager.set_check_for_addon_updates(False)
 manager.setLang("en")
+manager.create(sys.argv[2])
 with open(os.environ["ANKI_PITCH_E2E_CONFIG"], encoding="utf-8") as file:
     if json.load(file).get("visual", {}).get("anki_dark"):
+        manager.load(sys.argv[2])
         manager.set_theme(Theme.DARK)
-manager.create(sys.argv[2])
+        manager.save()
 manager.db.close()
 PY
 
