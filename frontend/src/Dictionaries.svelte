@@ -3,7 +3,7 @@
     ArrowDown, ArrowUp, BookOpen, ChevronDown, Download, Ellipsis, FileUp, Library,
     RefreshCw, ShieldCheck, Trash2,
   } from '@lucide/svelte';
-  import { call, type Config, type Source, type Sources, type Update } from './bridge';
+  import type { Config, Source, Sources, Update } from './bridge';
   import Confirm from './Confirm.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -99,7 +99,7 @@
         {@const local = source.format === 'user'}
         {@const state = states[source.state] ?? { label: 'Требуется проверка', tone: 'wait' as const }}
         <li class="source-row border-border bg-card rounded-xl border px-3 py-2.5">
-          <div class="flex flex-wrap items-start gap-2.5">
+          <div class="source-heading flex flex-wrap items-start gap-2.5">
             <span class="bg-muted text-muted-foreground grid size-8 flex-none place-items-center rounded-lg">
               {#if source.capabilities.includes('pitch')}<BookOpen size={17} />{:else}<Library size={17} />{/if}
             </span>
@@ -112,7 +112,7 @@
               <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]" data-state={source.state}>
                 <span class="inline-flex items-center gap-1.5">
                   <span class={cn('size-1.5 rounded-full',
-                    state.tone === 'ok' ? 'bg-emerald-500 dark:bg-emerald-400' : state.tone === 'bad' ? 'bg-destructive' : 'bg-input')}></span>
+                    state.tone === 'ok' ? 'bg-success' : state.tone === 'bad' ? 'bg-destructive' : 'bg-input')}></span>
                   {state.label}
                 </span>
                 {#if source.revision && !local}
@@ -248,7 +248,7 @@
     }}>
       <label class="grid min-w-[200px] flex-1 gap-1.5">
         <span class="text-meta">Идентификатор источника</span>
-        <Input placeholder="Например, local-accent" maxlength={80} bind:value={importId} required />
+        <Input placeholder="Например, local-accent" bind:value={importId} required />
       </label>
       <Button type="submit" variant="outline" disabled={busy}>Выбрать файл…</Button>
     </form>
@@ -261,6 +261,17 @@
 {/if}
 
 <style>
+  @media (max-width: 560px) {
+    .source-heading {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .source-actions {
+      grid-column: 2;
+    }
+  }
+
   details > summary::marker,
   details > summary::-webkit-details-marker {
     display: none;

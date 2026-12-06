@@ -81,7 +81,7 @@ def test_compare_png(benchmark: BenchmarkFixture, browser_page: Page, tmp_path: 
     _ready(browser_page)
     before, after = tmp_path / "before.png", tmp_path / "after.png"
     browser_page.screenshot(path=before)
-    browser_page.get_by_role("checkbox", name="Тональный акцент").uncheck()
+    browser_page.get_by_role("switch", name="Тональный акцент").click()
     ready_frame(browser_page)
     browser_page.screenshot(path=after)
     benchmark.extra_info.update(mode="read_compare_and_write_png")

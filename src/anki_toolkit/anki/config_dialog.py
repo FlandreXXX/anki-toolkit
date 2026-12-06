@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import asdict
@@ -20,7 +21,7 @@ from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import dictionary_directory
-from .ui_model import UiModel, examples, segmentation, source_id
+from .ui_model import UiModel, segmentation, source_id
 
 _aqt = import_module("aqt")
 _qt = import_module("aqt.qt")
@@ -28,12 +29,14 @@ _webview = import_module("aqt.webview")
 _theme = import_module("aqt.theme")
 _utils = import_module("aqt.utils")
 _LOG = logging.getLogger(__name__)
-_ASSET_DIR = "vendor/anki_toolkit/resources/configuration"
+_ASSETS = resources_dir() / "configuration"
+_ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _BACKGROUND = {
     "sources": "sources",
     "entries": "entries",
     "entry": "entry",
+    "personalExample": "entries",
     "existing": "entry",
     "analyze": "analysis",
     "priority": "mutation",
@@ -52,7 +55,9 @@ def register(module: str) -> None:
     manager = _aqt.mw.addonManager
     addon = manager.addonFromModule(module)
     folder = Path(manager.addonsFolder(addon))
-    manager.setWebExports(addon, rf"^{_ASSET_DIR}/configuration\.(?:css|js)$")
+    asset_dir = _ASSETS.resolve().relative_to(folder.resolve()).as_posix()
+    files = "|".join(map(re.escape, _ASSET_NAMES))
+    manager.setWebExports(addon, rf"^{re.escape(asset_dir)}/(?:{files})$")
     defaults = folder / "config.json"
     if not defaults.exists():
         try:
@@ -86,7 +91,7 @@ def register(module: str) -> None:
         except (ConfigError, ValueError) as error:
             _utils.showWarning(str(error), parent=_aqt.mw)
             return
-        if not (resources_dir() / "configuration" / "configuration.js").is_file():
+        if not all((_ASSETS / name).is_file() for name in _ASSET_NAMES):
             _utils.showWarning("В установленной сборке отсутствуют ресурсы окна.", parent=_aqt.mw)
             return
         path = (
@@ -94,7 +99,7 @@ def register(module: str) -> None:
             if config.dictionaries.data_dir
             else (dictionary_directory(folder))
         )
-        active = ConfigDialog(addon, path, config, claim_check)
+        active = ConfigDialog(addon, asset_dir, path, config, claim_check)
         try:
             active.exec()
         finally:
@@ -118,7 +123,12 @@ def _failure(error: Exception) -> dict[str, Any]:
 
 class ConfigDialog(_qt.QDialog):
     def __init__(
-        self, addon: str, path: Path, config: Config, claim_check: Callable[[], bool]
+        self,
+        addon: str,
+        asset_dir: str,
+        path: Path,
+        config: Config,
+        claim_check: Callable[[], bool],
     ) -> None:
         super().__init__(_aqt.mw)
         self.addon = addon
@@ -140,14 +150,15 @@ class ConfigDialog(_qt.QDialog):
         self.web = _webview.AnkiWebView(parent=self)
         layout.addWidget(self.web)
         self.web.set_bridge_command(self._bridge, self)
-        prefix = f"/_addons/{quote(addon, safe='')}/{_ASSET_DIR}"
+        prefix = f"/_addons/{quote(addon, safe='')}/{quote(asset_dir)}"
+        css, script = _ASSET_NAMES
         self.web.stdHtml(
             '<div id="app"></div>',
             head=(
                 '<meta name="anki-toolkit-host" content="anki">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                f'<link rel="stylesheet" href="{prefix}/configuration.css">'
-                f'<script type="module" src="{prefix}/configuration.js"></script>'
+                f'<link rel="stylesheet" href="{prefix}/{css}">'
+                f'<script type="module" src="{prefix}/{script}"></script>'
             ),
             default_css=False,
         )
@@ -171,7 +182,7 @@ class ConfigDialog(_qt.QDialog):
         if self.alive:
             detail = json.dumps(data, ensure_ascii=True, allow_nan=False)
             self.web.eval(
-                f"window.dispatchEvent(new CustomEvent('anki-toolkit:{name}', {{detail:{detail}}}))"
+                f"window.dispatchEvent(new CustomEvent('{_PREFIX}{name}', {{detail:{detail}}}))"
             )
 
     def _bridge(self, command: str) -> dict[str, Any] | None:
@@ -226,7 +237,6 @@ class ConfigDialog(_qt.QDialog):
                     "dark": bool(_theme.theme_manager.night_mode),
                     "version": __version__,
                     "directory": str(self.path),
-                    "examples": examples(),
                 }
             case "saveConfig":
                 data = args.get("config")
@@ -330,4 +340,5 @@ class ConfigDialog(_qt.QDialog):
         result = self.model.service.import_archive(
             path, source_id=identifier, confirm_replace=confirm, operation=operation
         )
+        self.model.invalidate_entries()
         return asdict(result)

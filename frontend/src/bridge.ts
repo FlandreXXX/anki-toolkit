@@ -24,10 +24,10 @@ export type EntryPage = {
 };
 export type Initial = {
   config: Config; defaults: Config; dark: boolean;
-  version: string; directory: string; examples: EntryView[];
+  version: string; directory: string;
 };
 export type Diagnostic = {
-  message: string; kind: string; dictionary_kind?: string; parameter?: string;
+  message: string; kind: string; dictionary_kind?: string;
 };
 export type Variant = {
   source: string; revision: string; contour: Contour | null; diagnostic: Diagnostic | null;
@@ -45,16 +45,18 @@ export type Source = {
   id: string; title: string; channel: string; capabilities: string[];
   origin: string | null; license: string | null; attribution: string | null;
   format: number | 'user' | 'jmdict'; state: string; revision: string | null;
-  issue: string | null; priority: number | null;
-  archive: { sha256: string; size: number; unpacked_size: number; index: { updatable: boolean } } | null;
+  issue: string | null;
+  archive: { sha256: string; size: number } | null;
 };
 export type Sources = { sources: Source[]; priority: string[] };
 export type Update = {
   source_id: string; status: 'available' | 'current' | 'unsupported' | 'unknown';
   external_revision: string | null; error: Diagnostic | null;
 };
+export type Phase = 'download' | 'validate' | 'import' | 'verify' | 'rebuild';
+export type Unit = 'bytes' | 'banks' | 'records';
 export type Progress = {
-  id: number; phase: string; completed: number; total: number | null; unit: string;
+  id: number; phase: Phase; completed: number; total: number | null; unit: Unit;
 };
 
 type NoArgs = Record<string, never>;
@@ -71,6 +73,7 @@ type Contract = {
   sources: [NoArgs, Sources];
   entries: [{ query: string; page: number; refresh: boolean }, EntryPage];
   entry: [{ entry: Entry }, EntryView];
+  personalExample: [NoArgs, EntryView | null];
   existing: [{ term: string; reading: string }, EntryView | null];
   saveEntry: [{ entry: Entry; previous: Entry | null }, EntryView];
   removeEntry: [{ entry: Entry }, null];

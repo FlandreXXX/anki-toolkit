@@ -27,8 +27,12 @@ from .visual_scenarios import (
     contains,
     draft,
     element,
+    frame_metrics,
+    has_japanese,
     literal,
+    menu,
     perform,
+    request_sha256,
     section,
     shown,
 )
@@ -89,6 +93,9 @@ class QtSurface:
         )
 
     def frame_ready(self) -> None:
+        self.wait("""!document.getAnimations().some(animation =>
+            animation.playState === 'running'
+            && Number.isFinite(animation.effect?.getComputedTiming().endTime))""")
         self.evaluate("""(
             window.toolkitFrameReady = false,
             document.fonts.ready.then(() => requestAnimationFrame(() =>
@@ -181,8 +188,8 @@ def _await_pixel(widget: Any, offset: Any, *, marked: bool) -> None:
         _qtest.qWait(20)
 
 
-def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = None) -> None:
-    captured: list[bool] = []
+def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = None) -> dict:
+    captured: dict[str, Any] = {}
     failures: list[str] = []
     timer = _qt.QTimer()
 
@@ -194,7 +201,8 @@ def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = Non
         try:
             if frame:
                 _screenshot(widget, frame)
-                captured.append(True)
+            dpr = widget.devicePixelRatioF()
+            captured.update(viewport=[widget.width(), widget.height()], dpr=dpr, dpi=dpr * 96)
             if path:
                 filename = widget.findChild(_qt.QLineEdit, "fileNameEdit")
                 assert filename is not None
@@ -210,11 +218,16 @@ def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = Non
     timer.start(20)
     try:
         button(surface, "Импортировать файл…")
-        surface.wait("!document.querySelector('.operation')")
+        deadline = perf_counter() + 10
+        while not captured and not failures and perf_counter() < deadline:
+            _qtest.qWait(20)
+        if path is None:
+            surface.wait("!document.querySelector('.operation')")
     finally:
         timer.stop()
     assert not failures, "\n".join(failures)
-    assert not frame or captured, "Нативный выбор файла не был показан."
+    assert captured, "Нативный выбор файла не был показан."
+    return captured
 
 
 def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path) -> list[dict]:
@@ -256,6 +269,9 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
             surface.wait(
                 "Array.from(document.querySelectorAll('#qa img')).every(img => img.complete)"
             )
+            assert surface.evaluate(
+                "Array.from(document.querySelectorAll('#qa img')).every(img => img.naturalWidth)"
+            ), "На исходной карточке не загрузилось изображение."
             surface.frame_ready()
             file = reports / f"{scenario}-{settings['theme']}.png"
             _screenshot(preview, file, surface)
@@ -263,6 +279,8 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                 {
                     "scenario": scenario,
                     "file": file.name,
+                    "sha256": _hash(file),
+                    "request_sha256": request_sha256(scenario, settings["query"]),
                     "card_index": selected,
                     "card_id": original.id,
                     "side": preview.state(),
@@ -270,6 +288,13 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                         "document.documentElement.classList.contains('night-mode')"
                         " ? 'dark' : 'light'"
                     ),
+                    "viewport": surface.evaluate("[innerWidth, innerHeight]"),
+                    "dpr": surface.evaluate("devicePixelRatio"),
+                    "dpi": surface.evaluate("devicePixelRatio * 96"),
+                    "font": surface.evaluate(
+                        "getComputedStyle(document.querySelector('#qa')).fontFamily"
+                    ),
+                    "glyph_family": _qt.QFontInfo(_qt.QFont("Noto Sans CJK JP")).family(),
                     "images": surface.evaluate("document.querySelectorAll('#qa img').length"),
                     "missing_images": surface.evaluate(
                         "Array.from(document.querySelectorAll('#qa img'))"
@@ -287,6 +312,9 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
     settings = config["visual"]
     reports = Path(config["reports"])
     manager = _aqt.mw.addonManager
+    dark = bool(import_module("aqt.theme").theme_manager.night_mode)
+    if settings.get("anki_dark"):
+        assert dark, "В изолированном профиле не включилась тёмная тема Anki."
     previous = Config.from_mapping(manager.getConfig(_module)).to_mapping()
     assert not previous["dictionaries"]["data_dir"]
     isolated_config = json.loads(json.dumps(previous))
@@ -306,27 +334,35 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                 started = perf_counter()
                 theme = settings["theme"]
                 file = reports / f"{case}-{theme}.png"
+                assert surface.evaluate("""Boolean(window.pycmd && document.querySelector(
+                    'meta[name=anki-toolkit-host]') && Array.from(document.styleSheets)
+                    .some(sheet => sheet.href?.endsWith('/configuration.css')))"""), (
+                    "Не загружены обязательные ресурсы окна Anki."
+                )
+                native_metrics: dict = {}
                 if case == "file-dialog":
                     section(surface, "Словари")
-                    _file_dialog(surface, None, file)
+                    native_metrics = _file_dialog(surface, None, file)
                 else:
                     assert case not in NATIVE_SCENARIOS, case
                     perform(surface, case, theme, settings.get("query", "まゆげ{眉毛}"))
                     surface.frame_ready()
                     assert_window_width(surface)
                     _screenshot(dialog, file, surface)
+                metrics = frame_metrics(surface, japanese=has_japanese(case))
+                if theme == "inherit":
+                    assert metrics["effective_theme"] == ("dark" if dark else "light")
+                if case == "file-dialog":
+                    metrics.update(native_metrics, effective_theme="dark" if dark else "light")
                 results.append(
                     {
                         "scenario": case,
                         "file": file.name,
+                        "sha256": _hash(file),
+                        "request_sha256": request_sha256(case, settings["query"]),
                         "ready_seconds": ready,
                         "interaction_and_capture_seconds": perf_counter() - started,
-                        "effective_theme": surface.evaluate(
-                            "document.documentElement.dataset.theme"
-                        ),
-                        "dpr": surface.evaluate("devicePixelRatio"),
-                        "viewport": surface.evaluate("[innerWidth, innerHeight]"),
-                        "font": surface.evaluate("getComputedStyle(document.body).fontFamily"),
+                        **metrics,
                         "glyph_family": _qt.QFontInfo(_qt.QFont("Noto Sans CJK JP")).family(),
                     }
                 )
@@ -347,7 +383,8 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
             name: _hash(bundle / name) for name in ("configuration.css", "configuration.js")
         },
         "product": __version__,
-        "platform": platform.platform(),
+        "os": platform.platform(),
+        "host_theme": "dark" if dark else "light",
         "anki": _aqt.appVersion,
         "python": sys.version,
         "qt": _qt.QT_VERSION_STR,
@@ -399,7 +436,8 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
         contains(surface, ".notice", "Настройки сохранены")
         assert manager.getConfig(_module)["appearance"]["theme"] == "dark"
         button(surface, "По умолчанию")
-        button(surface, "Отмена", "footer button")
+        button(surface, "По умолчанию", "[role=alertdialog] button")
+        surface.click('footer button[aria-label="Отменить правки"]')
         shown(surface, "[role=alertdialog]")
         button(surface, "Отменить правки")
         assert surface.evaluate("document.documentElement.dataset.theme === 'dark'")
@@ -412,67 +450,67 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
             "<sense><gloss>word</gloss></sense></entry></JMdict>",
             encoding="utf-8",
         )
-        from unittest.mock import patch
-
-        with patch.object(_qt.QFileDialog, "getOpenFileName", return_value=(str(source), "")):
-            button(surface, "Импортировать файл…")
+        _file_dialog(surface, source)
         shown(surface, "[role=alertdialog]")
         button(surface, "Отмена", "[role=alertdialog] button")
         contains(surface, ".notice", "отменена")
         assert service.list() == rows
         _dictionary_workflow(surface, service, root)
 
-        analysis(surface, "工場", "invalid_input")
-        contains(surface, ".result-summary", "{написание}")
+        result = analysis(surface, "工場", "invalid_input", "raw")
+        contains(surface, result, "{написание}")
+        analysis(surface, "工場", "found", "auto")
+        analysis(surface, "工場", "found", "single", readings="こうば")
+        analysis(surface, "工場", "found", "all")
         analysis(surface, "こうじょう,こうば{工場}", "found")
-        contains(surface, ".analysis-results", "こうじょう")
-        contains(surface, ".analysis-results", "こうば")
+        for reading in ("こうじょう", "こうば"):
+            shown(surface, f'[data-reading] [role="img"][aria-label^="{reading}."]')
         contains(surface, ".analysis-results", "じょ")
+        analysis(surface, "こうじょう,ぬ{工場}", "partial", "raw")
+        analysis(surface, "ぬ{工場}", "reading_mismatch", "raw")
         added = service.save_user_entry("工場", "こうば", ("HHHL",))
         try:
             analysis(surface, "{工場}", "found")
             contains(surface, ".analysis-results", "Изменить мой вариант")
-            contains(surface, ".analysis-results", "こうば")
+            shown(surface, '[data-reading] [role="img"][aria-label^="こうば."]')
         finally:
             service.remove_user_entry(added)
 
         term = "来客"
         while any(item.term == term for item in service.user_entries()):
             term += "〇"
-        draft(surface)
-        surface.fill(".editor-fields label:first-child input", term)
+        draft(surface, term)
         assert surface.evaluate(
             "document.querySelectorAll('.tone-point[aria-pressed=true]').length === 0"
         )
         button(surface, "Сохранить запись")
-        contains(surface, ".variant .error", "каждой моры")
+        contains(surface, '[data-variant] [role="alert"]', "каждой моры")
         assert not any(item.term == term for item in service.user_entries())
         surface.click('.tone-point[aria-label="1. きゃ — низкий"]')
         surface.click('.tone-point[aria-label="2. く — низкий"]')
-        button(surface, "Высокий", ".variant button")
+        button(surface, "Высокий", '[data-variant] [role="group"] button')
         button(surface, "Добавить вариант")
         assert surface.evaluate(
-            "document.querySelectorAll('.variant:nth-of-type(2) "
+            "document.querySelectorAll('[data-variant]:nth-of-type(2) "
             "[aria-pressed=true].tone-point').length === 0"
         )
-        surface.click('.variant:nth-of-type(2) .tone-point[aria-label="1. きゃ — высокий"]')
-        surface.click('.variant:nth-of-type(2) .tone-point[aria-label="2. く — низкий"]')
+        surface.click('[data-variant]:nth-of-type(2) .tone-point[aria-label="1. きゃ — высокий"]')
+        surface.click('[data-variant]:nth-of-type(2) .tone-point[aria-label="2. く — низкий"]')
         button(surface, "Сохранить запись")
         shown(surface, '[data-testid="word-count"]')
         contains(surface, ".notice", "Запись сохранена")
         first = next(item for item in service.user_entries() if item.term == term)
         assert first.positions == ("LLH", "HL")
-        search = ".search input"
+        search = 'input[aria-label="Поиск по написанию или чтению"]'
         surface.fill(search, "不存在〇")
         contains(surface, ".empty", "ничего не найдено")
         surface.fill(search, "キャク")
-        contains(surface, ".clean-list", term)
+        shown(surface, f'button[aria-label="Изменить {term} — きゃく"]')
         for query in ("不存在〇", "キャク", term):
             surface.fill(search, query)
-        contains(surface, ".word-pair", term)
-        button(surface, "Изменить", ".word-row button")
-        surface.click('.variant .tone-point[aria-label="1. きゃ — высокий"]')
-        button(surface, "Низкий", ".variant button")
+        surface.click(f'button[aria-label="Изменить {term} — きゃく"]')
+        surface.click('[data-variant] .tone-point[aria-label="1. きゃ — высокий"]')
+        button(surface, "Низкий", '[data-variant] [role="group"] button')
         button(surface, "Сохранить запись")
         shown(surface, '[data-testid="word-count"]')
         contains(surface, ".notice", "Запись сохранена")
@@ -480,11 +518,14 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
             "HLL",
             "HL",
         )
-        shown(surface, ".word-row")
-        surface.click('.word-row button[aria-label^="Удалить"]')
+        menu(surface, f"Действия: {term} — きゃく")
+        button(surface, "Удалить запись…", '[role="menuitem"]')
         button(surface, "Удалить", "[role=alertdialog] button")
-        contains(surface, ".empty", "ничего не найдено")
-        assert not any(item.term == term for item in service.user_entries())
+        surface.wait(f"!{element(f'button[aria-label="Изменить {term} — きゃく"]')}")
+        remaining = service.user_entries()
+        expected = f"Найдено 0 из {len(remaining)}"
+        contains(surface, '[data-testid="word-count"]', expected)
+        assert not any(item.term == term for item in remaining)
         button(surface, "Закрыть", "footer button")
 
     _open(exercise, [1100, 760])
@@ -518,7 +559,7 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
             "strict_input",
             "filter",
             "create",
-            "preview",
+            "required_tones",
             "edit",
             "remove",
         ),
@@ -541,11 +582,8 @@ def _dictionary_workflow(surface: QtSurface, service: DictionaryService, root: P
             "term_meta_bank_1.json",
             json.dumps([["語", "pitch", {"reading": "ご", "pitches": [{"position": 0}]}]]),
         )
-    from unittest.mock import patch
-
     before = service.priority()
-    with patch.object(_qt.QFileDialog, "getOpenFileName", return_value=(str(archive_path), "")):
-        button(surface, "Импортировать файл…")
+    _file_dialog(surface, archive_path)
     contains(surface, ".notice", "Словарь импортирован")
     local = next(item for item in service.list() if item.source.id not in before)
     title = local.source.title
@@ -557,14 +595,14 @@ def _dictionary_workflow(surface: QtSurface, service: DictionaryService, root: P
     surface.click(f'button[aria-label="Выше: {title}"]')
     shown(surface, f'button[aria-label="Ниже: {title}"]:enabled')
     assert service.priority()[-2] == local.source.id
-    surface.click(f'button[aria-label="Действия: {title}"]')
-    button(surface, "Проверить обновления", f"{selector} button")
+    menu(surface, f"Действия: {title}")
+    button(surface, "Проверить обновления", '[role="menuitem"]')
     contains(surface, selector, "Обновляется из файла")
-    surface.click(f'button[aria-label="Действия: {title}"]')
-    button(surface, "Восстановить словарь", f"{selector} button")
+    menu(surface, f"Действия: {title}")
+    button(surface, "Восстановить словарь", '[role="menuitem"]')
     contains(surface, ".notice", "Словарь восстановлен")
-    surface.click(f'button[aria-label="Действия: {title}"]')
-    button(surface, "Удалить…", f"{selector} button")
+    menu(surface, f"Действия: {title}")
+    button(surface, "Удалить…", '[role="menuitem"]')
     button(surface, "Удалить", "[role=alertdialog] button")
     surface.wait(f"!{element(selector)}")
     assert service.priority() == before

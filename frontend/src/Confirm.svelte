@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
   import {
     AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
     AlertDialogHeader, AlertDialogTitle,
@@ -13,6 +14,15 @@
   } = $props();
 
   let open = $state(true);
+
+  onMount(() => {
+    const previous = document.activeElement;
+    return () => {
+      void tick().then(() => {
+        if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+      });
+    };
+  });
 </script>
 
 <AlertDialog

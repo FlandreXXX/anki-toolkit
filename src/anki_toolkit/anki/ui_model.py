@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
@@ -62,17 +63,6 @@ def entry_view(item: UserEntry, *, compact: bool = False) -> dict[str, Any]:
     }
 
 
-def examples() -> list[dict[str, Any]]:
-    return [
-        entry_view(validated(term, reading, (position,)))
-        for term, reading, position in (
-            ("眉毛", "まゆげ", 1),
-            ("客", "きゃく", 0),
-            ("国際空港", "こくさいくうこう", "LHHHHHLL"),
-        )
-    ]
-
-
 def _reading(item: Analysis) -> dict[str, Any]:
     return {
         "status": item.status,
@@ -117,8 +107,9 @@ def _source(source: Source, installed: Installation | None = None) -> dict[str, 
         "revision": installed.archive.index.revision if installed else None,
         "state": installed.state if installed else "absent",
         "issue": installed.issue if installed else None,
-        "priority": installed.priority if installed else None,
-        "archive": asdict(installed.archive) if installed else None,
+        "archive": {"sha256": installed.archive.sha256, "size": installed.archive.size}
+        if installed
+        else None,
     }
 
 
@@ -126,6 +117,8 @@ class UiModel:
     def __init__(self, path: Path) -> None:
         self.service = DictionaryService(path)
         self._entry_snapshot: tuple[UserEntry, ...] | None = None
+        self._entry_revision = 0
+        self._entry_lock = Lock()
 
     def sources(self) -> dict[str, Any]:
         try:
@@ -142,26 +135,45 @@ class UiModel:
             "priority": [item.source.id for item in installed],
         }
 
+    def invalidate_entries(self) -> None:
+        with self._entry_lock:
+            self._entry_snapshot = None
+            self._entry_revision += 1
+
+    def _entries(self, *, refresh: bool) -> tuple[tuple[UserEntry, ...], int]:
+        while True:
+            with self._entry_lock:
+                cached, revision = self._entry_snapshot, self._entry_revision
+                if cached is not None and not refresh:
+                    return cached, revision
+            entries = self.service.user_entries()
+            with self._entry_lock:
+                if revision != self._entry_revision:
+                    continue
+                self._entry_snapshot = entries
+                return entries, revision
+
     def entries(self, query: str, page: int, *, refresh: bool) -> dict[str, Any]:
-        if refresh or self._entry_snapshot is None:
-            self._entry_snapshot = self.service.user_entries()
-        entries = self._entry_snapshot
         term, reading = term_key(query.strip()), reading_key(query.strip())
-        matched = [
-            item
-            for item in entries
-            if term in term_key(item.term) or reading in reading_key(item.reading)
-        ]
-        page = min(page, max(0, (len(matched) - 1) // PAGE_SIZE))
-        offset = page * PAGE_SIZE
-        rows = [entry_view(item, compact=True) for item in matched[offset : offset + PAGE_SIZE]]
-        return {
-            "entries": rows,
-            "total": len(entries),
-            "matched": len(matched),
-            "page": page,
-            "page_size": PAGE_SIZE,
-        }
+        while True:
+            entries, revision = self._entries(refresh=refresh)
+            matched = [
+                item
+                for item in entries
+                if term in term_key(item.term) or reading in reading_key(item.reading)
+            ]
+            selected = min(page, max(0, (len(matched) - 1) // PAGE_SIZE))
+            offset = selected * PAGE_SIZE
+            rows = [entry_view(item, compact=True) for item in matched[offset : offset + PAGE_SIZE]]
+            with self._entry_lock:
+                if revision == self._entry_revision:
+                    return {
+                        "entries": rows,
+                        "total": len(entries),
+                        "matched": len(matched),
+                        "page": selected,
+                        "page_size": PAGE_SIZE,
+                    }
 
     def existing(self, term: str, reading: str) -> dict[str, Any] | None:
         key = term_key(term), reading_key(reading)
@@ -181,6 +193,9 @@ class UiModel:
                 return self.entries(text(args.get("query")), page, refresh=refresh)
             case "entry":
                 return entry_view(entry(args.get("entry")))
+            case "personalExample":
+                items, _ = self._entries(refresh=True)
+                return entry_view(items[0], compact=True) if items else None
             case "existing":
                 return self.existing(text(args.get("term")), text(args.get("reading")))
             case "saveEntry":
@@ -189,11 +204,11 @@ class UiModel:
                 saved = self.service.save_user_entry(
                     draft.term, draft.reading, draft.positions, previous=previous
                 )
-                self._entry_snapshot = None
+                self.invalidate_entries()
                 return entry_view(saved)
             case "removeEntry":
                 self.service.remove_user_entry(entry(args.get("entry")))
-                self._entry_snapshot = None
+                self.invalidate_entries()
                 return None
             case "analyze":
                 return analysis_view(analyze_request(text(args.get("query"), 8192), self.service))
@@ -230,7 +245,7 @@ class UiModel:
                 )
             case "removeSource":
                 removed = self.service.remove(source_id(args.get("id")))
-                self._entry_snapshot = None
+                self.invalidate_entries()
                 return asdict(removed)
             case _:
                 raise ValueError("Неизвестная операция.")

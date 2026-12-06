@@ -4,11 +4,12 @@ import argparse
 import json
 import subprocess
 from collections.abc import Sequence
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
+from zipfile import ZipFile
 
 from anki_toolkit.core.paths import resources_dir
 
@@ -37,11 +38,31 @@ def _sha(path: Path) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
-def _head() -> str | None:
-    result = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=_HARNESS, capture_output=True, text=True, check=False
-    )
-    return result.stdout.strip() if result.returncode == 0 else None
+def _wheel_assets(path: Path, names: tuple[str, ...]) -> dict[str, str]:
+    with ZipFile(path) as wheel:
+        return {
+            name: sha256(wheel.read(f"anki_toolkit/resources/configuration/{name}")).hexdigest()
+            for name in names
+        }
+
+
+def _source_state() -> dict[str, Any]:
+    try:
+
+        def git(*args: str) -> bytes:
+            return subprocess.check_output(["git", *args], cwd=_HARNESS, stderr=subprocess.PIPE)
+
+        paths = (":/src", ":/frontend", ":/tests/e2e", ":/pyproject.toml", ":/uv.lock")
+        status = git("status", "--porcelain=v1", "--untracked-files=all", "--", *paths)
+        diff = git("diff", "--binary", "HEAD", "--", *paths)
+        return {
+            "head": git("rev-parse", "HEAD").decode("ascii").strip(),
+            "dirty": bool(status),
+            "tracked_diff_sha256": sha256(diff).hexdigest(),
+            "status": status.decode("utf-8", errors="replace").splitlines(),
+        }
+    except (OSError, subprocess.SubprocessError):
+        return {"head": None, "dirty": None}
 
 
 def _inputs(file: Path | None) -> dict[str, Any]:
@@ -122,6 +143,8 @@ def _native(
             "--rm",
             "--network",
             "none",
+            "--tmpfs",
+            "/harness/fixtures:ro",
             "--name",
             run_id,
             "--label",
@@ -160,7 +183,18 @@ def _native(
     report = _read(output / "desktop-visual.json")
     if not report["ok"]:
         raise ValueError(report["error"])
-    report.update(inputs=hashes, git_head=_head(), image=args.image)
+    if report["wheel_sha256"] != hashes.pop("wheel"):
+        raise ValueError("Установленное колесо отличается от переданного стенду.")
+    if report["bundle"] != _wheel_assets(
+        inputs["wheel"], ("configuration.css", "configuration.js")
+    ):
+        raise ValueError("Установленные ресурсы Anki отличаются от ресурсов колеса.")
+    report.update(
+        input_sha256=hashes,
+        image=args.image,
+        font_sha256=_sha(args.font) if args.font else "system",
+        query_sha256=sha256(settings["query"].encode("utf-8")).hexdigest(),
+    )
     (output / "capture.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
     paths = [output / frame["file"] for frame in report["frames"]]
     for path in paths:
@@ -178,7 +212,10 @@ def _capture(args: argparse.Namespace) -> None:
     width, height = args.viewport
     if not (430 <= width <= 2400 and 390 <= height <= 1800 and 72 <= args.dpi <= 192):
         raise ValueError("Допустимы размеры 430×390–2400×1800 и DPI от 72 до 192.")
+    if args.mode != "native" and (args.font or args.anki_dark):
+        raise ValueError("Параметры --font и --anki-dark применяются в режиме native.")
     inputs = _inputs(args.inputs)
+    source = _source_state()
     args.output.mkdir(parents=True, exist_ok=True)
     if (args.output / "capture.json").exists() or (args.output / "desktop-visual.json").exists():
         raise ValueError("Выберите отдельный каталог для нового прогона.")
@@ -190,6 +227,7 @@ def _capture(args: argparse.Namespace) -> None:
             "dpi": args.dpi,
             "query": inputs.get("query", "まゆげ{眉毛}"),
             "card_index": inputs.get("card_index", 0),
+            "anki_dark": args.anki_dark,
         }
         paths = _native(args, settings, inputs)
     else:
@@ -198,10 +236,21 @@ def _capture(args: argparse.Namespace) -> None:
         paths = capture(
             args.bundle, names, args.theme, (width, height), args.dpi, inputs, args.output
         )
-        report_path = args.output / "capture.json"
-        details = _read(report_path)
-        details.update(git_head=_head(), fixture=not bool(inputs.get("words")))
-        report_path.write_text(json.dumps(details, ensure_ascii=False, indent=2), "utf-8")
+        if "wheel" in inputs:
+            bundled = _wheel_assets(
+                inputs["wheel"], ("index.html", "configuration.css", "configuration.js")
+            )
+            for name, digest in bundled.items():
+                if digest != _sha(args.bundle / name):
+                    raise ValueError(f"Файл {name} не совпадает с ресурсом указанного колеса.")
+    report_path = args.output / "capture.json"
+    details = _read(report_path)
+    if source != _source_state():
+        raise ValueError("Состояние исходников изменилось во время захвата.")
+    details.update(source=source, git_head=source["head"])
+    if "wheel" in inputs:
+        details["wheel_sha256"] = _sha(inputs["wheel"])
+    report_path.write_text(json.dumps(details, ensure_ascii=False, indent=2), "utf-8")
     sheet = args.output / "contact-sheet.png"
     if args.command == "capture-batch":
         contact_sheet(paths, sheet)
@@ -215,25 +264,46 @@ def _capture(args: argparse.Namespace) -> None:
     _write(args.output / "result.json", result)
 
 
+def _frame_conditions(path: Path) -> dict[str, Any] | None:
+    record = path.parent / "capture.json"
+    if not record.is_file():
+        return None
+    data = _read(record)
+    mode = data.get("mode")
+    if mode not in {"native", "chromium"}:
+        return None
+    required = ("mode", "os", "chromium", "theme", "input_sha256", "font_sha256")
+    if mode == "native":
+        required += ("anki", "qt", "webengine", "host_theme")
+    else:
+        required += ("data", "host_theme")
+    matches = [
+        frame
+        for frame in data.get("frames", data.get("scenarios", ()))
+        if frame.get("file") == path.name
+    ]
+    if len(matches) != 1:
+        return None
+    frame = matches[0]
+    frame_keys = ("scenario", "effective_theme", "viewport", "dpr", "dpi", "font", "request_sha256")
+    if mode == "native":
+        frame_keys += ("glyph_family",)
+    if str(frame.get("scenario")).startswith("card-"):
+        frame_keys += ("card_index", "card_id", "side")
+    conditions = {key: data.get(key) for key in required}
+    conditions.update({key: frame.get(key) for key in frame_keys})
+    if any(value is None for value in conditions.values()) or frame.get("sha256") != _sha(path):
+        return None
+    return conditions
+
+
 def _compare(args: argparse.Namespace) -> None:
-    records = [path.parent / "capture.json" for path in (args.before, args.after)]
-    verified = all(path.is_file() for path in records)
-    if verified:
-        first, second = map(_read, records)
-        keys = (
-            "mode",
-            "platform",
-            "os",
-            "chromium",
-            "viewport",
-            "dpi",
-            "theme",
-            "input_sha256",
-            "inputs",
-            "package_sha256",
-            "font_sha256",
+    first, second = map(_frame_conditions, (args.before, args.after))
+    verified = first is not None and second is not None
+    if first is not None and second is not None:
+        mismatch = sorted(
+            key for key in first.keys() | second.keys() if first.get(key) != second.get(key)
         )
-        mismatch = [key for key in keys if first.get(key) != second.get(key)]
         if mismatch:
             raise ValueError("У кадров разные условия захвата: " + ", ".join(mismatch))
     result = compare(args.before, args.after, args.output)
@@ -263,6 +333,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         capture_parser.add_argument("--image", help="образ Docker для native")
         capture_parser.add_argument("--wsl", help="дистрибутив Docker при запуске из Windows")
         capture_parser.add_argument("--font", type=Path, help="локальный файл шрифта для Xvfb")
+        capture_parser.add_argument(
+            "--anki-dark", action="store_true", help="тёмная тема Anki в чистом профиле native"
+        )
     comparison = commands.add_parser("compare", help="сравнить два PNG")
     comparison.add_argument("--before", type=Path, required=True)
     comparison.add_argument("--after", type=Path, required=True)

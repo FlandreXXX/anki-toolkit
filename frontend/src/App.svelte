@@ -20,12 +20,12 @@
   import Words from './Words.svelte';
   import {
     BridgeError, call, connect, message, start,
-    type Analysis, type Config, type Entry, type EntryView, type Initial, type Progress,
-    type Sources, type Update,
+    type Analysis, type Config, type Entry, type EntryView, type Initial, type Phase,
+    type Progress, type Sources, type Unit, type Update,
   } from './bridge';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Select from '$lib/components/ui/select/index.js';
-  import { cn } from '$lib/utils';
+  import { cn, validHex } from '$lib/utils';
 
   type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'about';
   type SourceAction = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
@@ -41,11 +41,11 @@
     { value: 'light', label: 'Светлая' },
     { value: 'dark', label: 'Тёмная' },
   ] as const;
-  const stages: Record<string, string> = {
+  const stages: Record<Phase, string> = {
     download: 'Загрузка', validate: 'Проверка архива', import: 'Индексация',
     verify: 'Проверка целостности', rebuild: 'Восстановление индекса',
   };
-  const units: Record<string, string> = { bytes: 'байт', banks: 'разделов', records: 'записей' };
+  const units: Record<Unit, string> = { bytes: 'байт', banks: 'разделов', records: 'записей' };
 
   let current = $state<Page>('appearance');
   let initial = $state<Initial | null>(null);
@@ -69,6 +69,8 @@
   let analysisResult = $state<Analysis | null>(null);
   let editor = $state<{ initial?: EntryView; previous: Entry | null; returnTo: Page } | null>(null);
   let editorDirty = $state(false);
+  let editorSaving = $state(false);
+  let dictionaryRevision = $state(0);
 
   const contourStyle = $derived(config && {
     highColor: config.display.high_tone_color,
@@ -80,7 +82,7 @@
   });
   const dirty = $derived(config !== null && JSON.stringify(config) !== saved);
   const valid = $derived(config !== null && Object.values(config.display).every((value) =>
-    typeof value === 'string' ? /^#[0-9a-f]{6}$/i.test(value) : Number.isFinite(value)));
+    typeof value === 'string' ? validHex(value) : Number.isFinite(value)));
   const theme = $derived(config?.appearance.theme ?? 'inherit');
   const immediate = $derived(current === 'words' || current === 'dictionaries' || Boolean(editor));
 
@@ -166,6 +168,7 @@
   }
 
   function requestClose() {
+    if (saving || editorSaving) return;
     if (document.querySelector('[role="alertdialog"]')) return;
     if (dirty || editorDirty || operation) confirmation = 'close';
     else void call('close', {});
@@ -213,6 +216,7 @@
     error = notice = '';
     try {
       notice = success(await task.result);
+      dictionaryRevision++;
       await reloadSources();
     } catch (reason) {
       if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = 'Операция отменена.';
@@ -347,17 +351,17 @@
 
       <main bind:this={content} tabindex="-1">
         <div class="content">
-          {#if error}<p class="notice error" role="alert">{error}</p>{/if}
-          {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+          {#if error}<p class="notice error mb-3.5" role="alert">{error}</p>{/if}
+          {#if notice}<p class="notice mb-3.5" role="status">{notice}</p>{/if}
           {#if operation}
-            <div class="notice operation flex items-center justify-between gap-3" role="status">
+            <div class="notice operation mb-3.5 flex items-center justify-between gap-3" role="status">
               <div class="min-w-0">
                 <strong class="flex items-center gap-2 text-[13.5px]">
                   <Loader2 size={14} class="animate-spin" aria-hidden="true" />
-                  {progress ? stages[progress.phase] : operation.label}
+                  {progress ? stages[progress.phase] ?? 'Неизвестный этап операции' : operation.label}
                 </strong>
                 {#if progress?.total !== null && progress?.total !== undefined && progress.total > 0}
-                  <small>{progress.completed} / {progress.total} {units[progress.unit]}</small>
+                  <small>{progress.completed} / {progress.total} {units[progress.unit] ?? 'единица неизвестна'}</small>
                   <progress value={progress.completed} max={progress.total} aria-label="Ход операции"></progress>
                 {:else}<progress aria-label="Ход операции"></progress>{/if}
               </div>
@@ -375,10 +379,11 @@
               previous={editor.previous}
               returnTo={editor.returnTo}
               onDirty={(value) => editorDirty = value}
+              onSaving={(value) => editorSaving = value}
               onDone={(written) => written ? void completeEditor(true) : leaveEditor()}
             />
           {:else if current === 'appearance'}
-            <Appearance {contourStyle} bind:config examples={initial.examples} />
+            <Appearance {contourStyle} bind:config {dictionaryRevision} />
           {:else if current === 'dictionaries'}
             <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)} {checking}
               onAction={sourceAction} onCheck={(id) => void checkUpdates(id)}
@@ -461,7 +466,7 @@
             <Button variant="outline" size="sm" disabled={saving}
               onclick={() => confirmation = 'reset'}>По умолчанию</Button>
           {/if}
-          <Button variant="ghost" size="sm" onclick={requestClose}>Закрыть</Button>
+          <Button variant="ghost" size="sm" disabled={saving} onclick={requestClose}>Закрыть</Button>
         </div>
       </footer>
     {/if}
@@ -525,20 +530,6 @@
     max-width: 1000px;
     margin: 0 auto;
     padding: 14px 24px 16px;
-  }
-
-  .notice {
-    border-radius: 10px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    padding: 11px 14px;
-    margin: 0 0 14px;
-    font-size: 13px;
-  }
-
-  .notice.error {
-    border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
-    color: var(--destructive);
   }
 
   .operation small {
@@ -615,6 +606,16 @@
   @media (max-width: 560px) {
     .content {
       padding: 14px 12px 18px;
+    }
+  }
+
+  @media (max-height: 580px) {
+    main:has(:global(.appearance-page)) {
+      scroll-padding-top: min(185px, 47vh);
+    }
+
+    main:has(:global(.editor-actions)) {
+      scroll-padding-bottom: 60px;
     }
   }
 </style>

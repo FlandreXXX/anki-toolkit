@@ -1,19 +1,21 @@
 <script lang="ts">
-  /** Выбор цвета: свотчи-пресеты, произвольный цвет и HEX. */
+  /** Готовые цвета, произвольный цвет и ввод HEX. */
   import { Input } from '$lib/components/ui/input/index.js';
-  import { cn } from '$lib/utils';
+  import { cn, validHex } from '$lib/utils';
 
   let {
     label,
     value = $bindable(),
     presets,
+    contrast,
   }: {
     label: string;
     value: string;
     presets: readonly string[];
+    contrast: string;
   } = $props();
 
-  const valid = $derived(/^#[0-9a-f]{6}$/i.test(value));
+  const valid = $derived(validHex(value));
   const safe = $derived(valid ? value : '#000000');
   const selected = $derived(valid && presets.some((item) => item.toLowerCase() === value.toLowerCase()));
 </script>
@@ -31,6 +33,7 @@
         )}
         style:background={preset}
         aria-label={`${label}: ${preset}`}
+        title={preset === contrast ? 'Контрастный цвет для светлого фона' : undefined}
         aria-pressed={preset.toLowerCase() === value.toLowerCase()}
         onclick={() => { value = preset; }}
       ></button>
@@ -55,11 +58,13 @@
     <Input
       class="h-7 w-[86px] flex-none font-mono text-[12px]"
       spellcheck="false"
-      maxlength={7}
       aria-label={`HEX: ${label}`}
       aria-invalid={!valid}
       value={value}
-      oninput={(event) => { value = event.currentTarget.value; }}
+      oninput={(event) => {
+        const next = event.currentTarget.value;
+        value = validHex(next) ? next.toLowerCase() : next;
+      }}
     />
   </div>
   {#if !valid}<p class="text-[12px] text-destructive">Введите цвет в формате #RRGGBB.</p>{/if}

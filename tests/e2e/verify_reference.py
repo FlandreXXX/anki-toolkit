@@ -330,11 +330,13 @@ def main() -> None:
                 "strict_input",
                 "filter",
                 "create",
-                "preview",
+                "required_tones",
                 "edit",
                 "remove",
             )
         )
+        for field in ("wheel_sha256", "product"):
+            assert configuration[field] == first[field], field
     assert first["ok"] and restart["ok"] and first["pid"] != restart["pid"]
     for field in (
         "startup_state",

@@ -87,12 +87,18 @@ import sys
 from pathlib import Path
 
 from aqt.profiles import ProfileManager
+from aqt.theme import Theme
+import json
+import os
 
 manager = ProfileManager(Path(sys.argv[1]))
 manager.setupMeta()
 manager.set_update_check(False)
 manager.set_check_for_addon_updates(False)
 manager.setLang("en")
+with open(os.environ["ANKI_PITCH_E2E_CONFIG"], encoding="utf-8") as file:
+    if json.load(file).get("visual", {}).get("anki_dark"):
+        manager.set_theme(Theme.DARK)
 manager.create(sys.argv[2])
 manager.db.close()
 PY

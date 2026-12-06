@@ -3,7 +3,7 @@
 import json
 import platform
 from dataclasses import asdict
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,7 +14,7 @@ from zipfile import ZipFile
 from playwright.sync_api import BrowserContext, Page, Route, sync_playwright
 
 from anki_toolkit import __version__, default_config
-from anki_toolkit.anki.ui_model import UiModel, examples, segmentation
+from anki_toolkit.anki.ui_model import UiModel, segmentation
 from anki_toolkit.core.config import Config
 from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation
@@ -22,7 +22,13 @@ from anki_toolkit.dictionaries.user import UserEntry
 
 from .user_reference import main as load_words
 from .visual_images import open_frame
-from .visual_scenarios import assert_window_width, perform
+from .visual_scenarios import (
+    assert_window_width,
+    frame_metrics,
+    has_japanese,
+    perform,
+    request_sha256,
+)
 
 URL = "http://anki-toolkit.test/"
 ASSETS = {
@@ -90,7 +96,6 @@ class Transport:
                     value = {
                         "config": self.config.to_mapping(),
                         "defaults": default_config().to_mapping(),
-                        "examples": examples(),
                         "dark": self.inputs.get("dark", False),
                         "version": __version__,
                         "directory": "Изолированный тестовый профиль",
@@ -145,6 +150,10 @@ def provide_bundle(context: BrowserContext, bundle: Path, transport: Transport) 
 
 def ready_frame(page: Page) -> None:
     page.evaluate("document.fonts.ready")
+    page.wait_for_function(
+        """!document.getAnimations().some(animation => animation.playState === 'running'
+            && Number.isFinite(animation.effect?.getComputedTiming().endTime))"""
+    )
     page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
 
@@ -162,6 +171,7 @@ def capture(
         key: sha(Path(path)) for key in ("kanjium", "jmdict", "words") if (path := inputs.get(key))
     }
     output.mkdir(parents=True, exist_ok=True)
+    request = inputs.get("query", "まゆげ{眉毛}")
     results, paths = [], []
     with TemporaryDirectory() as work, sync_playwright() as playwright:
         transport = Transport(Path(work) / "dictionaries", inputs)
@@ -176,19 +186,34 @@ def capture(
             page = context.new_page()
             errors: list[str] = []
             page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+            loaded: set[str] = set()
+
+            def resource(
+                response: Any, loaded: set[str] = loaded, errors: list[str] = errors
+            ) -> None:
+                name = response.url.removeprefix(URL) or "index.html"
+                if name in ASSETS:
+                    if response.ok:
+                        loaded.add(name)
+                    else:
+                        errors.append(f"{name}: HTTP {response.status}")
+
+            page.on("response", resource)
             try:
                 started = perf_counter()
                 page.goto(URL)
                 surface = ChromiumSurface(page)
-                surface.wait("Boolean(document.querySelector('[data-ready]'))")
+                surface.wait("Boolean(document.querySelector('[data-ready], .boot[role=alert]'))")
+                assert page.locator("[data-ready]").count(), page.locator(".boot").inner_text()
                 ready_frame(page)
+                assert loaded == ASSETS.keys(), f"Не загружены ресурсы: {ASSETS.keys() - loaded}"
                 ready = perf_counter() - started
                 started = perf_counter()
-                perform(surface, scenario, theme, inputs.get("query", "まゆげ{眉毛}"))
+                perform(surface, scenario, theme, request)
                 ready_frame(page)
                 assert not errors, errors
                 assert_window_width(surface)
-                effective_theme = page.evaluate("document.documentElement.dataset.theme")
+                metrics = frame_metrics(surface, japanese=has_japanese(scenario))
                 frame = output / f"{scenario}-{theme}.png"
                 page.screenshot(path=frame, animations="disabled")
                 open_frame(frame)
@@ -197,10 +222,11 @@ def capture(
                     {
                         "scenario": scenario,
                         "file": frame.name,
-                        "effective_theme": effective_theme,
+                        **metrics,
+                        "sha256": sha(frame),
+                        "request_sha256": request_sha256(scenario, request),
                         "ready_seconds": ready,
                         "interaction_and_capture_seconds": perf_counter() - started,
-                        "font": page.evaluate("getComputedStyle(document.body).fontFamily"),
                         "errors": errors,
                     }
                 )
@@ -214,6 +240,9 @@ def capture(
                     "os": platform.platform(),
                     "bundle_sha256": hashes,
                     "input_sha256": input_hashes,
+                    "query_sha256": sha256(request.encode("utf-8")).hexdigest(),
+                    "font_sha256": "system",
+                    "host_theme": "dark" if inputs.get("dark") else "light",
                     "project_version": __version__,
                     "playwright": version("playwright"),
                     "chromium": browser.version,

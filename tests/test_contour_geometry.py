@@ -11,6 +11,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -32,14 +33,24 @@ INK = {"top": 0.0, "bottom": 30.0}
 SCRIPT = Path(__file__).parent / "contour_geometry.mjs"
 
 
-def boxes(count: int) -> list[dict[str, float]]:
-    return [{"left": index * ADVANCE, "right": (index + 1) * ADVANCE} for index in range(count)]
+def box(left: float, right: float, margin: float = 1.0) -> dict:
+    return {
+        "left": left,
+        "right": right,
+        "ink": {"left": left + margin, "right": right - margin, **INK},
+    }
+
+
+def boxes(count: int) -> list[dict]:
+    return [box(index * ADVANCE, (index + 1) * ADVANCE) for index in range(count)]
 
 
 def run(payload: dict) -> Any:
     """Вычислить контур настоящим продуктовым модулем через node."""
+    node = shutil.which("node")
+    assert node, "Для проверки геометрии установите Node.js согласно docs/visual-testing.md."
     result = subprocess.run(
-        ["node", str(SCRIPT)],
+        [node, str(SCRIPT)],
         input=json.dumps(payload),
         capture_output=True,
         text=True,
@@ -222,8 +233,8 @@ def test_compound_mora_keeps_one_boundary() -> None:
     layout = run(
         {
             "boxes": [
-                {"left": 0, "right": ADVANCE},
-                {"left": ADVANCE, "right": ADVANCE * 1.5},
+                box(0, ADVANCE),
+                box(ADVANCE, ADVANCE * 1.5),
             ],
             "ink": INK,
             "input": {"morae": ["きゃ", "く"], "tones": ["L", "H"], "following": "H"},
@@ -262,7 +273,7 @@ def test_radius_rounds_every_turn_including_tail(tones: str) -> None:
 def test_tight_alternating_morae_keep_nonzero_segments() -> None:
     layout = run(
         {
-            "boxes": [{"left": 2 * i, "right": 2 * (i + 1)} for i in range(4)],
+            "boxes": [box(2 * i, 2 * (i + 1), 0.25) for i in range(4)],
             "ink": INK,
             "input": {
                 "morae": ["っ", "ディ", "ファ", "ー"],
@@ -285,3 +296,31 @@ def test_fractional_stroke_and_radius_are_respected() -> None:
     corner = (sharp["inset"] + ADVANCE, sharp["highY"])
     assert corner in path_points(sharp)
     assert corner not in path_points(rounded)
+
+
+def test_small_padding_leaves_larger_corner_only_when_glyphs_allow_it() -> None:
+    def contour(margin: float, radius: float) -> dict:
+        return run(
+            {
+                "boxes": [box(0, 72, margin), box(72, 144, margin)],
+                "ink": INK,
+                "input": {"morae": ["きゃ", "く"], "tones": ["H", "L"], "following": None},
+                "style": {**STYLE, "width": 2, "padding": 0.25, "radius": radius},
+            }
+        )
+
+    limited = contour(2, 24)
+    wide = contour(10, 24)
+    assert wide["path"] != contour(10, 6)["path"]
+    assert limited["path"] == contour(2, 6)["path"]
+    assert wide["highY"] == limited["highY"] and wide["lowY"] == limited["lowY"]
+    for margin, layout in ((2, limited), (10, wide)):
+        upper_edge = layout["inkInset"] + INK["top"]
+        lower_edge = layout["inkInset"] + INK["bottom"]
+        stroke = layout["stroke"] / 2
+        x_ranges = [(1 + margin, 73 - margin), (73 + margin, 145 - margin)]
+        for x, y in path_points(layout):
+            assert not (
+                upper_edge - stroke < y < lower_edge + stroke
+                and any(left - stroke < x < right + stroke for left, right in x_ranges)
+            )

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ArrowLeft, Plus, Trash2, ArrowUp, ArrowDown, CircleAlert, CircleCheck, CircleDashed, CircleHelp } from '@lucide/svelte';
+  import { ArrowLeft, Plus, Trash2, ArrowUp, ArrowDown } from '@lucide/svelte';
   import { call, message, type Entry, type EntryView, type Position, type Tone } from './bridge';
   import Confirm from './Confirm.svelte';
   import type { ContourStyle } from '$lib/pitch/contour';
@@ -11,13 +11,14 @@
 
   type Draft = { id: number; tones: (Tone | null)[]; following: Tone | null; original?: Position };
 
-  let { initial, previous, returnTo = 'words', onDone, onDirty, contourStyle }: {
+  let { initial, previous, returnTo = 'words', onDone, onDirty, onSaving, contourStyle }: {
     contourStyle: ContourStyle;
     initial?: EntryView;
     previous: Entry | null;
     returnTo?: 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'about';
     onDone: (saved: boolean) => void;
     onDirty?: (dirty: boolean) => void;
+    onSaving: (saving: boolean) => void;
   } = $props();
 
   const backLabels: Record<string, string> = {
@@ -39,6 +40,7 @@
   let morae = $state(starting?.morae.slice() ?? []);
   let rows = $state<Draft[]>(initialRows());
   let busy = $state(false);
+  let composing = $state(false);
   let segmenting = $state(false);
   let readingError = $state('');
   let error = $state('');
@@ -107,11 +109,13 @@
   }
 
   async function save() {
+    if (busy || composing || segmenting || pendingMorae) return;
     attempted = true;
     if (!term.trim() || !morae.length || !rows.length || reading !== acceptedReading
         || rows.some((row) => row.tones.includes(null))) return;
     error = '';
     busy = true;
+    onSaving(true);
     try {
       const positions = rows.map((row) => row.original ?? row.tones.join('') + (row.following ?? ''));
       await call('saveEntry', { entry: { term, reading, positions }, previous });
@@ -120,6 +124,7 @@
       error = message(reason);
     } finally {
       busy = false;
+      onSaving(false);
     }
   }
 
@@ -149,19 +154,30 @@
     <p class="text-meta mt-1">Написание, чтение и тон каждой моры. Запись сохраняется отдельной кнопкой.</p>
   </header>
 
-  <form class="grid grid-cols-[minmax(0,1fr)] gap-4" onsubmit={(event) => { event.preventDefault(); void save(); }}>
+  <form class="grid grid-cols-[minmax(0,1fr)] gap-4" onsubmit={(event) => { event.preventDefault(); void save(); }}
+    oncompositionstart={() => composing = true} oncompositionend={() => composing = false}>
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="grid gap-1.5">
         <span class="text-[13px] font-medium">Написание</span>
-        <Input bind:ref={termNode} bind:value={term} lang="ja" maxlength={1024} disabled={busy}
+        <Input bind:ref={termNode} bind:value={term} lang="ja" disabled={busy}
           class="h-10 text-[16px]" aria-invalid={attempted && !term.trim()} />
         {#if attempted && !term.trim()}<small class="text-destructive text-[12px]">Введите написание.</small>{/if}
       </label>
       <label class="grid gap-1.5">
         <span class="text-[13px] font-medium">Чтение</span>
-        <Input value={reading} lang="ja" maxlength={1024} disabled={busy}
+        <Input value={reading} lang="ja" disabled={busy}
           class="h-10 text-[16px]" aria-invalid={Boolean(readingError) || (attempted && !reading.trim())}
-          oninput={(event) => { reading = event.currentTarget.value; void segment(reading); }} />
+          oncompositionend={(event) => {
+            reading = event.currentTarget.value;
+            void segment(reading);
+          }}
+          oninput={(event) => {
+            const value = event.currentTarget.value;
+            if (!composing && value !== reading) {
+              reading = value;
+              void segment(reading);
+            }
+          }} />
         {#if readingError}<small class="text-destructive text-[12px]">{readingError}</small>
         {:else if attempted && !reading.trim()}<small class="text-destructive text-[12px]">Введите чтение.</small>{/if}
       </label>
@@ -202,7 +218,8 @@
               following={row.following}
               style={contourStyle}
               interactive
-              label={`Вариант ${index + 1}: тоны ${row.tones.map((tone) => tone ?? '—').join(' ')}`}
+              disabled={busy}
+              label={`Вариант ${index + 1}`}
               onTone={(position, tone) => {
                 if (row.tones[position] !== tone) row.original = undefined;
                 row.tones[position] = tone;
@@ -221,6 +238,7 @@
                       ? 'border-primary bg-selected text-primary font-medium'
                       : 'border-border text-muted-foreground hover:bg-accent')}
                   aria-pressed={row.following === tone.value}
+                  disabled={busy}
                   onclick={() => setFollowing(row, tone.value)}>{tone.label}</button>
               {/each}
             </div>
@@ -234,14 +252,14 @@
 
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 
-    <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="editor-footer flex flex-wrap items-center justify-between gap-3">
       <Button type="button" variant="outline" size="sm"
         disabled={!morae.length || reading !== acceptedReading || busy}
         onclick={() => rows.push(blank())}><Plus size={15} /> Добавить вариант</Button>
-      <div class="flex flex-wrap items-center gap-2">
-        {#if dirty}<span class="text-meta">Есть несохранённые изменения</span>{/if}
+      <div class="editor-actions flex flex-wrap items-center justify-end gap-2">
+        {#if dirty}<span class="editor-dirty text-meta">Есть несохранённые изменения</span>{/if}
         <Button type="button" variant="ghost" size="sm" disabled={busy} onclick={leave}>Отмена</Button>
-        <Button type="submit" disabled={segmenting || busy}>{busy ? 'Сохранение…' : 'Сохранить запись'}</Button>
+        <Button type="submit" disabled={segmenting || busy || composing}>{busy ? 'Сохранение…' : 'Сохранить запись'}</Button>
       </div>
     </div>
   </form>
@@ -264,22 +282,31 @@
 {/if}
 
 <style>
+  @media (max-height: 580px) {
+    .editor-footer {
+      display: contents;
+    }
+
+    .editor-actions {
+      position: sticky;
+      bottom: 0;
+      z-index: 1;
+      background: var(--background);
+      border-top: 1px solid var(--border);
+      padding: 8px 0;
+      gap: 4px 8px;
+    }
+
+    .editor-dirty {
+      flex-basis: 100%;
+      text-align: right;
+    }
+  }
+
   @media (min-width: 760px) {
     .variant-body {
       grid-template-columns: minmax(0, 1fr) auto;
     }
   }
 
-  .notice {
-    border-radius: 10px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    padding: 11px 14px;
-    font-size: 13px;
-  }
-
-  .notice.error {
-    border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
-    color: var(--destructive);
-  }
 </style>

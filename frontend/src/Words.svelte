@@ -19,16 +19,26 @@
   let removing = $state(false);
   let error = $state('');
   let toRemove = $state<Entry | null>(null);
-  let revision = $state(0);
+  let composing = false;
+  let reload = $state(0);
   let request = 0;
+  let editRequest = 0;
   let first = true;
+
+  $effect(() => () => { editRequest++; });
 
   $effect(() => {
     const value = query;
     const index = page;
-    const refresh = revision >= 0 && first;
+    const refresh = first;
+    const timer = scheduleSearch(value, index, refresh, reload);
+    return () => { clearTimeout(timer); request++; };
+  });
+
+  function scheduleSearch(value: string, index: number, refresh: boolean, reloadCount: number) {
     const current = ++request;
-    const timer = setTimeout(async () => {
+    return setTimeout(async () => {
+      if (current !== request || reloadCount !== reload) return;
       error = '';
       loading = true;
       try {
@@ -43,16 +53,17 @@
         if (current === request) loading = false;
       }
     }, first ? 0 : 130);
-    return () => { clearTimeout(timer); request++; };
-  });
+  }
 
   async function remove(entry: Entry) {
+    editRequest++;
     error = '';
     removing = true;
     try {
       await call('removeEntry', { entry });
       first = true;
-      revision++;
+      request++;
+      reload++;
     } catch (reason) {
       error = message(reason);
     } finally {
@@ -61,11 +72,18 @@
   }
 
   async function edit(row: EntryView) {
+    const current = ++editRequest;
     try {
-      onEdit(await call('entry', { entry: row.entry }));
+      const item = await call('entry', { entry: row.entry });
+      if (current === editRequest) onEdit(item);
     } catch (reason) {
-      error = message(reason);
+      if (current === editRequest) error = message(reason);
     }
+  }
+
+  function add() {
+    editRequest++;
+    onEdit();
   }
 
   const contour = (row: EntryView) => ({
@@ -81,7 +99,7 @@
       <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">Мои слова</h1>
       <p class="text-meta mt-1">Собственные чтения и варианты акцента. Изменения применяются сразу.</p>
     </div>
-    <Button size="sm" onclick={() => onEdit()}><Plus size={15} /> Добавить слово</Button>
+    <Button size="sm" onclick={add}><Plus size={15} /> Добавить слово</Button>
   </header>
 
   <label class="relative block">
@@ -89,13 +107,22 @@
     <span class="sr-only">Поиск по написанию или чтению</span>
     <Input class="h-9 pl-9" aria-label="Поиск по написанию или чтению"
       placeholder="Поиск по написанию или чтению…"
-      value={query} oninput={(event) => { query = event.currentTarget.value; page = 0; }} />
+      value={query}
+      oncompositionstart={() => composing = true}
+      oninput={(event) => {
+        if (!composing) { query = event.currentTarget.value; page = 0; }
+      }}
+      oncompositionend={(event) => {
+        composing = false;
+        query = event.currentTarget.value;
+        page = 0;
+      }} />
   </label>
 
   {#if error}
     <div class="notice error flex flex-wrap items-center justify-between gap-2" role="alert">
       <span>{error}</span>
-      <Button variant="outline" size="sm" onclick={() => { first = true; revision++; }}>Повторить</Button>
+      <Button variant="outline" size="sm" onclick={() => { first = true; reload++; }}>Повторить</Button>
     </div>
   {/if}
 
@@ -112,7 +139,7 @@
       <div class="border-border bg-card rounded-xl border px-4 py-10 text-center">
         <p class="text-[13.5px]">Ваш словарь пока пуст.</p>
         <p class="text-meta mt-1">Добавьте слово или откройте редактор из проверки.</p>
-        <Button class="mt-3" size="sm" onclick={() => onEdit()}><Plus size={15} /> Добавить слово</Button>
+        <Button class="mt-3" size="sm" onclick={add}><Plus size={15} /> Добавить слово</Button>
       </div>
     {:else if !result.matched}
       <div class="border-border bg-card rounded-xl border px-4 py-10 text-center empty">
@@ -147,7 +174,7 @@
                         size="compact"
                         style={contourStyle}
                         {enabled}
-                        label={`${row.entry.reading}: ${row.contours[0]?.tones.join('') ?? 'без акцента'}`}
+                        label={row.entry.reading}
                       />
                     {:else}
                       <span class="wrap-anywhere text-[14px]" lang="ja">{row.entry.reading}</span>
@@ -207,29 +234,3 @@
   <Confirm title="Удалить слово?" description={`Запись «${toRemove.term} — ${toRemove.reading}» будет удалена из ваших слов.`}
     label="Удалить" onAnswer={(confirmed) => { if (confirmed && toRemove) void remove(toRemove); toRemove = null; }} />
 {/if}
-
-<style>
-  .notice {
-    border-radius: 10px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    padding: 11px 14px;
-    font-size: 13px;
-  }
-
-  .notice.error {
-    border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
-    color: var(--destructive);
-  }
-
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-</style>

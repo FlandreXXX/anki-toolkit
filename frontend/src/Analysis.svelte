@@ -49,10 +49,25 @@
     no_reading_dictionary: { kind: 'error', icon: CircleAlert },
     dictionary_error: { kind: 'error', icon: CircleAlert },
   };
+  const reasons: Record<string, string> = {
+    all: 'Проверены все найденные чтения.',
+    explicit: 'Использованы чтения из запроса.',
+    only_reading: 'В словарях найдено одно подходящее чтение.',
+    user_priority: 'Выбрано чтение из «Моих слов».',
+    reading_commonness: 'Выбрано более употребительное чтение.',
+    reading_frequency_group: 'Выбрано чтение из более частотной группы.',
+    spelling_commonness: 'Учтена употребительность написания.',
+    spelling_frequency_group: 'Учтена частотная группа написания.',
+    usage_restriction: 'Учтены ограничения употребления.',
+    source_order: 'Чтение выбрано по порядку в источниках.',
+    no_usable_reading: 'Ни одно чтение нельзя использовать для проверки.',
+  };
 
   let pending = $state(false);
   let error = $state('');
   let request = 0;
+  let editRequest = 0;
+  let composing = $state(false);
   let alive = true;
 
   $effect(() => () => { alive = false; });
@@ -71,7 +86,7 @@
   const status = $derived(result ? (tones[result.status] ?? { kind: 'info' as const, icon: CircleHelp }) : null);
 
   async function check() {
-    if (!composed) return;
+    if (!composed || composing) return;
     const submitted = composed;
     invalidate();
     const current = request;
@@ -97,17 +112,18 @@
     const contour = variant.contour;
     if (!name || !reading || !contour) return;
     const current = request;
+    const opening = ++editRequest;
     error = '';
     try {
       const existing = await call('existing', { term: name, reading });
-      if (!alive || current !== request) return;
+      if (!alive || current !== request || opening !== editRequest) return;
       const view: EntryView = {
         entry: { term: name, reading, positions: [contour.tones.join('') + (contour.following_tone ?? '')] },
         morae: row.morae, contours: [contour],
       };
       onEdit(existing ?? view, Boolean(existing));
     } catch (reason) {
-      if (alive && current === request) error = message(reason);
+      if (alive && current === request && opening === editRequest) error = message(reason);
     }
   }
 
@@ -127,7 +143,7 @@
   const toneClasses: Record<string, string> = {
     success: 'border-primary/45 bg-primary/10 text-primary',
     info: 'border-border bg-muted text-foreground',
-    warning: 'border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300',
+    warning: 'border-warning/45 bg-warning/12 text-warning',
     error: 'border-destructive/45 bg-destructive/10 text-destructive',
   };
 </script>
@@ -138,7 +154,8 @@
     <p class="text-meta mt-1">Посмотрите, какое чтение и акцент выбраны из ваших словарей.</p>
   </header>
 
-  <form class="border-border bg-card grid gap-3 rounded-xl border p-4" onsubmit={(event) => { event.preventDefault(); void check(); }}>
+  <form class="border-border bg-card grid gap-3 rounded-xl border p-4" onsubmit={(event) => { event.preventDefault(); void check(); }}
+    oncompositionstart={() => composing = true} oncompositionend={() => composing = false}>
     <fieldset class="grid min-w-0 gap-1.5">
       <legend class="text-[13px] font-medium">Режим поиска</legend>
       <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Режим поиска">
@@ -168,7 +185,7 @@
     {#if form.mode !== 'raw'}
       <label class="grid min-w-0 gap-1.5">
         <span class="text-[13px] font-medium">Написание</span>
-        <Input class="h-9 text-[15px]" id="analysis-term" lang="ja" bind:value={form.term} maxlength={1024}
+        <Input class="h-9 text-[15px]" id="analysis-term" lang="ja" bind:value={form.term}
           placeholder="Например, 眉毛" oninput={invalidate} />
       </label>
     {/if}
@@ -183,7 +200,7 @@
     {:else if form.mode === 'raw'}
       <label class="grid gap-1.5">
         <span class="text-[13px] font-medium">Запрос</span>
-        <Input lang="ja" id="analysis-input" bind:value={form.raw} oninput={invalidate} maxlength={8192} placeholder={'Например, まゆげ{眉毛}'}
+        <Input lang="ja" id="analysis-input" bind:value={form.raw} oninput={invalidate} placeholder={'Например, まゆげ{眉毛}'}
           aria-label="Исходный запрос" />
         <span class="text-meta">
           Формы <code>{'{眉毛}'}</code>, <code>{'まゆげ{眉毛}'}</code>, <code>{'はな,はなび{花}'}</code>, <code>{'*{花}'}</code>
@@ -196,7 +213,7 @@
         {#if result || error || composed || pending}
           <Button type="button" variant="ghost" size="sm" onclick={reset}>Очистить</Button>
         {/if}
-        <Button type="submit" disabled={!ready || pending}><Search size={15} /> {pending ? 'Проверяем…' : 'Проверить'}</Button>
+        <Button type="submit" disabled={!ready || pending || composing}><Search size={15} /> {pending ? 'Проверяем…' : 'Проверить'}</Button>
       </div>
     </div>
   </form>
@@ -220,7 +237,9 @@
         <div class="min-w-0">
           <strong class="text-[13.5px]">{labels[result.status] ?? 'Результат проверки'}</strong>
           {#if result.diagnostic}<p class="mt-0.5 text-[12.5px] opacity-90">{result.diagnostic.message}</p>{/if}
-          {#if result.reason}<p class="mt-0.5 text-[12.5px] opacity-90">{result.reason}</p>{/if}
+          {#if result.reason && reasons[result.reason]}
+            <p class="mt-0.5 text-[12.5px] opacity-90">{reasons[result.reason]}</p>
+          {/if}
         </div>
       </div>
 
@@ -325,30 +344,6 @@
 </div>
 
 <style>
-  .notice {
-    border-radius: 10px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    padding: 11px 14px;
-    font-size: 13px;
-  }
-
-  .notice.error {
-    border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
-    color: var(--destructive);
-  }
-
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
   details > summary::marker,
   details > summary::-webkit-details-marker {
     display: none;

@@ -16,6 +16,7 @@ from typing import Any
 from anki_toolkit import __version__
 from anki_toolkit.anki import dictionary_directory
 from anki_toolkit.cli.pitch import json_document
+from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.modules.pitch_accent import analyze_request
 
@@ -104,7 +105,14 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
 
         outcome = configuration(data_dir, Path(__file__).with_name("historical-storage.zip"))
         assert _collection_state(col) == original and _files(Path(col.media.dir())) == media
-        return outcome
+        bundle = resources_dir() / "configuration"
+        return outcome | {
+            "product": __version__,
+            "wheel_sha256": config["wheel_sha256"],
+            "bundle": {
+                name: _sha(bundle / name) for name in ("configuration.css", "configuration.js")
+            },
+        }
     if phase == "visual":
         from .visual_native import capture
 

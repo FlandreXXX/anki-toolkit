@@ -24,6 +24,7 @@
     label,
     enabled = true,
     interactive = false,
+    disabled = false,
     onTone,
     class: className = '',
   }: {
@@ -35,6 +36,7 @@
     label?: string;
     enabled?: boolean;
     interactive?: boolean;
+    disabled?: boolean;
     onTone?: (index: number, tone: Tone) => void;
     class?: string;
   } = $props();
@@ -80,14 +82,23 @@
       canvas.fontKerning = css.fontKerning as CanvasFontKerning;
       const ink = canvas.measureText(morae[index]);
       const glyphRect = glyph.getBoundingClientRect();
-      // Нулевой inline-блок стоит прямо на базовой линии отрисованной моры.
+      // Маркер нулевого размера стоит на базовой линии моры.
       const baseline = (glyph.lastElementChild!.getBoundingClientRect().top - rect.top) / scale;
-      top = Math.min(top, baseline - ink.actualBoundingBoxAscent);
-      bottom = Math.max(bottom, baseline + ink.actualBoundingBoxDescent);
+      const start = (glyphRect.left - rect.left) / scale;
+      const bounds = {
+        left: start - ink.actualBoundingBoxLeft,
+        right: start + ink.actualBoundingBoxRight,
+        top: baseline - ink.actualBoundingBoxAscent,
+        bottom: baseline + ink.actualBoundingBoxDescent,
+      };
+      top = Math.min(top, bounds.top);
+      bottom = Math.max(bottom, bounds.bottom);
       lineHeight = Math.max(lineHeight, (glyphRect.bottom - rect.top) / scale);
 
       const cell = glyph.parentElement!.getBoundingClientRect();
-      boxes.push({ left: (cell.left - rect.left) / scale, right: (cell.right - rect.left) / scale });
+      boxes.push({
+        left: (cell.left - rect.left) / scale, right: (cell.right - rect.left) / scale, ink: bounds,
+      });
       const clearance = style.width / 2 + CORNER_CLEARANCE + 0.25;
       const before = index > 0 && tones[index - 1] !== tones[index];
       const next = index + 1 === morae.length ? following : tones[index + 1];
@@ -190,7 +201,7 @@
       style:--high-tone={style.highColor}
       style:--low-tone={style.lowColor}
       role={interactive ? 'group' : 'img'}
-      aria-label={label ?? `${morae.join('')}. ${describeContour({ morae, tones, following })}`}
+      aria-label={`${label ?? morae.join('')}. ${describeContour({ morae, tones, following })}`}
     >
       {#each morae as mora, index (index)}
         <div class="contour-mora" data-mora style:padding-inline={`${spacing[index] ?? 0}px`}>
@@ -204,6 +215,7 @@
                   data-tone={option.tone}
                   aria-label={`${index + 1}. ${mora} — ${option.text}`}
                   aria-pressed={tones[index] === option.tone}
+                  {disabled}
                   onclick={() => onTone?.(index, option.tone)}
                 >{option.tone}</button>
               {/each}
