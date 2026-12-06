@@ -13,6 +13,7 @@
     Waves,
   } from '@lucide/svelte';
   import AnalysisPanel, { type AnalysisForm } from './Analysis.svelte';
+  import { AnalysisQuery } from './analysis-query.svelte';
   import Appearance from './Appearance.svelte';
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
@@ -20,7 +21,7 @@
   import Words from './Words.svelte';
   import {
     BridgeError, call, connect, message, start,
-    type Analysis, type Config, type Entry, type EntryView, type Initial, type Phase,
+    type Config, type Entry, type EntryView, type Initial, type Phase,
     type Progress, type Sources, type Unit, type Update,
   } from './bridge';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -67,8 +68,6 @@
   let previewChoice = $state('mayuge');
   let previewQuery = $state('');
   let analysisForm = $state<AnalysisForm>({ mode: 'auto', term: '', readings: '', raw: '' });
-  let analysisQuery = $state('');
-  let analysisResult = $state<Analysis | null>(null);
   let editor = $state<{ initial?: EntryView; previous: Entry | null; returnTo: Page } | null>(null);
   let editorDirty = $state(false);
   let editorSaving = $state(false);
@@ -76,6 +75,8 @@
   let sourceRequest = $state(0);
   let checkRequest = 0;
   let closing = $state(false);
+  const analysis = new AnalysisQuery(() => dictionaryRevision);
+  const previewAnalysis = new AnalysisQuery(() => dictionaryRevision);
 
   const contourStyle = $derived(config && {
     highColor: config.display.high_tone_color,
@@ -130,6 +131,8 @@
     window.addEventListener('anki-toolkit:progress', onProgress);
     window.addEventListener('anki-toolkit:confirmImport', onReplacement);
     return () => {
+      analysis.clear();
+      previewAnalysis.clear();
       window.removeEventListener('keydown', onKeydown, true);
       window.removeEventListener('anki-toolkit:closeRequested', requestClose);
       window.removeEventListener('anki-toolkit:progress', onProgress);
@@ -196,7 +199,7 @@
 
   function leaveEditor() {
     editorDirty = false;
-    void completeEditor(false);
+    completeEditor(false);
   }
 
   function handleConfirmation(confirmed: boolean) {
@@ -331,27 +334,13 @@
     void tick().then(() => { if (content) content.scrollTop = 0; });
   }
 
-  async function completeEditor(written: boolean) {
+  function completeEditor(written: boolean) {
     const returnTo = editor?.returnTo ?? 'words';
     editor = null;
     editorDirty = false;
     if (written) dictionaryChanged();
     navigate(returnTo);
-    if (written) {
-      notice = 'Запись сохранена.';
-      if (returnTo === 'analysis' && analysisQuery) {
-        const value = analysisQuery;
-        const previous = analysisResult;
-        try {
-          const result = await call('analyze', { query: value });
-          if (analysisQuery === value && analysisResult === previous) analysisResult = result;
-        } catch (reason) {
-          if (current === 'analysis' && analysisQuery === value && analysisResult === previous) {
-            error = message(reason);
-          }
-        }
-      }
-    }
+    if (written) notice = 'Запись сохранена.';
   }
 </script>
 
@@ -457,10 +446,10 @@
               returnTo={editor.returnTo}
               onDirty={(value) => editorDirty = value}
               onSaving={(value) => editorSaving = value}
-              onDone={(written) => written ? void completeEditor(true) : leaveEditor()}
+              onDone={(written) => written ? completeEditor(true) : leaveEditor()}
             />
           {:else if current === 'appearance'}
-            <Appearance {contourStyle} bind:config {dictionaryRevision}
+            <Appearance {contourStyle} bind:config {dictionaryRevision} analysis={previewAnalysis}
               bind:choice={previewChoice} bind:custom={previewQuery} />
           {:else if current === 'dictionaries'}
             <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)}
@@ -486,7 +475,7 @@
             <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
               {dictionaryRevision} busy={Boolean(operation)} onEdit={openEditor} onRemove={removeEntry} />
           {:else if current === 'analysis'}
-            <AnalysisPanel bind:form={analysisForm} {contourStyle} bind:query={analysisQuery} bind:result={analysisResult} onEdit={openEditor} />
+            <AnalysisPanel bind:form={analysisForm} {contourStyle} {analysis} onEdit={openEditor} />
           {:else}
             <div class="grid max-w-[640px] gap-5">
               <header>

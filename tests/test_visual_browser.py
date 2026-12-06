@@ -237,10 +237,18 @@ def test_removing_last_entry_refreshes_reopened_words_and_personal_preview(
     nav = page.get_by_role("navigation")
     words = nav.get_by_role("button", name="Мои слова")
     appearance = nav.get_by_role("button", name="Оформление")
+    analysis = nav.get_by_role("button", name="Проверка слов")
     preview = page.get_by_test_id("appearance-preview")
     choose(ChromiumSurface(page), "Пример предпросмотра", "Из моих слов")
     expect(preview.get_by_role("img")).to_be_visible()
     numeric(ChromiumSurface(page), "Толщина", "4.125")
+    analysis.click()
+    page.locator("label[data-mode=raw]").click()
+    query = page.locator("#analysis-input")
+    query.fill("きゃく{客}")
+    page.get_by_role("button", name="Проверить").click()
+    result = page.get_by_test_id("analysis-result")
+    expect(result).to_have_attribute("data-status", "found")
     words.click()
     page.get_by_label("Поиск по написанию или чтению").fill("客")
     page.get_by_role("button", name="Действия: 客 — きゃく").click()
@@ -256,6 +264,148 @@ def test_removing_last_entry_refreshes_reopened_words_and_personal_preview(
     appearance.click()
     expect(preview).to_contain_text("пока нет записей")
     expect(page.get_by_label("Толщина, точное значение")).to_have_value("4.125")
+    analysis.click()
+    expect(query).to_have_value("きゃく{客}")
+    expect(result).to_have_attribute("data-status", "dictionary_unavailable")
+    expect(page.locator(".analysis-results .contour-line")).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("view", "late"),
+    [
+        ("analysis", "success"),
+        ("analysis", "error"),
+        ("analysis", "cleared"),
+        ("analysis", "editor"),
+        ("preview", "success"),
+        ("preview", "changed"),
+    ],
+)
+def test_priority_change_refreshes_only_the_submitted_query(
+    visual_page: tuple[Page, Transport], tmp_path: Path, view: str, late: str
+) -> None:
+    page, transport = visual_page
+    service = transport.model.service
+    for source, position in (("local-first", 1), ("local-second", 0)):
+        file = archive(
+            tmp_path / f"{source}.zip", dictionary_index("1", title=source), [pitch(position)]
+        )
+        service.import_archive(file, source_id=source)
+    service.priority(("local-first", "local-second"))
+    nav = page.get_by_role("navigation")
+    nav.get_by_role("button", name="Словари").click()
+    page.get_by_text("Приоритет источников", exact=True).click()
+    delay_bridge(page, "priority")
+    page.get_by_role("button", name="Выше: local-second").click()
+    page.evaluate("() => { window.releasePriority = window.heldRequests[0].run; }")
+    if view == "analysis":
+        nav.get_by_role("button", name="Проверка слов").click()
+        page.locator("label[data-mode=raw]").click()
+        field = page.locator("#analysis-input")
+        submit = page.get_by_role("button", name="Проверить")
+        panel = page.locator(".analysis-results")
+    else:
+        nav.get_by_role("button", name="Оформление").click()
+        choose(ChromiumSurface(page), "Пример предпросмотра", "Свой запрос")
+        numeric(ChromiumSurface(page), "Толщина", "4.125")
+        field = page.get_by_label("Запрос для предпросмотра")
+        submit = page.get_by_role("button", name="Показать")
+        panel = page.get_by_test_id("appearance-preview")
+    query = "もんく{文句}"
+    field.fill(query)
+    submit.click()
+    contour = panel.get_by_role("img")
+    expect(contour).to_have_attribute("aria-label", re.compile("Тоны мор: H L L"))
+    old = transport.send({"action": "analyze", "args": {"query": query}})
+    if late == "editor":
+        delay_bridge(page, "existing")
+        page.get_by_role("button", name="Добавить в мои слова").click()
+        page.evaluate("() => { window.releaseEditor = window.heldRequests[0].run; }")
+    delay_bridge(page, "analyze")
+    if late != "editor":
+        submit.click()
+    if late == "cleared":
+        page.get_by_role("button", name="Очистить").click()
+    if late == "changed":
+        field.fill("まゆげ{眉毛}")
+    page.evaluate("window.releasePriority()")
+    expect(page.get_by_text("Изменения применены.")).to_be_visible()
+    if late in ("success", "error", "editor"):
+        index = 0 if late == "editor" else 1
+        page.wait_for_function(f"window.heldRequests.length === {index + 1}", timeout=3000)
+        expect(contour).to_have_count(0)
+        page.evaluate("(index) => window.heldRequests[index].run()", index)
+        expect(contour).to_have_attribute("aria-label", re.compile("Тоны мор: L H H"))
+    else:
+        ready_frame(page)
+        assert page.evaluate("window.heldRequests.length") == 1
+    value = (
+        {"ok": False, "error": {"kind": "storage", "message": "Старый ответ анализа."}}
+        if late == "error"
+        else old
+    )
+    if late == "editor":
+        page.evaluate("window.releaseEditor()")
+        expect(page.get_by_role("button", name="Сохранить запись")).to_have_count(0)
+    else:
+        page.evaluate("reply => window.heldRequests[0].receive(reply)", value)
+    ready_frame(page)
+    expect(page.get_by_text("Старый ответ анализа.")).to_have_count(0)
+    if late == "cleared":
+        expect(field).to_have_value("")
+        expect(contour).to_have_count(0)
+    elif late == "changed":
+        expect(field).to_have_value("まゆげ{眉毛}")
+        expect(contour).to_have_count(0)
+    else:
+        expect(field).to_have_value(query)
+        expect(contour).to_have_attribute("aria-label", re.compile("Тоны мор: L H H"))
+    if view == "preview":
+        expect(page.get_by_label("Толщина, точное значение")).to_have_value("4.125")
+
+
+def test_saving_from_analysis_refreshes_once_and_respects_a_new_query(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    service = transport.model.service
+    service.save_user_entry("客", "きゃく", ("HL",))
+    service.save_user_entry("眉毛", "まゆげ", ("HLL",))
+    nav = page.get_by_role("navigation")
+    analysis = nav.get_by_role("button", name="Проверка слов")
+    analysis.click()
+    field = page.get_by_label("Написание", exact=True)
+    field.fill("客")
+    page.get_by_role("button", name="Проверить").click()
+    page.get_by_role("button", name="Изменить мой вариант").click()
+    page.get_by_role("button", name="1. きゃ — низкий").click()
+    delay_bridge(page, "analyze")
+    page.get_by_role("button", name="Сохранить запись").click()
+    expect(field).to_have_value("客")
+    expect(page.get_by_test_id("analysis-result")).to_have_count(0)
+    assert page.evaluate("window.heldRequests.map(item => item.request.args.query)") == ["{客}"]
+    # Повторное открытие раздела использует уже отправленный запрос.
+    nav.get_by_role("button", name="Мои слова").click()
+    analysis.click()
+    assert page.evaluate("window.heldRequests.length") == 1
+    page.evaluate("window.heldRequests[0].run()")
+    contour = page.locator(".analysis-results").get_by_role("img")
+    expect(contour).to_have_attribute("aria-label", re.compile("Тоны мор: L L"))
+
+    page.get_by_role("button", name="Изменить мой вариант").click()
+    page.get_by_role("button", name="2. く — высокий").click()
+    page.get_by_role("button", name="Сохранить запись").click()
+    expect(field).to_have_value("客")
+    field.fill("眉毛")
+    page.get_by_role("button", name="Проверить").click()
+    assert page.evaluate("window.heldRequests.map(item => item.request.args.query)") == [
+        "{客}",
+        "{客}",
+        "{眉毛}",
+    ]
+    page.evaluate("window.heldRequests[2].run()")
+    page.evaluate("window.heldRequests[1].run()")
+    expect(contour).to_have_attribute("aria-label", re.compile("まゆげ. Тоны мор: H L L"))
 
 
 def test_sources_ignore_an_older_snapshot_after_reload(

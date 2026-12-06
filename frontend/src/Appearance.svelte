@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { call, message, type Config, type EntryView, type Reading, type Tone } from './bridge';
+  import { call, message, type Config, type EntryView, type Tone } from './bridge';
+  import type { AnalysisQuery } from './analysis-query.svelte';
   import ColorField from '$lib/components/ColorField.svelte';
   import NumberControl from '$lib/components/NumberControl.svelte';
   import { displayRanges, type ContourStyle } from '$lib/pitch/contour';
@@ -10,8 +11,9 @@
   import { Switch } from '$lib/components/ui/switch/index.js';
   import { cn } from '$lib/utils';
 
-  let { config = $bindable(), dictionaryRevision, contourStyle, choice = $bindable(), custom = $bindable() }: {
+  let { config = $bindable(), dictionaryRevision, contourStyle, choice = $bindable(), custom = $bindable(), analysis }: {
     config: Config; dictionaryRevision: number; contourStyle: ContourStyle; choice: string; custom: string;
+    analysis: AnalysisQuery;
   } = $props();
 
   type Sample = {
@@ -34,14 +36,20 @@
   const presetsHigh = ['#f1a3bf', '#f06292', '#e05575', lightContrast.high, '#d9b9c7'];
   const presetsLow = ['#7fb4e8', '#42a5f5', '#5d8fd6', lightContrast.low, '#9aa7b8'];
 
-  let response = $state<Reading | null>(null);
-  let error = $state('');
-  let waiting = $state(false);
   let composing = $state(false);
   let personal = $state<EntryView | null>(null);
   let personalError = $state('');
   let personalLoading = $state(false);
-  let request = 0;
+
+  $effect(() => {
+    if (choice === 'custom' && !composing) analysis.refresh(custom.trim());
+  });
+  const result = $derived(analysis.current?.result);
+  const response = $derived(result?.readings.find((item) => item.selected !== null) ?? result?.readings[0]);
+  const waiting = $derived(analysis.current?.pending ?? false);
+  const error = $derived(analysis.current?.error || (result && !response?.variants.some((variant) => variant.contour)
+    ? result.diagnostic?.message ?? result.readings[0]?.diagnostic?.message ?? 'Для предпросмотра нужен найденный акцент.'
+    : ''));
 
   $effect(() => {
     if (choice !== 'example') return;
@@ -108,33 +116,9 @@
     { value: 'custom', label: 'Свой запрос' },
   ]);
 
-  function clearPreview() {
-    request++;
-    response = null;
-    error = '';
-    waiting = false;
-  }
-
-  async function load() {
+  function load() {
     const query = custom.trim();
-    if (!query || composing) return;
-    clearPreview();
-    const current = request;
-    waiting = true;
-    try {
-      const result = await call('analyze', { query });
-      if (current !== request) return;
-      const found = result.readings.find((item) => item.selected !== null) ?? result.readings[0] ?? null;
-      response = found;
-      if (!found || !found.variants.some((variant) => variant.contour)) {
-        error = result.diagnostic?.message ?? result.readings[0]?.diagnostic?.message
-          ?? 'Для предпросмотра нужен найденный акцент.';
-      }
-    } catch (reason) {
-      if (current === request) error = message(reason);
-    } finally {
-      if (current === request) waiting = false;
-    }
+    if (query && !composing) void analysis.check(query);
   }
 </script>
 
@@ -161,7 +145,7 @@
   <section class="preview border-border bg-card min-w-0 rounded-xl border" aria-label="Предпросмотр">
     <div class="preview-header border-border flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5">
       <span class="text-muted-foreground text-[13px] font-medium">Предпросмотр</span>
-      <Select.Root type="single" value={choice} onValueChange={(next) => { if (next && choice !== next) { choice = next; clearPreview(); } }}>
+      <Select.Root type="single" value={choice} onValueChange={(next) => { if (next && choice !== next) { choice = next; analysis.clear(); } }}>
         <Select.Trigger class="h-8 w-[min(240px,56vw)] justify-between text-[13px]" aria-label="Пример предпросмотра">
           {options.find((item) => item.value === choice)?.label ?? 'Пример'}
         </Select.Trigger>
@@ -175,10 +159,10 @@
 
     <div data-testid="appearance-preview" class="grid min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-2 px-4 py-3 text-center">
       {#if choice === 'custom'}
-        <form class="mx-auto flex w-full max-w-md gap-2" onsubmit={(event) => { event.preventDefault(); void load(); }}
+        <form class="mx-auto flex w-full max-w-md gap-2" onsubmit={(event) => { event.preventDefault(); load(); }}
           oncompositionstart={() => composing = true} oncompositionend={() => composing = false}>
           <Input class="min-w-0" aria-label="Запрос для предпросмотра" placeholder={'Например, {眉毛}'}
-            lang="ja" bind:value={custom} oninput={clearPreview} />
+            lang="ja" bind:value={custom} oninput={() => analysis.clear()} />
           <Button type="submit" disabled={waiting || composing || !custom.trim()}>{waiting ? 'Ищем…' : 'Показать'}</Button>
         </form>
       {/if}

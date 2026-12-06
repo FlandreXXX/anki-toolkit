@@ -53,25 +53,47 @@ def test_rejects_empty_and_incompatible_frames(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("changes", "comparable", "rejection"),
+    ("scenario", "changes", "comparable", "rejection"),
     [
-        ({}, True, None),
-        ({"scenario": "words"}, False, "scenario"),
-        ({"dpr": 1.5}, False, "dpr"),
-        ({"requested": {"settings": {"Толщина": "4"}}}, False, "requested"),
-        ({"effective_theme": "light", "result": {"paint": 4}}, True, None),
-        ({"dpi": None}, False, None),
-        ({"sha256": "неверный хеш кадра"}, False, None),
+        ("appearance", {}, True, None),
+        ("appearance", {"scenario": "words"}, False, "scenario"),
+        ("appearance", {"viewport": [5, 3]}, False, "viewport"),
+        ("appearance", {"dpr": 1.5}, False, "dpr"),
+        ("file-dialog", {"dpi": 144}, False, "dpi"),
+        ("appearance", {"glyph_family": "Yu Gothic"}, False, "glyph_family"),
+        ("appearance", {"requested": {"settings": {"Толщина": "4"}}}, False, "requested"),
+        (
+            "appearance",
+            {"font": "serif", "effective_theme": "light", "result": {"paint": 4}},
+            True,
+            None,
+        ),
+        ("appearance", {"viewport": [True, 3]}, False, None),
+        ("appearance", {"dpr": 0}, False, None),
+        ("appearance", {"dpi": None}, False, None),
+        ("appearance", {"glyph_family": " "}, False, None),
+        ("appearance", {"sha256": "неверный хеш кадра"}, False, None),
+        ("card-front", {}, True, None),
+        ("card-front", {"card_id": 321}, False, "card_id"),
+        ("card-front", {"card_index": 1}, False, "card_index"),
+        ("card-front", {"side": "answer"}, False, "side"),
+        ("card-front", {"card_id": None}, False, None),
+        ("card-front", {"card_index": -1}, False, None),
+        ("card-front", {"side": "front"}, False, None),
+        ("card-back", {}, True, None),
+        ("chromium", {"glyph_family": None}, True, None),
     ],
 )
 def test_compare_verifies_conditions_of_selected_images(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
     changes: dict,
     comparable: bool,
     rejection: str | None,
 ) -> None:
     files = []
+    native = scenario != "chromium"
     for index in range(2):
         root = tmp_path / str(index)
         root.mkdir()
@@ -81,7 +103,7 @@ def test_compare_verifies_conditions_of_selected_images(
         frame.save(path)
         files.append(path)
         record = {
-            "scenario": "appearance",
+            "scenario": "appearance" if scenario == "chromium" else scenario,
             "file": path.name,
             "dpr": 1.25,
             "viewport": [4, 3],
@@ -93,12 +115,26 @@ def test_compare_verifies_conditions_of_selected_images(
             "request_sha256": "a" * 64,
             "requested": {},
         }
+        if scenario in ("card-front", "card-back"):
+            front = scenario == "card-front"
+            record.update(
+                requested={"card_index": 0, "side": "front" if front else "back"},
+                card_index=0,
+                card_id=123,
+                side="question" if front else "answer",
+            )
+        if not native:
+            record.pop("glyph_family")
         if index:
-            record.update(changes)
+            for key, value in changes.items():
+                if value is None:
+                    record.pop(key, None)
+                else:
+                    record[key] = value
         (root / "capture.json").write_text(
             json.dumps(
                 {
-                    "mode": "native",
+                    "mode": "native" if native else "chromium",
                     "theme": "inherit",
                     "host_theme": "dark",
                     "os": "Linux",
@@ -114,9 +150,11 @@ def test_compare_verifies_conditions_of_selected_images(
                     "input_origins": {"package": "real"},
                     "git_head": str(index) * 40,
                     "source": {"head": str(index) * 40, "tracked_diff_sha256": "f" * 64},
-                    "wheel_sha256": str(index) * 64,
+                    "wheel_sha256": str(index) * 64 if native else None,
                     "bundle": dict.fromkeys(
-                        ("configuration.css", "configuration.js"), str(index) * 64
+                        ["configuration.css", "configuration.js"]
+                        + ([] if native else ["index.html"]),
+                        str(index) * 64,
                     ),
                     "frames": [{"file": "other.png", "scenario": "words"}, record],
                 }
@@ -143,7 +181,9 @@ def test_compare_verifies_conditions_of_selected_images(
         assert report["compared_capture_metadata"] is comparable
         assert report["changed_pixels"] == 2
         assert report["before_build"]["git_head"] != report["after_build"]["git_head"]
-        assert report["before_build"]["wheel_sha256"] != report["after_build"]["wheel_sha256"]
+        assert report["before_build"]["bundle_sha256"] != report["after_build"]["bundle_sha256"]
+        if native:
+            assert report["before_build"]["wheel_sha256"] != report["after_build"]["wheel_sha256"]
 
 
 @pytest.mark.parametrize("kind", ["relative", "hardlink", "symlink", "report"])

@@ -383,12 +383,54 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     origins = frame.get("input_origins", data.get("input_origins"))
     requested = frame.get("requested")
     conditions = {key: data[key] for key in required if data.get(key) is not None}
-    conditions.update(
-        {key: frame[key] for key in ("scenario", "dpr") if frame.get(key) is not None}
+    scenario = frame.get("scenario")
+    valid_scenario = isinstance(scenario, str) and (
+        scenario in SCENARIOS or (mode == "native" and scenario in NATIVE_SCENARIOS)
     )
+    if valid_scenario:
+        conditions["scenario"] = scenario
+    actual = {"actual_viewport", "dpr", "actual_dpi"}
+    viewport = frame.get("viewport")
+    if (
+        isinstance(viewport, list)
+        and len(viewport) == 2
+        and all(type(size) is int and size > 0 for size in viewport)
+    ):
+        conditions["actual_viewport"] = viewport
+    for field, key in (("dpr", "dpr"), ("dpi", "actual_dpi")):
+        value = frame.get(field)
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and 0 < value < float("inf")
+        ):
+            conditions[key] = value
+    if mode == "native":
+        actual.add("glyph_family")
+        family = frame.get("glyph_family")
+        if isinstance(family, str) and family.strip():
+            conditions["glyph_family"] = family
     valid_request = _digest(frame.get("request_sha256")) and isinstance(requested, dict)
     if valid_request:
         conditions.update(requested=requested, request_sha256=frame["request_sha256"])
+    valid_card = True
+    if mode == "native" and scenario in ("card-front", "card-back"):
+        actual.update(("card_id", "card_index", "side"))
+        card_id, card_index, side = (frame.get(key) for key in ("card_id", "card_index", "side"))
+        if type(card_id) is int and card_id > 0:
+            conditions["card_id"] = card_id
+        if type(card_index) is int and card_index >= 0:
+            conditions["card_index"] = card_index
+        if side in ("question", "answer"):
+            conditions["side"] = side
+        expected_side = "front" if scenario == "card-front" else "back"
+        valid_card = (
+            isinstance(requested, dict)
+            and type(requested.get("card_index")) is int
+            and requested["card_index"] == card_index
+            and requested.get("side") == expected_side
+            and side == ("question" if expected_side == "front" else "answer")
+        )
     valid_inputs = (
         isinstance(hashes, dict)
         and all(map(_digest, hashes.values()))
@@ -417,12 +459,9 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     valid_frame = (
         frame.get("effective_theme") in ("dark", "light")
         and bool(frame.get("font"))
-        and type(frame.get("dpi")) in (int, float)
-        and type(frame.get("dpr")) in (int, float)
-        and isinstance(frame.get("viewport"), list)
-        and len(frame["viewport"]) == 2
-        and isinstance(frame.get("scenario"), str)
-        and frame["scenario"] in (SCENARIOS | NATIVE_SCENARIOS)
+        and valid_scenario
+        and actual <= conditions.keys()
+        and valid_card
     )
     verified = (
         data.get("complete") is True

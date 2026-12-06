@@ -8,17 +8,17 @@
     ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleHelp, Plus, Search,
   } from '@lucide/svelte';
   import { call, message, type Analysis, type EntryView, type Reading, type Variant } from './bridge';
+  import type { AnalysisQuery } from './analysis-query.svelte';
   import type { ContourStyle } from '$lib/pitch/contour';
   import PitchContour from '$lib/components/PitchContour.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { cn } from '$lib/utils';
 
-  let { form = $bindable(), query = $bindable(), result = $bindable(), onEdit, contourStyle }: {
+  let { form = $bindable(), analysis, onEdit, contourStyle }: {
     contourStyle: ContourStyle;
     form: AnalysisForm;
-    query: string;
-    result: Analysis | null;
+    analysis: AnalysisQuery;
     onEdit: (entry: EntryView, existing: boolean) => void;
   } = $props();
 
@@ -63,9 +63,7 @@
     no_usable_reading: 'Ни одно чтение нельзя использовать для проверки.',
   };
 
-  let pending = $state(false);
-  let error = $state('');
-  let request = 0;
+  let editError = $state.raw<{ result: Analysis; message: string } | null>(null);
   let editRequest = 0;
   let composing = $state(false);
   let alive = true;
@@ -83,56 +81,43 @@
     return list ? `${list}{${name}}` : '';
   });
   const ready = $derived(Boolean(composed.trim()));
+  const result = $derived(analysis.current?.result ?? null);
+  const pending = $derived(analysis.current?.pending ?? false);
+  const error = $derived(analysis.current?.error || (editError?.result === result ? editError.message : ''));
   const status = $derived(result ? (tones[result.status] ?? { kind: 'info' as const, icon: CircleHelp }) : null);
 
-  async function check() {
-    if (!composed || composing) return;
-    const submitted = composed;
-    invalidate();
-    const current = request;
-    pending = true;
-    try {
-      const analyzed = await call('analyze', { query: submitted });
-      if (alive && current === request) {
-        query = submitted;
-        result = analyzed;
-      }
-    } catch (reason) {
-      if (alive && current === request) {
-        result = null;
-        error = message(reason);
-      }
-    } finally {
-      if (current === request) pending = false;
-    }
+  $effect(() => {
+    if (!composing) analysis.refresh(composed);
+  });
+  function check() {
+    if (ready && !composing) void analysis.check(composed);
   }
 
   async function edit(row: Reading, variant: Variant) {
     const { term: name, reading } = row;
     const contour = variant.contour;
-    if (!name || !reading || !contour) return;
-    const current = request;
+    const checked = analysis.current;
+    const analyzed = checked?.result;
+    if (!name || !reading || !contour || !analyzed) return;
     const opening = ++editRequest;
-    error = '';
+    const current = () => alive && opening === editRequest && analysis.current === checked;
+    editError = null;
     try {
       const existing = await call('existing', { term: name, reading });
-      if (!alive || current !== request || opening !== editRequest) return;
+      if (!current()) return;
       const view: EntryView = {
         entry: { term: name, reading, positions: [contour.tones.join('') + (contour.following_tone ?? '')] },
         morae: row.morae, contours: [contour],
       };
       onEdit(existing ?? view, Boolean(existing));
     } catch (reason) {
-      if (alive && current === request && opening === editRequest) error = message(reason);
+      if (current()) editError = { result: analyzed, message: message(reason) };
     }
   }
 
   function invalidate() {
-    request++;
-    pending = false;
-    query = '';
-    result = null;
-    error = '';
+    analysis.clear();
+    editError = null;
   }
 
   function reset() {
@@ -154,7 +139,7 @@
     <p class="text-meta mt-1">Посмотрите, какое чтение и акцент выбраны из ваших словарей.</p>
   </header>
 
-  <form class="border-border bg-card grid gap-3 rounded-xl border p-4" onsubmit={(event) => { event.preventDefault(); void check(); }}
+  <form class="border-border bg-card grid gap-3 rounded-xl border p-4" onsubmit={(event) => { event.preventDefault(); check(); }}
     oncompositionstart={() => composing = true} oncompositionend={() => composing = false}>
     <fieldset class="grid min-w-0 gap-1.5">
       <legend class="text-[13px] font-medium">Режим поиска</legend>
