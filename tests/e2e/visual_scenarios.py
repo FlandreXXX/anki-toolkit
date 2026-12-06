@@ -375,7 +375,16 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> None:
             surface.click('button[aria-label="Тональный акцент"]')
             surface.wait("!document.querySelector('.contour-line')")
             shown(surface, ".contour-mora")
-            surface.wait(f"{element(preview)}.scrollHeight <= {element(preview)}.clientHeight + 1")
+            surface.wait(f"""(() => {{
+                const root = {element(preview)};
+                const box = root.getBoundingClientRect();
+                return root.firstElementChild.offsetHeight <= root.clientHeight + 1
+                    && [...root.querySelectorAll('.contour-glyph')].every(glyph => {{
+                        const ink = glyph.getBoundingClientRect();
+                        return ink.top >= box.top - 1
+                            && ink.bottom <= box.top + root.clientHeight + 1;
+                    }});
+            }})()""")
             reveal(surface, preview)
         case "appearance-repeat":
             choose(surface, "Пример предпросмотра", "Свой запрос")
