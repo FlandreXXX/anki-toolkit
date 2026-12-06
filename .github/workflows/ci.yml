@@ -54,8 +54,13 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Установка pnpm
-        run: npm install --global pnpm@12.26.0
+      # Версия pnpm объявлена только в frontend/package.json (packageManager).
+      # Действие читает её оттуда и не принимает собственную версию, поэтому
+      # версия остаётся в одном редактируемом месте.
+      - name: Установка pnpm из packageManager
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
 
       - name: Установка зависимостей интерфейса из lock-файла
         run: pnpm --dir frontend install --frozen-lockfile

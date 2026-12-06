@@ -74,3 +74,7 @@ include = ["src", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.uv]
+exclude-newer = "7 days"
+exclude-newer-package = { playwright = "3 days" }

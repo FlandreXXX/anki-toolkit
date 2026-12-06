@@ -1,0 +1,113 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "Europe/Moscow",
+  "labels": ["dependencies"],
+  "automerge": false,
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "rangeStrategy": "bump",
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__fixtures__/**"
+  ],
+  "minimumReleaseAge": "7 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 4am on monday"]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["security", "dependencies"]
+  },
+  "packageRules": [
+    {
+      "description": "Python dev tools: compatible minor and patch updates in one group",
+      "matchManagers": ["pep621"],
+      "matchJsonata": ["managerData.depGroup = 'dev'"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Python dev tools"
+    },
+    {
+      "description": "Svelte ecosystem: compatible minor and patch updates in one group",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["svelte", "@sveltejs/vite-plugin-svelte", "svelte-check"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Svelte ecosystem"
+    },
+    {
+      "description": "Tailwind ecosystem: compatible minor and patch updates in one group",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["tailwindcss", "@tailwindcss/vite", "tailwind-variants", "tw-animate-css"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Tailwind ecosystem"
+    },
+    {
+      "description": "GitHub Actions: compatible minor and patch updates in one group, digests stay pinned",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "GitHub Actions, Docker and runtimes expose release timestamps closer together, so 3 days is enough",
+      "matchDatasources": ["docker", "github-tags", "github-releases", "github-runners"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Pinning the version already in use must not wait for a newer release to age",
+      "matchUpdateTypes": ["pin", "pinDigest"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Lock file maintenance delegates to the package manager, which applies its own age policy",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "uv and pnpm lock files are maintained separately",
+      "matchManagers": ["pep621"],
+      "lockFileMaintenance": {
+        "commitMessageTopic": "uv.lock",
+        "branchTopic": "lock-file-maintenance-uv"
+      }
+    },
+    {
+      "description": "pnpm lock file maintenance",
+      "matchManagers": ["npm"],
+      "lockFileMaintenance": {
+        "commitMessageTopic": "pnpm-lock.yaml",
+        "branchTopic": "lock-file-maintenance-pnpm"
+      }
+    },
+    {
+      "description": "Major updates stay enabled but need approval on the Dependency Dashboard",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Python runtime line changes need approval; digest and patch updates within the current line stay normal",
+      "matchPackageNames": ["python"],
+      "matchUpdateTypes": ["major", "minor"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Node.js runtime line changes need approval",
+      "matchPackageNames": ["node"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Major pnpm changes need approval",
+      "matchPackageNames": ["pnpm"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}
