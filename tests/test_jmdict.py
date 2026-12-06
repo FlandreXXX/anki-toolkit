@@ -272,6 +272,32 @@ def test_remote_revisions_and_failed_replacement(tmp_path: Path) -> None:
     assert service.verify("jmdict") == update.result.installation
 
 
+def test_same_date_replacement_requires_explicit_consent(tmp_path: Path) -> None:
+    first = jmdict_file(tmp_path / "first.gz").read_bytes()
+    replacement = jmdict_file(tmp_path / "replacement.gz", ARTICLE.replace("notation", "variant"))
+    assert replacement.read_bytes() != first
+
+    class Transport:
+        data = first
+
+        def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None:
+            target.write(self.data)
+
+    transport = Transport()
+    service = DictionaryService(tmp_path / "data", _transport=transport)
+    original = service.install("jmdict").installation
+    transport.data = replacement.read_bytes()
+    denied = service.update("jmdict")
+    assert denied.result is None and denied.check.error is not None
+    assert denied.check.error["kind"] == ErrorKind.CONFLICT
+    assert service.verify("jmdict") == original
+    accepted = service.update("jmdict", replace_same_revision=True)
+    assert accepted.check.error == denied.check.error
+    assert accepted.result is not None
+    assert accepted.result.installation.archive.sha256 != original.archive.sha256
+    assert service.verify("jmdict") == accepted.result.installation
+
+
 def abort() -> None:
     raise DictionaryError(ErrorKind.CANCELLED, "Прервано для проверки отката.")
 

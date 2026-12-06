@@ -1,0 +1,308 @@
+"""Захват собранного интерфейса в Chromium с изолированным тестовым транспортом."""
+
+import json
+import platform
+from collections.abc import Callable, Mapping
+from dataclasses import asdict
+from hashlib import file_digest, sha256
+from importlib.metadata import version
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
+from time import perf_counter
+from typing import Any
+from zipfile import ZipFile, ZipInfo
+
+from playwright.sync_api import BrowserContext, Page, Route, sync_playwright
+
+from anki_toolkit import __version__, default_config
+from anki_toolkit.anki.ui_model import UiModel, segmentation
+from anki_toolkit.core.config import Config
+from anki_toolkit.dictionaries import DictionaryError
+from anki_toolkit.dictionaries.model import Operation
+from anki_toolkit.dictionaries.user import UserEntry
+
+from .user_reference import main as load_words
+from .visual_scenarios import (
+    ISOLATED_SCENARIOS,
+    assert_window_width,
+    frame_metrics,
+    has_japanese,
+    perform,
+    prepare_isolated,
+    request_sha256,
+)
+
+URL = "http://anki-toolkit.test/"
+ASSETS = {
+    "index.html": "text/html",
+    "configuration.css": "text/css",
+    "configuration.js": "text/javascript",
+}
+
+
+class ChromiumSurface:
+    def __init__(self, page: Page) -> None:
+        self.page = page
+
+    def evaluate(self, expression: str) -> Any:
+        return self.page.evaluate(expression)
+
+    def wait(self, expression: str) -> None:
+        self.page.wait_for_function(f"() => ({expression})")
+
+    def click(self, selector: str) -> None:
+        self.page.locator(selector).first.click()
+
+    def fill(self, selector: str, value: str) -> None:
+        self.page.locator(selector).first.fill(value)
+
+
+class Transport:
+    """Синтетический словарь для быстрых состояний и настоящие локальные операции."""
+
+    def __init__(self, directory: Path, inputs: dict[str, Any]) -> None:
+        self.config = default_config()
+        self.model = UiModel(directory)
+        self.inputs = inputs
+        self.input_hashes: dict[str, str] = {}
+        self.origins: dict[str, str] = {}
+        if not inputs.get("empty", False):
+            with TemporaryDirectory(dir=directory.parent) as work:
+                for name in ("kanjium", "jmdict", "words"):
+                    if path := inputs.get(name):
+                        snapshot = Path(work) / (name + Path(path).suffix)
+                        copyfile(path, snapshot)
+                        self.input_hashes[name] = sha(snapshot)
+                        self.origins[name] = "real"
+                        if name == "words":
+                            load_words(snapshot, directory)
+                        else:
+                            self.model.service.import_archive(snapshot)
+            if "words" not in self.origins:
+                entries = self.model.service.save_user_entries(
+                    (UserEntry("眉毛", "まゆげ", ("HLL",)), UserEntry("来客", "きゃく", (0, "HL")))
+                )
+                self.origins["words"] = "synthetic"
+                self.input_hashes["words"] = sha256(
+                    json.dumps([asdict(item) for item in entries], sort_keys=True).encode()
+                ).hexdigest()
+            if "kanjium" not in self.origins:
+                self.origins["kanjium"] = "synthetic"
+                self.input_hashes["kanjium"] = self._fixture(directory.parent / "dictionary.zip")
+
+    @property
+    def data(self) -> str:
+        return data_mode(self.origins)
+
+    def _fixture(self, dictionary: Path) -> str:
+        with ZipFile(dictionary, "w") as archive:
+            archive.writestr(
+                ZipInfo("index.json"),
+                json.dumps({"title": "Словарь примеров", "format": 3, "revision": "1"}),
+            )
+            pitches = [{"position": 0}, {"position": "HLL"}]
+            archive.writestr(
+                ZipInfo("term_meta_bank_1.json"),
+                json.dumps([["眉毛", "pitch", {"reading": "まゆげ", "pitches": pitches}]]),
+            )
+        self.model.service.import_archive(dictionary, source_id="fixture")
+        return sha(dictionary)
+
+    def send(self, request: dict[str, Any]) -> dict[str, Any]:
+        action, args = request["action"], request["args"]
+        try:
+            match action:
+                case "initialize":
+                    value = {
+                        "config": self.config.to_mapping(),
+                        "defaults": default_config().to_mapping(),
+                        "dark": self.inputs.get("dark", False),
+                        "version": __version__,
+                        "directory": "Изолированный тестовый профиль",
+                    }
+                case "saveConfig":
+                    self.config = Config.from_mapping(args["config"])
+                    value = self.config.to_mapping()
+                case "claimCheck":
+                    value = False
+                case "segment":
+                    value = segmentation(args.get("reading"))
+                case "close" | "cancel" | "openDirectory" | "import" | "importDecision":
+                    value = None
+                case "install" | "update" | "check":
+                    return {
+                        "ok": False,
+                        "error": {
+                            "kind": "offline",
+                            "message": "Сеть отключена в автономном сценарии.",
+                        },
+                    }
+                case _:
+                    value = self.model.run(action, args, Operation())
+        except DictionaryError as error:
+            return {"ok": False, "error": error.to_json()}
+        except ValueError as error:
+            return {"ok": False, "error": {"kind": "invalid_input", "message": str(error)}}
+        return {"ok": True, "value": asdict(value) if isinstance(value, Config) else value}
+
+
+def sha(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def data_mode(origins: Mapping[str, str]) -> str:
+    kinds = set(origins.values())
+    return "mixed" if len(kinds) > 1 else next(iter(kinds), "empty")
+
+
+def provide_bundle(
+    context: BrowserContext,
+    bundle: Path | Mapping[str, bytes],
+    send: Callable[[dict[str, Any]], dict[str, Any]],
+) -> None:
+    assets = (
+        {name: (bundle / name).read_bytes() for name in ASSETS}
+        if isinstance(bundle, Path)
+        else bundle
+    )
+
+    def serve(route: Route) -> None:
+        url = route.request.url
+        name = url.removeprefix(URL) or "index.html"
+        if url.startswith(URL) and name in ASSETS:
+            route.fulfill(body=assets[name], content_type=ASSETS[name])
+        else:
+            route.abort()
+
+    context.route("**/*", serve)
+    context.expose_function("visualRequest", send)
+    context.add_init_script(
+        "window.ankiToolkitTransport = (request, receive) => "
+        "window.visualRequest(request).then(receive)"
+    )
+
+
+def ready_frame(page: Page) -> None:
+    page.evaluate("document.fonts.ready")
+    page.wait_for_function(
+        """!document.getAnimations().some(animation => animation.playState === 'running'
+            && Number.isFinite(animation.effect?.getComputedTiming().endTime))"""
+    )
+    page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def capture(
+    bundle: Path,
+    scenarios: list[str],
+    theme: str,
+    viewport: tuple[int, int],
+    dpi: int,
+    inputs: dict[str, Any],
+    output: Path,
+) -> dict[str, Any]:
+    assets = {name: (bundle / name).read_bytes() for name in ASSETS}
+    hashes = {name: sha256(data).hexdigest() for name, data in assets.items()}
+    output.mkdir(parents=True, exist_ok=True)
+    request = inputs.get("query", "まゆげ{眉毛}")
+    results = []
+    with TemporaryDirectory() as work, sync_playwright() as playwright:
+        base = (
+            inputs if any(case not in ISOLATED_SCENARIOS for case in scenarios) else {"empty": True}
+        )
+        transport = Transport(Path(work) / "dictionaries", base)
+        active = transport
+        browser = playwright.chromium.launch()
+        context = browser.new_context(
+            viewport={"width": viewport[0], "height": viewport[1]},
+            device_scale_factor=dpi / 96,
+            reduced_motion="reduce",
+        )
+        provide_bundle(context, assets, lambda request: active.send(request))
+        for scenario in scenarios:
+            active = transport
+            if scenario in ISOLATED_SCENARIOS:
+                root = Path(work) / scenario
+                digest = prepare_isolated(scenario, root)
+                active = Transport(root, {"dark": inputs.get("dark", False), "empty": True})
+                active.input_hashes[scenario] = digest
+                active.origins[scenario] = "synthetic"
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+            loaded: set[str] = set()
+
+            def resource(
+                response: Any, loaded: set[str] = loaded, errors: list[str] = errors
+            ) -> None:
+                name = response.url.removeprefix(URL) or "index.html"
+                if name in ASSETS:
+                    if response.ok:
+                        loaded.add(name)
+                    else:
+                        errors.append(f"{name}: HTTP {response.status}")
+
+            page.on("response", resource)
+            try:
+                started = perf_counter()
+                page.goto(URL)
+                surface = ChromiumSurface(page)
+                surface.wait("Boolean(document.querySelector('[data-ready], .boot[role=alert]'))")
+                assert page.locator("[data-ready]").count(), page.locator(".boot").inner_text()
+                ready_frame(page)
+                assert loaded == ASSETS.keys(), f"Не загружены ресурсы: {ASSETS.keys() - loaded}"
+                ready = perf_counter() - started
+                started = perf_counter()
+                requested = perform(surface, scenario, theme, request)
+                ready_frame(page)
+                assert not errors, errors
+                assert_window_width(surface)
+                japanese = has_japanese(scenario) or (
+                    scenario == "words" and page.locator("tbody tr").count() > 0
+                )
+                metrics = frame_metrics(surface, japanese=japanese)
+                frame = output / f"{scenario}-{theme}.png"
+                page.screenshot(path=frame, animations="disabled")
+                results.append(
+                    {
+                        "scenario": scenario,
+                        "file": frame.name,
+                        **metrics,
+                        "sha256": sha(frame),
+                        "request_sha256": request_sha256(scenario, request),
+                        "requested": requested,
+                        "input_sha256": active.input_hashes,
+                        "input_origins": active.origins,
+                        "ready_seconds": ready,
+                        "interaction_and_capture_seconds": perf_counter() - started,
+                        "errors": errors,
+                    }
+                )
+            finally:
+                page.close()
+        input_hashes = {
+            key: value for frame in results for key, value in frame["input_sha256"].items()
+        }
+        origins = {key: value for frame in results for key, value in frame["input_origins"].items()}
+        report = {
+            "mode": "chromium",
+            "data": data_mode(origins),
+            "os": platform.platform(),
+            "bundle_sha256": hashes,
+            "input_sha256": input_hashes,
+            "input_origins": origins,
+            "query_sha256": sha256(request.encode("utf-8")).hexdigest(),
+            "font_sha256": "system",
+            "host_theme": "dark" if inputs.get("dark") else "light",
+            "project_version": __version__,
+            "playwright": version("playwright"),
+            "chromium": browser.version,
+            "theme": theme,
+            "viewport": viewport,
+            "dpi": dpi,
+            "dpr": dpi / 96,
+            "scenarios": results,
+        }
+        browser.close()
+    return report

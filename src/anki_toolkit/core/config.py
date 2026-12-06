@@ -30,6 +30,14 @@ MAX_CONFIG_BYTES: int = 1024 * 1024
 
 _COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 _THEMES = frozenset({"inherit", "light", "dark"})
+DISPLAY_RANGES = MappingProxyType(
+    {
+        "outline_width": (0.0, 8.0),
+        "corner_radius": (0.0, 24.0),
+        "padding": (0.0, 32.0),
+        "font_scale": (0.5, 3.0),
+    }
+)
 
 # Единственный владелец схемы: состав ключей и значения по умолчанию заданы здесь один раз,
 # поэтому проверка неизвестных ключей и слияние опираются на эту же структуру. Вложенные
@@ -43,9 +51,9 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
             {
                 "high_tone_color": "#f06292",
                 "low_tone_color": "#42a5f5",
-                "outline_width": 1.0,
-                "corner_radius": 4.0,
-                "padding": 2.0,
+                "outline_width": 2.5,
+                "corner_radius": 6.0,
+                "padding": 10.0,
                 "font_scale": 1.0,
             }
         ),
@@ -133,10 +141,20 @@ class Config:
             display=DisplayConfig(
                 high_tone_color=_color(display["high_tone_color"], "display.high_tone_color"),
                 low_tone_color=_color(display["low_tone_color"], "display.low_tone_color"),
-                outline_width=_number(display["outline_width"], "display.outline_width", 0.0, 8.0),
-                corner_radius=_number(display["corner_radius"], "display.corner_radius", 0.0, 24.0),
-                padding=_number(display["padding"], "display.padding", 0.0, 32.0),
-                font_scale=_number(display["font_scale"], "display.font_scale", 0.5, 3.0),
+                outline_width=_number(
+                    display["outline_width"],
+                    "display.outline_width",
+                    *DISPLAY_RANGES["outline_width"],
+                ),
+                corner_radius=_number(
+                    display["corner_radius"],
+                    "display.corner_radius",
+                    *DISPLAY_RANGES["corner_radius"],
+                ),
+                padding=_number(display["padding"], "display.padding", *DISPLAY_RANGES["padding"]),
+                font_scale=_number(
+                    display["font_scale"], "display.font_scale", *DISPLAY_RANGES["font_scale"]
+                ),
             ),
             appearance=AppearanceConfig(
                 theme=_theme(appearance["theme"], "appearance.theme"),

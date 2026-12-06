@@ -2,6 +2,8 @@
 # Постоянные инструкции здесь не живут: .agents/ и AGENTS.md отслеживаются.
 /.codex/local/
 /tests/e2e/fixtures/
+/frontend/node_modules/
+/src/anki_toolkit/resources/configuration/
 
 # Локальные окружения, кэши и продукты сборки Python/uv.
 __pycache__/

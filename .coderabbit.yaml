@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v3.json
+version: 3
+language: ru-RU
+inheritance: false
+
+reviews:
+  # Ревью запускается вручную. Положительные метки и ключевое слово тоже могут его запустить.
+  auto_review:
+    enabled: false
+    incremental_review: false
+    drafts: false
+    description_keyword: ""
+    labels: []
+
+  behavior:
+    profile: assertive
+    auto_approvals:
+      enabled: false
+    status:
+      progress_updates: false
+    # Локальные данные, рабочие материалы и собранный бандл Anki.
+    path_filters:
+      - "!.codex/local/**"
+      - "!tests/e2e/fixtures/**"
+      - "!src/anki_toolkit/resources/configuration/**"
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - files: docs/architecture.md
+          applyTo: "src/anki_toolkit/**,frontend/src/**"
+        - files: docs/configuration.md
+          applyTo: "src/anki_toolkit/core/**,src/anki_toolkit/anki/**,frontend/src/**"
+        - files: "docs/dictionaries.md,docs/user-entries.md"
+          applyTo: "src/anki_toolkit/dictionaries/**,src/anki_toolkit/cli/dictionary.py"
+        - files: docs/pitch-accent.md
+          applyTo: "src/anki_toolkit/modules/pitch_accent/**,src/anki_toolkit/cli/pitch.py,frontend/src/lib/pitch/**"
+        - files: docs/visual-testing.md
+          applyTo: "tests/e2e/visual*.py,tests/test_visual*.py,frontend/vite.config.ts"
+    merge_risk_instructions: >-
+      Оценивай выше риск изменений формата и атомарности записи словарей и
+      конфигурации, выбора чтений и совместимости моста AnkiWebView.
+      Учитывай сохранность существующих данных и поведение после перезапуска.
+
+  output:
+    review_info: true
+    review_details: true
+    summary:
+      placement: walkthrough
+      instructions: >-
+        Укажи изменения поведения и публичных контрактов, риски для существующих
+        данных и проверки, выполнение которых подтверждено.
+    metadata:
+      labels:
+        mode: "off"
+      reviewers:
+        mode: "off"
+
+  tools:
+    ruff:
+      enabled: true
+      config_file: pyproject.toml
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    osvScanner:
+      enabled: true
+    skillspector:
+      enabled: true
+
+fun:
+  tone_instructions: >-
+    Для каждого замечания укажи затронутый сценарий и конкретное последствие.
+    Ссылайся на код или контракт, по которому можно проверить замечание.

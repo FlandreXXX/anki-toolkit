@@ -324,17 +324,22 @@ def main() -> None:
             for check in (
                 "ok",
                 "native_config_action",
+                "native_action_failures_rejected",
+                "noncancellable_close_waited",
+                "identical_card_faces",
                 "import_confirmation",
                 "multi_reading_analysis",
                 "user_reading_priority",
                 "strict_input",
                 "filter",
                 "create",
-                "preview",
+                "required_tones",
                 "edit",
                 "remove",
             )
         )
+        for field in ("wheel_sha256", "product"):
+            assert configuration[field] == first[field], field
     assert first["ok"] and restart["ok"] and first["pid"] != restart["pid"]
     for field in (
         "startup_state",

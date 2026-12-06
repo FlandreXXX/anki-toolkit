@@ -1,0 +1,245 @@
+<script lang="ts">
+  import { ArrowLeft, ArrowRight, Ellipsis, Pencil, Plus, Search, Trash2 } from '@lucide/svelte';
+  import { call, message, type Entry, type EntryPage, type EntryView, type Tone } from './bridge';
+  import Confirm from './Confirm.svelte';
+  import type { ContourStyle } from '$lib/pitch/contour';
+  import PitchContour from '$lib/components/PitchContour.svelte';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
+
+  let { query = $bindable(), page = $bindable(), onEdit, onRemove, contourStyle, enabled, dictionaryRevision, busy }: {
+    contourStyle: ContourStyle;
+    enabled: boolean;
+    query: string; page: number; dictionaryRevision: number; busy: boolean;
+    onEdit: (entry?: EntryView) => void; onRemove: (entry: Entry) => Promise<void>;
+  } = $props();
+
+  let result = $state<EntryPage | null>(null);
+  let loading = $state(true);
+  let removing = $state(false);
+  let searchError = $state('');
+  let actionError = $state<{ message: string; label: string; retry: () => void } | null>(null);
+  let toRemove = $state<Entry | null>(null);
+  let composing = false;
+  let reload = $state(0);
+  let request = 0;
+  let editRequest = 0;
+  let first = true;
+
+  $effect(() => () => { editRequest++; });
+
+  $effect(() => {
+    const value = query;
+    const index = page;
+    const refresh = first;
+    const timer = scheduleSearch(value, index, refresh, reload, dictionaryRevision);
+    return () => { clearTimeout(timer); request++; };
+  });
+
+  function scheduleSearch(value: string, index: number, refresh: boolean, reloadCount: number, revision: number) {
+    const current = ++request;
+    return setTimeout(async () => {
+      if (current !== request || reloadCount !== reload || revision !== dictionaryRevision) return;
+      searchError = '';
+      loading = true;
+      try {
+        const response = await call('entries', { query: value, page: index, refresh });
+        if (current !== request || revision !== dictionaryRevision) return;
+        first = false;
+        result = response;
+        if (response.page !== index) page = response.page;
+      } catch (reason) {
+        if (current === request && revision === dictionaryRevision) searchError = message(reason);
+      } finally {
+        if (current === request && revision === dictionaryRevision) loading = false;
+      }
+    }, first ? 0 : 130);
+  }
+
+  async function remove(entry: Entry) {
+    editRequest++;
+    actionError = null;
+    removing = true;
+    try {
+      await onRemove(entry);
+    } catch (reason) {
+      actionError = { message: message(reason), label: 'Повторить удаление…',
+        retry: () => toRemove = entry };
+    } finally {
+      removing = false;
+    }
+  }
+
+  async function edit(row: EntryView) {
+    const current = ++editRequest;
+    const revision = dictionaryRevision;
+    actionError = null;
+    try {
+      const item = await call('entry', { entry: row.entry });
+      if (current === editRequest && revision === dictionaryRevision) onEdit(item);
+    } catch (reason) {
+      if (current === editRequest && revision === dictionaryRevision) actionError = { message: message(reason),
+        label: 'Повторить открытие', retry: () => void edit(row) };
+    }
+  }
+
+  function add() {
+    editRequest++;
+    onEdit();
+  }
+
+  const contour = (row: EntryView) => ({
+    morae: row.morae,
+    tones: (row.contours[0]?.tones ?? []) as readonly Tone[],
+    following: row.contours[0]?.following_tone ?? null,
+  });
+</script>
+
+<div class="grid gap-4">
+  <header class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0">
+      <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">Мои слова</h1>
+      <p class="text-meta mt-1">Собственные чтения и варианты акцента. Изменения применяются сразу.</p>
+    </div>
+    <Button size="sm" onclick={add}><Plus size={15} /> Добавить слово</Button>
+  </header>
+
+  <label class="relative block">
+    <Search size={16} class="text-muted-foreground pointer-events-none absolute top-1/2 left-3 -translate-y-1/2" aria-hidden="true" />
+    <span class="sr-only">Поиск по написанию или чтению</span>
+    <Input class="h-9 pl-9" aria-label="Поиск по написанию или чтению"
+      placeholder="Поиск по написанию или чтению…"
+      value={query}
+      oncompositionstart={() => composing = true}
+      oninput={(event) => {
+        if (!composing) { query = event.currentTarget.value; page = 0; }
+      }}
+      oncompositionend={(event) => {
+        composing = false;
+        query = event.currentTarget.value;
+        page = 0;
+      }} />
+  </label>
+
+  {#if actionError}
+    <div class="notice error flex flex-wrap items-center justify-between gap-2" role="alert">
+      <span class="min-w-0 wrap-anywhere">{actionError.message}</span>
+      <Button variant="outline" size="sm" disabled={busy || removing} onclick={actionError.retry}>{actionError.label}</Button>
+    </div>
+  {/if}
+  {#if searchError}
+    <div class="notice error flex flex-wrap items-center justify-between gap-2" role="alert">
+      <span class="min-w-0 wrap-anywhere">{searchError}</span>
+      <Button variant="outline" size="sm" onclick={() => { first = true; reload++; }}>Обновить список</Button>
+    </div>
+  {/if}
+
+  {#if loading && !result}
+    <p class="text-meta" role="status">Загружаем записи…</p>
+  {:else if result}
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <p class="text-meta tabular-nums" data-testid="word-count" aria-live="polite">
+        {query.trim() ? `Найдено ${result.matched} из ${result.total}` : `Записей: ${result.total}`}
+      </p>
+    </div>
+
+    {#if !result.total}
+      <div class="border-border bg-card rounded-xl border px-4 py-10 text-center">
+        <p class="text-[13.5px]">Ваш словарь пока пуст.</p>
+        <p class="text-meta mt-1">Добавьте слово или откройте редактор из проверки.</p>
+        <Button class="mt-3" size="sm" onclick={add}><Plus size={15} /> Добавить слово</Button>
+      </div>
+    {:else if !result.matched}
+      <div class="border-border bg-card rounded-xl border px-4 py-10 text-center empty">
+        <p class="text-[13.5px]">По этому запросу ничего не найдено.</p>
+        <Button class="mt-3" variant="outline" size="sm" onclick={() => { query = ''; page = 0; }}>Очистить поиск</Button>
+      </div>
+    {:else}
+      <div class="border-border rounded-xl border" aria-busy={loading}>
+        <table class="w-full table-fixed border-collapse text-[13.5px]">
+          <thead>
+            <tr class="bg-card text-muted-foreground text-left text-[12px] uppercase tracking-wide">
+              <th class="w-[30%] px-3 py-2 font-medium">Написание</th>
+              <th class="px-2 py-2 font-medium">Чтение и акцент</th>
+              <th class="w-[72px] px-2 py-2"><span class="sr-only">Действия</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each result.entries as row (JSON.stringify([row.entry.term, row.entry.reading]))}
+              <tr class="border-border hover:bg-accent/40 border-t align-middle">
+                <td class="px-3 py-1 wrap-anywhere">
+                  <div class="word-pair flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <strong class="text-[16px] font-semibold" lang="ja">{row.entry.term}</strong>
+                  </div>
+                </td>
+                <td class="px-2 py-1">
+                  <div class="flex min-w-0 items-center gap-2">
+                    {#if row.contours.length && row.morae.length}
+                      <PitchContour
+                        morae={row.morae}
+                        tones={contour(row).tones}
+                        following={contour(row).following}
+                        size="compact"
+                        style={contourStyle}
+                        {enabled}
+                        label={row.entry.reading}
+                      />
+                    {:else}
+                      <span class="wrap-anywhere text-[14px]" lang="ja">{row.entry.reading}</span>
+                    {/if}
+                    {#if row.entry.positions.length > 1}
+                      <span class="bg-muted text-muted-foreground flex-none rounded-full px-1.5 py-0.5 text-[11px] tabular-nums">
+                        {row.entry.positions.length} вар.
+                      </span>
+                    {/if}
+                  </div>
+                </td>
+                <td class="px-2 py-2">
+                  <div class="flex items-center justify-end">
+                    <Button variant="ghost" size="icon-sm" aria-label={`Изменить ${row.entry.term} — ${row.entry.reading}`}
+                      title="Изменить" disabled={busy || removing} onclick={() => void edit(row)}>
+                      <Pencil size={14} />
+                    </Button>
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger>
+                        {#snippet child({ props })}
+                          <Button {...props} variant="ghost" size="icon-sm"
+                            aria-label={`Действия: ${row.entry.term} — ${row.entry.reading}`} title="Другие действия">
+                            <Ellipsis size={15} />
+                          </Button>
+                        {/snippet}
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Content align="end">
+                        <DropdownMenu.Item disabled={busy || removing}
+                          onSelect={() => toRemove = row.entry}>
+                          <Trash2 size={14} /> Удалить запись…
+                        </DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Root>
+                  </div>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+
+      {#if result.matched > result.page_size}
+        <div class="flex items-center justify-center gap-3">
+          <Button variant="outline" size="icon-sm" aria-label="Предыдущая страница"
+            disabled={!page || loading} onclick={() => page--}><ArrowLeft size={15} /></Button>
+          <span class="text-meta tabular-nums">{result.page + 1} из {Math.ceil(result.matched / result.page_size)}</span>
+          <Button variant="outline" size="icon-sm" aria-label="Следующая страница"
+            disabled={(page + 1) * result.page_size >= result.matched || loading}
+            onclick={() => page++}><ArrowRight size={15} /></Button>
+        </div>
+      {/if}
+    {/if}
+  {/if}
+</div>
+
+{#if toRemove}
+  <Confirm title="Удалить слово?" description={`Запись «${toRemove.term} — ${toRemove.reading}» будет удалена из ваших слов.`}
+    label="Удалить" onAnswer={(confirmed) => { if (confirmed && toRemove) void remove(toRemove); toRemove = null; }} />
+{/if}
