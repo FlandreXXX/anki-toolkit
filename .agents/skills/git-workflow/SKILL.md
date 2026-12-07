@@ -199,6 +199,10 @@ section "Git and publication".
   remote branches is of the same order.
 - The PR description is passed as a verified file; in the mode without a local CLI —
   as a verified full value through the API with a mandatory re-read.
+- The PR description has no manual line breaks inside a paragraph, a list item or a
+  table row: each occupies exactly one line. This is a hard formatting requirement of
+  `references/pr-body.md`, § 5 and § 7, checked before every creation and every update.
+  Generated prose is reflowed, never trusted as written.
 - Do not weaken the applicable repository checks and do not invent fictitious checks
   for the sake of a green result. Bypassing checks is forbidden.
 - Do not treat a successful check run as proof for another revision of the description
