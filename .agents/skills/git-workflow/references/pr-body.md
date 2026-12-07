@@ -155,6 +155,16 @@ a line of regular text continues a paragraph without an empty line between them 
 formatted incorrectly; the line length does not affect this decision, so two short
 adjacent lines are the same violation as wrapping to the width of the column.
 
+**This rule has no exceptions for convenience and is checked before every publication and every
+update, together with the structure.** A model or editor that formats prose near a fixed width
+produces this defect by default, so the result of any generation must be reflowed, not trusted:
+a paragraph, a bullet item and a table cell each occupy exactly one line, and a manual line
+break inside any of them is a defect to fix, not a stylistic choice. The only lines that are
+legitimately their own line are a heading, a table row, a list item, a line inside a fenced or
+indented code block, a block quote line and an HTML block line. When a paragraph was already
+published with manual breaks, fix the whole paragraph in one edit and republish; do not patch it
+line by line.
+
 A violation is determined by the Markdown block structure, as in
 [GFM: paragraphs](https://github.github.com/gfm/#paragraphs) and
 [GFM: tables](https://github.github.com/gfm/#tables-extension-). ATX and
@@ -200,10 +210,15 @@ The check order:
 3. Check the correspondence to the **actual state** of the task: the description does not
    retell an old state, does not attribute the checks of the previous HEAD to the new one
    and does not present the unavailable as performed.
-4. Check the length in Unicode code points after normalising CRLF/CR to LF (§ 1).
+4. **Check the paragraph block structure against § 5**: every paragraph, bullet item and
+   table row occupies exactly one line, and no run of consecutive prose lines without an empty
+   line between them exists. This check is mandatory and is repeated after every update, not
+   only at creation; a published description that violates it is a defect to republish, not an
+   accepted state. Fix a violating paragraph as a whole, then repeat the check from step 1.
+5. Check the length in Unicode code points after normalising CRLF/CR to LF (§ 1).
    The counting may be done with a standard shell command or a small situational
    helper; a permanent linting subsystem is not created for this.
-5. If defects are found, fix the file and repeat the check from the beginning.
+6. If defects are found, fix the file and repeat the check from the beginning.
 
 Neither this order nor its result proves the truthfulness of the content: the reliability of the
 facts is confirmed by the reviewer and the actual state of the repository, not by a form check.
