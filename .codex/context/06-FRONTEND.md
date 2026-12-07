@@ -1,6 +1,11 @@
 # Frontend
 
-The Svelte application that renders the Anki configuration window: its structure, state, the bridge from the JavaScript side, the single owner of contour geometry, styling, the bundle build and the checks that cover it. The build and capture commands are in [`docs/visual-testing.md`](../../docs/visual-testing.md); the procedure for any visible change is the `visual-development` skill. This document is the map of the code.
+The Svelte application that renders the Anki configuration window: its structure,
+state, the bridge from the JavaScript side, the single owner of contour geometry,
+styling, the bundle build and the checks that cover it. The build and capture
+commands are in [`docs/visual-testing.md`](../../docs/visual-testing.md); the
+procedure for any visible change is the `visual-development` skill. This document is
+the map of the code.
 
 ## Shape of the application
 
@@ -25,70 +30,152 @@ frontend/src/
   style.css                Tailwind layers, theme tokens, the dark variant
 ```
 
-`App.svelte` owns the `Page` union (`appearance`, `dictionaries`, `words`, `analysis`, `about`), the draft/saved comparison that drives `dirty`, the navigation, the operation and progress state, and the single place where the close request is answered. A page added to the navigation is added there.
+`App.svelte` owns the `Page` union (`appearance`, `dictionaries`, `words`,
+`analysis`, `about`), the draft/saved comparison that drives `dirty`, the navigation,
+the operation and progress state, and the single place where the close request is
+answered. A page added to the navigation is added there.
 
 ## State and data flow
 
-The application is not a store-based SPA; state is Svelte 5 runes held by the shell and passed down as props:
+The application is not a store-based SPA; state is Svelte 5 runes held by the shell
+and passed down as props:
 
-- `config` is the editable draft; `saved` is its serialised saved form, so `dirty` is a value comparison rather than a flag that can drift;
-- `dictionaryRevision` is bumped by any dictionary mutation and invalidates the cached analysis queries (see `analysis-query.svelte.ts`: a submission carries the revision it was made under, and `current` returns `null` when the revision moved);
-- `operation` and `progress` track a long-running background action, including its cancellation identifier;
+- `config` is the editable draft; `saved` is its serialised saved form, so `dirty` is
+  a value comparison rather than a flag that can drift;
+- `dictionaryRevision` is bumped by any dictionary mutation and invalidates the
+  cached analysis queries (see `analysis-query.svelte.ts`: a submission carries the
+  revision it was made under, and `current` returns `null` when the revision moved);
+- `operation` and `progress` track a long-running background action, including its
+  cancellation identifier;
 - the editor is a modal state of the shell, not a route.
 
-Data arrives only through `bridge.ts`. A page that computed a domain fact locally (for example morae, or a contour tone) would duplicate a Python or `contour.ts` contract; the payloads arriving from `initialize`, `sources`, `entries`, `entry`, `analyze` and the operation replies already contain finished morae and contours.
+Data arrives only through `bridge.ts`. A page that computed a domain fact locally
+(for example morae, or a contour tone) would duplicate a Python or `contour.ts`
+contract; the payloads arriving from `initialize`, `sources`, `entries`, `entry`,
+`analyze` and the operation replies already contain finished morae and contours.
 
 ## The bridge from the JavaScript side
 
-`bridge.ts` declares the complete contract in `type Contract` and is the only module that talks to the host:
+`bridge.ts` declares the complete contract in `type Contract` and is the only
+module that talks to the host:
 
-- transports: `window.pycmd` when the host marker meta is present, otherwise an injected `window.ankiToolkitTransport` used by the browser harness;
-- `connect()` waits up to five seconds for `pycmd` to appear and fails loudly when a native host never becomes reachable;
-- `start()` returns `{id, result}` so a caller can cancel by identifier; `call()` is the promise form;
-- replies arrive as an `anki-toolkit:reply` custom event and are matched by request identifier; a stale reply cannot resolve a newer request;
-- a failed reply rejects with `BridgeError`, and `message()` turns any rejection into a user-facing Russian sentence.
+- transports: `window.pycmd` when the host marker meta is present, otherwise an
+  injected `window.ankiToolkitTransport` used by the browser harness;
+- `connect()` waits up to five seconds for `pycmd` to appear and fails loudly when a
+  native host never becomes reachable;
+- `start()` returns `{id, result}` so a caller can cancel by identifier; `call()` is
+  the promise form;
+- replies arrive as an `anki-toolkit:reply` custom event and are matched by request
+  identifier; a stale reply cannot resolve a newer request;
+- a failed reply rejects with `BridgeError`, and `message()` turns any rejection into
+  a user-facing Russian sentence.
 
-The contract types (`Config`, `Entry`, `Contour`, `EntryView`, `EntryPage`, `Initial`, `Analysis`, `Reading`, `Variant`, `Diagnostic`, `Source`, `Sources`, `Update`, `Phase`, `Unit`, `Progress`) must stay in step with the Python payloads in `src/anki_toolkit/anki/ui_model.py`. `Display` metrics in particular mirror `DisplayConfig`; `displayRanges` in `contour.ts` mirrors `DISPLAY_RANGES` in `src/anki_toolkit/core/config.py`, and `tests/test_ui_contract.py` compares both.
+The contract types (`Config`, `Entry`, `Contour`, `EntryView`, `EntryPage`,
+`Initial`, `Analysis`, `Reading`, `Variant`, `Diagnostic`, `Source`, `Sources`,
+`Update`, `Phase`, `Unit`, `Progress`) must stay in step with the Python payloads in
+`src/anki_toolkit/anki/ui_model.py`. `Display` metrics in particular mirror
+`DisplayConfig`; `displayRanges` in `contour.ts` mirrors `DISPLAY_RANGES` in
+`src/anki_toolkit/core/config.py`, and `tests/test_ui_contract.py` compares both.
 
 ## Contour geometry: one owner
 
-`frontend/src/lib/pitch/contour.ts` is the single owner of the visual tone contour. Its header states the contract, and the module really enforces it:
+`frontend/src/lib/pitch/contour.ts` is the single owner of the visual tone contour.
+Its header states the contract, and the module really enforces it:
 
-- it depends on no DOM, no page state, no theme singleton, no bridge and no Qt; it receives measured mora boxes, the ink box, the morae with tones and the style, and returns pure coordinates;
-- `contourLayout()` returns `null` rather than inventing a contour when the boxes and tones disagree, when a tone is neither `H` nor `L`, or when the metrics are degenerate;
-- high tone is the horizontal run above the reading, low tone below it; adjacent morae of the same tone merge into one run; transitions sit on mora boundaries and form steps; the result is one open polyline, not a frame, axis or scatter;
-- the colour transition is one vertical gradient from the high level to the low level, so a step gets a coherent colour rather than two unrelated strokes;
-- the vertical amplitude is not a separate parameter: `highY = stroke / 2` and `lowY = height - stroke / 2` with `height = ink.bottom - ink.top + 2 * (padding + stroke)`, so the visible rise and fall are derived from the glyph ink, the `padding` and the `width`; the sharpness of a step comes from `radius` and the mora boundary, both clamped in `polyline()`;
-- corner rounding of each turn is limited by the air around the adjacent glyph ink, computed in `corner()` as a function of the horizontal and vertical clearance; the `CORNER_CLEARANCE` constant is used by the DOM half, not by `contourLayout()`;
-- `displayRanges` clamps `outline_width`, `corner_radius`, `padding` and `font_scale`; a width of zero hides the line without destroying the reading;
+- it depends on no DOM, no page state, no theme singleton, no bridge and no Qt; it
+  receives measured mora boxes, the ink box, the morae with tones and the style, and
+  returns pure coordinates;
+- `contourLayout()` returns `null` rather than inventing a contour when the boxes and
+  tones disagree, when a tone is neither `H` nor `L`, or when the metrics are
+  degenerate;
+- high tone is the horizontal run above the reading, low tone below it; adjacent
+  morae of the same tone merge into one run; transitions sit on mora boundaries and
+  form steps; the result is one open polyline, not a frame, axis or scatter;
+- the colour transition is one vertical gradient from the high level to the low
+  level, so a step gets a coherent colour rather than two unrelated strokes;
+- the vertical amplitude is not a separate parameter: `highY = stroke / 2` and
+  `lowY = height - stroke / 2` with `height = ink.bottom - ink.top + 2 * (padding +
+  stroke)`, so the visible rise and fall are derived from the glyph ink, the
+  `padding` and the `width`; the sharpness of a step comes from `radius` and the mora
+  boundary, both clamped in `polyline()`;
+- corner rounding of each turn is limited by the air around the adjacent glyph ink,
+  computed in `corner()` as a function of the horizontal and vertical clearance; the
+  `CORNER_CLEARANCE` constant is used by the DOM half, not by `contourLayout()`;
+- `displayRanges` clamps `outline_width`, `corner_radius`, `padding` and
+  `font_scale`; a width of zero hides the line without destroying the reading;
 - the tail width is drawn only when the following tone is known.
 
-`PitchContour.svelte` is the DOM half: it measures each glyph with a canvas and a `ResizeObserver`, feeds the boxes to `contourLayout()`, renders the resulting path and gradient, exposes an optional per-mora tone interaction for the editor, and provides an accessible description through `describeContour()`. It also owns what the geometry module deliberately does not: the base font sizes per surface (18 px in the word list, 30 px in the editor and for the analysis alternatives, 44 px in the preview and for the preferred result), multiplied by `style.fontScale`, and the inter-mora spacing derived from `stroke / 2 + CORNER_CLEARANCE`. Because `outline_width`, `corner_radius` and `padding` are absolute CSS pixels while `font_scale` changes only the reading size, a padding that must follow the font size is a change of that relationship, not of a configuration value.
+`PitchContour.svelte` is the DOM half: it measures each glyph with a canvas and a
+`ResizeObserver`, feeds the boxes to `contourLayout()`, renders the resulting path
+and gradient, exposes an optional per-mora tone interaction for the editor, and
+provides an accessible description through `describeContour()`. It also owns what
+the geometry module deliberately does not: the base font sizes per surface (18 px in
+the word list, 30 px in the editor and for the analysis alternatives, 44 px in the
+preview and for the preferred result), multiplied by `style.fontScale`, and the
+inter-mora spacing derived from `stroke / 2 + CORNER_CLEARANCE`. Because
+`outline_width`, `corner_radius` and `padding` are absolute CSS pixels while
+`font_scale` changes only the reading size, a padding that must follow the font size
+is a change of that relationship, not of a configuration value.
 
-Changing a geometry rule means changing `contour.ts` and the expectations in `tests/test_contour_geometry.py`, which runs the **real** module through Node (`tests/contour_geometry.mjs`) against independently written expected shapes. A second geometry implementation — for example "just for the card preview" — is forbidden: it diverges silently, and no test compares it with the owner.
+Changing a geometry rule means changing `contour.ts` and the expectations in
+`tests/test_contour_geometry.py`, which runs the **real** module through Node
+(`tests/contour_geometry.mjs`) against independently written expected shapes. A
+second geometry implementation — for example "just for the card preview" — is
+forbidden: it diverges silently, and no test compares it with the owner.
 
 ## Styling and packaging
 
-- Tailwind 4 with the shadcn-svelte component set; `components.json` records the registry, aliases and the CSS entry; `lib/utils.ts` holds `cn()` and `validHex()`.
-- `style.css` defines the tokens and the `dark` custom variant keyed on `[data-theme='dark']`, so the theme is applied by attribute rather than by a class flip scattered across components.
-- `vite.config.ts` sets `base: './'` (the bundle is served from an add-on path), the `chrome120` build target (the Anki web view), the output directory `../src/anki_toolkit/resources/configuration`, the fixed file names `configuration.js` and `configuration[extname]`, the `$lib` alias, and a `THIRD-PARTY-NOTICES.md` licence bundle.
-- The two fixed file names are a contract with the add-on: `config_dialog.py` exports exactly `configuration.css` and `configuration.js` to the web view. A renamed chunk disappears from the window.
-- `pnpm-workspace.yaml` pins the release-age exception for the Svelte version; do not remove it to make an install pass.
+- Tailwind 4 with the shadcn-svelte component set; `components.json` records the
+  registry, aliases and the CSS entry; `lib/utils.ts` holds `cn()` and `validHex()`.
+- `style.css` defines the tokens and the `dark` custom variant keyed on
+  `[data-theme='dark']`, so the theme is applied by attribute rather than by a class
+  flip scattered across components.
+- `vite.config.ts` sets `base: './'` (the bundle is served from an add-on path), the
+  `chrome120` build target (the Anki web view), the output directory
+  `../src/anki_toolkit/resources/configuration`, the fixed file names
+  `configuration.js` and `configuration[extname]`, the `$lib` alias, and a
+  `THIRD-PARTY-NOTICES.md` licence bundle.
+- The two fixed file names are a contract with the add-on: `config_dialog.py`
+  exports exactly `configuration.css` and `configuration.js` to the web view. A
+  renamed chunk disappears from the window.
+- `pnpm-workspace.yaml` pins the release-age exception for the Svelte version; do not
+  remove it to make an install pass.
 
 ## Visual iteration and checks
 
-Any visible change goes through the `visual-development` loop: baseline capture, one coherent change, render with the project stand, study the images, fix, and prove the final state both in the fast browser loop and in the real Anki window. The commands are owned by [`docs/visual-testing.md`](../../docs/visual-testing.md):
+Any visible change goes through the `visual-development` loop: baseline capture, one
+coherent change, render with the project stand, study the images, fix, and prove the
+final state both in the fast browser loop and in the real Anki window. The commands
+are owned by [`docs/visual-testing.md`](../../docs/visual-testing.md):
 
-- fast loop — Chromium against the same built bundle with an isolated test transport: `tests/test_visual_browser.py`, gated by `ANKI_TOOLKIT_BROWSER_CHECK=1` and run in CI on Linux only;
-- capture and comparison — `python -m tests.e2e.visual list-scenarios | capture | capture-batch | compare`, with `--mode chromium` or `--mode native`;
-- native loop — the real Anki window inside the container image, driven by `tests/e2e/visual_native.py`.
+- fast loop — Chromium against the same built bundle with an isolated test
+  transport: `tests/test_visual_browser.py`, gated by `ANKI_TOOLKIT_BROWSER_CHECK=1`
+  and run in CI on Linux only;
+- capture and comparison — `python -m tests.e2e.visual list-scenarios | capture |
+  capture-batch | compare`, with `--mode chromium` or `--mode native`;
+- native loop — the real Anki window inside the container image, driven by
+  `tests/e2e/visual_native.py`.
 
-The type and build checks are `pnpm --dir frontend check` and `pnpm --dir frontend build`; both run in CI on every job. `tests/test_ui_contract.py` and `tests/test_visual_images.py` cover the cross-language contract and the image comparison. Nothing here replaces the visual study of the captured frames.
+The type and build checks are `pnpm --dir frontend check` and
+`pnpm --dir frontend build`; both run in CI on every job. `tests/test_ui_contract.py`
+and `tests/test_visual_images.py` cover the cross-language contract and the image
+comparison. Nothing here replaces the visual study of the captured frames.
 
 ## Gaps
 
-The renderer is the configuration window only. There is no card-side rendering, no card template generation and no Anki card preview built by this project; the native scenarios capture the standard card preview of the fixture deck, which is Anki's own surface. Treat any card-rendering requirement as a new feature with its own architecture, not as an existing behaviour.
+The renderer is the configuration window only. There is no card-side rendering, no
+card template generation and no Anki card preview built by this project; the native
+scenarios capture the standard card preview of the fixture deck, which is Anki's own
+surface. Treat any card-rendering requirement as a new feature with its own
+architecture, not as an existing behaviour.
 
 ## Checks
 
-`pnpm --dir frontend check` (svelte-check with `frontend/tsconfig.json`), `pnpm --dir frontend build` (Vite), `tests/test_ui_contract.py` (bridge actions, phases and units, display ranges), `tests/test_contour_geometry.py` (geometry), `tests/test_visual_browser.py` (the built bundle in Chromium), `tests/test_visual_images.py` (frame comparison), and the opt-in capture and native runs. [`07`](07-VERIFICATION.md) places them in the verification map; `tests/benchmarks/test_visual_benchmarks.py` measures only page readiness, PNG writing and PNG comparison, so it is not evidence for geometry.
+`pnpm --dir frontend check` (svelte-check with `frontend/tsconfig.json`),
+`pnpm --dir frontend build` (Vite), `tests/test_ui_contract.py` (bridge actions,
+phases and units, display ranges), `tests/test_contour_geometry.py` (geometry),
+`tests/test_visual_browser.py` (the built bundle in Chromium),
+`tests/test_visual_images.py` (frame comparison), and the opt-in capture and native
+runs. [`07`](07-VERIFICATION.md) places them in the verification map;
+`tests/benchmarks/test_visual_benchmarks.py` measures only page readiness, PNG
+writing and PNG comparison, so it is not evidence for geometry.

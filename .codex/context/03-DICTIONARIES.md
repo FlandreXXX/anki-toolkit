@@ -1,10 +1,22 @@
 # Dictionaries
 
-The dictionary data lifecycle: which sources exist, how an archive is validated, how data reaches SQLite, how a lookup resolves, how user entries are stored, how updates and recovery work, and where the boundaries of the subsystem are. The user-facing contract, including the full command table and every machine status, is [`docs/dictionaries.md`](../../docs/dictionaries.md); the corpus of hand-written entries is [`docs/user-entries.md`](../../docs/user-entries.md). This document is the map for changing the subsystem without breaking the invariants those documents promise.
+The dictionary data lifecycle: which sources exist, how an archive is validated,
+how data reaches SQLite, how a lookup resolves, how user entries are stored, how
+updates and recovery work, and where the boundaries of the subsystem are. The
+user-facing contract, including the full command table and every machine status, is
+[`docs/dictionaries.md`](../../docs/dictionaries.md); the corpus of hand-written
+entries is [`docs/user-entries.md`](../../docs/user-entries.md). This document is
+the map for changing the subsystem without breaking the invariants those documents
+promise.
 
 ## The owner
 
-`src/anki_toolkit/dictionaries/service.py` — `DictionaryService` — is the single entry point. Both the CLI (`cli/dictionary.py`, `cli/pitch.py` through the pitch module) and the Anki window (`anki/ui_model.py`) construct it with one argument: an absolute `Path` from the effective configuration, or `None` when the data directory is not configured. Nothing else reads the SQLite files directly except `storage.py` itself and tests.
+`src/anki_toolkit/dictionaries/service.py` — `DictionaryService` — is the single
+entry point. Both the CLI (`cli/dictionary.py`, `cli/pitch.py` through the pitch
+module) and the Anki window (`anki/ui_model.py`) construct it with one argument: an
+absolute `Path` from the effective configuration, or `None` when the data directory
+is not configured. Nothing else reads the SQLite files directly except `storage.py`
+itself and tests.
 
 Supporting modules, each with a narrow job:
 
@@ -19,79 +31,173 @@ Supporting modules, each with a narrow job:
 | `network.py` | bounded HTTPS: URL validation, public-address resolution, redirects, one deadline for the whole transfer |
 | `schemas/` | the Yomitan JSON schemas used by `jsonschema` and their GPL licence |
 
-A behaviour implemented outside these modules — a normalisation in the CLI, an archive limit in the UI model, an SQL query in a test helper — is in the wrong place: it is unreachable from the other interface and diverges from the index.
+A behaviour implemented outside these modules — a normalisation in the CLI, an
+archive limit in the UI model, an SQL query in a test helper — is in the wrong
+place: it is unreachable from the other interface and diverges from the index.
 
 ## Sources
 
-Two dimensions are easy to confuse. `Source.format` is the *family* (`3` for a Yomitan archive, `"jmdict"`, `"user"`); `Source.channel` is the *publication channel* (`"local"`, `"yomitan"`, `"github_release"`, `"edrdg"`). A source can be a Yomitan archive published over `github_release` (Kanjium), a Yomitan archive that self-publishes an `indexUrl` (`yomitan`), a plain local archive (`local`), JMdict (`jmdict` over `edrdg`) or the user records (`user` over `local`).
+Two dimensions are easy to confuse. `Source.format` is the *family* (`3` for a
+Yomitan archive, `"jmdict"`, `"user"`); `Source.channel` is the *publication
+channel* (`"local"`, `"yomitan"`, `"github_release"`, `"edrdg"`). A source can be a
+Yomitan archive published over `github_release` (Kanjium), a Yomitan archive that
+self-publishes an `indexUrl` (`yomitan`), a plain local archive (`local`), JMdict
+(`jmdict` over `edrdg`) or the user records (`user` over `local`).
 
-- `kanjium` — a Yomitan ZIP published as a GitHub release of the pitch-accent converter. The catalogue pins the release, its data revision, its record and variant counts and its SHA-256, because GitHub publishes no checksum for it. `_KANJIUM_INITIAL` in `service.py` is that pin; changing it is a data-contract change, not a cosmetic edit, and `tests/test_dictionary_integrity.py`, `test_pinned_kanjium_rejects_conflicting_published_digest` guards the conflict case.
-- `jmdict` — the English JMdict release from EDRDG, `JMdict_e.gz`, with a local XML or gzip accepted on import. The revision is the generation date from the header, or the SHA-256 when the first 128 KiB carry no date. `jmdict.CATALOG` owns the URLs and the attribution text.
-- `user` — the editable records, described in `user.py` with `id: "user"`, `format: "user"`, no network channel and the capabilities `pitch` and `readings`.
+- `kanjium` — a Yomitan ZIP published as a GitHub release of the pitch-accent
+  converter. The catalogue pins the release, its data revision, its record and
+  variant counts and its SHA-256, because GitHub publishes no checksum for it.
+  `_KANJIUM_INITIAL` in `service.py` is that pin; changing it is a data-contract
+  change, not a cosmetic edit, and `tests/test_dictionary_integrity.py`,
+  `test_pinned_kanjium_rejects_conflicting_published_digest` guards the conflict
+  case.
+- `jmdict` — the English JMdict release from EDRDG, `JMdict_e.gz`, with a local XML
+  or gzip accepted on import. The revision is the generation date from the header,
+  or the SHA-256 when the first 128 KiB carry no date. `jmdict.CATALOG` owns the
+  URLs and the attribution text.
+- `user` — the editable records, described in `user.py` with `id: "user"`,
+  `format: "user"`, no network channel and the capabilities `pitch` and `readings`.
 
-Any other ZIP imported locally becomes its own source with an identifier derived from the content, or from the update index URL when it is updatable (`service._source()`): the channel becomes `"yomitan"` with an identifier `"yomitan-<sha256 prefix of indexUrl>"` when the archive declares an external index, and `"local"` otherwise. The identifier grammar is `SOURCE_ID` in `model.py`; it is validated on import and again at the UI-model boundary (`anki/ui_model.py`, `source_id()`), so an unchecked string never reaches SQL.
+Any other ZIP imported locally becomes its own source with an identifier derived
+from the content, or from the update index URL when it is updatable
+(`service._source()`): the channel becomes `"yomitan"` with an identifier
+`"yomitan-<sha256 prefix of indexUrl>"` when the archive declares an external index,
+and `"local"` otherwise. The identifier grammar is `SOURCE_ID` in `model.py`; it is
+validated on import and again at the UI-model boundary (`anki/ui_model.py`,
+`source_id()`), so an unchecked string never reaches SQL.
 
 ### Adding a source: the real chokepoints
 
-A new catalogued source is not a matter of adding one dictionary entry. These are the places that currently bind the catalogue to two sources, and a change must touch them together:
+A new catalogued source is not a matter of adding one dictionary entry. These are
+the places that currently bind the catalogue to two sources, and a change must
+touch them together:
 
-- `_CATALOG` and `DictionaryService.install()` — installation resolves the identifier through the catalogue and otherwise reports `UNKNOWN_SOURCE`.
-- `service._consistent()` and `service._catalog()` — they pin the `github_release` channel, the release asset name and the download root (`_KANJIUM_DOWNLOAD_ROOT`) to Kanjium. A second GitHub-release source needs that root and the asset handling generalised, not a second hardcoded copy.
-- `service.import_archive()` — it attaches publication metadata only for the Kanjium identifier; another published archive needs the same treatment or it imports as a plain local source.
-- `Source` in `model.py` — `channel` is a closed `Literal`, and `format` is `SourceFormat = Literal[3, "jmdict", "user"]`; a new family widens both.
-- `storage._source()` — saved rows are re-validated against the allowed channel and capability sets per format (`expected_channels`, `expected_capabilities`); a channel that is not listed there makes the stored data unreadable with `METADATA_MISMATCH` instead of failing loudly at write time.
-- `frontend/src/bridge.ts` — the `Source` type duplicates `format` and `channel` for the interface, and `Dictionaries.svelte` hides the update action for a local channel; both must follow a widened set.
-- `docs/dictionaries.md` — the public command table and the status lists are the user-facing contract of the new source.
+- `_CATALOG` and `DictionaryService.install()` — installation resolves the
+  identifier through the catalogue and otherwise reports `UNKNOWN_SOURCE`.
+- `service._consistent()` and `service._catalog()` — they pin the
+  `github_release` channel, the release asset name and the download root
+  (`_KANJIUM_DOWNLOAD_ROOT`) to Kanjium. A second GitHub-release source needs that
+  root and the asset handling generalised, not a second hardcoded copy.
+- `service.import_archive()` — it attaches publication metadata only for the
+  Kanjium identifier; another published archive needs the same treatment or it
+  imports as a plain local source.
+- `Source` in `model.py` — `channel` is a closed `Literal`, and `format` is
+  `SourceFormat = Literal[3, "jmdict", "user"]`; a new family widens both.
+- `storage._source()` — saved rows are re-validated against the allowed channel and
+  capability sets per format (`expected_channels`, `expected_capabilities`); a
+  channel that is not listed there makes the stored data unreadable with
+  `METADATA_MISMATCH` instead of failing loudly at write time.
+- `frontend/src/bridge.ts` — the `Source` type duplicates `format` and `channel`
+  for the interface, and `Dictionaries.svelte` hides the update action for a local
+  channel; both must follow a widened set.
+- `docs/dictionaries.md` — the public command table and the status lists are the
+  user-facing contract of the new source.
 
-`archive.parse_index()` already reads `indexUrl`, `downloadUrl` and `isUpdatable`, so a published archive needs no archive-layer change; the update comparison itself is in `service._check()`, `service._grouped()` and `service._release()`.
+`archive.parse_index()` already reads `indexUrl`, `downloadUrl` and `isUpdatable`,
+so a published archive needs no archive-layer change; the update comparison itself
+is in `service._check()`, `service._grouped()` and `service._release()`.
 
 ## Archive validation
 
 `archive.py` is deliberately strict, and its limits are part of the contract:
 
-- the central directory is read first and checked before any member list is built (member count, file size, unpacked size, per-bank size, index size, tag-bank size, compression ratio);
-- no member is extracted to disk by name; banks are read one at a time and a ZIP path is never trusted;
-- encryption, ambiguous paths, duplicate names, duplicate JSON keys, invalid UTF-8 and non-finite numbers are refused rather than normalised;
-- the archive comment is preserved in the stored ZIP and therefore changes its SHA-256;
-- JSON is parsed with duplicate-key rejection and validated against the local Yomitan schemas by `jsonschema`, with schema errors converted to `DictionaryError(INVALID_ARCHIVE, ...)` carrying a `location` built from the file name, the schema field names and array indices. Open map keys (`tagMeta` and the like) appear as `*`.
+- the central directory is read first and checked before any member list is built
+  (member count, file size, unpacked size, per-bank size, index size, tag-bank size,
+  compression ratio);
+- no member is extracted to disk by name; banks are read one at a time and a ZIP
+  path is never trusted;
+- encryption, ambiguous paths, duplicate names, duplicate JSON keys, invalid UTF-8
+  and non-finite numbers are refused rather than normalised;
+- the archive comment is preserved in the stored ZIP and therefore changes its
+  SHA-256;
+- JSON is parsed with duplicate-key rejection and validated against the local
+  Yomitan schemas by `jsonschema`, with schema errors converted to
+  `DictionaryError(INVALID_ARCHIVE, ...)` carrying a `location` built from the file
+  name, the schema field names and array indices. Open map keys (`tagMeta` and the
+  like) appear as `*`.
 
-One bad record aborts the whole import; there is no partial acceptance. The observed effect of the limits is covered by `tests/test_dictionary_archive.py`.
+One bad record aborts the whole import; there is no partial acceptance. The
+observed effect of the limits is covered by `tests/test_dictionary_archive.py`.
 
 ## Priority, lookup and the index
 
-Two SQLite files live in the data directory: `archives.sqlite3` holds the original archives, the user records, the source rows, the priorities and the pointer to the active index; `index.sqlite3` holds the derived keys and rows. `storage.py` owns both schemas and both migrations (`SCHEMA_VERSION`, `_INDEX_VERSION`).
+Two SQLite files live in the data directory: `archives.sqlite3` holds the original
+archives, the user records, the source rows, the priorities and the pointer to the
+active index; `index.sqlite3` holds the derived keys and rows. `storage.py` owns
+both schemas and both migrations (`SCHEMA_VERSION`, `_INDEX_VERSION`).
 
 Invariants to preserve when touching storage:
 
-- **Two-file commit.** Import, replacement and removal touch both files in one SQLite transaction with `ATTACH`, a rollback journal in DELETE mode and `synchronous=EXTRA`. `tests/test_dictionary_integrity.py` asserts the journal mode and the synchronous level; opening a database in WAL mode is rejected rather than converted.
-- **Readers see a snapshot.** The index is replaced through a candidate file that is switched by the row pointer, so a reader never sees a half-built index.
-- **Writers wait at most `BUSY_TIMEOUT`.** A source that changed after the check or the download started is refused by its revision marker rather than overwritten.
-- **The index is derived, never authoritative.** `rebuild ID` reconstructs rows from the verified archive and the same external-key criteria as `verify`; when the index file itself is missing or physically corrupt the service builds a new one from all verified archives and switches the pointer atomically.
-- **The deployed schema versions are independent** of the product version and of the configuration schema version.
+- **Two-file commit.** Import, replacement and removal touch both files in one
+  SQLite transaction with `ATTACH`, a rollback journal in DELETE mode and
+  `synchronous=EXTRA`. `tests/test_dictionary_integrity.py` asserts the journal mode
+  and the synchronous level; opening a database in WAL mode is rejected rather than
+  converted.
+- **Readers see a snapshot.** The index is replaced through a candidate file that is
+  switched by the row pointer, so a reader never sees a half-built index.
+- **Writers wait at most `BUSY_TIMEOUT`.** A source that changed after the check or
+  the download started is refused by its revision marker rather than overwritten.
+- **The index is derived, never authoritative.** `rebuild ID` reconstructs rows from
+  the verified archive and the same external-key criteria as `verify`; when the index
+  file itself is missing or physically corrupt the service builds a new one from all
+  verified archives and switches the pointer atomically.
+- **The deployed schema versions are independent** of the product version and of the
+  configuration schema version.
 
-Search semantics: keys are produced by `core.text` (`term_key`, `reading_key`), the index stores the normalised pair plus the original forms, and `storage.lookup()` resolves them with `LOOKUP_SQL`. Ordering is by source priority, bank number, row order and variant order; user variants for an exact pair come first regardless of the external order. An invalid stored pitch form or revision yields `METADATA_MISMATCH` instead of a silent skip.
+Search semantics: keys are produced by `core.text` (`term_key`, `reading_key`), the
+index stores the normalised pair plus the original forms, and `storage.lookup()`
+resolves them with `LOOKUP_SQL`. Ordering is by source priority, bank number, row
+order and variant order; user variants for an exact pair come first regardless of
+the external order. An invalid stored pitch form or revision yields
+`METADATA_MISMATCH` instead of a silent skip.
 
-Priority is a total order over the installed identifiers, set through `DictionaryService.priority()` and exposed as `dictionary priority [ID ...]` on the CLI and as the `priority` action in the UI model. A partial list is refused; the caller must name every installed source.
+Priority is a total order over the installed identifiers, set through
+`DictionaryService.priority()` and exposed as `dictionary priority [ID ...]` on the
+CLI and as the `priority` action in the UI model. A partial list is refused; the
+caller must name every installed source.
 
 ## User entries
 
-`user.py` owns the editable records: one record per normalised spelling/reading pair, positions either an integer or an H/L string, validated before anything is stored. A string that does not match the mora count is rejected at validation time, not at display time.
+`user.py` owns the editable records: one record per normalised spelling/reading
+pair, positions either an integer or an H/L string, validated before anything is
+stored. A string that does not match the mora count is rejected at validation time,
+not at display time.
 
-Mixed-kana contours written by older versions need a semantics hint. The archive metadata records `legacy` or `current` per archive, set through `set_user_contour_semantics()` (CLI: `dictionary user identify-contours`). When the semantics are unknown and the two divisions disagree, the analysis reports the ambiguity and preserves the stored values instead of guessing.
+Mixed-kana contours written by older versions need a semantics hint. The archive
+metadata records `legacy` or `current` per archive, set through
+`set_user_contour_semantics()` (CLI: `dictionary user identify-contours`). When the
+semantics are unknown and the two divisions disagree, the analysis reports the
+ambiguity and preserves the stored values instead of guessing.
 
-The editor in the Anki window saves through the same service (`anki/ui_model.py`, `saveEntry`), so the CLI and the add-on always share one database when they share one directory. Do not add a second writer, and do not change the stored representation without a migration path and a recovery test: `tests/test_dictionary_storage.py` and `tests/test_ui_model.py` are the evidence.
+The editor in the Anki window saves through the same service
+(`anki/ui_model.py`, `saveEntry`), so the CLI and the add-on always share one
+database when they share one directory. Do not add a second writer, and do not
+change the stored representation without a migration path and a recovery test:
+`tests/test_dictionary_storage.py` and `tests/test_ui_model.py` are the evidence.
 
 ## Updates and network access
 
-Lookup, listing and rendering never touch the network. Download happens only on an explicit `install`, `update` or `check-updates`.
+Lookup, listing and rendering never touch the network. Download happens only on an
+explicit `install`, `update` or `check-updates`.
 
-- `network.py` permits public HTTPS only, at TLS 1.2 or above, with certificate verification and a public-address check on every redirect. Name resolution runs in a child process with its own budget, so cancellation and timeouts are real.
-- One deadline covers resolution, connection, TLS, request, headers, redirects and the body read. A slow stream cannot extend it, and a transfer that finishes after the deadline is not reported as success.
+- `network.py` permits public HTTPS only, at TLS 1.2 or above, with certificate
+  verification and a public-address check on every redirect. Name resolution runs in
+  a child process with its own budget, so cancellation and timeouts are real.
+- One deadline covers resolution, connection, TLS, request, headers, redirects and
+  the body read. A slow stream cannot extend it, and a transfer that finishes after
+  the deadline is not reported as success.
 - Cancellation surfaces as `CANCELLED`, not as a network error.
-- A published SHA-256 is verified against the actual bytes. When the publication is current and its checksum matches the installed copy, `update` returns `unchanged` without downloading the ZIP. Different bytes under the same revision or tag require `--replace`.
-- `check_updates()` returns one `UpdateCheck` per source; a broken source is isolated into its own `unknown` result and the command exits with the highest code among the individual errors.
+- A published SHA-256 is verified against the actual bytes. When the publication is
+  current and its checksum matches the installed copy, `update` returns `unchanged`
+  without downloading the ZIP. Different bytes under the same revision or tag
+  require `--replace`.
+- `check_updates()` returns one `UpdateCheck` per source; a broken source is
+  isolated into its own `unknown` result and the command exits with the highest code
+  among the individual errors.
 
-`tests/test_dictionary_updates.py` drives the whole lifecycle against a local synthetic HTTP server; the transport is injectable through `DictionaryService(..., _transport=...)`, which is how the tests stay offline.
+`tests/test_dictionary_updates.py` drives the whole lifecycle against a local
+synthetic HTTP server; the transport is injectable through `DictionaryService(...,
+_transport=...)`, which is how the tests stay offline.
 
 ## Diagnostics and recovery
 
@@ -107,15 +213,34 @@ The recovery matrix is the part that is easiest to break and hardest to notice:
 | Interrupted rebuild | The same candidate file is reused; SQLite rolls back the unfinished write |
 | Removal with an unusable index | `remove ID` deletes the source and its archive from the main database; leftover index rows are an inconsistent state that `rebuild` clears |
 
-Error kinds are the vocabulary of this matrix (`ErrorKind` in `model.py`); a new failure path needs a kind, a user-facing Russian message and a test in `tests/test_dictionary_storage.py` or `tests/test_dictionary_diagnostics.py`.
+Error kinds are the vocabulary of this matrix (`ErrorKind` in `model.py`); a new
+failure path needs a kind, a user-facing Russian message and a test in
+`tests/test_dictionary_storage.py` or `tests/test_dictionary_diagnostics.py`.
 
 ## Boundaries
 
-- **Storage boundary**: the service owns everything inside the data directory. It never writes outside it and never assumes the directory exists.
-- **Network boundary**: only `network.py`, only through the service, only on an explicit command.
-- **Responsibility boundary**: the service returns typed facts about spellings, readings, accents and lexical entries. Choosing a reading, segmenting morae and interpreting a contour belong to [`04`](04-PITCH-ACCENT.md). Rendering belongs to [`06`](06-FRONTEND.md). A selection rule implemented inside the dictionary layer would be invisible to the CLI and to the tests that pin the resolution order.
-- **Vocabulary boundary**: `src/anki_toolkit/dictionaries/schemas/` is a vendored copy of the Yomitan schemas at the pinned upstream revision, with its licence. Update both together, and never hand-edit a vendored schema to make an archive pass.
+- **Storage boundary**: the service owns everything inside the data directory. It
+  never writes outside it and never assumes the directory exists.
+- **Network boundary**: only `network.py`, only through the service, only on an
+  explicit command.
+- **Responsibility boundary**: the service returns typed facts about spellings,
+  readings, accents and lexical entries. Choosing a reading, segmenting morae and
+  interpreting a contour belong to [`04`](04-PITCH-ACCENT.md). Rendering belongs to
+  [`06`](06-FRONTEND.md). A selection rule implemented inside the dictionary layer
+  would be invisible to the CLI and to the tests that pin the resolution order.
+- **Vocabulary boundary**: `src/anki_toolkit/dictionaries/schemas/` is a vendored
+  copy of the Yomitan schemas at the pinned upstream revision, with its licence.
+  Update both together, and never hand-edit a vendored schema to make an archive
+  pass.
 
 ## Checks
 
-`tests/test_dictionary_archive.py` (archive and schema limits), `tests/test_dictionary_storage.py` (priority, lookup, index issues, rebuild, recovery), `tests/test_dictionary_updates.py` (check, update, cancellation, offline transport), `tests/test_dictionary_integrity.py` (transaction guarantees, pinned digest), `tests/test_dictionary_cli.py` (exit codes, escaping, URL sanitising), `tests/test_dictionary_diagnostics.py` (safe Russian messages), `tests/test_jmdict.py` (JMdict parsing and lexical lifecycle), `tests/benchmarks/test_dictionary_benchmarks.py` and `tests/benchmarks/test_jmdict_benchmarks.py` (opt-in performance). The command set is in [`07`](07-VERIFICATION.md).
+`tests/test_dictionary_archive.py` (archive and schema limits),
+`tests/test_dictionary_storage.py` (priority, lookup, index issues, rebuild,
+recovery), `tests/test_dictionary_updates.py` (check, update, cancellation,
+offline transport), `tests/test_dictionary_integrity.py` (transaction guarantees,
+pinned digest), `tests/test_dictionary_cli.py` (exit codes, escaping, URL
+sanitising), `tests/test_dictionary_diagnostics.py` (safe Russian messages),
+`tests/test_jmdict.py` (JMdict parsing and lexical lifecycle),
+`tests/benchmarks/test_dictionary_benchmarks.py` and `tests/benchmarks/test_jmdict_benchmarks.py`
+(opt-in performance). The command set is in [`07`](07-VERIFICATION.md).
