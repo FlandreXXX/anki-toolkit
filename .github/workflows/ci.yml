@@ -35,14 +35,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # У setup-uv нет подвижного мажорного тега v10, поэтому закреплён
-      # проверенный полный SHA тега v10.4.0. Версия самого uv — отдельная
-      # зависимость: без неё действие ставит latest, и разрешение зависимостей
-      # может измениться без коммита. Renovate извлекает это значение из `with`
-      # как `depType: uses-with` и предлагает обновление отдельно от действия.
-      - name: Установка uv (Python из .python-version)
+      # проверенный полный SHA тега v10.4.0. Собственная версия uv здесь не задаётся:
+      # действие само читает `required-version` из pyproject.toml (uv.toml, затем
+      # pyproject.toml, поле tool.uv), поэтому объявленная версия остаётся в одном
+      # месте и совпадает с той, которой Renovate запускает `uv lock`.
+      - name: Установка uv (версия из pyproject.toml, Python из .python-version)
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.13"
           enable-cache: true
 
       # Стоит первым: при рассинхроне отказом завершается именно этот шаг с понятным
@@ -60,12 +59,17 @@ jobs:
 
       # Штатная проверка политики обновлений. Шаг входит в обязательный контекст
       # «Проверки (ubuntu-latest)», поэтому невалидный конфиг нельзя замаскировать
-      # зелёным результатом. Версия Renovate закреплена так же, как в
-      # docs/dependency-updates.md: результат не должен зависеть от дня запуска.
+      # зелёным результатом. Валидатор — обычная devDependency инструментального
+      # манифеста tools/renovate: дерево целиком закреплено package-lock.json,
+      # `npm ci` ставит его из lock-файла без разрешения диапазонов, а Renovate
+      # извлекает версию из devDependencies и обновляет её по общей политике.
+      # Второй копии версии нет ни здесь, ни в документации.
       # Один раз на Linux: остальные ОС проверяют продукт, а не бота.
       - name: Проверка конфигурации Renovate
         if: runner.os == 'Linux'
-        run: npx --yes --package renovate@45.16.2 -- renovate-config-validator --strict --no-global renovate.json
+        run: |
+          npm ci --prefix tools/renovate --no-audit --no-fund
+          tools/renovate/node_modules/.bin/renovate-config-validator --strict --no-global renovate.json
 
       # Версия pnpm объявлена только в frontend/package.json (packageManager).
       # Действие читает её оттуда и не принимает собственную версию, поэтому

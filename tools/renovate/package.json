@@ -1,0 +1,8 @@
+{
+  "name": "anki-toolkit-renovate-validator",
+  "private": true,
+  "description": "Изолированный инструментальный манифест штатного валидатора конфигурации Renovate",
+  "devDependencies": {
+    "renovate": "45.16.2"
+  }
+}
