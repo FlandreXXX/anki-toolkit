@@ -1,4 +1,5 @@
 {
+  // Один корневой конфиг: облачный Mend читает первый найденный файл, второй не создаётся.
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended",
@@ -7,6 +8,7 @@
   ],
   "timezone": "Europe/Moscow",
   "labels": ["dependencies"],
+  // Автомерж выключен для всех категорий: решение о слиянии всегда за владельцем.
   "automerge": false,
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
@@ -18,7 +20,9 @@
     "**/__fixtures__/**"
   ],
   "minimumReleaseAge": "7 days",
-  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  // Строгий режим: без метки времени релиза обновление не проходит проверку возраста.
+  // Исключения ниже выданы точечно по источникам, у которых метки действительно нет.
+  "minimumReleaseAgeBehaviour": "timestamp-required",
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": ["before 4am on monday"]
@@ -27,51 +31,71 @@
     "enabled": true,
     "labels": ["security", "dependencies"]
   },
+  // pnpm применяет свою политику возраста из frontend/pnpm-workspace.yaml и без этой
+  // опции блокирует свежий исправляющий релиз. Опция добавляет точную версию
+  // исправления в minimumReleaseAgeExclude этого файла (комментарий "Renovate security update").
+  "toolSettings": {
+    "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
+  },
   "packageRules": [
     {
-      "description": "Python dev tools: compatible minor and patch updates in one group",
+      "description": "Инструменты разработки Python: совместимые обновления minor и patch собираются в одну группу",
       "matchManagers": ["pep621"],
       "matchJsonata": ["managerData.depGroup = 'dev'"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "Python dev tools"
     },
     {
-      "description": "Svelte ecosystem: compatible minor and patch updates in one group",
+      "description": "Экосистема Svelte: совместимые обновления minor и patch собираются в одну группу",
       "matchManagers": ["npm"],
       "matchPackageNames": ["svelte", "@sveltejs/vite-plugin-svelte", "svelte-check"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "Svelte ecosystem"
     },
     {
-      "description": "Tailwind ecosystem: compatible minor and patch updates in one group",
+      "description": "Экосистема Tailwind: совместимые обновления minor и patch собираются в одну группу",
       "matchManagers": ["npm"],
       "matchPackageNames": ["tailwindcss", "@tailwindcss/vite", "tailwind-variants", "tw-animate-css"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "Tailwind ecosystem"
     },
     {
-      "description": "GitHub Actions: compatible minor and patch updates in one group, digests stay pinned",
+      // depType "action" — только ссылки uses: репозиториев. Версии инструментов из
+      // with: имеют depType "uses-with" и остаются отдельными обновлениями.
+      "description": "GitHub Actions: совместимые обновления minor и patch ссылок uses: собираются в одну группу, digest остаются закреплёнными. Версии инструментов из with: имеют другой depType и в эту группу не попадают",
       "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "GitHub Actions"
     },
     {
-      "description": "GitHub Actions, Docker and runtimes expose release timestamps closer together, so 3 days is enough",
-      "matchDatasources": ["docker", "github-tags", "github-releases", "github-runners"],
+      // Docker отдаёт tag_last_pushed через Docker Hub; github-tags и github-releases —
+      // поле releaseTimestamp API; github-runners — даты в коде Renovate; python-version —
+      // release_date с python.org (проверено: релиз 3.15.2 пришёл с меткой времени).
+      "description": "Docker, ссылки и релизы GitHub, исполняемые образы GitHub и версии Python отдают метку времени релиза, поэтому трёх дней ожидания достаточно",
+      "matchDatasources": ["docker", "github-tags", "github-releases", "github-runners", "python-version"],
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "Pinning the version already in use must not wait for a newer release to age",
+      // Узкое исключение: docker отдаёт время tag_last_pushed только через Docker Hub.
+      // Для другого реестра или при сбое Docker Hub список тегов приходит без времени,
+      // и строгая проверка заблокировала бы обновление образа навсегда.
+      "description": "Docker: метка времени есть только у Docker Hub, поэтому её отсутствие не блокирует обновление образа",
+      "matchDatasources": ["docker"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Переход к точной версии, которая уже используется, не ждёт минимального возраста релиза",
       "matchUpdateTypes": ["pin", "pinDigest"],
       "minimumReleaseAge": null
     },
     {
-      "description": "Lock file maintenance delegates to the package manager, which applies its own age policy",
+      "description": "Обслуживание lock-файлов выполняет пакетный менеджер, который применяет собственную политику возраста",
       "matchUpdateTypes": ["lockFileMaintenance"],
       "minimumReleaseAge": null
     },
     {
-      "description": "uv and pnpm lock files are maintained separately",
+      "description": "Обслуживание uv.lock идёт отдельной веткой и отдельным коммитом, чтобы файл блокировки Python не смешивался с pnpm-lock.yaml",
       "matchManagers": ["pep621"],
       "lockFileMaintenance": {
         "commitMessageTopic": "uv.lock",
@@ -79,7 +103,7 @@
       }
     },
     {
-      "description": "pnpm lock file maintenance",
+      "description": "Обслуживание pnpm-lock.yaml идёт отдельной веткой и отдельным коммитом, чтобы файл блокировки интерфейса не смешивался с uv.lock",
       "matchManagers": ["npm"],
       "lockFileMaintenance": {
         "commitMessageTopic": "pnpm-lock.yaml",
@@ -87,26 +111,15 @@
       }
     },
     {
-      "description": "Major updates stay enabled but need approval on the Dependency Dashboard",
+      "description": "Обновления major остаются включёнными, но требуют одобрения на Dependency Dashboard",
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
     },
     {
-      "description": "Python runtime line changes need approval; digest and patch updates within the current line stay normal",
+      // Не дубль правила выше: линия Python меняется обновлением minor, а не major.
+      "description": "Смена линии Python требует одобрения; digest и patch внутри текущей линии идут обычным порядком",
       "matchPackageNames": ["python"],
       "matchUpdateTypes": ["major", "minor"],
-      "dependencyDashboardApproval": true
-    },
-    {
-      "description": "Node.js runtime line changes need approval",
-      "matchPackageNames": ["node"],
-      "matchUpdateTypes": ["major"],
-      "dependencyDashboardApproval": true
-    },
-    {
-      "description": "Major pnpm changes need approval",
-      "matchPackageNames": ["pnpm"],
-      "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
     }
   ]
