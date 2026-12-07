@@ -35,7 +35,7 @@ and by the CLI, so a dependency added there is paid twice.
 | Fact | Owner |
 | --- | --- |
 | Node 24 | `ci.yml` (`actions/setup-node`) |
-| pnpm 12.26.0, installed globally in CI | `ci.yml`, `frontend/package.json` `packageManager` |
+| The pnpm version, installed globally in CI | `ci.yml`, `frontend/package.json` `packageManager` |
 | Lockfile-based install: `pnpm --dir frontend install --frozen-lockfile` | `frontend/pnpm-lock.yaml` |
 | Type check: `pnpm --dir frontend check` (`svelte-check`) | `frontend/package.json`, `frontend/tsconfig.json` |
 | Build: `pnpm --dir frontend build` (Vite) | `frontend/package.json`, `frontend/vite.config.ts` |
@@ -50,15 +50,15 @@ and the packaging steps exist to make that visible.
 
 | Tool | Configuration | Notes |
 | --- | --- | --- |
-| `ruff` | `[tool.ruff]` and `[tool.ruff.lint]`: line length 100, target `py313`, sources `src` and `tests`, rules `E,F,I,UP,B,SIM,RUF,PTH`, `RUF001–003` ignored for Russian text | format check and lint are separate CI steps |
-| `pyright` | `[tool.pyright]`: `standard` mode over `src` and `tests` | no separate configuration file |
-| `pytest` | `[tool.pytest.ini_options]`, `tests/benchmarks/conftest.py` for the benchmark options | the default run must stay offline and Anki-free |
-| Vite | `frontend/vite.config.ts` | output directory, fixed asset names, `chrome120` |
+| `ruff` | `[tool.ruff]` and `[tool.ruff.lint]`: line length, target version, sources, rule selection and the per-file ignores for Russian text all live in `pyproject.toml` | format check and lint are separate CI steps; read the current values from the configuration |
+| `pyright` | `[tool.pyright]`: mode, include and exclude paths | no separate configuration file |
+| `pytest` | `[tool.pytest.ini_options]`, `tests/benchmarks/conftest.py` for the benchmark options | the default run must stay free of external network access and of a live Anki instance; the local prerequisites (Node.js, a loopback socket stack) are listed in [`07`](07-VERIFICATION.md) |
+| Vite | `frontend/vite.config.ts` | output directory, fixed asset names and the browser build target |
 | CodeRabbit | `.coderabbit.yaml` | manual review only, path filters, per-area code guidelines |
 
-`# noqa` and `# type: ignore` are allowed pointwise with the rule code. Weakening a
-rule to get a green run, or changing an analyzer configuration, is not a way to
-pass a check.
+`# noqa` and `# type: ignore` are permitted locally, with the specific rule
+identifier. Weakening a rule to obtain a passing check run, or changing an analyzer
+configuration, is not a way to pass a check.
 
 ## Build and packaging
 
@@ -91,19 +91,21 @@ matter of taste.
 - **The basis is [SemVer 2.0.0](https://semver.org/).** Public contracts are the
   documented CLI, the configuration document, the Anki template integration, the
   supported data formats and other established interfaces.
-- **The unit of versioning is an independent assignment** with its own outcome and
-  completion boundary — not a PR, a commit, a stage or an iteration. After the
-  publication and the final report of a task, the next assignment, including fixing
-  your own defects found in review, is a new task. Until the fix and its checks are
-  delivered, such work is an iteration and does not bump the version again for a
-  result already accounted for. A shared Draft, branch, directory or PR number does
-  not prove that a task is a continuation.
+- **The unit of work for versioning purposes is an independent assignment** with its
+  own outcome and completion boundary — not a PR, a commit, a stage or an iteration.
+  After the publication and the final report of a task, the next assignment, including
+  fixing your own defects found in review, is a new task. Until the fix and its checks
+  are delivered, such work is an iteration and does not bump the version again for a
+  result already accounted for. A shared draft pull request, branch, directory or PR
+  number does not prove that a task is a continuation.
 - **Classify yourself.** Respect the owner's classification, but do not reclassify an
   independent task as an iteration retroactively; establish it from the assignment,
   the history and whether the previous result was delivered. If a doubt remains and
   there is no explicit owner decision, treat the work as an independent task (at
-  least `PATCH` when there are semantic grounds) and record the reasoning. Do not ask
-  only because of the doubt. Consent is required only for a major version.
+  least `PATCH` when the change has a semantic impact) and record the reasoning. Do not
+  ask only because of the doubt. Consent is required only for a major version. **If the
+  required bump goes beyond the permitted boundaries, do not replace it with a lower
+  one in order to publish.**
 - **Choose the level from the cumulative result** relative to the state before this
   task, not relative to the branch point or the first commit. Weigh behaviour,
   contracts and compatibility; take the highest justified bump and never sum levels.
@@ -140,8 +142,11 @@ before any text search. `rg`/`grep`/`glob` and targeted reads remain the route f
 text, literals, strings, configuration, non-Python files and for a fallback when the
 language server is unavailable.
 
-- Find the server with the MCP list tool, read the schema with the detail tool and call
-  with the call tool; read the instructions manual and activate the repository when the
+- Find the server with the MCP list tool, read the schema with the detail tool and
+  call with the call tool. In this environment those are `ws_mcp_list`,
+  `ws_mcp_detail` and `ws_mcp_call`; a session that exposes the server under another
+  interface uses that interface. Read the server's usage instructions
+  (`initial_instructions`) and activate the repository (`activate_project`) when the
   session needs it.
 - Serena exposes a REPL with the object `s`. Ask `s.info("<facade>")` before using an
   unfamiliar facade and `s.info("<facade>.<method>")` before a rare operation. Do not
@@ -151,8 +156,7 @@ language server is unavailable.
   assignment; the project file is configuration, not a per-task knob.
 - When Serena is unavailable, fails or is still indexing: use text search, state the
   limitation explicitly, and remember that an empty LSP answer never proves the
-  absence of a symbol or an error. The mandatory checks are not cancelled by the
-  absence of the LSP.
+  absence of a symbol or an error. The mandatory checks remain mandatory.
 
 The LSP does not replace checks. After significant Python changes, run the
 repository's own lint, format check, type check and `pytest` on the affected tests;

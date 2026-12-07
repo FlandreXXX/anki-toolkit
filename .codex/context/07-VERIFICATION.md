@@ -15,9 +15,14 @@ the `testing` skill, the diagnosis of an unexpected failure by
   it, not because a document mentions it.
 - **A check proves a contract, not a claim.** Name the guarantee before choosing the
   suite: a shape, an exit code, an ordering, a recovery path, a pixel geometry.
-- **Synthetic inputs are the default.** No test needs the network, Anki, Docker or a
-  real user profile; kits build their own archives, JMdict excerpts and decks in
-  temporary directories. Live runs are opt-in and are never presented as CI results.
+- **Synthetic inputs are the default.** The default suite needs no external network,
+  no live Anki instance and no real user profile: kits build their own archives,
+  JMdict excerpts and decks in temporary directories. Two local prerequisites are
+  real and must be accounted for rather than hidden: `tests/test_dictionary_updates.py`
+  runs a `ThreadingHTTPServer` on `127.0.0.1` and therefore needs a working local
+  socket stack, and `tests/test_contour_geometry.py` requires Node.js on `PATH`
+  (it calls `shutil.which("node")` and fails loudly when Node is absent). Live runs
+  are opt-in and are never presented as CI results.
 - **A check that did not run is not a passing check.** Skipped, blocked and
   unavailable outcomes are reported as such.
 
@@ -31,8 +36,8 @@ the `testing` skill, the diagnosis of an unexpected failure by
 | `uv sync --locked --group visual` | the declared environment resolves and installs |
 | `pnpm --dir frontend install --frozen-lockfile`, `check`, `build` | the frontend type-checks, builds and produces the bundle the add-on serves |
 | `ruff format --check` | formatting, as configured in `pyproject.toml` |
-| `ruff check` | lint rules `E,F,I,UP,B,SIM,RUF,PTH` with the documented Unicode exceptions |
-| `pyright` | types in `src` and `tests` under `standard` mode |
+| `ruff check` | lint, with the rule selection and the documented exceptions from `pyproject.toml` |
+| `pyright` | types under the mode and over the paths declared in `[tool.pyright]` |
 | `pytest` | the whole default suite |
 | Chromium scenarios, Linux only, `ANKI_TOOLKIT_BROWSER_CHECK=1` | the built bundle driving real user actions |
 | `uv build` | wheel and sdist build |
@@ -52,7 +57,7 @@ agreement.
 | --- | --- |
 | `tests/test_config_model.py` | the schema is stated once: defaults, nested overrides, colour normalisation, ranges, schema-version handling, unknown keys, non-finite and huge numbers, `data_dir` rules |
 | `tests/test_config_io.py` | atomic save, temporary-file cleanup, mode preservation, symlink behaviour, BOM and UTF-8 handling, duplicate keys, size and nesting limits, override-before-validation, failure paths keep the previous content |
-| `tests/test_version_and_paths.py` | SemVer shape, version agreement across representations, `python -m` entry point, path independence from the working directory, and that importing the package does not import `aqt` |
+| `tests/test_version_and_paths.py` | SemVer shape, version agreement across representations, `python -m` entry point, path independence from the working directory, and that a subprocess importing `anki_toolkit` and `anki_toolkit.cli.main` leaves `aqt` and `PyQt6` out of `sys.modules` — the root package and the CLI entry, not every module of the package |
 | `tests/test_cli.py` | the CLI surface: help localisation, `--version`, `config show`/`validate`, `--json` documents, exit codes `0/1/2`, escaping of control sequences, cp1252 consoles, `--data-dir` precedence |
 | `tests/test_dictionary_archive.py` | archive limits, member and ratio checks, schema validation, index row limits and rollback |
 | `tests/test_dictionary_storage.py` | priority order, lookup semantics, addressed removal, index issues, targeted and full rebuild, recovery matrix |
@@ -62,11 +67,11 @@ agreement.
 | `tests/test_dictionary_diagnostics.py` | untrusted values never reach user-facing messages; messages stay Russian and safe |
 | `tests/test_jmdict.py` | JMdict streaming parse, lexical lifecycle, identifier detection, current-index requirements |
 | `tests/test_pitch_accent.py` | input grammar, width and composition, mora segmentation, `interpret` |
-| `tests/test_pitch_readings.py` | resolution order and reasons, limited alternatives, cancellation preserving the schema, cross-type source priority. Its expected readings come from `READING_ARTICLES` in `tests/dictionary_fixtures.py`, so a deliberate change of the resolution semantics edits both files together |
+| `tests/test_pitch_readings.py` | resolution order and reasons, limited alternatives, cancellation preserving the schema, cross-type source priority. Its expected readings and reasons are written out in the parametrisation, independently of the implementation; `READING_ARTICLES` in `tests/dictionary_fixtures.py` is a shared synthetic *input*, so a behaviour change is normally proved by adjusting the expectations, and the corpus changes only when the input contract does |
 | `tests/test_config_dialog.py` | the default configuration is published once; an import job resolves only its own confirmation |
-| `tests/test_ui_contract.py` | bridge action sets, dispatch paths, mutation group, phase and unit literals, display ranges shared with the frontend |
+| `tests/test_ui_contract.py` | three cross-language guarantees and no more: the bridge action set equals the union of the background groups, the local cases and `import`, with one dispatch path per action and a mutation group of exactly eight names; the Python `Phase`/`Unit` literals equal the TypeScript unions; `displayRanges` in `contour.ts` equals `DISPLAY_RANGES`. Field-by-field compatibility of every DTO, payload or scenario is **not** covered here |
 | `tests/test_ui_model.py` | no stale page after a concurrent removal, cross-service visibility, long stored entries valid on every UI path |
-| `tests/test_contour_geometry.py` | the real TypeScript contour module against independently written expected shapes and geometric invariants |
+| `tests/test_contour_geometry.py` | the real TypeScript contour module, run through Node against independently written expected shapes and geometric invariants, for the inputs the suite constructs |
 | `tests/test_visual_images.py` | frame comparison: change detection, rejection of empty or incompatible frames, condition verification, alias preservation, published result validation |
 | `tests/test_visual_browser.py` | the built bundle in Chromium: CRUD, appearance, editor, dictionary actions, error states |
 | `tests/test_e2e_reference.py` | the reference builder and verifier: APKG plus CrowdAnki plus raw dictionaries produce the expected notes, and the verifier rejects altered results |
@@ -98,21 +103,21 @@ in a clean checkout. A capture report (`capture.json`, a summary document) from 
 of these runs is evidence about the environment it ran in. It is not a contract and
 it is not a CI status.
 
-## Where each guarantee is proven
+## Where each guarantee is verified
 
 | Guarantee | Primary evidence |
 | --- | --- |
 | The configuration schema has one owner | `test_config_model.py` (schema keys versus serialisation), `test_ui_contract.py` (ranges) |
 | A saved configuration cannot be half-written | `test_config_io.py` (atomic replace, temporary-file cleanup, failure keeps the old content) |
 | The CLI contract (commands, JSON, exit codes) | `test_cli.py`, `test_dictionary_cli.py`, the CI run of the built wheel from outside the tree |
-| The package works without Anki | `test_version_and_paths.py` (no `aqt` after import) |
+| The package works without Anki | `test_version_and_paths.py` (no `aqt` or `PyQt6` after importing the package and the CLI entry point) |
 | Dictionary storage survives interruption | `test_dictionary_storage.py`, `test_dictionary_integrity.py`, `check_legacy.py` |
 | Archive input cannot escape its limits | `test_dictionary_archive.py` |
 | Updates cannot silently overwrite changed data | `test_dictionary_updates.py`, `test_dictionary_integrity.py` |
 | Reading resolution follows one documented order | `test_pitch_readings.py` |
 | Mora segmentation follows one documented table | `test_pitch_accent.py` |
-| Python and TypeScript agree on the payload | `test_ui_contract.py` |
-| The contour geometry stays one implementation | `test_contour_geometry.py` (real module through Node) |
+| The documented cross-language payload literals agree | `test_ui_contract.py` (action sets and dispatch, mutation group, phases and units, display ranges) |
+| The contour geometry module computes the expected shapes | `test_contour_geometry.py` (real module through Node); that no second implementation exists is an architectural rule, not a result of this suite |
 | The window still behaves for a user | `test_visual_browser.py`, the native capture runs |
 | Version representations agree | `test_version_and_paths.py`, the CI consistency step |
 | The distribution contains what it must | the CI packaging and wheel-content steps; `pyproject.toml` build targets |
@@ -124,8 +129,14 @@ it is not a CI status.
   isolated Docker stands.
 - A routine check that failed **unexpectedly** → `systematic-debugging`; the failure
   is not cleared by retrying and not cleared by weakening an assertion.
-- A visible change → `visual-development` for the loop and the capture procedure,
-  with the commands from [`docs/visual-testing.md`](../../docs/visual-testing.md).
+- A visible change, and a review of a visible surface → `visual-development` for the
+  loop and the capture procedure, with the commands from
+  [`docs/visual-testing.md`](../../docs/visual-testing.md); a review without edit
+  rights stays a review.
+- Reviewing tests, or choosing what proves a behaviour change → `testing`; it applies
+  to reviewing a test design as much as to writing one.
+- Reviewing Python code without edits → `python-best-practices`, together with the
+  owner document of the changed area.
 - Publication and what may be claimed in a PR → `git-workflow`;
 - A check for a change outside this repository's code (documentation, agent
   infrastructure) → the plainest honest evidence: link resolution, a run of the

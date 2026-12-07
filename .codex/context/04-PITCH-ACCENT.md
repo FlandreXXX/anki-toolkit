@@ -7,7 +7,7 @@ status and exit code, is [`docs/pitch-accent.md`](../../docs/pitch-accent.md); t
 end-to-end validation procedure is
 [`docs/pitch-accent-testing.md`](../../docs/pitch-accent-testing.md). This document
 is the map: which module owns which decision, why a change has to go through that
-owner and what proves it.
+owner and which check can verify it.
 
 ## The owner
 
@@ -32,39 +32,80 @@ tests avoid a real database and how a future caller could supply another source.
 
 ## From a query to a result
 
-1. **Parsing.** `parse_input` in `reading.py` accepts `{工場}`,
-   `こうば{工場}`, `こうば,こうじょう{工場}` and `*{工場}`. The braces and the list
-   separator are ASCII. The spelling may contain kana, kanji, Latin letters
-   (including full-width, folded by `core.text`), and `々〆〇・`. An empty field or
-   plain text without braces is not a query at all; called explicitly it yields
-   `invalid_input`. Empty elements, duplicates after kana normalisation, `*` mixed
-   with a list, HTML, inner spaces and nested braces are rejected in the same place.
-2. **Mode.** `parse_request` decides one of `single`, `multiple`, `all` (or the
-   implicit automatic mode) and reports it in the schema-2 document. An explicit
-   reading survives even when JMdict does not list it.
-3. **Reading candidates.** `resolution.py` asks the dictionary for
-   `lookup_readings(term)`, which returns lexical facts from JMdict, from the user
-   records and from the accent index. User readings outrank external ones; for
-   external readings the ranking compares frequency labels and the `nfXX` group of
-   the reading itself first, then the same evidence for the spelling, then
-   restricted-usage labels, then the configured source priority, then the stable
-   in-source order. `_rank()` returns that key as a five-component tuple and
-   `_candidates()` selects `max()` of it. The tables `_COMMON`,
-   `_SECONDARY_COMMON`, `_LIMITED`, `_READING_LIMITED`, `_SPELLING_LIMITED` and the
-   regex `_FREQUENCY_GROUP` are the owner of the label vocabulary; a new JMdict
-   label is added there, not sprinkled through the comparison.
+1. **One pair and the full request are different parsers.** `parse_input` in
+   `reading.py` accepts exactly one explicit pair, `{工場}` or `こうば{工場}`, and
+   returns a `PitchInput`; every other form is rejected there — an empty field fails
+   the pair pattern, and a comma list fails the reading validation, which admits kana
+   only. `parse_request` owns the whole grammar and returns a `ReadingRequest` whose
+   `mode` is one of `auto`, `single`, `multiple` or `all`:
 
-   **The terminal tie-break is positional and it is a real limitation.** When all
-   five components tie — for example a pair whose readings carry no `re_pri`,
-   `ke_pri` or `nfXX` evidence at all — `_selection_reason()` returns
-   `source_order` and the winner is simply the first candidate the dictionary
-   supplied, i.e. the first `<r_ele>` of the entry. No frequency signal exists in
-   that case, so a "wrong reading" report for such a pair is about the missing
-   evidence or about this fallback, not about a broken comparison. The fix belongs
-   in `resolution.py` (a stronger tie-break), never in the dictionary, the CLI or
-   the frontend; and `tests/test_pitch_readings.py` plus
-   `tests/dictionary_fixtures.py` (`READING_ARTICLES`) encode the currently expected
-   readings, so a deliberate semantics change must update both.
+   | Input | Mode | `inputs` |
+   | --- | --- | --- |
+   | `{工場}` | `auto` | empty: the dictionary supplies the reading |
+   | `こうば{工場}` | `single` | one pair |
+   | `こうば,こうじょう{工場}` | `multiple` | the listed pairs, kept in the written order |
+   | `*{工場}` | `all` | empty: every known reading is analysed |
+
+   `parse_request` is the entry point above both; `analyze_request()` dispatches on
+   the mode, and `parse_input` is the single-pair path that `analyze()` itself uses.
+   Keep both functions: the single-pair contract is a supported API, not a leftover.
+   The braces and the list separator are ASCII. The spelling may contain kana,
+   kanji, Latin letters (including full-width, folded by `core.text`), and `々〆〇・`.
+   An empty field or plain text without braces is not a query at all; called
+   explicitly it yields `invalid_input`. Empty elements, duplicates after kana
+   normalisation, `*` mixed with a list, HTML, inner spaces, nested braces and a
+   reading whose morae cannot be segmented are rejected while parsing.
+2. **An explicit reading survives even when JMdict does not list it.** The
+   dictionary is asked for the exact pair, and an unknown pair yields
+   `reading_mismatch` rather than a silent re-selection.
+3. **Reading candidates.** For `auto` and `all`, `resolution.py` asks the dictionary
+   for `lookup_readings(term)`. `storage.lookup_readings()` returns lexical facts
+   from JMdict, from the user records and from the accent index, sorted by the
+   installed source order; inside one entry `lexical.facts()` follows the record
+   order of the article. That input order is significant: it is what a tie falls
+   back to.
+
+   `_candidates()` groups the facts by normalised reading and then:
+
+   - drops the readings that cannot be segmented into morae
+     (`_technically_usable`, the same table as the display path);
+   - drops a candidate whose facts are all search-only (`sk`) records when the same
+     source, revision and entry also provide an ordinary reading;
+   - restricts the set to the user readings when any candidate comes from the user
+     source, and reports `user_priority`;
+   - otherwise scores every remaining candidate with `_rank()` and takes `max()`.
+
+   `_rank()` is a five-component tuple, and only these five components are compared:
+   the commonness of the *reading*, the `nfXX` frequency group of the reading, the
+   commonness of the *spelling*, the frequency group of the spelling, and the usage
+   rank. The source and the position inside an article are **not** components of the
+   tuple; they act only through the order in which the candidates arrive. The tables
+   `_COMMON`, `_SECONDARY_COMMON`, `_LIMITED`, `_READING_LIMITED`,
+   `_SPELLING_LIMITED` and the regex `_FREQUENCY_GROUP` are the owner of the label
+   vocabulary; a new JMdict label is added there, not sprinkled through the
+   comparison.
+
+   **A complete tie is a positional fallback, and that is a real limitation.** When
+   all five components are equal — for example a pair whose readings carry no
+   `re_pri`, `ke_pri` or `nfXX` evidence at all — `_selection_reason()` returns
+   `source_order`, `max()` keeps the first candidate of the supplied order, and the
+   winner is the first candidate in that order, which `storage.lookup_readings()`
+   sorted by installed source priority and, inside a source, by record order. It is
+   therefore the first reading of the highest-priority source that supplies one, not a
+   universal first `<r_ele>` of a JMdict article. The same tie can be broken between
+   different dictionary kinds:
+   `tests/test_pitch_readings.py`,
+   `test_source_priority_breaks_tie_across_dictionary_types`, pins exactly that
+   behaviour, and `lexical.facts()` is the owner of the order of readings inside one
+   article.
+
+   A reported wrong reading is therefore not automatically an algorithm defect.
+   Separate the cases before choosing a response: the evidence is missing (no
+   frequency or commonness label applies), the behaviour is this documented
+   limitation, the installed priority or the input order decides the outcome, or the
+   comparison itself is wrong. Only the last case is a defect of `resolution.py`, and
+   a stronger tie-break is a decision to be justified against the public contract,
+   not a default fix.
 
    The complete `reason` vocabulary of the schema-2 document is `only_reading`,
    `user_priority`, `reading_commonness`, `reading_frequency_group`,
@@ -87,23 +128,36 @@ tests avoid a real database and how a future caller could supply another source.
    including the legacy division of mixed kana, and return the documented
    ambiguity marker instead of guessing.
 6. **Variants and selection.** `analyze()` collects the accent variants for the
-   exact pair, interprets each one, records the rejection diagnostic and selects the
-   first interpretable variant: user variants first, then the installed priority
-   order, then source identifier, record order and variant order. If all matches are
-   unusable the status is `invalid_accent`.
+   exact pair — `storage.lookup()` orders them by installed priority, source
+   identifier, record order and variant order, with the user variants of an exact
+   pair first — interprets each one, records a rejection diagnostic for an
+   uninterpretable position, and selects the first variant that produced a contour.
+   `selection_reason` is `first_valid` when that is the first match and
+   `first_valid_after_rejections` otherwise. If every match is unusable the status
+   is `invalid_accent`. The selection never reconsiders the reading: it decides only
+   which accent of the already chosen pair is displayed.
 
 ## Statuses and the document
 
-The single-pair document is `schema_version: 1` with `input`, `term`, `reading`,
-`normalized_term`, `display_reading`, `morae`, `variants`, `selected`,
-`selection_reason` and `diagnostic`. The multi-reading document is
-`schema_version: 2` with `mode`, `term`, `reason`, `candidates` and `analyses`,
-where each element of `analyses` is a schema-1 document. `cli/pitch.py`
-(`json_document()`) builds both, and the status-to-exit-code map there is the
-contract: `found`/`partial` → `0`, `not_found`/`reading_mismatch`/`no_accent`/
-`reading_not_found` → `3`, `dictionary_unavailable`/`no_accent_dictionary`/
-`no_reading_dictionary` → `4`, `invalid_input`/`invalid_accent` → `5`, with a
-dictionary-level error taking the code of its `ErrorKind`.
+The single-pair document is `schema_version: 1`. `cli/pitch.py:json_document()`
+builds it from the `Analysis` record and the parsed input: `status`, `input`,
+`term`, `reading`, `normalized_term`, `display_reading`, `morae`, `variants`,
+`selected`, `selection_reason` and `diagnostic`. The multi-reading document is
+`schema_version: 2`: `status`, `input`, `mode`, `term`, `reason`, `candidates`,
+`analyses` and `diagnostic`, where each element of `analyses` is itself a schema-1
+document. Which schema a field lands in matters: a caller that reads a schema-1 key
+from a schema-2 answer sees nothing rather than an error.
+
+The exit code is decided in `cli/pitch.py:run()` in two steps. A diagnostic carrying
+a dictionary `kind` returns the code of that `ErrorKind` first. Otherwise the status
+map applies: `found` and `partial` → `0`; `not_found`, `reading_mismatch`,
+`no_accent` and `reading_not_found` → `3`; `dictionary_unavailable`,
+`no_accent_dictionary` and `no_reading_dictionary` → `4`; `invalid_input` and
+`invalid_accent` → `5`; `dictionary_error` → the highest code among the per-analysis
+kinds, `4` when there is none. A cancellation becomes a `diagnostic` with
+`ErrorKind.CANCELLED` and keeps the schema of the request, which is why
+`tests/test_pitch_readings.py`, `test_cancelled_analysis_preserves_schema`, pins both
+documents.
 
 `morae` carry `text`, `start` and `end` as half-open indices in Python code points
 of `display_reading`. A JavaScript consumer must convert them to UTF-16 indices; a
@@ -144,3 +198,14 @@ cancellation, source priority across dictionary kinds),
 select, single, batch, deck), and the reference verifier
 (`tests/e2e/verify_reference.py`) for an end-to-end claim. The geometry assertions
 belong to the frontend check, not here.
+
+The resolution suite is worth reading before changing either side of it. In
+`test_resolution` the expected readings and the expected `reason` are written out in
+the parametrisation, independently of the implementation; the synthetic JMdict corpus
+`READING_ARTICLES` in `tests/dictionary_fixtures.py` is an *input* of that suite,
+shared by the other resolution tests. Changing the algorithm with unchanged inputs is
+exactly the regression this suite must catch, so a semantics change is expected to
+change the expectations — and may legitimately leave the corpus untouched. Add or
+adjust a fixture only when the input contract itself needs to change, and separate
+that from the expected result: editing both sides in one go is how a real regression
+is hidden. A review of these tests is a change of evidence, not of the product.

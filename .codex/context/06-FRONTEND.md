@@ -18,7 +18,7 @@ frontend/src/
   Dictionaries.svelte      installed sources, catalogue, priority, updates
   Words.svelte             paged list of user entries
   Editor.svelte            create/edit one user entry, tone per mora
-  Analysis.svelte          the word check page and its result view
+  Analysis.svelte          the word analysis page and its result view
   Confirm.svelte           confirmation dialog (shadcn-svelte alert dialog)
   analysis-query.svelte.ts reactive query object shared by the page and the preview
   bridge.ts                the typed Python contract and the transport
@@ -61,8 +61,8 @@ module that talks to the host:
 
 - transports: `window.pycmd` when the host marker meta is present, otherwise an
   injected `window.ankiToolkitTransport` used by the browser harness;
-- `connect()` waits up to five seconds for `pycmd` to appear and fails loudly when a
-  native host never becomes reachable;
+- `connect()` waits for `pycmd` to appear with a deadline in the module and fails
+  loudly when a native host never becomes reachable;
 - `start()` returns `{id, result}` so a caller can cancel by identifier; `call()` is
   the promise form;
 - replies arrive as an `anki-toolkit:reply` custom event and are matched by request
@@ -75,7 +75,10 @@ The contract types (`Config`, `Entry`, `Contour`, `EntryView`, `EntryPage`,
 `Update`, `Phase`, `Unit`, `Progress`) must stay in step with the Python payloads in
 `src/anki_toolkit/anki/ui_model.py`. `Display` metrics in particular mirror
 `DisplayConfig`; `displayRanges` in `contour.ts` mirrors `DISPLAY_RANGES` in
-`src/anki_toolkit/core/config.py`, and `tests/test_ui_contract.py` compares both.
+`src/anki_toolkit/core/config.py`. What the contract test compares mechanically is
+narrower than the whole type list: the action set, the mutation group, the `Phase` and
+`Unit` literals and the display ranges. The remaining DTO fields are held together by
+the two type declarations and by the browser and native runs.
 
 ## Contour geometry: one owner
 
@@ -98,21 +101,22 @@ Its header states the contract, and the module really enforces it:
   stroke)`, so the visible rise and fall are derived from the glyph ink, the
   `padding` and the `width`; the sharpness of a step comes from `radius` and the mora
   boundary, both clamped in `polyline()`;
-- corner rounding of each turn is limited by the air around the adjacent glyph ink,
-  computed in `corner()` as a function of the horizontal and vertical clearance; the
-  `CORNER_CLEARANCE` constant is used by the DOM half, not by `contourLayout()`;
+- corner rounding of each turn is limited by the clearance around adjacent glyph
+  bounds, computed in `corner()` as a function of the horizontal and vertical
+  clearance; the `CORNER_CLEARANCE` constant is used by the DOM-facing component,
+  not by `contourLayout()`;
 - `displayRanges` clamps `outline_width`, `corner_radius`, `padding` and
   `font_scale`; a width of zero hides the line without destroying the reading;
 - the tail width is drawn only when the following tone is known.
 
-`PitchContour.svelte` is the DOM half: it measures each glyph with a canvas and a
-`ResizeObserver`, feeds the boxes to `contourLayout()`, renders the resulting path
-and gradient, exposes an optional per-mora tone interaction for the editor, and
-provides an accessible description through `describeContour()`. It also owns what
-the geometry module deliberately does not: the base font sizes per surface (18 px in
-the word list, 30 px in the editor and for the analysis alternatives, 44 px in the
-preview and for the preferred result), multiplied by `style.fontScale`, and the
-inter-mora spacing derived from `stroke / 2 + CORNER_CLEARANCE`. Because
+`PitchContour.svelte` is the DOM-facing component: it measures each glyph with a
+canvas and a `ResizeObserver`, feeds the boxes to `contourLayout()`, renders the
+resulting path and gradient, exposes an optional per-mora tone interaction for the
+editor, and provides an accessible description through `describeContour()`. It also
+owns what the geometry module deliberately does not: the base font size per surface,
+multiplied by `style.fontScale`, and the inter-mora spacing derived from
+`stroke / 2 + CORNER_CLEARANCE`. The per-surface sizes and the spacing constant live
+in the component and its module; read them there instead of relying on a copy here. Because
 `outline_width`, `corner_radius` and `padding` are absolute CSS pixels while
 `font_scale` changes only the reading size, a padding that must follow the font size
 is a change of that relationship, not of a configuration value.
@@ -131,15 +135,19 @@ forbidden: it diverges silently, and no test compares it with the owner.
   `[data-theme='dark']`, so the theme is applied by attribute rather than by a class
   flip scattered across components.
 - `vite.config.ts` sets `base: './'` (the bundle is served from an add-on path), the
-  `chrome120` build target (the Anki web view), the output directory
+  browser build target for the Anki web view, the output directory
   `../src/anki_toolkit/resources/configuration`, the fixed file names
   `configuration.js` and `configuration[extname]`, the `$lib` alias, and a
-  `THIRD-PARTY-NOTICES.md` licence bundle.
+  `THIRD-PARTY-NOTICES.md` licence bundle. The exact target and output settings are
+  configuration: read `vite.config.ts`, which owns them.
 - The two fixed file names are a contract with the add-on: `config_dialog.py`
   exports exactly `configuration.css` and `configuration.js` to the web view. A
   renamed chunk disappears from the window.
-- `pnpm-workspace.yaml` pins the release-age exception for the Svelte version; do not
-  remove it to make an install pass.
+- `pnpm-workspace.yaml` carries a release-age exception (`minimumReleaseAgeExclude`)
+  for the Svelte version currently pinned. It exists for that pin and is reviewed
+  when the dependency is deliberately updated or the need disappears; do not remove
+  it to make an install pass, and do not extend or shrink it as part of a
+  documentation or check change.
 
 ## Visual iteration and checks
 

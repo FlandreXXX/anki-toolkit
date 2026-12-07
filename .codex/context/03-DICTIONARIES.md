@@ -37,12 +37,15 @@ place: it is unreachable from the other interface and diverges from the index.
 
 ## Sources
 
-Two dimensions are easy to confuse. `Source.format` is the *family* (`3` for a
-Yomitan archive, `"jmdict"`, `"user"`); `Source.channel` is the *publication
-channel* (`"local"`, `"yomitan"`, `"github_release"`, `"edrdg"`). A source can be a
-Yomitan archive published over `github_release` (Kanjium), a Yomitan archive that
-self-publishes an `indexUrl` (`yomitan`), a plain local archive (`local`), JMdict
-(`jmdict` over `edrdg`) or the user records (`user` over `local`).
+Two dimensions are easy to confuse, and they are independent. `Source.format` is the
+*family* (`3` for a Yomitan archive, `"jmdict"`, `"user"`); `Source.channel` is the
+*publication channel* (`"local"`, `"yomitan"`, `"github_release"`, `"edrdg"`). A
+source can be a Yomitan archive published over `github_release` (Kanjium), a Yomitan
+archive that self-publishes an `indexUrl` (`yomitan`), a plain local archive
+(`local`), JMdict (`jmdict` over `edrdg`) or the user records (`user` over `local`).
+A new format may reuse an existing channel, and a new channel may carry an existing
+format: neither dimension implies the other. `storage._source()` is the only place
+that constrains the pair, through `expected_channels` and `expected_capabilities`.
 
 - `kanjium` — a Yomitan ZIP published as a GitHub release of the pitch-accent
   converter. The catalogue pins the release, its data revision, its record and
@@ -68,28 +71,34 @@ validated on import and again at the UI-model boundary (`anki/ui_model.py`,
 
 ### Adding a source: the real chokepoints
 
-A new catalogued source is not a matter of adding one dictionary entry. These are
-the places that currently bind the catalogue to two sources, and a change must
-touch them together:
+A new source is rarely one catalogue entry, but the set of places that must change
+follows from the kind of source, not from a fixed list. These are the current
+integration points; check which of them the new source actually touches instead of
+editing all of them:
 
 - `_CATALOG` and `DictionaryService.install()` — installation resolves the
-  identifier through the catalogue and otherwise reports `UNKNOWN_SOURCE`.
-- `service._consistent()` and `service._catalog()` — they pin the
-  `github_release` channel, the release asset name and the download root
-  (`_KANJIUM_DOWNLOAD_ROOT`) to Kanjium. A second GitHub-release source needs that
-  root and the asset handling generalised, not a second hardcoded copy.
-- `service.import_archive()` — it attaches publication metadata only for the
-  Kanjium identifier; another published archive needs the same treatment or it
-  imports as a plain local source.
+  identifier through the catalogue and otherwise reports `UNKNOWN_SOURCE`. A source
+  that is not installable from the catalogue (a local archive, a user-imported ZIP)
+  does not need an entry here.
+- `service._consistent()` and `service._catalog()` — they pin the `github_release`
+  channel, the release asset name and the download root
+  (`_KANJIUM_DOWNLOAD_ROOT`) to Kanjium. Only a second *GitHub-release* source needs
+  that root and the asset handling generalised; a source on another channel does not.
+- `service.import_archive()` — it attaches publication metadata only for the Kanjium
+  identifier; another published archive needs the same treatment or it imports as a
+  plain local source.
 - `Source` in `model.py` — `channel` is a closed `Literal`, and `format` is
-  `SourceFormat = Literal[3, "jmdict", "user"]`; a new family widens both.
+  `SourceFormat = Literal[3, "jmdict", "user"]`. Widen `format` only for a new
+  family, `channel` only for a new publication channel, and neither when an existing
+  value already covers the source.
 - `storage._source()` — saved rows are re-validated against the allowed channel and
   capability sets per format (`expected_channels`, `expected_capabilities`); a
   channel that is not listed there makes the stored data unreadable with
   `METADATA_MISMATCH` instead of failing loudly at write time.
 - `frontend/src/bridge.ts` — the `Source` type duplicates `format` and `channel`
   for the interface, and `Dictionaries.svelte` hides the update action for a local
-  channel; both must follow a widened set.
+  channel; both must follow a widened set, and neither changes for a source that
+  reuses existing values.
 - `docs/dictionaries.md` — the public command table and the status lists are the
   user-facing contract of the new source.
 
@@ -177,9 +186,19 @@ change the stored representation without a migration path and a recovery test:
 
 ## Updates and network access
 
-Lookup, listing and rendering never touch the network. Download happens only on an
-explicit `install`, `update` or `check-updates`.
+A lookup, a listing or a rendering does not touch the network, and neither does the
+ordinary analysis path. A download happens on an explicit `install`, `update` or
+`check-updates`, and there is exactly one automatic path beside them: the
+configuration window's own update check.
 
+- **The automatic check is opt-in and bounded.** `frontend/src/App.svelte` calls
+  `claimCheck` and then `checkUpdates()` when the dictionaries page opens, the stored
+  configuration has `dictionaries.check_for_updates`, at least one installed source
+  has a revision and a non-local channel, and no operation is running.
+  `config_dialog.py` answers `claimCheck` with the same configuration flag and a
+  session-level guard that permits one automatic check per hour
+  (`last_automatic_check`, `monotonic()`). Both conditions must hold; turning the
+  configuration flag off disables the whole automatic path.
 - `network.py` permits public HTTPS only, at TLS 1.2 or above, with certificate
   verification and a public-address check on every redirect. Name resolution runs in
   a child process with its own budget, so cancellation and timeouts are real.
@@ -196,8 +215,9 @@ explicit `install`, `update` or `check-updates`.
   among the individual errors.
 
 `tests/test_dictionary_updates.py` drives the whole lifecycle against a local
-synthetic HTTP server; the transport is injectable through `DictionaryService(...,
-_transport=...)`, which is how the tests stay offline.
+synthetic HTTP server bound to `127.0.0.1` and an injected transport, so the suite
+uses no external network; `DictionaryService(..., _transport=...)` is the injection
+point. "Offline" here means no external host, not "no local sockets".
 
 ## Diagnostics and recovery
 
@@ -221,8 +241,8 @@ failure path needs a kind, a user-facing Russian message and a test in
 
 - **Storage boundary**: the service owns everything inside the data directory. It
   never writes outside it and never assumes the directory exists.
-- **Network boundary**: only `network.py`, only through the service, only on an
-  explicit command.
+- **Network boundary**: only `network.py`, only through the service, and only on an
+  explicit command or through the bounded automatic check described above.
 - **Responsibility boundary**: the service returns typed facts about spellings,
   readings, accents and lexical entries. Choosing a reading, segmenting morae and
   interpreting a contour belong to [`04`](04-PITCH-ACCENT.md). Rendering belongs to

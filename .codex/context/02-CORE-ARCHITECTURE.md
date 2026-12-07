@@ -23,11 +23,13 @@ style:
 
 - `src/anki_toolkit/core/` depends only on the standard library. A dependency added
   there reaches both interfaces at once and is the hardest kind to remove.
-- `src/anki_toolkit/anki/` is the **only** place allowed to import `aqt` and Qt. The
-  guarantee is executable: `tests/test_version_and_paths.py`,
-  `test_package_does_not_import_aqt`, asserts that importing the package leaves
-  `aqt` out of `sys.modules`. A change that imports `aqt` anywhere else breaks that
-  test and the "works without Anki" promise.
+- `src/anki_toolkit/anki/` is the **only** place allowed to import `aqt` and Qt. One
+  probing test exists for that rule: `tests/test_version_and_paths.py`,
+  `test_package_does_not_import_aqt`, runs a subprocess that imports `anki_toolkit`
+  and `anki_toolkit.cli.main` and asserts that neither `aqt` nor `PyQt6` appears in
+  `sys.modules`. It guards the two entry points a package consumer touches, not every
+  importable module, so it is a tripwire for the "works without Anki" promise rather
+  than a proof about the whole tree.
 - The CLI contains no domain logic. It resolves arguments and paths, calls the core
   or a subsystem, and renders the result. A rule implemented in `cli/` is
   unreachable from the add-on and therefore a defect.

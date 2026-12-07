@@ -3,7 +3,7 @@
 What is where in the tracked repository, which directories are sources and which
 are generated, where the persistent and local agent materials live, and which
 owner answers which question. The content of each subsystem is in its own
-document; this one is the geography.
+document; this document maps the repository layout.
 
 ## Purpose in one paragraph
 
@@ -154,8 +154,10 @@ Inside `.codex/local/`, the directory of a task is named after its meaning
 contains `meta/body.md` as the single canonical PR description, plus `scripts/`,
 `coderabbit/`, `reports/` and `worktrees/` when they are actually needed. Only the
 needed categories are created; there is no mandatory manifest, action log,
-generator or state format. The detailed lifecycle, including the search order and
-the ownership of a continuation, belongs to
+generator or state format. The owner's own prompts are kept in
+`.codex/local/prompt/`, outside any task directory, because a prompt is the input
+of a task and is not reused as its evidence. The detailed lifecycle, including the
+search order and the ownership of a continuation, belongs to
 [`pr-lifecycle.md`](../../.agents/skills/git-workflow/references/pr-lifecycle.md),
 § 2; this file only places the area.
 

@@ -161,8 +161,8 @@ requires a separate current explicit user instruction for a specific PR:
   justified permission, and not only for a technical reason;
 - changing the base, closing a PR and deleting unknown remote branches.
 
-The absence of user objections, a green CI, a successful push and the existing
-Draft PR do not extend the powers. The shared rule and its owner are `AGENTS.md`,
+The absence of user objections, a passing check run, a successful push and the existing
+draft pull request do not extend the powers. The shared rule and its owner are `AGENTS.md`,
 section "Git and publication".
 
 ## Invariants
@@ -173,7 +173,7 @@ section "Git and publication".
   a new task in an already open PR does not create a second directory and does not replace
   the description of the previous tasks. A continuation uses the previous directory, branch and PR;
   the directory layout and the preservation of materials are in `references/pr-lifecycle.md`.
-- The unit of versioning is an independent task, not a PR and not an execution
+- The unit of work for versioning purposes is an independent task, not a PR and not an execution
   iteration; the SemVer level is assessed per `AGENTS.md`, section "Versioning".
   The boundary is set by the closure of the previous result: after the result is delivered with the final
   report, the next direct assignment of the owner is a new task and a separate bump,
@@ -199,10 +199,15 @@ section "Git and publication".
   remote branches is of the same order.
 - The PR description is passed as a verified file; in the mode without a local CLI —
   as a verified full value through the API with a mandatory re-read.
-- The PR description has no manual line breaks inside a paragraph, a list item or a
-  table row: each occupies exactly one line. This is a hard formatting requirement of
-  `references/pr-body.md`, § 5 and § 7, checked before every creation and every update.
-  Generated prose is reflowed, never trusted as written.
+- A prose paragraph of the PR description has no manual width-based line breaks: it
+  occupies exactly one physical line, at the top level and as the continuous text of a
+  list item, and a GFM table row is one physically whole line. Markdown that is
+  structurally line-based — headings, list markers, nested elements, separate
+  paragraphs inside a list item, fenced and indented code, block quotes — keeps the
+  lines and indentation its syntax requires; that exemption never licenses wrapping
+  prose by width. This is a hard formatting requirement of `references/pr-body.md`,
+  § 5 and § 7, checked before every creation and every update. Reflow generated prose
+  and verify its formatting before publication.
 - Do not weaken the applicable repository checks and do not invent fictitious checks
   for the sake of a green result. Bypassing checks is forbidden.
 - Do not treat a successful check run as proof for another revision of the description

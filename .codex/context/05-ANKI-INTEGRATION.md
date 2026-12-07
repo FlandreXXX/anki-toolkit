@@ -10,8 +10,12 @@ adapter.
 ## The owner
 
 `src/anki_toolkit/anki/` is the only area allowed to import `aqt` and Qt. Everything
-else in the package must keep working with no Anki installed; the guarantee is
-asserted by `tests/test_version_and_paths.py`, `test_package_does_not_import_aqt`.
+else in the package must keep working with no Anki installed; the executable
+tripwire is `tests/test_version_and_paths.py`, `test_package_does_not_import_aqt`,
+which imports the root package and the CLI entry point in a subprocess and checks
+that `aqt` and `PyQt6` stayed out of `sys.modules`. It covers those entry points,
+not every module, so the architectural rule remains the rule and the test is its
+partial evidence.
 
 | Module | Owns |
 | --- | --- |
@@ -73,8 +77,9 @@ Anki.
 `ConfigDialog` is a `QDialog` hosting an `AnkiWebView`. It renders a minimal host
 document (`<div id="app">`, a viewport meta, a host marker meta
 `anki-toolkit-host`, the stylesheet and the module script) through `stdHtml()` with
-`default_css=False`, so Anki's own styling does not leak in. The window title is
-`Anki Toolkit`, the minimum size is 430×390 and the initial size is 1100×760.
+`default_css=False`, so Anki's own styling does not leak in. The window title and the
+two sizes are set in the constructor (`setMinimumSize`, `resize`); read them there
+rather than from this document.
 
 Closing is two-phase: while the page has not signalled readiness the dialog closes
 immediately; afterwards it sends `closeRequested` and lets the interface decide, so
@@ -91,7 +96,8 @@ The transport is the web view `pycmd` bridge with the `anki-toolkit:` prefix.
 
 - **Request shape**: `{"id", "action", "args"}` exactly — the dispatcher rejects any
   other key set, a non-integer identifier, an identifier that does not increase, a
-  non-string action, non-object args, and a command longer than 256 000 characters.
+  non-string action, non-object args, and an over-long command (the bound is a
+  constant in `config_dialog.py`, not a documented product limit).
 - **Replies**: `{"ok": true, "value": ...}` or `{"ok": false, "error": {...}}`. Errors
   become `{"kind", "message"}`; an unexpected exception is logged and reported as
   `unexpected` with a safe Russian message.
@@ -106,7 +112,8 @@ The transport is the web view `pycmd` bridge with the `anki-toolkit:` prefix.
   `import`. `tests/test_ui_contract.py`, `test_bridge_actions_have_one_dispatch_path`
   enforces it, together with the invariant that the mutation group is exactly
   `priority`, `saveEntry`, `removeEntry`, `install`, `verify`, `rebuild`,
-  `removeSource`, `update`.
+  `removeSource`, `update`. That is the whole of that test: it compares action names
+  and groups, and says nothing about the fields of an individual payload.
 - **Concurrency.** `mutation` and `updates` refuse to start while the same group is
   running; read actions are allowed in parallel and are matched to the page by their
   request identifier.
@@ -133,17 +140,19 @@ service:
   in `bridge.ts`, including the schema-2 `candidates` list;
 - `entry_view()` adds morae and interpreted contours for the editor and the word
   list, with `compact` limiting the contours on the list page;
-- `entries()` serves a page of 24 records from a cached snapshot with a revision
-  counter, retrying when a concurrent mutation invalidated the snapshot; the loop is
-  the reason a stale page is never published (`tests/test_ui_model.py`,
+- `entries()` serves one page of `PAGE_SIZE` records from a cached snapshot with a
+  revision counter, retrying when a concurrent mutation invalidated the snapshot; the
+  loop is the reason a stale page is never published (`tests/test_ui_model.py`,
   `test_entries_does_not_publish_snapshot_read_before_removal`);
 - `saveConfig` compares and writes the configuration through the add-on manager and
   then re-reads it, refusing a silent divergence; the data directory cannot be
   changed from the appearance draft.
 
 The `PAGE_SIZE`, the payload keys and the enum-like strings are shared with
-TypeScript; `tests/test_ui_contract.py`, `test_progress_uses_python_phases_and_units`
-proves that the Python `Literal` sets and the TypeScript unions agree.
+TypeScript. `tests/test_ui_contract.py`, `test_progress_uses_python_phases_and_units`
+compares the `Phase` and `Unit` literals with the TypeScript unions only; a new key
+in an individual payload is checked by the type declarations on both sides and by the
+browser or native run, not by that test.
 
 ## Environment boundary
 
