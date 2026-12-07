@@ -1,20 +1,10 @@
 # Project map
 
-What is where in the tracked repository, which directories are sources and which
-are generated, where the persistent and local agent materials live, and which
-owner answers which question. The content of each subsystem is in its own
-document; this one is the geography.
+What is where in the tracked repository, which directories are sources and which are generated, where the persistent and local agent materials live, and which owner answers which question. The content of each subsystem is in its own document; this one is the geography.
 
 ## Purpose in one paragraph
 
-`anki-toolkit` is one Python package with one shared core, reached through two
-interfaces: a command-line tool and an Anki Desktop add-on whose configuration
-window is a Svelte application. The product adds information Anki does not show by
-itself; the first module is Japanese pitch accent. Public behaviour is documented
-in `README.md` and `docs/`, and the architecture summary — module owners, dependency
-direction, implemented and missing features — is
-[`docs/architecture.md`](../../docs/architecture.md). That document is the public
-owner of the subsystem boundaries; this file owns the *repository's* geography.
+`anki-toolkit` is one Python package with one shared core, reached through two interfaces: a command-line tool and an Anki Desktop add-on whose configuration window is a Svelte application. The product adds information Anki does not show by itself; the first module is Japanese pitch accent. Public behaviour is documented in `README.md` and `docs/`, and the architecture summary — module owners, dependency direction, implemented and missing features — is [`docs/architecture.md`](../../docs/architecture.md). That document is the public owner of the subsystem boundaries; this file owns the *repository's* geography.
 
 ## Tracked structure
 
@@ -53,9 +43,7 @@ tests/                        test suites, benchmarks and E2E harnesses
 | `anki/` | Anki registration, configuration window, web bridge, UI model; the only place that may import `aqt`/Qt | [`05`](05-ANKI-INTEGRATION.md) |
 | `resources/configuration/` | **generated** bundle of the Svelte build; ignored by Git, produced by `pnpm --dir frontend build`; absent in a clean checkout | [`06`](06-FRONTEND.md) |
 
-`resources/` does not exist in a clean checkout. It appears when the frontend is
-built and is packaged as an artefact; never edit it by hand and never treat its
-contents as a source of behaviour.
+`resources/` does not exist in a clean checkout. It appears when the frontend is built and is packaged as an artefact; never edit it by hand and never treat its contents as a source of behaviour.
 
 ### `frontend/`
 
@@ -78,9 +66,7 @@ contents as a source of behaviour.
 | `frontend/src/style.css` | Tailwind layers, theme tokens, dark variant |
 | `frontend/vite.config.ts`, `tsconfig.json`, `components.json`, `package.json`, `pnpm-lock.yaml` | build, path aliases, component registry, exact pins |
 
-The output directory is set in `vite.config.ts` and points at
-`../src/anki_toolkit/resources/configuration`, which is why the bundle and the
-package live in different trees.
+The output directory is set in `vite.config.ts` and points at `../src/anki_toolkit/resources/configuration`, which is why the bundle and the package live in different trees.
 
 ### `tests/`
 
@@ -95,37 +81,19 @@ package live in different trees.
 
 ### `docs/`
 
-Public documentation in Russian, one file per area:
-`architecture.md`, `configuration.md`, `dictionaries.md`, `pitch-accent.md`,
-`pitch-accent-testing.md`, `visual-testing.md`, `user-entries.md`. It owns the
-product wording and the user-facing commands; the agent context points at it and
-does not restate it. Reorganising it, or the product `README.md`, is a separate
-task from changing this folder.
+Public documentation in Russian, one file per area: `architecture.md`, `configuration.md`, `dictionaries.md`, `pitch-accent.md`, `pitch-accent-testing.md`, `visual-testing.md`, `user-entries.md`. It owns the product wording and the user-facing commands; the agent context points at it and does not restate it. Reorganising it, or the product `README.md`, is a separate task from changing this folder.
 
 ### `.agents/skills/`
 
-Six procedures, each a directory with `SKILL.md` and its references:
-`git-workflow`, `testing`, `systematic-debugging`, `visual-development`,
-`python-best-practices`, `coderabbit-review`. The skill is the procedure owner;
-the index routes to it, and nothing in this folder may become a second owner of a
-procedure. Adding a skill or changing its powers needs the owner's direct
-decision.
+Six procedures, each a directory with `SKILL.md` and its references: `git-workflow`, `testing`, `systematic-debugging`, `visual-development`, `python-best-practices`, `coderabbit-review`. The skill is the procedure owner; the index routes to it, and nothing in this folder may become a second owner of a procedure. Adding a skill or changing its powers needs the owner's direct decision.
 
 ### `.github/workflows/ci.yml`
 
-The single workflow: a matrix over `ubuntu-latest`, `windows-latest` and
-`macos-latest`, running lock verification, environment sync, frontend type check
-and build, formatting, lint, types, tests, the Chromium scenario run on Linux, the
-distribution build, a clean-environment install and a version consistency check.
-Its steps are the authority for the commands; [`07`](07-VERIFICATION.md) maps them
-to the contracts they prove.
+The single workflow: a matrix over `ubuntu-latest`, `windows-latest` and `macos-latest`, running lock verification, environment sync, frontend type check and build, formatting, lint, types, tests, the Chromium scenario run on Linux, the distribution build, a clean-environment install and a version consistency check. Its steps are the authority for the commands; [`07`](07-VERIFICATION.md) maps them to the contracts they prove.
 
 ### `.serena/project.yml`
 
-Serena's project configuration: Python as the language server, UTF-8, the
-repository root as the workspace, `.gitignore` honoured, read-only off. It is
-configuration for the development tooling, not a product contract; changing it is
-a separate assignment.
+Serena's project configuration: Python as the language server, UTF-8, the repository root as the workspace, `.gitignore` honoured, read-only off. It is configuration for the development tooling, not a product contract; changing it is a separate assignment.
 
 ## Three kinds of files
 
@@ -137,8 +105,7 @@ A change must know which kind it touches, because the rules differ.
 | Generated build output (ignored, reproducible) | `src/anki_toolkit/resources/configuration/`, `dist/`, `build/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/` | produced by a command from sources; never edited, never committed; its absence is normal |
 | Local artefacts and user data (ignored, not reproducible) | `.codex/local/`, `tests/e2e/fixtures/`, `frontend/node_modules/`, a user dictionary directory | never committed, never referenced from tracked documents by an absolute path; secrets, third-party material and permanent product logic are forbidden here |
 
-`.gitignore` excludes `/.codex/local/` and **not** `.codex/` as a whole; that is
-why `.codex/context/` is tracked and durable while `.codex/local/` stays private.
+`.gitignore` excludes `/.codex/local/` and **not** `.codex/` as a whole; that is why `.codex/context/` is tracked and durable while `.codex/local/` stays private.
 
 ## Agent materials: permanent and local
 
@@ -149,15 +116,7 @@ why `.codex/context/` is tracked and durable while `.codex/local/` stays private
 | `.codex/context/` | durable navigation context, neutral to any particular agent runtime | yes |
 | `.codex/local/` | task-local materials: prompts, plans, reports, evidence, images, review iterations, isolated Git worktrees | no |
 
-Inside `.codex/local/`, the directory of a task is named after its meaning
-(`pr/<name>/`), never after a PR number, a SHA, a session or an iteration. It
-contains `meta/body.md` as the single canonical PR description, plus `scripts/`,
-`coderabbit/`, `reports/` and `worktrees/` when they are actually needed. Only the
-needed categories are created; there is no mandatory manifest, action log,
-generator or state format. The detailed lifecycle, including the search order and
-the ownership of a continuation, belongs to
-[`pr-lifecycle.md`](../../.agents/skills/git-workflow/references/pr-lifecycle.md),
-§ 2; this file only places the area.
+Inside `.codex/local/`, the directory of a task is named after its meaning (`pr/<name>/`), never after a PR number, a SHA, a session or an iteration. It contains `meta/body.md` as the single canonical PR description, plus `scripts/`, `coderabbit/`, `reports/` and `worktrees/` when they are actually needed. Only the needed categories are created; there is no mandatory manifest, action log, generator or state format. The detailed lifecycle, including the search order and the ownership of a continuation, belongs to [`pr-lifecycle.md`](../../.agents/skills/git-workflow/references/pr-lifecycle.md), § 2; this file only places the area.
 
 ## Where to look first
 

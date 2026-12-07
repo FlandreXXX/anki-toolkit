@@ -1,25 +1,13 @@
 # Verification
 
-The map of what exists to prove a change, which contract each check covers, and
-which runs are mandatory, optional or local evidence. It routes to the owners of
-procedures instead of restating them: the choice of sufficient evidence is owned by
-the `testing` skill, the diagnosis of an unexpected failure by
-`systematic-debugging`, and the exact commands by `.github/workflows/ci.yml`,
-`pyproject.toml` and `frontend/package.json`.
+The map of what exists to prove a change, which contract each check covers, and which runs are mandatory, optional or local evidence. It routes to the owners of procedures instead of restating them: the choice of sufficient evidence is owned by the `testing` skill, the diagnosis of an unexpected failure by `systematic-debugging`, and the exact commands by `.github/workflows/ci.yml`, `pyproject.toml` and `frontend/package.json`.
 
 ## Principles
 
-- **CI is the authority for the command set.** The workflow runs on every pull
-  request and on pushes to `main`, across `ubuntu-latest`, `windows-latest` and
-  `macos-latest`. A command is authoritative because the configuration or CI defines
-  it, not because a document mentions it.
-- **A check proves a contract, not a claim.** Name the guarantee before choosing the
-  suite: a shape, an exit code, an ordering, a recovery path, a pixel geometry.
-- **Synthetic inputs are the default.** No test needs the network, Anki, Docker or a
-  real user profile; kits build their own archives, JMdict excerpts and decks in
-  temporary directories. Live runs are opt-in and are never presented as CI results.
-- **A check that did not run is not a passing check.** Skipped, blocked and
-  unavailable outcomes are reported as such.
+- **CI is the authority for the command set.** The workflow runs on every pull request and on pushes to `main`, across `ubuntu-latest`, `windows-latest` and `macos-latest`. A command is authoritative because the configuration or CI defines it, not because a document mentions it.
+- **A check proves a contract, not a claim.** Name the guarantee before choosing the suite: a shape, an exit code, an ordering, a recovery path, a pixel geometry.
+- **Synthetic inputs are the default.** No test needs the network, Anki, Docker or a real user profile; kits build their own archives, JMdict excerpts and decks in temporary directories. Live runs are opt-in and are never presented as CI results.
+- **A check that did not run is not a passing check.** Skipped, blocked and unavailable outcomes are reported as such.
 
 ## The mandatory set (CI)
 
@@ -41,10 +29,7 @@ the `testing` skill, the diagnosis of an unexpected failure by
 | CLI from outside the repository | `config show --json` is reproducible and round-trips through `config validate` |
 | resources and schemas from the wheel | the installed package serves `configuration/index.html` with both assets and the dictionary schemas |
 
-The version-consistency step explains one non-obvious guarantee: the version is read
-from the workspace source by absolute path while the import happens in an isolated
-interpreter in another working directory, so a substituted module cannot fake
-agreement.
+The version-consistency step explains one non-obvious guarantee: the version is read from the workspace source by absolute path while the import happens in an isolated interpreter in another working directory, so a substituted module cannot fake agreement.
 
 ## Test suites by contract
 
@@ -71,16 +56,11 @@ agreement.
 | `tests/test_visual_browser.py` | the built bundle in Chromium: CRUD, appearance, editor, dictionary actions, error states |
 | `tests/test_e2e_reference.py` | the reference builder and verifier: APKG plus CrowdAnki plus raw dictionaries produce the expected notes, and the verifier rejects altered results |
 
-`tests/helpers.py` and `tests/dictionary_fixtures.py` deliberately duplicate the
-documented format instead of importing the production default, so a change to the
-default document is caught rather than mirrored.
+`tests/helpers.py` and `tests/dictionary_fixtures.py` deliberately duplicate the documented format instead of importing the production default, so a change to the default document is caught rather than mirrored.
 
 ## Opt-in and local evidence
 
-The **procedure** of the live Anki run — required inputs, the `desktop.json` and
-criteria documents, the container invocation and the report semantics — is owned by
-[`docs/pitch-accent-testing.md`](../../docs/pitch-accent-testing.md). This table maps
-that procedure to what it can and cannot establish; it does not replace it.
+The **procedure** of the live Anki run — required inputs, the `desktop.json` and criteria documents, the container invocation and the report semantics — is owned by [`docs/pitch-accent-testing.md`](../../docs/pitch-accent-testing.md). This table maps that procedure to what it can and cannot establish; it does not replace it.
 
 | Run | Needs | Proves | Never |
 | --- | --- | --- | --- |
@@ -92,11 +72,7 @@ that procedure to what it can and cannot establish; it does not replace it.
 | `tests/benchmarks/` with `--benchmark-only` and its options | real archives and decks | comparative performance of the operations | a pass/fail threshold; there is none |
 | `tests/e2e/desktop_addon.py` | the container image | the add-on inside Anki | a CI step |
 
-The live-run inputs are user data: the APKG, the CrowdAnki export, the dictionaries
-and the wheelhouse live outside Git, and `tests/e2e/fixtures/` is ignored and absent
-in a clean checkout. A capture report (`capture.json`, a summary document) from one
-of these runs is evidence about the environment it ran in. It is not a contract and
-it is not a CI status.
+The live-run inputs are user data: the APKG, the CrowdAnki export, the dictionaries and the wheelhouse live outside Git, and `tests/e2e/fixtures/` is ignored and absent in a clean checkout. A capture report (`capture.json`, a summary document) from one of these runs is evidence about the environment it ran in. It is not a contract and it is not a CI status.
 
 ## Where each guarantee is proven
 
@@ -119,15 +95,8 @@ it is not a CI status.
 
 ## Routing
 
-- Which evidence is *sufficient* for a change → `testing`. It owns test design,
-  regression and coverage questions, benchmarking methodology and the lifecycle of
-  isolated Docker stands.
-- A routine check that failed **unexpectedly** → `systematic-debugging`; the failure
-  is not cleared by retrying and not cleared by weakening an assertion.
-- A visible change → `visual-development` for the loop and the capture procedure,
-  with the commands from [`docs/visual-testing.md`](../../docs/visual-testing.md).
+- Which evidence is *sufficient* for a change → `testing`. It owns test design, regression and coverage questions, benchmarking methodology and the lifecycle of isolated Docker stands.
+- A routine check that failed **unexpectedly** → `systematic-debugging`; the failure is not cleared by retrying and not cleared by weakening an assertion.
+- A visible change → `visual-development` for the loop and the capture procedure, with the commands from [`docs/visual-testing.md`](../../docs/visual-testing.md).
 - Publication and what may be claimed in a PR → `git-workflow`;
-- A check for a change outside this repository's code (documentation, agent
-  infrastructure) → the plainest honest evidence: link resolution, a run of the
-  affected command, a read of the affected behaviour. No product suite is invoked to
-  make a documentation change look verified.
+- A check for a change outside this repository's code (documentation, agent infrastructure) → the plainest honest evidence: link resolution, a run of the affected command, a read of the affected behaviour. No product suite is invoked to make a documentation change look verified.

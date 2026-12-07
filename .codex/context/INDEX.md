@@ -1,33 +1,20 @@
 # Agent context index
 
-Entry point for the durable technical context of `anki-toolkit`. These documents
-answer *where the owner of a behaviour is, which contracts a change touches and
-how the result is proven*. They do not restate the public product documentation,
-the skills' procedures or the normative rules.
+Entry point for the durable technical context of `anki-toolkit`. These documents answer *where the owner of a behaviour is, which contracts a change touches and how the result is proven*. They do not restate the public product documentation, the skills' procedures or the normative rules.
 
-- The normative contract for any agent is [`AGENTS.md`](../../AGENTS.md). It is
-  not optional and it is not replaced by this folder.
-- The public, user-facing documentation is `README.md` and `docs/`. It owns the
-  product behaviour as users see it; this folder owns the *navigation* to it.
-- The procedures (Git, tests, debugging, visual loop, Python practice, CodeRabbit)
-  are owned by [`.agents/skills/`](../../.agents/skills/) and are never duplicated
-  here.
+- The normative contract for any agent is [`AGENTS.md`](../../AGENTS.md). It is not optional and it is not replaced by this folder.
+- The public, user-facing documentation is `README.md` and `docs/`. It owns the product behaviour as users see it; this folder owns the *navigation* to it.
+- The procedures (Git, tests, debugging, visual loop, Python practice, CodeRabbit) are owned by [`.agents/skills/`](../../.agents/skills/) and are never duplicated here.
 
 ## How to use this folder
 
-1. Read [`AGENTS.md`](../../AGENTS.md) — the language, scope, precedence, publication
-   and evidence rules apply to every task and are not repeated per task.
+1. Read [`AGENTS.md`](../../AGENTS.md) — the language, scope, precedence, publication and evidence rules apply to every task and are not repeated per task.
 2. Classify the task with the routing table below or with the question owners.
-3. Open **only** the primary document and the additional documents whose activation
-   condition is actually met. Reading all nine files is not required and is not a
-   substitute for classifying the task.
-4. Treat these documents as a map: confirm every claim against the code, the
-   configuration and the tests of the current branch before relying on it.
+3. Open **only** the primary document and the additional documents whose activation condition is actually met. Reading all nine files is not required and is not a substitute for classifying the task.
+4. Treat these documents as a map: confirm every claim against the code, the configuration and the tests of the current branch before relying on it.
 5. Load the skill the routing table names *before* the step that needs its procedure.
 
-A task that matches no row starts from
-[the project map](01-PROJECT-MAP.md): it locates the owner of the code path, and
-the owner's module docstring and tests name the contract.
+A task that matches no row starts from [the project map](01-PROJECT-MAP.md): it locates the owner of the code path, and the owner's module docstring and tests name the contract.
 
 ## Question owners
 
@@ -60,11 +47,7 @@ Owners outside this folder:
 
 ## Routing by task
 
-Columns: **Primary** — open first. **Also** — open only when the stated condition
-is met. **Skill** — load before that step. **Contracts** — the code and configuration
-whose behaviour the change must honour. **Evidence** — the kind of check that can
-prove the result; the exact commands are owned by `07-VERIFICATION.md`, the
-configuration and CI.
+Columns: **Primary** — open first. **Also** — open only when the stated condition is met. **Skill** — load before that step. **Contracts** — the code and configuration whose behaviour the change must honour. **Evidence** — the kind of check that can prove the result; the exact commands are owned by `07-VERIFICATION.md`, the configuration and CI.
 
 | Task | Primary | Also, when | Skill | Contracts | Evidence |
 | --- | --- | --- | --- | --- | --- |
@@ -87,54 +70,29 @@ configuration and CI.
 
 ### Cross-layer tasks
 
-A task that spans layers is classified by the **deepest owner** — the layer whose
-contract changes — and then widened along the actual data path:
+A task that spans layers is classified by the **deepest owner** — the layer whose contract changes — and then widened along the actual data path:
 
-- Frontend ↔ Python: the payload is defined once, on the Python side, in
-  `src/anki_toolkit/anki/ui_model.py`; the JavaScript side declares its shape in
-  `frontend/src/bridge.ts`; `tests/test_ui_contract.py` proves that both sides and
-  the dispatchers agree. Start from [`05`](05-ANKI-INTEGRATION.md), then read
-  [`06`](06-FRONTEND.md).
-- Linguistics ↔ dictionary ↔ frontend: the selection happens in
-  `modules/pitch_accent/resolution.py`, the evidence comes from the dictionary
-  service, and the display only receives finished morae and contours. Start from
-  [`04`](04-PITCH-ACCENT.md), then [`03`](03-DICTIONARIES.md) or [`06`](06-FRONTEND.md)
-  as the path requires.
-- Configuration ↔ everything: `core/config.py` owns every parameter, its range and
-  its default. A new parameter reaches the UI only after the schema, the Anki
-  window and the frontend types agree; start from [`02`](02-CORE-ARCHITECTURE.md).
-- Anything ↔ CI: the check map is [`07`](07-VERIFICATION.md); adding a step means
-  editing `.github/workflows/ci.yml`, which is its own contract.
+- Frontend ↔ Python: the payload is defined once, on the Python side, in `src/anki_toolkit/anki/ui_model.py`; the JavaScript side declares its shape in `frontend/src/bridge.ts`; `tests/test_ui_contract.py` proves that both sides and the dispatchers agree. Start from [`05`](05-ANKI-INTEGRATION.md), then read [`06`](06-FRONTEND.md).
+- Linguistics ↔ dictionary ↔ frontend: the selection happens in `modules/pitch_accent/resolution.py`, the evidence comes from the dictionary service, and the display only receives finished morae and contours. Start from [`04`](04-PITCH-ACCENT.md), then [`03`](03-DICTIONARIES.md) or [`06`](06-FRONTEND.md) as the path requires.
+- Configuration ↔ everything: `core/config.py` owns every parameter, its range and its default. A new parameter reaches the UI only after the schema, the Anki window and the frontend types agree; start from [`02`](02-CORE-ARCHITECTURE.md).
+- Anything ↔ CI: the check map is [`07`](07-VERIFICATION.md); adding a step means editing `.github/workflows/ci.yml`, which is its own contract.
 
 ## Required routes and activation conditions
 
-These are conditions, not suggestions. Each names the moment at which the owner
-must already be read.
+These are conditions, not suggestions. Each names the moment at which the owner must already be read.
 
-- **Before any change to the repository:** the primary document of the affected
-  area. The routing table is the classifier.
-- **Before choosing a version level, or deciding to keep it:** the version policy
-  section of [`08`](08-DEVELOPMENT-ENVIRONMENT.md). The root file states the
-  obligation, `08` states the policy, `_version.py` holds the number.
-- **Before a semantic question about Python code:** the navigation rules in
-  [`08`](08-DEVELOPMENT-ENVIRONMENT.md). Serena through MCP Manager is the first
-  route; text search is the declared fallback, not an equal alternative.
-- **Before claiming a check result:** [`07`](07-VERIFICATION.md) and the current
-  `ci.yml`. A check that was not run is not a passing check.
-- **Before any user-visible change:** `visual-development`, with the project stand
-  described in [`06`](06-FRONTEND.md) and the commands in
-  [`docs/visual-testing.md`](../../docs/visual-testing.md).
-- **Before any publication step:** `git-workflow`. It is the only owner of the
-  procedure; the root file owns the authority.
-- **Before starting or continuing CodeRabbit:** an explicit positive assignment in
-  the current request. A mention, a denial and an ordinary review do not activate
-  it.
+- **Before any change to the repository:** the primary document of the affected area. The routing table is the classifier.
+- **Before choosing a version level, or deciding to keep it:** the version policy section of [`08`](08-DEVELOPMENT-ENVIRONMENT.md). The root file states the obligation, `08` states the policy, `_version.py` holds the number.
+- **Before a semantic question about Python code:** the navigation rules in [`08`](08-DEVELOPMENT-ENVIRONMENT.md). Serena through MCP Manager is the first route; text search is the declared fallback, not an equal alternative.
+- **Before claiming a check result:** [`07`](07-VERIFICATION.md) and the current `ci.yml`. A check that was not run is not a passing check.
+- **Before any user-visible change:** `visual-development`, with the project stand described in [`06`](06-FRONTEND.md) and the commands in [`docs/visual-testing.md`](../../docs/visual-testing.md).
+- **Before any publication step:** `git-workflow`. It is the only owner of the procedure; the root file owns the authority.
+- **Before starting or continuing CodeRabbit:** an explicit positive assignment in the current request. A mention, a denial and an ordinary review do not activate it.
 - **Before editing this folder:** the maintenance rule below.
 
 ### Tasks without changes
 
-Read-only work follows the same routing but a shorter chain, because no
-publication and no product edit is implied:
+Read-only work follows the same routing but a shorter chain, because no publication and no product edit is implied:
 
 | Read-only task | Route |
 | --- | --- |
@@ -144,24 +102,18 @@ publication and no product edit is implied:
 | Investigating a failure | [`07`](07-VERIFICATION.md), then `systematic-debugging`; the diagnosis does not extend the assignment |
 | Explaining a public behaviour | the public documentation owns the wording; these documents only locate the implementation |
 
-A read-only task does not gain edit rights, a version bump, a publication step or
-a CodeRabbit cycle because it touched a document that mentions them.
+A read-only task does not gain edit rights, a version bump, a publication step or a CodeRabbit cycle because it touched a document that mentions them.
 
 ## Maintenance
 
 Updated together with the change:
 
-- the document that owns a changed architectural contract, owner, location, route
-  or check;
-- this index, when the routing changes — a new owner, a new document, a new
-  activation condition or a new cross-layer path;
-- `AGENTS.md` only when a **normative** rule changes, not when technical detail
-  moves.
+- the document that owns a changed architectural contract, owner, location, route or check;
+- this index, when the routing changes — a new owner, a new document, a new activation condition or a new cross-layer path;
+- `AGENTS.md` only when a **normative** rule changes, not when technical detail moves.
 
 Not required:
 
-- rewriting these documents for a code change that does not affect a described
-  fact;
+- rewriting these documents for a code change that does not affect a described fact;
 - a version, changelog, generated index or state file for this folder;
-- storing task history, PR numbers, SHAs, reviews or local paths here. This folder
-  is durable context, not a task log.
+- storing task history, PR numbers, SHAs, reviews or local paths here. This folder is durable context, not a task log.
