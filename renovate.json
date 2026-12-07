@@ -37,20 +37,6 @@
   "toolSettings": {
     "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
   },
-  // Единый источник версии uv — `required-version` в pyproject.toml. Штатный `pep621`
-  // это поле зависимостью не считает (читает его только при запуске `uv lock`), поэтому
-  // версию извлекает регулярное выражение того же файла: иначе объявленная версия
-  // осталась бы без автоматических обновлений.
-  "customManagers": [
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^pyproject\\.toml$/"],
-      "matchStrings": ["required-version\\s*=\\s*\"(?<currentValue>[^\"]+)\""],
-      "depNameTemplate": "uv",
-      "datasourceTemplate": "pypi",
-      "versioningTemplate": "pep440"
-    }
-  ],
   "packageRules": [
     {
       "description": "Инструменты разработки Python: совместимые обновления minor и patch собираются в одну группу",
@@ -85,7 +71,7 @@
     {
       // Docker отдаёт tag_last_pushed через Docker Hub; github-tags и github-releases —
       // поле releaseTimestamp API; github-runners — даты в коде Renovate; python-version —
-      // дата релиза с python.org.
+      // release_date с python.org (проверено: релиз 3.15.2 пришёл с меткой времени).
       "description": "Docker, ссылки и релизы GitHub, исполняемые образы GitHub и версии Python отдают метку времени релиза, поэтому трёх дней ожидания достаточно",
       "matchDatasources": ["docker", "github-tags", "github-releases", "github-runners", "python-version"],
       "minimumReleaseAge": "3 days"
@@ -125,37 +111,16 @@
       }
     },
     {
-      // Без этого правила инструментальный манифест попадал в ветку pnpm-lock.yaml:
-      // matchManagers у правила выше совпадает по менеджеру (npm), а не по файлу, поэтому
-      // package-lock.json валидатора смешивался с lock-файлом интерфейса. Своё
-      // сопровождение ему не нужно: дерево полностью закреплено package-lock.json и
-      // пересобирается тем же обновлением devDependency, которое приносит сам валидатор.
-      "description": "Сопровождение lock-файлов касается продукта: инструментальный манифест валидатора в него не входит и остаётся при своих двух ветках uv.lock и pnpm-lock.yaml",
-      "matchFileNames": ["tools/renovate/package.json"],
-      "lockFileMaintenance": {
-        "enabled": false
-      }
-    },
-    {
       "description": "Обновления major остаются включёнными, но требуют одобрения на Dependency Dashboard",
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
     },
     {
+      // Не дубль правила выше: линия Python меняется обновлением minor, а не major.
       "description": "Смена линии Python требует одобрения; digest и patch внутри текущей линии идут обычным порядком",
       "matchPackageNames": ["python"],
       "matchUpdateTypes": ["major", "minor"],
       "dependencyDashboardApproval": true
-    },
-    {
-      // config:recommended тянет group:monorepos, а те пресеты задают groupName без
-      // ограничения по типу обновления. Null снимает группу: generate.ts считает ветку
-      // групповой только при groupName !== null. Совместимые minor/patch сохраняют
-      // свои группы, перечисленные выше.
-      "description": "Обновления major не объединяются в групповые ветки: они остаются включёнными и требуют одобрения по отдельности",
-      "matchUpdateTypes": ["major"],
-      "groupName": null,
-      "groupSlug": null
     }
   ]
 }
