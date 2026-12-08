@@ -1,111 +1,137 @@
-# anki-toolkit
+<div align="center">
 
-Расширяемый аддон для Anki Desktop и самостоятельный CLI с одним общим ядром.
-Назначение — добавлять к карточкам предметную информацию, которую Anki сам по себе не
-показывает. Первый модуль анализирует японский тональный акцент (pitch accent).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/branding/hero-dark.svg">
+  <img src="docs/assets/readme/branding/hero-light.svg" width="800" alt="Anki Toolkit — ваши карточки, ваш стиль, больше возможностей">
+</picture>
 
-Пакет предоставляет типизированную конфигурацию, локальные японские словари и анализ
-тонального акцента. CLI и окно настройки Anki используют одно словарное хранилище
-и общую лингвистику.
+# Anki Toolkit
 
-## Что готово и что нет
+**Японский тональный акцент — в привычном Anki Desktop.**
 
-Реализовано:
+Проверяйте чтения и акценты японских слов, настраивайте вид контуров<br>
+и дополняйте локальные словари собственными вариантами.
 
-- пакет `anki_toolkit` с единственным источником версии;
-- ядро конфигурации: значения по умолчанию, рекурсивное слияние, валидация с именем
-  параметра, иерархия ошибок с машинным `kind`, чтение и атомарная запись JSON-файла;
-- контракт путей пакета и его ресурсов;
-- CLI `anki-toolkit` с командами `config show` и `config validate`;
-- словарный сервис и CLI `dictionary` с Kanjium, JMdict, пользовательским источником,
-  локальным поиском по SQLite, приоритетами, обновлением и восстановлением;
-- `pitch analyze` с автоматическим и явным выбором чтений и отдельным тональным
-  результатом для каждой точной пары;
-- штатное окно Anki Desktop для оформления, словарей, собственных контуров и проверки слов;
-- [визуальные сценарии](docs/visual-testing.md) с захватом в Chromium и Anki Desktop;
-- модульные тесты и проверки стиля/типов/тестов в CI.
+[![Статус: альфа](https://img.shields.io/badge/status-alpha-a53262)](#состояние-и-развитие)
+[![Лицензия AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-326eb3)](LICENSE)
+[![CI](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 
-Ещё **не** реализовано (перечислено, чтобы не создавать ложных ожиданий):
+**[Начать работу](#начало-работы)** · [Возможности](#возможности) · [Интерфейс](#интерфейс) · [Документация](#документация)
 
-- карточный рендер тонального акцента и фильтр Anki;
-- импорт и экспорт пользовательских записей;
-- упаковка `.ankiaddon` и публикация релиза;
-- поддержка Anki Mobile.
+</div>
 
-Ядро и CLI работают без `aqt` и Qt. Для проверки анализа внутри процесса Anki Desktop
-предусмотрен отдельный [испытательный стенд](docs/pitch-accent-testing.md).
-Границы предметной модели и адаптера описаны в
-[архитектуре](docs/architecture.md).
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/analysis-dark.png">
+  <img src="docs/assets/readme/screenshots/analysis-light.png" width="800" alt="Окно проверки слов: запрос まゆげ{眉毛}, чтение и цветной тональный контур">
+</picture>
+</p>
 
+<p align="center"><sub>Проверка слов: найденное чтение, контур и источник. Реальные кадры версии 0.7.2 из Anki Desktop (светлая тема) и Chromium (тёмная). <a href="docs/assets/readme/screenshots/analysis-light.png">Светлый кадр</a> · <a href="docs/assets/readme/screenshots/analysis-dark.png">Тёмный кадр</a>.</sub></p>
+
+## Возможности
+
+### Увидеть тональный акцент, а не только прочитать слово
+
+<p align="center">
+<img src="docs/assets/readme/features/pitch-accent.svg" width="800" alt="Декоративная схема двух тональных контуров">
+</p>
+
+Введите слово или точную пару, например `まゆげ{眉毛}`. Toolkit определит доступные чтения, покажет варианты акцента и цветной контур по морам. Источник результата виден рядом, а неоднозначное чтение можно указать самостоятельно.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/assets/readme/features/appearance.svg" width="340" alt="Иллюстрация настроек оформления">
+<h3>Настройте под себя</h3>
+Цвета высокого и низкого тона, толщина линии, скругление, отступы и масштаб. Предпросмотр перед сохранением.
+</td>
+<td width="50%" valign="top">
+<img src="docs/assets/readme/features/dictionaries.svg" width="340" alt="Иллюстрация словарей">
+<h3>Словари под контролем</h3>
+Kanjium для акцентов, JMdict для чтений и лексических сведений. Установка, обновление и проверка целостности.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/assets/readme/features/custom-entries.svg" width="340" alt="Иллюстрация редактора записи">
+<h3>Добавляйте свои варианты</h3>
+Сохраняйте собственные пары написания и чтения, задавайте несколько вариантов контура и их порядок.
+</td>
+<td valign="top">
+<img src="docs/assets/readme/features/offline.svg" width="340" alt="Иллюстрация локальной работы">
+<h3>Работайте локально</h3>
+Анализ, поиск и редактирование записей работают без сети после установки словарей. Для автоматизации есть самостоятельный CLI.
+</td>
+</tr>
+</table>
+
+## Интерфейс
+
+### Оформление без изменения шаблонов Anki
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/appearance-dark.png">
+  <img src="docs/assets/readme/screenshots/appearance-light.png" width="800" alt="Настройки цветов, толщины, скругления и масштаба тональных контуров">
+</picture>
+</p>
+
+Светлая, тёмная и наследуемая от Anki тема. Пример контура обновляется в окне настройки. [Светлый кадр](docs/assets/readme/screenshots/appearance-light.png) · [Тёмный кадр](docs/assets/readme/screenshots/appearance-dark.png).
+
+### Словари и собственные записи
+
+<p align="center">
+<img src="docs/assets/readme/screenshots/dictionaries-light.png" width="400" alt="Сведения об установленном словаре Kanjium и проверка целостности">
+</p>
+
+Управляйте источниками в разделе «Словари». В «Мои слова» можно добавлять и редактировать собственные записи.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/editor-dark.png">
+  <img src="docs/assets/readme/screenshots/editor-light.png" width="640" alt="Редактор собственной записи с вариантами высокого и низкого тона">
+</picture>
+</p>
+
+<p align="center"><sub>Кадры разных состояний редактора: <a href="docs/assets/readme/screenshots/editor-light.png">светлый — компактное окно</a>, <a href="docs/assets/readme/screenshots/editor-dark.png">тёмный — расширенное</a>. <a href="docs/assets/readme/README.md">Происхождение изображений</a>.</sub></p>
+
+## Начало работы
+
+**[Открыть руководство по установке →](docs/installation.md)**
+
+Сейчас подключение к Anki Desktop выполняется вручную из собранного пакета. Готового `.ankiaddon` и кода установки AnkiWeb пока нет. Для первого знакомства используйте отдельный тестовый профиль Anki.
+
+1. Соберите пакет и подключите дополнение по [инструкции](docs/installation.md#подключение-anki-desktop).
+2. Откройте «Инструменты → Дополнения → Anki Toolkit → Конфигурация» и установите Kanjium и JMdict в разделе «Словари».
+3. Перейдите в «Проверка слов» и введите `まゆげ{眉毛}`, чтобы увидеть чтение, контур и источник.
+
+Предпочитаете терминал? [Установка и первый анализ в CLI](docs/installation.md#первый-анализ-в-cli) · [Справочник команд](docs/cli.md).
+
+## Состояние и развитие
+
+Anki Toolkit — расширяемый инструментарий для Anki. Японский тональный акцент — первый модуль, а не ограничение будущего направления проекта.
+
+| Уже доступно | Пока не реализовано |
+| --- | --- |
+| Окно настройки Anki Desktop, автономный CLI и общее локальное ядро | Автоматический рендер в карточках и фильтр шаблона Anki |
+| Анализ чтений и акцентов, оформление, словари и собственные записи | Пользовательский импорт/экспорт записей, готовый `.ankiaddon`, опубликованные релизы и мобильная поддержка |
+
+Ядро и CLI входят в матрицу CI Windows, Linux и macOS; нативный Anki проверяется отдельным Linux-стендом. Совместимость с конкретной версией Anki зависит от встроенного Python и Qt. Для ядра требуется Python 3.13 или новее. Сеть необходима при загрузке и проверке обновлений словарей.
 
 ## Документация
 
-[Вся документация](docs/README.md) · [Установка и первый запуск](docs/installation.md) · [Справочник CLI](docs/cli.md) · [Участие в разработке](CONTRIBUTING.md)
-
-## Требования
-
-Python 3.13 или новее. Для запуска ядра и CLI не нужны Anki, Qt или Node.js. Требования зависят от способа установки; полный список в [руководстве по установке](docs/installation.md#требования).
-
-## Воспроизводимая установка из чистой копии
-
-```console
-git clone https://github.com/FlandreXXX/anki-toolkit.git
-cd anki-toolkit
-uv sync --locked --no-dev
-uv run --no-dev anki-toolkit --version
-```
-
-Для установки готового локального колеса и ручного подключения аддона смотрите [руководство](docs/installation.md); сборка проекта и окружение разработчика — в [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Запуск CLI
-
-```console
-uv run --no-dev anki-toolkit --help
-uv run --no-dev anki-toolkit config validate
-```
-
-### Анализ тонального акцента
-
-Установите словари и выполните первый запрос по [инструкции](docs/installation.md#первый-анализ-в-cli). Явная пара `まゆげ{眉毛}` и автоматический запрос `{工場}` используют общий [контракт анализа](docs/pitch-accent.md).
-
-### Полный цикл работы со словарём
-
-[Команды CLI и пример полного цикла](docs/cli.md#полный-цикл-работы-со-словарём) · [Источники и восстановление](docs/dictionaries.md).
-
-## Конфигурация
-
-[Схема, параметры, приоритеты и окно Anki Desktop](docs/configuration.md).
-
-## Диагностика и коды выхода
-
-[Форматы вывода, коды и примеры диагностики](docs/cli.md#коды-завершения).
-
-## Проверки
-
-Обычные проверки Python и сборка описаны в [CONTRIBUTING.md](CONTRIBUTING.md#проверки); существуют отдельные [E2E с Anki/CLI](docs/pitch-accent-testing.md) и [визуальные сценарии](docs/visual-testing.md). Живой Anki и реальные словари не являются обязательными входами обычного CI.
-
-## Версия
-
-`anki-toolkit --version` показывает установленную версию. Единственный источник описан в [архитектуре](docs/architecture.md#версионирование).
-
-## Кодировка вывода
-
-[Кодировка и диагностика CLI](docs/cli.md#кодировка-и-диагностика).
-
-## Поддерживаемая среда
-
-| Среда | Статус |
+| Пользователям | Разработчикам |
 | --- | --- |
-| Windows, Linux и macOS | Автономное ядро и CLI входят в матрицу CI |
-| Anki Desktop | Штатное окно настройки; нативный стенд Linux |
-| Anki Mobile | Не поддерживается |
-
-Анализ, просмотр и редактирование записей работают локально; установка и проверка обновлений словарей используют сеть. Совместимость с конкретной версией Anki зависит от её встроенного Python и Qt. Подробнее — [установка](docs/installation.md).
-
-## Куда добавлять следующие компоненты
-
-[Архитектура](docs/architecture.md) и [карта для разработчика](CONTRIBUTING.md#где-начать-изменение).
+| [Вся документация](docs/README.md) | [Архитектура](docs/architecture.md) |
+| [Установка](docs/installation.md) · [CLI](docs/cli.md) | [Участие в разработке](CONTRIBUTING.md) |
+| [Настройки](docs/configuration.md) · [Словари](docs/dictionaries.md) | [Проверки E2E](docs/pitch-accent-testing.md) · [Визуальные проверки](docs/visual-testing.md) |
+| [Тональный акцент](docs/pitch-accent.md) · [Свои записи](docs/user-entries.md) | [Сообщить о проблеме](https://github.com/FlandreXXX/anki-toolkit/issues) |
 
 ## Лицензия
 
-[AGPL-3.0-or-later](LICENSE).
+Проект распространяется по [AGPL-3.0-or-later](LICENSE). Условия сторонних словарных данных и атрибуция — в [документации словарей](docs/dictionaries.md).
+
+<p align="center">
+<img src="docs/assets/readme/branding/logo.svg" width="48" alt="Логотип Anki Toolkit: два тональных контура">
+</p>
