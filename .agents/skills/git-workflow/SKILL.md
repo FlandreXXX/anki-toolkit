@@ -173,13 +173,7 @@ section "Git and publication".
   a new task in an already open PR does not create a second directory and does not replace
   the description of the previous tasks. A continuation uses the previous directory, branch and PR;
   the directory layout and the preservation of materials are in `references/pr-lifecycle.md`.
-- The unit of work for versioning purposes is an independent task, not a PR and not an execution
-  iteration; the SemVer level is assessed per `AGENTS.md`, section "Versioning".
-  The boundary is set by the closure of the previous result: after the result is delivered with the final
-  report, the next direct assignment of the owner is a new task and a separate bump,
-  even if it fixes defects of the result just delivered. Do not reclassify
-  a separate piece of work named by the owner as an iteration and do not cancel a bump by referring to
-  a common PR, branch or artefact directory.
+- The unit of work for versioning purposes is an independent assignment, not a PR and not an execution iteration; the SemVer level is assessed per the "Version policy" section of `.codex/context/08-DEVELOPMENT-ENVIRONMENT.md`, which owns the policy, and the root file states the obligation to read it. The boundary is set by the closure of the previous result: after the result is delivered with the final report, the next direct assignment of the owner is a new independent assignment with its own assessment of the version, even if it fixes defects of the result just delivered; until that fix and its checks are delivered, the work is an iteration and does not bump the version again for a result already accounted for. Do not reclassify a separate piece of work named by the owner as an iteration and do not cancel a bump by referring to a common PR, branch or artefact directory; the version is also kept when there are no sufficient semantic grounds, and a major version needs the owner's explicit consent.
 - Do not work directly in the default branch: this is a permanent repository rule
   (`AGENTS.md`). Branches are not switched silently.
 - Do not treat a local commit as proof of publication.
@@ -199,15 +193,7 @@ section "Git and publication".
   remote branches is of the same order.
 - The PR description is passed as a verified file; in the mode without a local CLI —
   as a verified full value through the API with a mandatory re-read.
-- A prose paragraph of the PR description has no manual width-based line breaks: it
-  occupies exactly one physical line, at the top level and as the continuous text of a
-  list item, and a GFM table row is one physically whole line. Markdown that is
-  structurally line-based — headings, list markers, nested elements, separate
-  paragraphs inside a list item, fenced and indented code, block quotes — keeps the
-  lines and indentation its syntax requires; that exemption never licenses wrapping
-  prose by width. This is a hard formatting requirement of `references/pr-body.md`,
-  § 5 and § 7, checked before every creation and every update. Reflow generated prose
-  and verify its formatting before publication.
+- A prose paragraph of the PR description has no manual width-based line breaks: it occupies exactly one physical line wherever it stands — at the top level, as the continuous text of a list item, and inside a block quote or a nested list — and a GFM table row is one physically whole line. Markdown that is structurally line-based — headings, list markers, nested elements, separate paragraphs inside a list item, fenced and indented code, block quote markers — keeps the lines and indentation its syntax requires; that exemption never licenses wrapping prose by width, and a quoted paragraph is subject to the same rule as an unquoted one. What counts as a wrapped paragraph is decided by the GFM block structure, lazy continuation included, not by the presence of a `>` marker or of neighbouring non-empty lines. This is a hard formatting requirement of `references/pr-body.md`, § 5 and § 7, checked before every creation and every update. Reflow generated prose and verify its formatting before publication.
 - Do not weaken the applicable repository checks and do not invent fictitious checks
   for the sake of a green result. Bypassing checks is forbidden.
 - Do not treat a successful check run as proof for another revision of the description

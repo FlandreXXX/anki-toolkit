@@ -13,8 +13,7 @@ window is a Svelte application. The product adds information Anki does not show 
 itself; the first module is Japanese pitch accent. Public behaviour is documented
 in `README.md` and `docs/`, and the architecture summary — module owners, dependency
 direction, implemented and missing features — is
-[`docs/architecture.md`](../../docs/architecture.md). That document is the public
-owner of the subsystem boundaries; this file owns the *repository's* geography.
+[`docs/architecture.md`](../../docs/architecture.md). That document is the public owner of the subsystem boundaries; this file owns the *repository layout*.
 
 ## Tracked structure
 
@@ -63,7 +62,7 @@ contents as a source of behaviour.
 | --- | --- |
 | `frontend/src/main.ts` | bundle entry point, mounts the application |
 | `frontend/src/App.svelte` | shell: pages, navigation, configuration draft, dirty/save state, operation and progress state |
-| `frontend/src/Analysis.svelte` | the word-check page and its result view |
+| `frontend/src/Analysis.svelte` | the word analysis page and its result view |
 | `frontend/src/Appearance.svelte` | theme, colours, contour metrics, live preview |
 | `frontend/src/Dictionaries.svelte` | installed sources, catalogue, priority, updates |
 | `frontend/src/Words.svelte` | paged list of user entries |
@@ -135,10 +134,11 @@ A change must know which kind it touches, because the rules differ.
 | --- | --- | --- |
 | Source of truth (tracked, hand-written) | `src/`, `frontend/src/`, `tests/`, `docs/`, `AGENTS.md`, `.codex/context/`, `.agents/`, `pyproject.toml`, both lock files | edit, review and verify; a change here is a real change |
 | Generated build output (ignored, reproducible) | `src/anki_toolkit/resources/configuration/`, `dist/`, `build/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/` | produced by a command from sources; never edited, never committed; its absence is normal |
-| Local artefacts and user data (ignored, not reproducible) | `.codex/local/`, `tests/e2e/fixtures/`, `frontend/node_modules/`, a user dictionary directory | never committed, never referenced from tracked documents by an absolute path; secrets, third-party material and permanent product logic are forbidden here |
+| Local artefacts and user data (not for the repository) | `.codex/local/`, `tests/e2e/fixtures/`, `frontend/node_modules/`, a user dictionary directory | never committed; secrets, third-party material and permanent product or test logic do not belong in `.codex/local/` |
 
-`.gitignore` excludes `/.codex/local/` and **not** `.codex/` as a whole; that is
-why `.codex/context/` is tracked and durable while `.codex/local/` stays private.
+`.gitignore` excludes `/.codex/local/` and **not** `.codex/` as a whole; that is why `.codex/context/` is tracked and durable while `.codex/local/` stays private. Beyond that the ignore file names concrete paths only: `/.codex/local/`, `/tests/e2e/fixtures/`, `/frontend/node_modules/`, the generated bundle under `src/anki_toolkit/resources/configuration/`, and the Python build and cache outputs (`dist/`, `build/`, `__pycache__/`, `.pytest_cache/`, `.ruff_cache/` and the like). It says nothing about a user data directory that happens to sit inside the working tree: a `--data-dir` under the repository root is **not** guaranteed to be ignored, so a path of that kind must be checked with `git check-ignore -v -- <path>` and kept out of the staging area explicitly. A path outside the working tree never reaches the repository's staging area at all. The absence of an ignore rule never makes user material committable: a dictionary store, a live Anki profile and personal data stay out of the index because they are user data, not because the ignore file happened to forget them.
+
+The prohibition on third-party material, user dictionary contents and permanent product or test logic belongs to `.codex/local/`, as `AGENTS.md`, section "Local workspace", states; it does not extend to the legitimate stores of the product or to an installed dependency tree. `frontend/node_modules/` is the reproducible environment of the declared dependencies, not irreproducible user data, and a dictionary database under `--data-dir` is product data. The prohibitions on committing local materials and secrets, and the rule that no tracked document refers to a local file by an absolute path, are unaffected.
 
 ## Agent materials: permanent and local
 

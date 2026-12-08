@@ -17,9 +17,11 @@ file — `pyproject.toml`, `.python-version`, the lock files, `frontend/package.
 | Supported interpreter: `requires-python = ">=3.13"`; development and CI pin 3.13 in `.python-version` | `pyproject.toml`, `.python-version` |
 | Runtime dependency: `jsonschema` with a version range; the exact resolution is in `uv.lock` | `pyproject.toml`, `uv.lock` |
 | Development group: `ruff`, `pyright`, `pytest`, `pytest-benchmark`, exact pins | `[dependency-groups].dev` |
-| Visual group: Pillow and Playwright, needed only for captures | `[dependency-groups].visual` |
+| Visual group: Pillow and Playwright | `[dependency-groups].visual` |
 | Build backend: `hatchling`, pinned exactly in `[build-system].requires` | `pyproject.toml` |
 | Test entry point: `pytest` with `testpaths = ["tests"]` and `addopts = "-q"` | `[tool.pytest.ini_options]` |
+
+The `visual` group is not only for captures: the default suite imports it too. `tests/test_visual_images.py` starts with `pytest.importorskip("PIL")`, so without Pillow the whole image-comparison suite is skipped silently, and `tests/test_visual_browser.py` skips on a missing `playwright` package and again on `ANKI_TOOLKIT_BROWSER_CHECK != "1"`. That is why CI installs the group (`uv sync --locked --group visual`) and runs every later Python step as `uv run --group visual ...`; a plain `uv sync --locked` produces a run in which those suites report as skipped rather than passing. Installing the group is still not the same evidence as the visual coverage: the Chromium scenarios need a browser binary (`playwright install --with-deps chromium`) and a separate CI step, and the native loop needs the container image. Read [`07`](07-VERIFICATION.md) for which of these proves what.
 
 `uv` is the standard manager: `uv lock` and `uv sync --locked` are the supported
 operations, and `uv lock --check` is the first CI step for exactly this reason.
@@ -80,8 +82,7 @@ a hashed export, and that the installed package serves its resources and schemas
 
 ## Version policy
 
-The full policy, because a version decision is easy to get wrong and it is not a
-matter of taste.
+This section is the delegated owner of the SemVer policy: the obligation and the ban on substituting a lower bump are stated in `AGENTS.md`, section "Versioning", and the concrete rules a version decision follows are stated here. A version decision is easy to get wrong and it is not a matter of taste.
 
 - **The single source is `src/anki_toolkit/_version.py`.** The build reads it,
   the package re-exports it, the CLI prints it. A second editable source is
@@ -98,14 +99,7 @@ matter of taste.
   are delivered, such work is an iteration and does not bump the version again for a
   result already accounted for. A shared draft pull request, branch, directory or PR
   number does not prove that a task is a continuation.
-- **Classify yourself.** Respect the owner's classification, but do not reclassify an
-  independent task as an iteration retroactively; establish it from the assignment,
-  the history and whether the previous result was delivered. If a doubt remains and
-  there is no explicit owner decision, treat the work as an independent task (at
-  least `PATCH` when the change has a semantic impact) and record the reasoning. Do not
-  ask only because of the doubt. Consent is required only for a major version. **If the
-  required bump goes beyond the permitted boundaries, do not replace it with a lower
-  one in order to publish.**
+- **Classify the assignment independently.** Respect the owner's classification, but do not reclassify an independent task as an iteration retroactively; establish it from the assignment, the history and whether the previous result was delivered. If a doubt remains and there is no explicit owner decision, treat the work as an independent task (at least `PATCH` when the change has a semantic impact) and record the reasoning. Do not ask only because of the doubt. Consent is required only for a major version. **If the required bump goes beyond the permitted boundaries, do not replace it with a lower one in order to publish.**
 - **Choose the level from the cumulative result** relative to the state before this
   task, not relative to the branch point or the first commit. Weigh behaviour,
   contracts and compatibility; take the highest justified bump and never sum levels.
@@ -136,32 +130,15 @@ decision under this policy, not an exemption from it, and it is reported as such
 
 ## Serena, MCP Manager and the Python LSP
 
-Semantic questions about Python — definitions, references, implementations, calls,
-symbol or type information, a symbol overview — go to Serena through MCP Manager,
-before any text search. `rg`/`grep`/`glob` and targeted reads remain the route for
-text, literals, strings, configuration, non-Python files and for a fallback when the
-language server is unavailable.
+This section is the delegated owner of the Serena procedure: `AGENTS.md`, section "Code navigation", states the obligation and the fallback, and the concrete connection procedure, the REPL discipline and the configuration boundary are stated here. Semantic questions about Python — definitions, references, implementations, calls, symbol or type information, a symbol overview — go to Serena through MCP Manager, before any text search. `rg`/`grep`/`glob` and targeted reads remain the route for text, literals, strings, configuration, non-Python files and for a fallback when the language server is unavailable.
 
-- Find the server with the MCP list tool, read the schema with the detail tool and
-  call with the call tool. In this environment those are `ws_mcp_list`,
-  `ws_mcp_detail` and `ws_mcp_call`; a session that exposes the server under another
-  interface uses that interface. Read the server's usage instructions
-  (`initial_instructions`) and activate the repository (`activate_project`) when the
-  session needs it.
-- Serena exposes a REPL with the object `s`. Ask `s.info("<facade>")` before using an
-  unfamiliar facade and `s.info("<facade>.<method>")` before a rare operation. Do not
-  invent methods, arguments or results from memory.
-- Serena starts `pyright-langserver` itself through `uvx`. Do not start a second
-  language server and do not change `.serena/project.yml` without a direct
-  assignment; the project file is configuration, not a per-task knob.
-- When Serena is unavailable, fails or is still indexing: use text search, state the
-  limitation explicitly, and remember that an empty LSP answer never proves the
-  absence of a symbol or an error. The mandatory checks remain mandatory.
+- Discover and call the server only through the MCP Manager interface the session actually exposes: `ws_mcp_list` lists servers and tools, `ws_mcp_detail` reads one tool's exact parameter schema, and `ws_mcp_call` invokes it by the full server name and the bare tool name. In a session whose tools are named differently, use its equivalent documented interface — never a short-circuit through a prefixed tool name that bypasses the manager, and never a direct call that skips discovery and the schema check.
+- Read the server's usage instructions with `initial_instructions` before the first Serena call of a session, and activate the repository with `activate_project` so the index covers the current working copy. Discovery, the schema check and activation are prerequisites, not optional courtesies.
+- Serena exposes a REPL with the object `s`. Ask `s.info("<facade>")` before using an unfamiliar facade and `s.info("<facade>.<method>")` before a rare operation. Do not invent methods, arguments or results from memory, and do not treat the REPL as a sandbox that lifts a permission the session does not have.
+- Serena starts `pyright-langserver` itself through `uvx`. Do not start a second language server and do not change `.serena/project.yml` without a direct assignment; the project file is configuration, not a per-task knob.
+- When Serena is unavailable, fails or is still indexing: use text search, state the limitation explicitly, and remember that an empty LSP answer never proves the absence of a symbol or an error. All required checks still apply.
 
-The LSP does not replace checks. After significant Python changes, run the
-repository's own lint, format check, type check and `pytest` on the affected tests;
-the sibling Anki-related behaviour is covered by the contract tests described in
-[`07`](07-VERIFICATION.md).
+The LSP does not replace checks. After significant Python changes, run the repository's own lint, format check, type check and `pytest` on the affected tests; related Anki behaviour is covered by the contract tests described in [`07`](07-VERIFICATION.md).
 
 ## Local environment boundaries
 

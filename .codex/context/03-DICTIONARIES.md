@@ -11,12 +11,14 @@ promise.
 
 ## The owner
 
-`src/anki_toolkit/dictionaries/service.py` — `DictionaryService` — is the single
-entry point. Both the CLI (`cli/dictionary.py`, `cli/pitch.py` through the pitch
-module) and the Anki window (`anki/ui_model.py`) construct it with one argument: an
-absolute `Path` from the effective configuration, or `None` when the data directory
-is not configured. Nothing else reads the SQLite files directly except `storage.py`
-itself and tests.
+`src/anki_toolkit/dictionaries/service.py` — `DictionaryService` — is the public API of the subsystem. Both the CLI (`cli/dictionary.py`, `cli/pitch.py` through the pitch module) and the Anki window (`anki/ui_model.py`) construct it with one argument: an absolute `Path` from the effective configuration, or `None` when the data directory is not configured. Nothing outside the subsystem reads the SQLite files directly except the tests.
+
+Ownership inside the subsystem is split, and the split is real rather than a convention to be tidied away:
+
+- `dictionaries/storage.py` owns the schema of both databases, the connections, the transactions' building blocks and the storage operations — `lookup`, `lookup_readings`, `installations`, `require`, `save`, `archive_copy`, `priorities`, `index_name`, `markers`, the index writer and the row readers.
+- `dictionaries/service.py` coordinates the transactions and executes a bounded part of the SQL itself: the listing queries in `list()` and `_listed()`, the token snapshot in `_tokens()`, the priority read and write in `priority()`, the addressed deletion in `remove()` and the orphan cleanup in `_purge()`.
+
+Service-level operations that span both files, the source identity derived from the archive, and every recovery path belong to `service.py`, because they need the coordinated transaction and the verified archive rather than a single query. Do not prescribe moving the remaining service SQL into `storage.py`: the current split is the architecture, and a move is a separate decision with its own review, not a defect to correct.
 
 Supporting modules, each with a narrow job:
 
@@ -61,13 +63,17 @@ that constrains the pair, through `expected_channels` and `expected_capabilities
 - `user` — the editable records, described in `user.py` with `id: "user"`,
   `format: "user"`, no network channel and the capabilities `pitch` and `readings`.
 
-Any other ZIP imported locally becomes its own source with an identifier derived
-from the content, or from the update index URL when it is updatable
-(`service._source()`): the channel becomes `"yomitan"` with an identifier
-`"yomitan-<sha256 prefix of indexUrl>"` when the archive declares an external index,
-and `"local"` otherwise. The identifier grammar is `SOURCE_ID` in `model.py`; it is
-validated on import and again at the UI-model boundary (`anki/ui_model.py`,
-`source_id()`), so an unchecked string never reaches SQL.
+Any other ZIP imported locally gets an identifier and a channel from `service._source()`. Four things are decided independently there and must not be described as one condition: the **format** read from `index.json`, the **identifier**, the **channel**, and the **publication metadata** attached afterwards.
+
+| Imported Yomitan ZIP | Identifier | Channel |
+| --- | --- | --- |
+| No `--id`, no usable update index | derived from the archive digest: `local-<sha256 prefix>` | `local` |
+| No `--id`, updatable with a usable `indexUrl` | derived from the URL: `yomitan-<sha256 prefix of indexUrl>` | `yomitan` |
+| A valid explicit `--id` | the given identifier | whichever the update metadata implies, not the identifier |
+
+The identifier grammar is `SOURCE_ID` in `model.py`; it is validated by `service._id()` on import and again at the UI-model boundary (`anki/ui_model.py`, `source_id()`), so an unchecked string never reaches SQL. `service._source()` is the owner of the derivation: do not turn the hash details into a second contract here, and do not infer the channel from the identifier — the channel follows `index.updatable` and `index.index_url`, so an explicitly named archive can be `yomitan` and an automatically named one can be `local`.
+
+Two special branches sit in front of that derivation and are preserved deliberately: a canonical Kanjium archive (matching digest and an implied or explicit `kanjium` identifier) becomes the pinned catalogue source with the `github_release` channel and its publication metadata, and a JMdict archive goes through `_lexical_source()`, which keeps the `jmdict` catalogue descriptor and its `edrdg` channel or turns an explicit identifier into a local lexical source. A `--id` that collides with the catalogue, with Kanjium or with the user source is refused with `CONFLICT`; the reserved identifiers are exactly those. The publication metadata of Kanjium (`import_archive()` passes it only for that identifier) is a property of that one source, **not** a general condition of the `yomitan` channel.
 
 ### Adding a source: the real chokepoints
 
@@ -137,11 +143,7 @@ both schemas and both migrations (`SCHEMA_VERSION`, `_INDEX_VERSION`).
 
 Invariants to preserve when touching storage:
 
-- **Two-file commit.** Import, replacement and removal touch both files in one
-  SQLite transaction with `ATTACH`, a rollback journal in DELETE mode and
-  `synchronous=EXTRA`. `tests/test_dictionary_integrity.py` asserts the journal mode
-  and the synchronous level; opening a database in WAL mode is rejected rather than
-  converted.
+- **Two-file commit.** Import and replacement touch both files in one SQLite transaction with `ATTACH`, a rollback journal in DELETE mode and `synchronous=EXTRA`. `tests/test_dictionary_integrity.py` asserts the journal mode and the synchronous level; opening a database in WAL mode is rejected rather than converted. `remove()` is the one deliberate exception: normally it deletes from both files in the same attached transaction, but when the index is unavailable it closes the connection to the damaged index, re-checks the active index pointer, and deletes from `main` in a separate transaction. Leftover index rows from that path are an inconsistent state, not a normal two-file operation, and recovery removes them through `_purge()` and a rebuild (`tests/test_dictionary_storage.py`, `test_removal_cleans_residual_index_entries_after_unavailable_index`).
 - **Readers see a snapshot.** The index is replaced through a candidate file that is
   switched by the row pointer, so a reader never sees a half-built index.
 - **Writers wait at most `BUSY_TIMEOUT`.** A source that changed after the check or
@@ -186,19 +188,9 @@ change the stored representation without a migration path and a recovery test:
 
 ## Updates and network access
 
-A lookup, a listing or a rendering does not touch the network, and neither does the
-ordinary analysis path. A download happens on an explicit `install`, `update` or
-`check-updates`, and there is exactly one automatic path beside them: the
-configuration window's own update check.
+A lookup, a listing or a rendering does not touch the network, and neither does the ordinary analysis path. A download happens on an explicit `install`, `update` or `check-updates`, and there is exactly one automatic path beside them: the configuration window's own update check. Three things must be kept apart — the metadata request (`check-updates`, which fetches a publication description), the archive download (`install`/`update`, which fetches bytes), and the purely local analysis.
 
-- **The automatic check is opt-in and bounded.** `frontend/src/App.svelte` calls
-  `claimCheck` and then `checkUpdates()` when the dictionaries page opens, the stored
-  configuration has `dictionaries.check_for_updates`, at least one installed source
-  has a revision and a non-local channel, and no operation is running.
-  `config_dialog.py` answers `claimCheck` with the same configuration flag and a
-  session-level guard that permits one automatic check per hour
-  (`last_automatic_check`, `monotonic()`). Both conditions must hold; turning the
-  configuration flag off disables the whole automatic path.
+- **The automatic check is enabled by default, configuration-controlled and rate-limited.** `core/config.py:DEFAULT_MAPPING` sets `dictionaries.check_for_updates = True`, so a fresh installation performs it. `reloadSources()` in `frontend/src/App.svelte` calls `checkUpdates()` only when all of these hold: the dictionaries page was just opened, the request is still the current one and no conflicting operation is running (`canCheck()`), the stored configuration has the flag on, at least one installed source has a revision and a non-local channel, and `claimCheck` returns true for the current request. `config_dialog.py` answers `claimCheck` with `self.config.dictionaries.check_for_updates and self.claim_check()`, where `claim_check()` keeps a session-level guard (`last_automatic_check`, `monotonic()`) that permits one automatic check per hour. Turning the configuration flag off disables the whole automatic path; the flag alone is not enough to start it, and the session guard alone is not either. The one-hour interval is set by `claim_check()` in `config_dialog.py`; take it from there rather than from a copy.
 - `network.py` permits public HTTPS only, at TLS 1.2 or above, with certificate
   verification and a public-address check on every redirect. Name resolution runs in
   a child process with its own budget, so cancellation and timeouts are real.
@@ -231,7 +223,7 @@ The recovery matrix is the part that is easiest to break and hardest to notice:
 | Empty store with a corrupt index | A new installation is accepted and gets a working index under a new name |
 | `archives.sqlite3` corrupt | Requires the original archives or a backup; the service does not invent data |
 | Interrupted rebuild | The same candidate file is reused; SQLite rolls back the unfinished write |
-| Removal with an unusable index | `remove ID` deletes the source and its archive from the main database; leftover index rows are an inconsistent state that `rebuild` clears |
+| Removal with an unusable index | `remove ID` closes the connection to the damaged index, re-checks the active index pointer, and deletes the source and its archive from the main database in a separate transaction; leftover index rows are an inconsistent state that `rebuild` clears through `_purge()` |
 
 Error kinds are the vocabulary of this matrix (`ErrorKind` in `model.py`); a new
 failure path needs a kind, a user-facing Russian message and a test in

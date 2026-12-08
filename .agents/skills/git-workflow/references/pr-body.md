@@ -147,48 +147,22 @@ Prefer short paragraphs, lists for independent facts, tables only for
 genuinely tabular data and inline code for paths, commands, SHAs and
 identifiers. Do not repeat the same evidence in several sections.
 
-A paragraph of regular text is written as **one physical line**, however long it may
-be: separate paragraphs are separated by an empty line. Wrapping to the width of the window or
-the editor is not markup but a hard line break: GitHub glues such lines into
-a common paragraph, and in a narrow column they break into ragged pieces. A description where
-a line of regular text continues a paragraph without an empty line between them is considered
-formatted incorrectly; the line length does not affect this decision, so two short
-adjacent lines are the same violation as wrapping to the width of the column.
+A paragraph of regular text is written as **one physical line**, however long it may be: separate paragraphs are separated by an empty line. The same holds for any continuous prose paragraph, wherever it stands — a top-level paragraph, the continuous text of a list item, and a paragraph inside a block quote or a nested list. Wrapping to the width of the window or the editor is not markup but a hard line break: GitHub glues such lines into a common paragraph, and in a narrow column they break into ragged pieces. A description where a line of regular text continues a paragraph without an empty line between them is considered formatted incorrectly; the line length does not affect this decision, so two short adjacent lines are the same violation as wrapping to the width of the column.
 
-The same holds inside a list item: the continuous prose of one item occupies exactly
-one line, and its nested blocks are separated from it by an empty line or by their own
-structural marker. The prohibition concerns width-based wrapping of prose, not the
-line structure Markdown itself requires.
+A quoted paragraph obeys the same rule as an unquoted one. A single-line quote is `> one line of prose`; a quote whose prose spans several physical lines is width-wrapped prose, even though every continuation carries its own `>` marker. The `>` markers are structure, not permission to wrap: each quoted paragraph occupies one line after its marker, separate quoted paragraphs are separated by a `>` line, and a quoted list keeps its own item markers and nesting.
 
-**This rule has no exceptions for convenience and is checked before every publication and every
-update, together with the structure.** A model or editor that formats prose near a fixed width
-produces this defect by default, so reflow generated prose and verify its formatting before
-publication instead of trusting it as written. A heading, a table row, a list item marker, a line
-inside a fenced or indented code block, a block quote line, an HTML block line, a nested list
-element, a separate paragraph inside a list item and other structurally necessary Markdown blocks
-keep the lines and indentation their syntax requires; a GFM table row is always one physically
-whole line. That structural exemption never licenses a width-based break of ordinary prose. When a
-paragraph was already published with manual breaks, fix the whole paragraph in one edit and
-republish; do not patch it line by line.
+**This rule has no exceptions for convenience and is checked before every publication and every update, together with the structure.** A model or editor that formats prose near a fixed width produces this defect by default, so reflow generated prose and verify its formatting before publication instead of trusting it as written. Divide a document into two kinds of line, and the second kind never licenses a width-based break of the first:
 
-A violation is determined by the Markdown block structure, as in
-[GFM: paragraphs](https://github.github.com/gfm/#paragraphs) and
-[GFM: tables](https://github.github.com/gfm/#tables-extension-). ATX and
-Setext headings, lists, tables, fenced blocks, indented code and block quotes are excluded
-from this rule when the corresponding block is recognised in its context.
-The Setext underline turns the current paragraph into a heading. From list
-items a regular paragraph can interrupt a non-empty item with a bullet
-list marker or with the initial number 1. Indented code opens outside a regular paragraph.
-A table opens with a pair of a header and a delimiter with an equal number of cells on
-the block boundary. Inside an open table, lines with any number of cells are allowed, including
-one cell without pipes. Inside a list item the prose obeys the same rule as a top-level
-paragraph: the wrapping of its continuous text is a violation, while its nested elements
-keep their own lines.
-The rule also applies to the preamble before the first mandatory section: the check does not
-depend on the presence of the current section.
+- **Prose paragraphs** are one physical line each, at every nesting depth.
+- **Structurally necessary lines** keep the lines and indentation their syntax requires: ATX and Setext headings, list item markers and nested list elements, a separate paragraph inside a list item, fenced and indented code, the `>` markers of a block quote, HTML block lines and blank lines. A GFM table row is always one physically whole line.
 
-This is a readability rule, not a separate machine schema: the agent checks it by
-its own parsing when re-reading the file (§ 7).
+A violation is determined by the **GFM block structure**, not by a list of prefixes. ATX and Setext headings, lists, tables, fenced blocks, indented code and block quotes are recognised in their context as [GFM: paragraphs](https://github.github.com/gfm/#paragraphs) and [GFM: tables](https://github.github.com/gfm/#tables-extension-) define them, including lazy continuation: an unmarked line that continues a paragraph — including a paragraph inside a block quote or a list item — is still part of that paragraph and is a violation of this rule rather than a new block. The Setext underline turns the current paragraph into a heading. From list items a regular paragraph can interrupt a non-empty item with a bullet list marker or with the initial number 1. Indented code opens outside a regular paragraph. A table opens with a pair of a header and a delimiter with an equal number of cells on the block boundary. Inside an open table, lines with any number of cells are allowed, including one cell without pipes.
+
+A manual line break inside a Markdown paragraph is a soft line break, not a syntactic hard break: it renders as a space and preserves none of the intended structure. A real hard break needs two trailing spaces or a backslash, and neither is a remedy for wrapped prose.
+
+When a paragraph was already published with manual breaks, fix the whole paragraph in one edit and republish; do not patch it line by line. The rule also applies to the preamble before the first mandatory section: the check does not depend on the presence of the current section.
+
+This is a readability rule, not a separate machine schema: the agent checks it by its own parsing when re-reading the file (§ 7).
 
 ## 6. Local description source
 
@@ -217,15 +191,7 @@ The check order:
 3. Check the correspondence to the **actual state** of the task: the description does not
    retell an old state, does not attribute the checks of the previous HEAD to the new one
    and does not present the unavailable as performed.
-4. **Check the paragraph block structure against § 5**: every prose paragraph occupies
-   exactly one physical line and no prose paragraph spans multiple physical lines — neither at
-   the top level nor as the continuous text of a list item. Structurally necessary Markdown
-   lines and indentation (§ 5) are not violations: headings, table rows, list markers, nested
-   elements, separate paragraphs inside a list item, fenced and indented code and block quote
-   lines are exempt; a width-based break of prose is not. This check is mandatory and is repeated
-   after every update, not only at creation; a published description that violates it is a
-   defect to republish, not an accepted state. Fix a violating paragraph as a whole, then repeat
-   the check from step 1.
+4. **Check the paragraph block structure against § 5**: every prose paragraph occupies exactly one physical line and no prose paragraph spans multiple physical lines — at the top level, as the continuous text of a list item, and inside a block quote or a nested list. Structurally necessary Markdown lines and indentation (§ 5) are not violations: headings, table rows, list markers, nested elements, separate paragraphs inside a list item, fenced and indented code and block quote markers are exempt; a width-based break of prose is not, and lazy continuation of a wrapped paragraph counts as a wrapped paragraph. This check is mandatory and is repeated after every update, not only at creation; a published description that violates it is a defect to republish, not an accepted state. Fix a violating paragraph as a whole, then repeat the check from step 1.
 5. Check the length in Unicode code points after normalising CRLF/CR to LF (§ 1).
    The counting may be done with a standard shell command or a small situational
    helper; a permanent linting subsystem is not created for this.

@@ -94,13 +94,9 @@ incomparable.
 
 The transport is the web view `pycmd` bridge with the `anki-toolkit:` prefix.
 
-- **Request shape**: `{"id", "action", "args"}` exactly — the dispatcher rejects any
-  other key set, a non-integer identifier, an identifier that does not increase, a
-  non-string action, non-object args, and an over-long command (the bound is a
-  constant in `config_dialog.py`, not a documented product limit).
-- **Replies**: `{"ok": true, "value": ...}` or `{"ok": false, "error": {...}}`. Errors
-  become `{"kind", "message"}`; an unexpected exception is logged and reported as
-  `unexpected` with a safe Russian message.
+- **Request shape**: `{"id", "action", "args"}` exactly — the dispatcher rejects any other key set, a non-integer identifier, an identifier that does not increase, a non-string action, non-object args, and an over-long command (the bound is a constant in `config_dialog.py`, not a documented product limit).
+- **Replies arrive through two transports, not one.** A local action answered by `_local()`, a synchronous error, and the cancellation of the file dialog of `import` return a **direct reply** as the return value of `_bridge()`, which the web view passes to the `receive` callback registered by `pycmd(..., receive)`. A **background** action returns `None` from `_bridge()` when the job starts, and its completion is pushed later as an `anki-toolkit:reply` custom event carrying the same `id`. Both converge on the same pending/receive mechanism in `frontend/src/bridge.ts`: success and failure resolve or reject the same `Promise`, and an empty `receive(reply: null)` does not settle a pending request. Do not describe the event as the only reply transport.
+- **Replies**: `{"ok": true, "value": ...}` or `{"ok": false, "error": {...}}`. Errors become `{"kind", "message"}`; an unexpected exception is logged and reported as `unexpected` with a safe Russian message.
 - **Two dispatch paths.** `_BACKGROUND` in `config_dialog.py` maps long-running
   actions to a group (`sources`, `entries`, `entry`, `analysis`, `updates`,
   `mutation`) and runs them on Anki's task manager in a background thread with a
@@ -117,12 +113,8 @@ The transport is the web view `pycmd` bridge with the `anki-toolkit:` prefix.
 - **Concurrency.** `mutation` and `updates` refuse to start while the same group is
   running; read actions are allowed in parallel and are matched to the page by their
   request identifier.
-- **Progress and events.** Progress is throttled to one message per 100 ms (plus the
-  final one) and pushed as an `anki-toolkit:progress` custom event. Replies are
-  pushed as `anki-toolkit:reply`, the close request as `anki-toolkit:closeRequested`,
-  and the replacement confirmation as `anki-toolkit:confirmImport`. The page resolves
-  a reply only for the request identifier it is still waiting for, which is why a
-  stale reply cannot overwrite a newer result.
+- **Progress and events.** Progress is throttled to one message per 100 ms (plus the final one) and pushed as an `anki-toolkit:progress` custom event. Replies are pushed as `anki-toolkit:reply`, the close request as `anki-toolkit:closeRequested`, and the replacement confirmation as `anki-toolkit:confirmImport`.
+- **The request identifier correlates, it does not invalidate.** `bridge.ts` settles a pending `Promise` only for the identifier it is still waiting for, so a late reply cannot resolve a *newer* request. It does not protect the *state* of the page: an older submission can still resolve after a newer one was started. That protection belongs to the consumer. `AnalysisQuery.check()` in `frontend/src/analysis-query.svelte.ts` stores the submission and, on both success and error, applies the result only when `this.current === submitted`; `current` additionally returns `null` once `dictionaryRevision()` has moved. A new submission, a `clear()` or a dictionary revision change therefore makes the old result irrelevant. Do not attribute this guarantee to the identifier, and do not generalise it to every UI consumer without reading that consumer.
 
 Adding an action means: the TypeScript contract, the Python dispatcher (background
 group or local case), the UI-model implementation, and the contract test — in that

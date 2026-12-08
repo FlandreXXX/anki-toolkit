@@ -76,18 +76,10 @@ Rules that a change must keep:
 - **Overrides win over the file and apply before validation.** This is why a correct
   `--data-dir` can repair an invalid stored value; the behaviour is asserted in
   `tests/test_config_io.py` and `tests/test_cli.py`.
-- **Saving is atomic.** `save_config_file()` validates, writes a temporary file in
-  the target directory, flushes, `fsync`s, copies the existing mode and replaces the
-  target; failures clean up and keep the previous content. Do not add a second
-  writer, and do not bypass it with a direct file write.
-- **Duplicate keys, non-finite numbers and non-JSON constants are rejected**, with a
-  typed error rather than a crash.
+- **Configuration is written through three established paths, and each has its own guarantee.** `core/config.py:save_config_file()` is the validated atomic replacement: it re-validates the model, writes a temporary file in the target directory, flushes, `fsync`s, copies the existing mode and replaces the target, cleaning up and keeping the previous content on failure. `anki/config_dialog.py:_initialize_defaults()` publishes the defaults once, by writing a temporary file, flushing and `fsync`-ing it, and hard-linking it to the target so an existing file is never overwritten. `anki/config_dialog.py:_local("saveConfig")` writes through Anki itself, with `addonManager.writeConfig()`, and then re-reads the stored document to refuse a silent divergence. The single owner of the **schema and the defaults** is `core/config.py`; the single physical writer is a statement that belongs to none of these paths. Do not add a fourth path and do not bypass one of the three with a direct file write — that, not the existence of several entry points, is the defect this rule forbids.
+- **Duplicate keys, non-finite numbers and non-JSON constants are rejected**, with a typed error rather than a crash.
 
-The sections are `schema_version`, `pitch_accent`, `dictionaries`, `display` and
-`appearance`. `pitch_accent.enabled` gates automatic accent display,
-`dictionaries.data_dir` locates user data, `dictionaries.check_for_updates` gates
-the automatic update check, `display.*` are the contour metrics and colours and
-`appearance.theme` is `inherit`, `light` or `dark`.
+The sections are `schema_version`, `pitch_accent`, `dictionaries`, `display` and `appearance`. `pitch_accent.enabled` gates automatic accent display, `dictionaries.data_dir` locates user data, `dictionaries.check_for_updates` gates the automatic update check — it is `True` by default — `display.*` are the contour metrics and colours and `appearance.theme` is `inherit`, `light` or `dark`.
 
 ## Errors: a machine kind plus a parameter
 

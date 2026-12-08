@@ -59,16 +59,14 @@ contract; the payloads arriving from `initialize`, `sources`, `entries`, `entry`
 `bridge.ts` declares the complete contract in `type Contract` and is the only
 module that talks to the host:
 
-- transports: `window.pycmd` when the host marker meta is present, otherwise an
-  injected `window.ankiToolkitTransport` used by the browser harness;
-- `connect()` waits for `pycmd` to appear with a deadline in the module and fails
-  loudly when a native host never becomes reachable;
-- `start()` returns `{id, result}` so a caller can cancel by identifier; `call()` is
-  the promise form;
-- replies arrive as an `anki-toolkit:reply` custom event and are matched by request
-  identifier; a stale reply cannot resolve a newer request;
-- a failed reply rejects with `BridgeError`, and `message()` turns any rejection into
-  a user-facing Russian sentence.
+- transports: `window.pycmd` when the host marker meta is present, otherwise an injected `window.ankiToolkitTransport` used by the browser harness;
+- `connect()` waits for `pycmd` to appear with a deadline in the module and fails loudly when a native host never becomes reachable;
+- `start()` returns `{id, result}` so a caller can cancel by identifier; `call()` is the promise form;
+- two reply transports converge here: a local action, a synchronous error and the cancellation of the import file dialog come back as the return value of `pycmd(..., receive)` and are handed to the same `receive`, while a background action's completion arrives later as an `anki-toolkit:reply` custom event. The `receive` closure ignores a `null` reply, so an empty callback does not settle a pending request;
+- replies are matched by request identifier; a late reply cannot resolve a newer request, but it can still resolve an older `Promise` that is no longer current;
+- a failed reply rejects with `BridgeError`, and `message()` turns any rejection into a user-facing Russian sentence.
+
+Correlating a reply with its `Promise` is not the same guarantee as protecting the page state. The consumer owns the second one: `AnalysisQuery.check()` in `frontend/src/analysis-query.svelte.ts` applies its result on success **and** on error only when `this.current === submitted`, and `current` is `null` as soon as `dictionaryRevision()` has moved. A new submission, a `clear()` or a dictionary revision change therefore makes an older result irrelevant. Do not restate that guarantee as a property of the identifier or assume every consumer has it.
 
 The contract types (`Config`, `Entry`, `Contour`, `EntryView`, `EntryPage`,
 `Initial`, `Analysis`, `Reading`, `Variant`, `Diagnostic`, `Source`, `Sources`,
@@ -105,8 +103,8 @@ Its header states the contract, and the module really enforces it:
   bounds, computed in `corner()` as a function of the horizontal and vertical
   clearance; the `CORNER_CLEARANCE` constant is used by the DOM-facing component,
   not by `contourLayout()`;
-- `displayRanges` clamps `outline_width`, `corner_radius`, `padding` and
-  `font_scale`; a width of zero hides the line without destroying the reading;
+- `displayRanges` **declares** the same intervals as `DISPLAY_RANGES` in `core/config.py`, and `contourLayout()` clamps `width`, `padding` and `radius` to them; a width of zero hides the line without destroying the reading;
+- `font_scale` is declared in `displayRanges` but is **not** clamped by the geometry module: `PitchContour.svelte` computes the font size directly as `style.fontScale` times its per-surface base size. The real bound on all four metrics is the validation in `core/config.py:Config.from_mapping()`, and `frontend/src/Appearance.svelte` passes the ranges to `NumberControl.svelte` so the controls cannot offer a value outside them. `contourLayout()` therefore assumes a valid `ContourStyle`; it does not promise to survive an arbitrary one, and a claim of geometric protection against out-of-range input is wrong;
 - the tail width is drawn only when the following tone is known.
 
 `PitchContour.svelte` is the DOM-facing component: it measures each glyph with a
