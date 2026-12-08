@@ -2,18 +2,15 @@
 
 ## Сборка
 
-Используйте Node.js 24 и pnpm 12.26.0. Интерфейс собирается в `resources_dir()/configuration`. Собирайте Python-дистрибутив после frontend. В обычной установленной сборке Anki достаточно Python-колеса и зависимостей времени исполнения. Браузерная оснастка и её синтетические данные живут в `tests/e2e`.
+Сначала выполните [подготовку окружения и сборку веб-интерфейса](../CONTRIBUTING.md#подготовка-окружения), а для нативного запуска соберите [дистрибутив](../CONTRIBUTING.md#сборка-дистрибутивов). Для автономного браузерного режима дополнительно установите Chromium:
 
 ```sh
-pnpm --dir frontend install --frozen-lockfile
-pnpm --dir frontend check
-pnpm --dir frontend build
-uv build
-uv sync --locked --group visual
 uv run --group visual playwright install chromium
 ```
 
-[Установка колеса в отдельную папку дополнения](configuration.md#словарное-окно-anki-desktop) и [подготовка Anki, APKG, словарей и Linux-колёс](pitch-accent-testing.md#живой-прогон) используют один стенд.
+На Linux CI устанавливает также системные зависимости Chromium через `playwright install --with-deps chromium`. Обычная установка Anki не требует Playwright/Pillow или Node.js. [Ручная установка](installation.md#подключение-anki-desktop) и [изолированный стенд](pitch-accent-testing.md#живой-прогон) используют фактически собранное колесо.
+
+Функциональные браузерные сценарии выполняются в Linux CI; захваты, нативная проверка и замеры запускаются отдельно. Для карточек проверяется штатный предпросмотр исходных карт, не рендерер Toolkit.
 
 ## Сценарии и захват
 
