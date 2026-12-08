@@ -51,6 +51,7 @@ only-include = [
   "tests",
   "docs",
   "README.md",
+  "CONTRIBUTING.md",
   "LICENSE",
   "pyproject.toml",
   "uv.lock",

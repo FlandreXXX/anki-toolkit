@@ -1,6 +1,6 @@
 # Agent context index
 
-Read [AGENTS.md](../../AGENTS.md) first. This is the entry point for durable project context, not a task log, a second public specification or a workflow engine. Start with the task and its permissions, select the relevant row, then follow the primary owner and the necessary adjacent boundaries. Read the actual code, configuration and tests before relying on a detail; use the [project map](01-PROJECT-MAP.md) for unfamiliar tasks. Do not read every context file by default.
+Read [AGENTS.md](../../AGENTS.md) first. This is the entry point for durable project context, not a task log, a second public specification or a workflow engine. Start with the task and its permissions, select the relevant row, then follow the primary owner and the necessary adjacent boundaries. Read the actual code, configuration and tests before relying on a detail; use the [project map](01-PROJECT-MAP.md) for unfamiliar tasks. Do not read every context file by default. In a web chat, fetch AGENTS.md first through the repository connector, then this index and the relevant owners. For ordinary engineering tasks, open public documentation only when the selected context is insufficient, when a public contract must be clarified, or when a particular fact needs verification. Code, configuration and tests are the primary implementation evidence; this reading order does not replace mandatory skills or checks. When documentation itself is the assignment, read all affected public documents after the relevant context.
 
 ## Owners and routes
 
@@ -36,7 +36,8 @@ For ordinary read-only review, select the relevant technical owners and applicab
 
 ## Public contracts
 
-- [README](../../README.md) and [architecture](../../docs/architecture.md): product status, installation, public boundaries.
+- [Public documentation index](../../docs/README.md), [README](../../README.md), [installation](../../docs/installation.md), [CLI](../../docs/cli.md): product status, first run and command reference.
+- [Architecture](../../docs/architecture.md) and [contributing](../../CONTRIBUTING.md): public boundaries, development and build.
 - [Configuration](../../docs/configuration.md): effective model, CLI and Anki configuration.
 - [Dictionaries](../../docs/dictionaries.md), [user entries](../../docs/user-entries.md): source lifecycle and data, including fixture guidance.
 - [Pitch accent](../../docs/pitch-accent.md): request grammar, readings, morae, variants and result formats.
