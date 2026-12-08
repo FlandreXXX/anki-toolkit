@@ -13,7 +13,7 @@ The public grammar, statuses and JSON are in [pitch-accent.md](../../docs/pitch-
 ## Request and text contracts
 
 - `{工場}`: automatic single reading; `こうば{工場}`: one explicit pair; comma-separated explicit readings preserve order; `*{工場}`: all technically usable known readings.
-- Syntax is whole-field, not substring search. A plain word/empty input is not a valid explicit analysis request. Outer ordinary and ideographic spaces may be trimmed; markup, internal spaces, invalid readings and duplicate normalized explicit readings are rejected. Spelling permits the supported kana/ideographs, Latin letters and specified Japanese signs; normalized keys preserve the original display forms separately.
+- Syntax is whole-field, not substring search. A plain word/empty input is not a valid explicit analysis request. Outer ordinary and ideographic spaces may be trimmed; markup, internal spaces, invalid readings and duplicate normalized explicit readings are rejected. Spelling permits the supported kana/ideographs, ASCII Latin letters (A–Z, a–z) after width normalisation, and the specified Japanese signs. Fullwidth Latin letters are accepted through normalisation; other Latin letters such as é are rejected (`かふぇ{café}` yields `invalid_input`). Normalized keys preserve the original display forms separately.
 - Segmentation is over the normalized display reading, not Unicode character count alone. Small-kana combinations, sokuon, moraic nasal, prolonged marks and iteration-mark constraints are owned by `segment_morae`. Its spans are half-open, zero-based Python code-point offsets. JavaScript must not treat them as UTF-16 indices without conversion. Do not independently segment in the editor or renderer.
 
 ## Reading evidence, ranking and ambiguity
