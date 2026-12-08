@@ -61,19 +61,60 @@ JSON-эталон содержит хеши входов, критерии, ко
 
 ## Живой прогон
 
-Заранее подготовьте архив [Anki Desktop для Linux x86-64](https://github.com/ankitects/anki/releases),
-Kanjium, JMdict, wheel проекта и Linux-колёса его зафиксированных зависимостей.
-Ниже `$reports` — отдельный пустой локальный каталог запуска, а все файлы и
-каталоги, подключаемые к контейнеру, заданы абсолютными путями хоста.
+Заранее подготовьте входы для отдельного запуска из корня репозитория в POSIX-совместимой оболочке (например, `sh` в WSL). Все перечисленные пути хоста задайте абсолютными; имена каталогов и файлов выбирает разработчик. Личные данные не входят в репозиторий.
+
+| Переменная | Вход или выход |
+| --- | --- |
+| `fixture` | Произвольный существующий каталог с исходным APKG; подключается как `/fixtures` |
+| `apkg` | Полный путь хоста к APKG в этом каталоге |
+| `crowdanki` | Соответствующий экспорт CrowdAnki |
+| `anki` | Архив [Anki Desktop для Linux x86-64](https://github.com/ankitects/anki/releases) |
+| `wheel` | Колесо проекта, собранное после сборки веб-интерфейса по [руководству разработчика](../CONTRIBUTING.md#сборка-дистрибутивов) |
+| `wheelhouse`, `requirements` | Каталог Linux-колёс зависимостей для совместимого Python и файл зафиксированных требований с хешами (экспорт `uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file PATH`) |
+| `kanjium`, `jmdict` | Исходные архивы словарей |
+| `desktop_config`, `criteria` | JSON описания запуска и критериев из [раздела подготовки](#фикстуры-и-эталон) |
+| `expected_inputs` | Файл эталона, созданный генератором из указанных входов |
+| `reports` | Новый пустой каталог отчётов, существующий до запуска |
+| `user_entries` | Необязательный абсолютный путь к JSON личных записей; в базовом сценарии пуст |
+
+Например, если APKG называется `sample.apkg` и находится непосредственно в выбранном каталоге `fixture`, задайте `apkg="$fixture/sample.apkg"` и `"package": "/fixtures/sample.apkg"` в описании запуска. Для вложенного файла сохраните тот же относительный путь внутри `/fixtures`. Минимальный пример описания запуска (замените название типа заметки, название поля и имя APKG на свои):
+
+```json
+{
+  "package": "/fixtures/sample.apkg",
+  "note_types": {"Название типа заметки": "Название поля"},
+  "analysis_rounds": 3,
+  "edge_inputs": []
+}
+```
+
+До запуска контейнера постройте эталон по инструкции выше с теми же входами. Все зависимости времени исполнения подготовьте заранее: контейнер работает без сети.
+
+Выберите режим в текущей оболочке до запуска: для базовой проверки задайте `user_entries=''` и выполните `unset ANKI_PITCH_E2E_USER_ENTRIES ANKI_PITCH_E2E_CONFIGURATION`. Для проверки с личными записями задайте путь `user_entries` и передайте его также генератору эталона через `--user-entries "$user_entries"`. Для нативной проверки интерфейса после сборки веб-интерфейса и колеса выполните:
+
+```sh
+export ANKI_PITCH_E2E_CONFIGURATION=1
+```
+
+Переменная должна быть экспортирована, чтобы Docker получил её из окружения. Режимы с личными записями и проверкой интерфейса могут сочетаться; для каждого отдельного прогона используйте новый каталог отчётов и подходящий эталон.
 
 ```sh
 run_id="pitch-$(date +%s)"
 image="anki-toolkit-e2e:$run_id"
-fixture="$PWD/tests/e2e/fixtures/apkg"
-docker build --label "anki-toolkit.e2e=$run_id" -t "$image" tests/e2e
+if [ -n "${user_entries:-}" ]; then
+  export ANKI_PITCH_E2E_USER_ENTRIES=/user-entries.json
+else
+  unset ANKI_PITCH_E2E_USER_ENTRIES
+fi
+docker build --label "anki-toolkit.e2e=$run_id" -t "$image" tests/e2e || exit 1
 trap 'docker image rm "$image"' EXIT
 
 run() {
+  if [ -n "${user_entries:-}" ]; then
+    set -- -v "$user_entries:/user-entries.json:ro" "$image" "$@"
+  else
+    set -- "$image" "$@"
+  fi
   docker run --rm --network none --label "anki-toolkit.e2e=$run_id" \
     -e ANKI_PITCH_E2E_USER_ENTRIES -e ANKI_PITCH_E2E_CONFIGURATION \
     -v "$PWD/tests/e2e:/harness:ro" --tmpfs /harness/fixtures:ro \
@@ -82,30 +123,28 @@ run() {
     -v "$kanjium:/kanjium.zip:ro" -v "$jmdict:/jmdict.gz:ro" \
     -v "$desktop_config:/desktop.json:ro" -v "$wheelhouse:/wheels:ro" \
     -v "$requirements:/requirements.txt:ro" -v "$expected_inputs:/expected-inputs.json:ro" \
-    "$image" "$@"
+    "$@"
 }
 installed_wheel="/toolkit/$(basename "$wheel")"
 run sh /harness/run_desktop.sh /anki.tar.zst "$installed_wheel" /wheels /requirements.txt \
-  /desktop.json /output /kanjium.zip /jmdict.gz
+  /desktop.json /output /kanjium.zip /jmdict.gz || exit 1
 run sh /harness/run_cli.sh "$installed_wheel" /wheels /requirements.txt \
-  /kanjium.zip /jmdict.gz /output/desktop-inputs.json /output
-run python /harness/verify_reference.py /kanjium.zip /output/desktop-import.json \
-  /output/desktop-restart.json /output/cli-results.json /output/cli-restart.json \
-  /output/summary.json --expected-inputs /expected-inputs.json
+  /kanjium.zip /jmdict.gz /output/desktop-inputs.json /output || exit 1
+set -- /kanjium.zip /output/desktop-import.json /output/desktop-restart.json \
+  /output/cli-results.json /output/cli-restart.json /output/summary.json \
+  --expected-inputs /expected-inputs.json
+if [ -n "${user_entries:-}" ]; then
+  set -- "$@" --user-entries /user-entries.json
+fi
+if [ "${ANKI_PITCH_E2E_CONFIGURATION:-}" = 1 ]; then
+  set -- "$@" --configuration /output/desktop-configuration.json
+fi
+run python /harness/verify_reference.py "$@"
 ```
 
-Для прогона с пользовательским словарём подключите его файл только для этого сценария (добавьте в `docker run` `-v "$user_entries:/user-entries.json:ro"`). Установите и экспортируйте `ANKI_PITCH_E2E_USER_ENTRIES=/user-entries.json` для Anki и CLI. Генератору эталона передайте `--user-entries "$user_entries"`, а контейнерному verifier — `--user-entries /user-entries.json`. Файл содержит
-список записей с `term`, `reading`, `positions` и `source`. Стенд сохраняет их
-через `DictionaryService` в хранилище изолированного запуска.
-Порядок ручного составления, правила проверки происхождения и примеры JSON
-описаны в [руководстве по пользовательским записям](user-entries.md).
+Файл пользовательских записей содержит список объектов с `term`, `reading`, `positions` и `source`. Стенд сохраняет их в хранилище изолированного запуска с помощью `DictionaryService`. Формат и правила подготовки описаны в [руководстве по пользовательским записям](user-entries.md).
 
-Для проверки интерфейса в одном из изолированных сценариев соберите frontend
-перед колесом, задайте `ANKI_PITCH_E2E_CONFIGURATION=1` и передайте полученный
-`desktop-configuration.json` через `--configuration`. Фаза проверяет штатное
-открытие Svelte-интерфейса в Anki, запись оформления средствами Anki, анализ,
-фильтрацию списка, обязательные тоны в редакторе и сохранение, правку и удаление записей.
-Снимки интерфейса и предпросмотра исходных карточек создаёт [визуальный прогон](visual-testing.md).
+При включённой проверке интерфейса Anki дополнительно создаёт `desktop-configuration.json`, который обязательно передаётся скрипту сверки. Фаза проверяет штатное открытие Svelte-интерфейса в Anki, запись оформления средствами Anki, анализ, фильтрацию списка, обязательные тоны в редакторе и сохранение, правку и удаление записей. Снимки интерфейса и предпросмотра исходных карточек создаёт [визуальный прогон](visual-testing.md).
 
 `build_reference.py` строит независимые ожидания из исходных APKG/CrowdAnki и словарей. `deck_reference.py` собирает фактически наблюдённые поля и классификации нативной коллекции с производственным парсером; его вывод — вход наблюдаемого CLI-прогона, не независимый эталон. Не используйте его для вычисления ожидаемых классификаций.
 
@@ -120,7 +159,7 @@ Anki нативно импортирует APKG в пустой профиль. 
 версии JSON, диагностику, коды CLI и полные составы совпадений из сырого
 Kanjium и пользовательских записей, границы мор, контуры и выбор первого
 пригодного варианта. Правило выбора в эталоне исключает уступающие чтения
-по одному критерию за раз. Синтетические проверки verifier используют
+по одному критерию за раз. Синтетические проверки скрипта сверки используют
 ожидания, записанные вручную, и по одному искажают поля ответа.
 `summary.json` различает полное и частичное покрытия,
 их сумму, число заметок с выбранными чтениями и покрытие точных пар.

@@ -45,7 +45,7 @@
 порядке внешних источников.
 
 Форматы проверяет `jsonschema` по локальным схемам Draft 7 из Yomitan
-`dec411cbe08edb82547885aa4f511611006df734`. В wheel и sdist включены схемы
+`dec411cbe08edb82547885aa4f511611006df734`. В колесо и архив исходников включены схемы
 и их лицензия GNU GPL v3. Ссылки схем разрешаются внутри файлов пакета.
 [Исходные схемы и лицензия Yomitan](https://github.com/yomidevs/yomitan/tree/dec411cbe08edb82547885aa4f511611006df734/ext/data/schemas).
 

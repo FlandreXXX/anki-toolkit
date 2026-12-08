@@ -137,7 +137,7 @@ $ anki-toolkit config validate -c ./config.json --json
 конкретному нарушению. Для ошибок файла в `parameter` попадает путь, а не имя параметра
 конфигурации.
 
-Коды завершения приведены в [общей таблице](#коды-завершения). В ожидаемых сценариях traceback не печатается.
+Коды завершения приведены в [общей таблице](#коды-завершения). В ожидаемых сценариях трассировка стека не печатается.
 
 Человекочитаемая справка и собственная диагностика приложения русскоязычные, включая
 вложенные команды, неизвестную команду и отсутствие обязательных аргументов. Машинные
@@ -164,10 +164,25 @@ $ anki-toolkit config validate -c ./config.json --json
 | `verify --id ID` | Сверить сохранённые данные, метаданные, строки и целостность индекса |
 | `lookup --term TERM --reading READING` | Получить точную пару и все её акценты |
 | `check-updates [ID]` | Сверить публикацию для одного или всех установленных источников |
-| `update ID [--replace]` | Скачать и применить проверенную публикацию |
+| `update ID [--replace]` | Скачать и применить проверенную публикацию; `--replace` подтверждает замену байтов при той же ревизии или публикации |
 | `rebuild ID` | Восстановить индекс из сохранённых исходных данных |
 | `remove ID` | Удалить установленный источник и его записи |
 | `priority [ID ...]` | Показать порядок или задать его полным списком установленных ID |
+
+### Обновление и подтверждение замены
+
+`dictionary update ID --json` возвращает объект с полями `check` (состояние проверки публикации, ревизии, данные об ошибке) и `result` (результат установки либо `null`). Обычное обновление не разрешает незаметно заменить содержимое под той же ревизией или тем же тегом GitHub. Флаг `--replace` явно разрешает такую замену при проверенной публикации, но не отменяет проверку SHA-256, метаданных, целостности и актуальности снимка источника. Для JMdict он допускает замену содержимого с той же датой выпуска, но не откат на старый выпуск. Для Yomitan не разрешает загрузку ревизии, отклонённой как не более новая.
+
+| Машинный результат | Как трактовать |
+| --- | --- |
+| `result.status: "installed"` | Проверенная публикация установлена |
+| `result.status: "unchanged"` | Операция подтвердила неизменность сохранённого архива |
+| `result.status: "rebuilt"` | Восстановлен индекс из проверенных данных |
+| `result: null`, `check.status: "unsupported"` | У источника нет канала обновления; ничего не установлено, код 0 |
+| `result: null`, `check.status: "unknown"` | Проверка не подтвердила допустимую публикацию; при наличии `check.error` код соответствует её категории |
+| `error` | Операция завершилась словарной ошибкой, например конфликтом, с соответствующим ненулевым кодом |
+
+`check.status` отражает состояние проверки, а не факт установки: при подтверждённой замене возможен результат установки вместе с исходным `unknown`. CLI возвращает код 0, если `result` присутствует, либо если `result` отсутствует и нет ошибки проверки. Поэтому код 0 сам по себе не доказывает актуальность словаря. Проверяйте оба поля и при необходимости выполняйте `dictionary verify --id ID`. Подробнее о каналах — [источники и обновления](dictionaries.md#источники-и-обновления).
 
 ### Коды завершения
 
@@ -206,6 +221,12 @@ $ anki-toolkit config validate -c ./config.json --json
 
 ## Анализ тонального акцента
 
+Перед примерами задайте в текущей сессии PowerShell переменную `$dictDir` абсолютным путём к каталогу с установленными словарями. Если словари ещё не установлены, выполните [первый анализ и подготовку словарей](installation.md#первый-анализ-в-cli). Например, для каталога из той инструкции:
+
+```powershell
+$dictDir = Join-Path (Get-Location).Path 'toolkit-dictionaries'
+```
+
 ```powershell
 anki-toolkit pitch analyze 'まゆげ{眉毛}' --data-dir $dictDir --json
 anki-toolkit pitch analyze '{工場}' --data-dir $dictDir --json
@@ -219,19 +240,19 @@ anki-toolkit pitch analyze '*{工場}' --data-dir $dictDir --json
 
 Пример для PowerShell использует отдельный пустой каталог с абсолютным путём.
 Поиск и проверка установленного словаря продолжают работать после отключения сети.
-На `check-updates` и `update` понадобится HTTPS. Вторая команда применяет новую
-публикацию, если она доступна, и подтверждает неизменность текущей в остальных
-успешных случаях.
+На `check-updates` и `update` понадобится HTTPS. Проверяйте машинный результат
+`update`: успешный код сам по себе не гарантирует, что публикация установлена
+или подтверждена. См. [обновление и подтверждение замены](#обновление-и-подтверждение-замены).
 
 ```powershell
-$dictDir = Join-Path (Get-Location).Path '.словарный пример'
+$dictDir = Join-Path ([IO.Path]::GetTempPath()) "anki-dictionary-example-$([guid]::NewGuid())"
 anki-toolkit dictionary catalog
 anki-toolkit dictionary install kanjium --data-dir $dictDir --json
 anki-toolkit dictionary list --data-dir $dictDir
 anki-toolkit dictionary verify --id kanjium --data-dir $dictDir
 anki-toolkit dictionary lookup --term 眉毛 --reading まゆげ --data-dir $dictDir --json
 anki-toolkit dictionary check-updates kanjium --data-dir $dictDir
-anki-toolkit dictionary update kanjium --data-dir $dictDir
+anki-toolkit dictionary update kanjium --data-dir $dictDir --json
 anki-toolkit dictionary lookup --term 文句 --reading もんく --data-dir $dictDir --json
 anki-toolkit dictionary rebuild kanjium --data-dir $dictDir
 anki-toolkit dictionary priority kanjium --data-dir $dictDir
