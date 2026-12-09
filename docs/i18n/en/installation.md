@@ -2,7 +2,7 @@
 
 [Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/installation.md)
 
-> The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
+> The Russian original is authoritative. The linked revision is the review baseline; the development environment wording has since been updated, but the rest of the translation has not been re-reviewed. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
 [Documentation](README.md) · [CLI](cli.md) · [Anki settings](configuration.md#anki-desktop-dictionary-window)
 
@@ -12,9 +12,9 @@ The project is currently available as source code, without prebuilt releases or 
 
 | Method | Requirements |
 | --- | --- |
-| Run the CLI from source | Git, Python 3.13 or later, [uv](https://docs.astral.sh/uv/); Python 3.13 is the recommended project environment |
+| Run the CLI from source | Git, Python 3.13 or later, [uv](https://docs.astral.sh/uv/); the development environment is defined by [`.python-version`](../../../.python-version) |
 | Install the CLI from an existing local wheel | A compatible Python version and a package installer (the examples use uv) |
-| Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md): Node.js and pnpm versions are declared in `frontend/package.json` and `.github/workflows/ci.yml` and are not duplicated here |
+| Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md): Node.js and pnpm versions are declared in `.github/workflows/ci.yml` and `frontend/package.json` and are not duplicated here |
 | Install the Anki Desktop add-on | Anki Desktop with compatible bundled Python (at least 3.13) and Qt/WebEngine; a built wheel and runtime dependencies |
 
 Once the CLI or add-on is installed, you do not need Node.js, pnpm, the development dependency group, or Docker. The CLI does not require Anki, Qt, or aqt. You need internet access to install dependencies and download dictionaries, but not to analyze words locally. The native test environment uses Linux x86-64; CLI tests across platforms do not establish that every version of Anki works on every OS.

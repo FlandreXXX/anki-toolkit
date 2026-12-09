@@ -33,28 +33,27 @@ jobs:
         # Полный SHA вместо тега: подвижная ссылка на стороннее действие —
         # исполняемый код, который может быть перенаправлен без нашего участия.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # У setup-uv нет подвижного мажорного тега v10, поэтому закреплён
       # проверенный полный SHA тега v10.4.0.
-      - name: Установка uv (Python 3.13 из .python-version)
+      - name: Установка uv (Python из .python-version)
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
-      # Штатная проверка политики обновлений. Пакет ставится из закреплённой версии
-      # без lifecycle-скриптов: запуск через npx ставил бы зависимости по требованию
-      # и выполнял бы их установочные скрипты, то есть расширял бы права шага.
-      # Шаг входит в уже существующий job «Проверки (ubuntu-latest)», поэтому
-      # невалидный конфигурационный файл не может остаться за зелёным обязательным
-      # результатом и новый обязательный контекст не создаётся. Один раз на Linux:
-      # остальные ОС проверяют продукт, а не бота.
-      - name: Проверка конфигурации Renovate
+      # Проверка использует собственную закреплённую среду и тот же сценарий, что локально.
+      # Оба шага входят в существующее задание Linux, не создавая новых контекстов.
+      - name: Проверка конфигурации и политики Renovate
+        if: runner.os == 'Linux'
+        run: bash tests/renovate/check.sh
+
+      - name: Сборка и запуск базового образа стенда E2E
         if: runner.os == 'Linux'
         run: |
-          npm install --ignore-scripts --no-save --no-audit --no-fund \
-            --prefix "$RUNNER_TEMP/renovate-validator" renovate@45.25.0
-          node "$RUNNER_TEMP/renovate-validator/node_modules/renovate/dist/config-validator.js" \
-            --strict --no-global renovate.json
+          docker build --tag anki-toolkit-e2e-check tests/e2e
+          docker run --rm --entrypoint python anki-toolkit-e2e-check -c "import sys; print(sys.version)"
 
       # Стоит первым: при рассинхроне отказом завершается именно этот шаг с понятным
       # именем, а не uv sync. --check ничего не переписывает, в отличие от uv lock.
@@ -77,7 +76,7 @@ jobs:
         with:
           package_json_file: frontend/package.json
 
-      - name: Установка зависимостей интерфейса из lock-файла
+      - name: Установка зависимостей интерфейса из файла блокировки
         run: pnpm --dir frontend install --frozen-lockfile
 
       - name: Проверка типов и сборка интерфейса

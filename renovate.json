@@ -1,40 +1,19 @@
 {
-  // Единственная каноническая конфигурация. Облачный Renovate читает первый найденный
-  // файл конфигурации, поэтому второго (в .github/) нет: забытая копия молча перестала бы
-  // применяться. Политика — в docs/dependency-updates.md.
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    // Подписывает полные SHA действий и digest образов, включает configMigration,
-    // закрепляет dev-зависимости npm, выдержку релизов npm и еженедельное
-    // сопровождение lock-файлов.
     "config:best-practices"
   ],
-
-  // Automerge выключен для всех категорий: решение о слиянии всегда за владельцем.
-  // Правила ниже не включают automerge ни для security, ни для digest, ни для
-  // сопровождения lock-файлов, и GitHub Auto-merge не используется.
   "automerge": false,
   "platformAutomerge": false,
-
   "timezone": "Europe/Moscow",
-  "labels": ["dependencies"],
-
+  "labels": [
+    "dependencies"
+  ],
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
-
-  // Пресет security:minimumReleaseAgeNpm включает строгую проверку выдержки для npm
-  // и распространяется на остальные источники: релиз без метки времени не считается
-  // выпущенным достаточно давно.
   "internalChecksFilter": "strict",
   "minimumReleaseAgeBehaviour": "timestamp-required",
   "minimumReleaseAge": "7 days",
-
-  // Пресет config:recommended игнорирует каталоги tests/** целиком, из-за чего
-  // tests/e2e/Dockerfile не попадает в обнаружение. Список задан явно: тот же набор
-  // каталогов без шаблона tests/**, потому что includePaths применяется раньше
-  // ignorePaths и возвращённый файл всё равно отфильтровывается. Каталог tests/ при этом
-  // открыт, но деклараций зависимостей в нём нет: Python-файлы и shell-скрипты
-  // штатными менеджерами не обнаруживаются.
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
@@ -46,210 +25,313 @@
     "**/.mise/locks/**",
     "**/.config/mise/locks/**"
   ],
-
-  // Обновления уязвимостей в прямых зависимостях ищет база OSV: она не требует
-  // включённых Dependabot alerts в настройках репозитория. PR об уязвимости
-  // поддерживает GitHub Vulnerability Alerts, но требует отдельного разрешения
-  // владельца репозитория — см. docs/dependency-updates.md.
   "osvVulnerabilityAlerts": true,
-
-  // Версия pnpm лежит только в frontend/package.json#packageManager. Когда правка
-  // исправления уязвимости делает lock-файл несогласованным с политикой возраста
-  // pnpm, Renovate добавляет точную исправленную версию в minimumReleaseAgeExclude
-  // файла frontend/pnpm-workspace.yaml.
   "toolSettings": {
     "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
   },
-
   "packageRules": [
     {
-      // Инструмент проверки конфигурации закреплён точной версией в .github/workflows/ci.yml
-      // и в docs/dependency-updates.md. Правило следит за этой версией как за обычной
-      // зависимостью: одна правка двух мест вместо ручного поиска по репозиторию.
-      "description": "Renovate в шаге проверки конфигурации CI: версия закреплена, обновление отдельным PR",
-      "matchManagers": ["custom.regex"],
-      "matchDepTypes": ["renovate-cli"],
-      "groupName": "Renovate CLI"
-    },
-
-    {
-      "description": "Renovate обновляет только чтение Python как отдельную подсистему сборки",
-      "matchManagers": ["pep621"],
-      "matchPackageNames": ["hatchling"],
-      "groupName": "Python build"
+      "description": "Совместимые обновления инструмента сборки Hatchling",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchPackageNames": [
+        "hatchling"
+      ],
+      "groupName": "Python build",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
     },
     {
       "description": "Инструменты разработки Python из группы dev обновляются одной группой совместимых версий",
-      "matchManagers": ["pep621"],
-      "matchJsonata": ["managerData.depGroup = 'dev'"],
-      "groupName": "Python dev"
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchJsonata": [
+        "managerData.depGroup = 'dev'"
+      ],
+      "groupName": "Python dev",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
     },
     {
       "description": "Визуальные инструменты Python из группы visual обновляются одной группой совместимых версий",
-      "matchManagers": ["pep621"],
-      "matchJsonata": ["managerData.depGroup = 'visual'"],
-      "groupName": "Python visual"
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchJsonata": [
+        "managerData.depGroup = 'visual'"
+      ],
+      "groupName": "Python visual",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
     },
-    {
-      "description": "jsonschema — единственная зависимость времени исполнения, обновляется отдельным PR",
-      "matchManagers": ["pep621"],
-      "matchPackageNames": ["jsonschema"]
-    },
-
     {
       "description": "Сборочная цепочка Svelte и Vite обновляется одной группой совместимых версий",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["svelte", "@sveltejs/vite-plugin-svelte", "svelte-check", "vite"],
-      "groupName": "Svelte and Vite toolchain"
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "svelte",
+        "@sveltejs/vite-plugin-svelte",
+        "svelte-check",
+        "vite"
+      ],
+      "groupName": "Svelte and Vite toolchain",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
     },
     {
       "description": "UI-библиотеки интерфейса обновляются одной группой совместимых версий",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["bits-ui", "@lucide/svelte", "@internationalized/date"],
-      "groupName": "Frontend UI"
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "bits-ui",
+        "@lucide/svelte",
+        "@internationalized/date"
+      ],
+      "groupName": "Frontend UI",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
     },
     {
       "description": "Tailwind CSS обновляется одной группой совместимых версий",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["tailwindcss", "@tailwindcss/vite", "tailwind-variants", "tw-animate-css"],
-      "groupName": "Tailwind CSS"
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "tailwindcss",
+        "@tailwindcss/vite",
+        "tailwind-variants",
+        "tw-animate-css"
+      ],
+      "groupName": "Tailwind CSS",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
     },
     {
-      // depType "action" — только ссылки uses:. Версии инструментов из with: имеют
-      // depType "uses-with" и остаются отдельными обновлениями.
       "description": "Ссылки действий GitHub обновляются одной группой совместимых версий; версии из with: не попадают в неё",
-      "matchManagers": ["github-actions"],
-      "matchDepTypes": ["action"],
-      "groupName": "GitHub Actions"
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action"
+      ],
+      "groupName": "GitHub Actions",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
     },
     {
-      "description": "Менеджер пакетов pnpm обновляется отдельным PR: его версия связана с CI и lock-файлом",
-      "matchManagers": ["npm"],
-      "matchDepNames": ["pnpm"],
-      "groupName": "pnpm"
-    },
-
-    {
-      // Семь суток для npm заданы в источнике: пакет, опубликованный позже, попадает
-      // в Dashboard как ожидающий, а не в PR.
       "description": "Выдержка релизов npm — 7 дней",
-      "matchDatasources": ["npm"],
+      "matchDatasources": [
+        "npm"
+      ],
       "minimumReleaseAge": "7 days"
     },
     {
       "description": "Выдержка релизов PyPI — 3 дня",
-      "matchDatasources": ["pypi"],
+      "matchDatasources": [
+        "pypi"
+      ],
       "minimumReleaseAge": "3 days"
     },
     {
-      // Ссылки и релизы GitHub и исполняемые образы GitHub отдают метку времени релиза.
       "description": "Выдержка релизов GitHub Actions и исполняемых образов GitHub — 3 дня",
-      "matchDatasources": ["github-tags", "github-releases", "github-runners"],
+      "matchDatasources": [
+        "github-tags",
+        "github-releases",
+        "github-runners"
+      ],
       "minimumReleaseAge": "3 days"
     },
     {
-      // Docker отдаёт время публикации тега только через Docker Hub. Строгая проверка
-      // на источнике, у которого метки может не быть, заблокировала бы обновление
-      // образа навсегда, поэтому послабление ограничено этим источником.
       "description": "Отсутствие метки времени тега Docker Hub не блокирует обновление образа",
-      "matchDatasources": ["docker"],
+      "matchDatasources": [
+        "docker"
+      ],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
-      // Закрепление уже используемой версии и digest не ждёт выдержки: это не новый
-      // релиз. Сопровождение lock-файлов выполняет пакетный менеджер со своей политикой.
       "description": "Выдержка не применяется к закреплению версии, digest и сопровождению lock-файлов",
-      "matchUpdateTypes": ["pin", "pinDigest", "digest", "lockFileMaintenance"],
-      "minimumReleaseAge": null
-    },
-
-    {
-      // Линия Python меняется обновлением minor, а не major: 3.13 → 3.14 Renovate
-      // классифицирует как minor. Диапазон допустимых версий фиксирует текущую линию,
-      // поэтому обычный PR за её пределы не создаётся, а переход остаётся видимым
-      // в Dashboard как ожидающий одобрения владельца. Вариант базового образа
-      // (slim-trixie) также удерживается: его смена не является рядовым обновлением.
-      "description": "Линия Python 3.13 удерживается: переход на другую линию согласует владелец",
-      "matchPackageNames": ["python"],
-      "matchDatasources": ["python-version", "docker"],
-      "allowedVersions": "/^(?:3\\.13(?:\\.[0-9]+)?|3\\.13-slim-trixie)$/",
-      "dependencyDashboardApproval": true
-    },
-    {
-      // Правило покрывает пакет с именем "node". Node.js в шаге actions/setup-node
-      // объявлен как версия инструмента и под это имя не попадает: там работает
-      // общее правило major ниже. Ограничение зафиксировано в документации.
-      "description": "Линия Node.js 24 удерживается: переход на другую линию согласует владелец",
-      "matchPackageNames": ["node"],
-      "allowedVersions": "/^24(?:\\.[0-9]+){0,2}$/",
-      "dependencyDashboardApproval": true
-    },
-    {
-      "description": "Обновления major требуют одобрения на Dependency Dashboard",
-      "matchUpdateTypes": ["major"],
-      "dependencyDashboardApproval": true
-    },
-
-    {
-      // Правила пресета включают сопровождение lock-файлов обоих пакетных менеджеров
-      // одной веткой. Здесь умолчание снято, и вместо него два правила: файл блокировки
-      // Python и файл блокировки интерфейса обновляются раздельно.
-      "description": "Сопровождение lock-файлов задаётся двумя отдельными правилами ниже",
-      "matchManagers": ["pep621", "npm"],
-      "lockFileMaintenance": {
-        "enabled": false
-      }
-    },
-    {
-      "description": "Еженедельное сопровождение uv.lock отдельной веткой",
-      "matchManagers": ["pep621"],
-      "lockFileMaintenance": {
-        "enabled": true,
-        "schedule": ["before 4am on monday"],
-        "commitMessageTopic": "uv.lock",
-        "branchTopic": "lock-file-maintenance-uv"
-      }
-    },
-    {
-      "description": "Еженедельное сопровождение pnpm-lock.yaml отдельной веткой",
-      "matchManagers": ["npm"],
-      "lockFileMaintenance": {
-        "enabled": true,
-        "schedule": ["before 4am on monday"],
-        "commitMessageTopic": "pnpm-lock.yaml",
-        "branchTopic": "lock-file-maintenance-pnpm"
-      }
-    },
-
-    {
-      // Уязвимость не должна ждать выдержки обычного релиза. Ограничения PR и расписание
-      // Renovate снимает для таких обновлений сам, automerge при этом остаётся выключенным.
-      // Совместимые и мажорные исправления уязвимости ускоряются одинаково: matchUpdateTypes
-      // здесь перечисляет типы обновлений, к которым правило вообще применимо.
-      "description": "Обновления уязвимостей идут без выдержки релиза",
-      "isVulnerabilityAlert": true,
-      "matchUpdateTypes": ["patch", "minor", "major"],
-      "minimumReleaseAge": null
-    }
-  ],
-
-  "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Версия Renovate в шаге проверки конфигурации CI и в документации",
-      "managerFilePatterns": [
-        "/^\\.github/workflows/ci\\.yml$/",
-        "/^docs/dependency-updates\\.md$/"
+      "matchUpdateTypes": [
+        "pin",
+        "pinDigest",
+        "digest",
+        "lockFileMaintenance"
       ],
-      "matchStrings": ["renovate@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "datasourceTemplate": "npm",
-      "depNameTemplate": "renovate",
-      "depTypeTemplate": "renovate-cli",
-      "versioningTemplate": "npm"
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Отдельные мажорные обновления обычных зависимостей требуют одобрения",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": null,
+      "groupSlug": null,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Минимальная совместимость Python задаётся владельцем, а не ботом",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchDepTypes": [
+        "requires-python"
+      ],
+      "matchPackageNames": [
+        "python"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Интерпретатор разработки: отдельные стабильные линии и исправления без предварительного одобрения",
+      "matchManagers": [
+        "pyenv"
+      ],
+      "matchFileNames": [
+        ".python-version"
+      ],
+      "matchDepNames": [
+        "python"
+      ],
+      "overrideDatasource": "python-version",
+      "versioning": "python",
+      "pinDigests": false,
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "groupName": null,
+      "groupSlug": null,
+      "dependencyDashboardApproval": false,
+      "separateMajorMinor": true,
+      "separateMultipleMajor": true,
+      "separateMultipleMinor": true,
+      "separateMinorPatch": true,
+      "additionalBranchPrefix": "dev-python-"
+    },
+    {
+      "description": "Node.js в параметре действия setup-node: стабильные версии без предварительного одобрения",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "uses-with"
+      ],
+      "matchPackageNames": [
+        "actions/node-versions"
+      ],
+      "versioning": "npm",
+      "rangeStrategy": "pin",
+      "groupName": null,
+      "groupSlug": null,
+      "dependencyDashboardApproval": false,
+      "separateMajorMinor": true,
+      "separateMultipleMajor": true,
+      "separateMultipleMinor": true,
+      "separateMinorPatch": true,
+      "additionalBranchPrefix": "node-runtime-"
+    },
+    {
+      "description": "Образ стенда обновляется отдельно с сохранением варианта slim-trixie",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "tests/e2e/Dockerfile"
+      ],
+      "matchPackageNames": [
+        "python"
+      ],
+      "allowedVersions": "/^\\d+\\.\\d+(?:\\.\\d+)?-slim-trixie$/",
+      "groupName": null,
+      "groupSlug": null,
+      "additionalBranchPrefix": "e2e-image-"
+    },
+    {
+      "description": "Проверочный образ Renovate обновляется отдельно",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "tests/renovate/Dockerfile"
+      ],
+      "groupName": null,
+      "groupSlug": null,
+      "additionalBranchPrefix": "renovate-check-"
+    },
+    {
+      "description": "pnpm обслуживается отдельно от зависимостей интерфейса",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchDepNames": [
+        "pnpm"
+      ],
+      "groupName": null,
+      "groupSlug": null
+    },
+    {
+      "description": "Ускоренное исправление уязвимостей без группировки и предварительного одобрения",
+      "isVulnerabilityAlert": true,
+      "matchUpdateTypes": [
+        "patch",
+        "minor",
+        "major"
+      ],
+      "minimumReleaseAge": null,
+      "dependencyDashboardApproval": false,
+      "groupName": null,
+      "groupSlug": null
     }
   ],
-
   "lockFileMaintenance": {
     "enabled": false
+  },
+  "ignorePresets": [
+    "group:monorepos",
+    "group:recommended",
+    ":maintainLockFilesWeekly"
+  ],
+  "ignoreUnstable": true,
+  "vulnerabilityAlerts": {
+    "automerge": false,
+    "platformAutomerge": false,
+    "dependencyDashboardApproval": false,
+    "groupName": null,
+    "groupSlug": null,
+    "minimumReleaseAge": null
+  },
+  "pep621": {
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": [
+        "before 4am on monday"
+      ],
+      "commitMessageTopic": "uv.lock",
+      "branchTopic": "lock-file-maintenance-uv"
+    }
+  },
+  "npm": {
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": [
+        "before 4am on monday"
+      ],
+      "commitMessageTopic": "pnpm-lock.yaml",
+      "branchTopic": "lock-file-maintenance-pnpm"
+    }
   }
 }
