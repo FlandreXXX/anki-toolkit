@@ -41,7 +41,18 @@ uv pip install --python $envDir $wheel
 & (Join-Path $envDir 'Scripts/anki-toolkit.exe') config validate
 ```
 
-На Linux/macOS исполняемый файл находится в `bin/anki-toolkit`. Можно активировать это окружение или запускать его исполняемый файл напрямую. Для воспроизводимой установки из зафиксированных зависимостей используйте порядок CI, описанный в [CONTRIBUTING.md](../CONTRIBUTING.md#сборка-дистрибутивов).
+На Linux/macOS задайте `wheel` абсолютным путём к фактическому файлу `.whl` и выполните в POSIX-совместимой оболочке:
+
+```sh
+wheel='/absolute/path/to/package.whl'
+envDir="$PWD/toolkit-venv"
+uv venv --python 3.13 "$envDir"
+uv pip install --python "$envDir" "$wheel"
+"$envDir/bin/anki-toolkit" --version
+"$envDir/bin/anki-toolkit" config validate
+```
+
+Можно активировать это окружение или запускать его исполняемый файл напрямую. Для воспроизводимой установки из зафиксированных зависимостей используйте порядок CI, описанный в [CONTRIBUTING.md](../CONTRIBUTING.md#сборка-дистрибутивов).
 
 ## Первый анализ в CLI
 

@@ -150,6 +150,6 @@ python -m anki_toolkit pitch analyze '{工場}' -c ./config.json
 | `dictionary_error` | 4 или 5 | Техническая ошибка с исходным `dictionary_kind` |
 
 Для всех режимов используйте `anki_toolkit.modules.pitch_accent.analyze_request(value, dictionary)`.
-Существующий `analyze(value, dictionary)` сохраняет контракт одиночной пары и
-принимает реализацию `PitchLookup`. Для новых режимов передайте настроенный
+`analyze(value, dictionary)` предназначен для одиночной пары и
+принимает реализацию `PitchLookup`. Для автоматического выбора, списка и всех чтений передайте настроенный
 `DictionaryService` с точным и лексическим поиском.
