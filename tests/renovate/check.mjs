@@ -266,16 +266,31 @@ async function verifyPolicy(input) {
         "Точечные исключения не удаляются по возрасту");
     // Список необязателен: minimumReleaseAgeExcludePrune удаляет записи, когда закреплённые
     // версии уходят из файла блокировки. Проверяется точность имеющихся исключений.
-    const excludeStart = pnpmWorkspace.indexOf("minimumReleaseAgeExclude:");
-    if (excludeStart !== -1) {
-        for (const line of pnpmWorkspace.slice(excludeStart).split("\n").slice(1)) {
-            // Пустая строка внутри списка не завершает разбор: иначе следующие записи
-            // остались бы вне проверки точной версии.
-            if (!line.trim() || line.trimStart().startsWith("#")) continue;
-            if (!/^\s/.test(line)) break;
-            const item = /^\s+-\s+"?([^"\s]+)"?\s*$/.exec(line);
-            assert.ok(item, "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
-            assert.match(item[1], /^@?[\w./-]+@\d+\.\d+\.\d+$/, "Исключение должно быть точной версией: " + item[1]);
+    const excludeEntry = /^minimumReleaseAgeExclude:(.*)$/m.exec(pnpmWorkspace);
+    if (excludeEntry) {
+        const inline = excludeEntry[1].trim();
+        let entries;
+        if (inline) {
+            // Потоковая форма разбирается только одной строкой: иначе запись осталась бы
+            // без проверки точной версии, поэтому непонятая форма отвергается явно.
+            assert.match(inline, /^\[[^[\]]*\]$/, "Не разобран потоковый список исключений: " + inline);
+            entries = inline.slice(1, -1).split(",");
+        } else {
+            entries = [];
+            for (const line of pnpmWorkspace.slice(excludeEntry.index + excludeEntry[0].length).split("\n")) {
+                // Пустая строка внутри списка не завершает разбор: иначе следующие записи
+                // остались бы вне проверки точной версии.
+                if (!line.trim() || line.trimStart().startsWith("#")) continue;
+                if (!/^\s/.test(line)) break;
+                const item = /^\s+-\s*(.*)$/.exec(line);
+                assert.ok(item, "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
+                entries.push(item[1]);
+            }
+        }
+        for (const entry of entries) {
+            const value = entry.trim().replace(/^["']|["']$/g, "");
+            if (!value) continue;
+            assert.match(value, /^@?[\w./-]+@\d+\.\d+\.\d+$/, "Исключение должно быть точной версией: " + value);
         }
     }
 
