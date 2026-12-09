@@ -268,8 +268,10 @@ async function verifyPolicy(input) {
     assert.notEqual(excludeStart, -1, "В frontend/pnpm-workspace.yaml не найден minimumReleaseAgeExclude");
     const pnpmExceptions = [];
     for (const line of pnpmWorkspace.slice(excludeStart).split("\n").slice(1)) {
-        if (!/^\s/.test(line)) break;
+        // Пустая строка внутри списка не завершает разбор: иначе следующие записи
+        // остались бы вне проверки точной версии.
         if (!line.trim() || line.trimStart().startsWith("#")) continue;
+        if (!/^\s/.test(line)) break;
         const item = /^\s+-\s+"?([^"\s]+)"?\s*$/.exec(line);
         assert.ok(item, "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
         assert.match(item[1], /^@?[\w./-]+@\d+\.\d+\.\d+$/, "Исключение должно быть точной версией: " + item[1]);
