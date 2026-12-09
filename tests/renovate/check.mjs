@@ -53,7 +53,7 @@ async function verifyPolicy(input) {
     const config = mergeChildConfig(getConfig(), resolved);
     assert.equal(config.automerge, false, "Автоматическое слияние запрещено");
     assert.equal(config.platformAutomerge, false);
-    assert.equal(config.dependencyDashboard, true);
+    assert.equal(config.dependencyDashboard.enabled, true);
     assert.equal(config.prConcurrentLimit, 5);
     assert.equal(config.prHourlyLimit, 2);
     assert.equal(config.internalChecksFilter, "strict");

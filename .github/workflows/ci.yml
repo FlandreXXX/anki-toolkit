@@ -50,7 +50,7 @@ jobs:
         run: bash tests/renovate/check.sh
 
       - name: Сборка и запуск базового образа стенда E2E
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: |
           docker build --tag anki-toolkit-e2e-check tests/e2e
           docker run --rm --entrypoint python anki-toolkit-e2e-check -c "import sys; print(sys.version)"
