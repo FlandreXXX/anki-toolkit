@@ -2,8 +2,10 @@
 
 [English](i18n/en/pitch-accent.md) · **Русский**
 
+Перед первым примером задайте в текущей PowerShell-сессии `$dictDir` абсолютным путём к каталогу с установленными словарями. См. [подготовку словарей](installation.md#первый-анализ-в-cli). Во втором примере используется существующий `config.json` с настроенным каталогом данных; см. [конфигурацию](configuration.md).
+
 ```powershell
-anki-toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir $dictDir --json
+anki-toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir "$dictDir" --json
 python -m anki_toolkit pitch analyze '{工場}' -c ./config.json
 ```
 
@@ -144,7 +146,7 @@ python -m anki_toolkit pitch analyze '{工場}' -c ./config.json
 | Статус схемы 2 | Код | Значение |
 | --- | --- | --- |
 | `found`, `partial` | 0 | Найдены акценты для всех или части выбранных чтений |
-| `no_accent`, `reading_not_found` | 3 | Акцент не найден ни для одного чтения или словарю неизвестно чтение написания. Индивидуальные статусы включают `reading_mismatch` |
+| `no_accent`, `reading_not_found` | 3 | Акцент не найден ни для одного чтения (`no_accent`); чтения написания отсутствуют либо ни одно известное чтение нельзя технически сегментировать (`reading_not_found`, во втором случае `reason: "no_usable_reading"`). Индивидуальные статусы включают `reading_mismatch` |
 | `no_accent_dictionary`, `no_reading_dictionary` | 4 | Отсутствует источник требуемого типа |
 | `invalid_input` | 5 | Ввод не принят |
 | `dictionary_error` | 4 или 5 | Техническая ошибка с исходным `dictionary_kind` |
