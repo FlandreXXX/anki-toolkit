@@ -2,18 +2,21 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/branding/hero-dark.svg">
-  <img src="docs/assets/readme/branding/hero-light.svg" width="800" alt="Anki Toolkit — ваши карточки, ваш стиль, больше возможностей">
+  <img src="docs/assets/readme/branding/hero-light.svg" width="720" alt="">
 </picture>
 
 # Anki Toolkit
 
 **Японский тональный акцент — в привычном Anki Desktop.**
 
-Проверяйте чтения и акценты японских слов, настраивайте вид контуров<br>
+Проверяйте чтения и акценты японских слов, настраивайте вид контуров
 и дополняйте локальные словари собственными вариантами.
 
-[![Статус: альфа](https://img.shields.io/badge/status-alpha-a53262)](#состояние-и-развитие)
-[![Лицензия AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-326eb3)](LICENSE)
+Сейчас всё это работает в окне дополнения Anki Desktop: автоматического
+отображения контуров в карточках пока нет.
+
+[![Статус: альфа](https://img.shields.io/badge/статус-альфа-a53262)](#состояние-и-развитие)
+[![Лицензия: AGPL-3.0-or-later](https://img.shields.io/badge/лицензия-AGPL--3.0--or--later-326eb3)](LICENSE)
 [![CI](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 
 **[Начать работу](#начало-работы)** · [Возможности](#возможности) · [Интерфейс](#интерфейс) · [Документация](#документация)
@@ -21,80 +24,61 @@
 </div>
 
 <p align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/analysis-dark.png">
-  <img src="docs/assets/readme/screenshots/analysis-light.png" width="800" alt="Окно проверки слов: запрос まゆげ{眉毛}, чтение и цветной тональный контур">
-</picture>
+<img src="docs/assets/readme/screenshots/analysis.png" width="760" alt="Окно проверки слов: запрос まゆげ{眉毛}, найденный акцент с контуром и источником kanjium · pitch1">
 </p>
 
-<p align="center"><sub>Проверка слов: найденное чтение, контур и источник. Реальные кадры версии 0.7.2 из Anki Desktop (светлая тема) и Chromium (тёмная). <a href="docs/assets/readme/screenshots/analysis-light.png">Светлый кадр</a> · <a href="docs/assets/readme/screenshots/analysis-dark.png">Тёмный кадр</a>.</sub></p>
+<p align="center"><sub>Проверка слова: чтение, контур по морам и источник результата. Кадр 0.7.2 из Anki Desktop.</sub></p>
 
 ## Возможности
 
-### Увидеть тональный акцент, а не только прочитать слово
+### Тональный акцент, а не только чтение слова
 
 <p align="center">
-<img src="docs/assets/readme/features/pitch-accent.svg" width="800" alt="Декоративная схема двух тональных контуров">
+<img src="docs/assets/readme/features/pitch-accent.svg" width="640" alt="Схема контура для まゆげ: высокий тон на море ま, низкий тон на ゆ и げ">
 </p>
 
 Введите слово или точную пару, например `まゆげ{眉毛}`. Toolkit определит доступные чтения, покажет варианты акцента и цветной контур по морам. Источник результата виден рядом, а неоднозначное чтение можно указать самостоятельно.
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/features/appearance.svg" width="340" alt="Иллюстрация настроек оформления">
-<h3>Настройте под себя</h3>
+**Всё остальное — вокруг этого**
+
+<img src="docs/assets/readme/features/appearance.svg" width="22" alt=""> **Настройте под себя**
 Цвета высокого и низкого тона, толщина линии, скругление, отступы и масштаб. Предпросмотр перед сохранением.
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/readme/features/dictionaries.svg" width="340" alt="Иллюстрация словарей">
-<h3>Словари под контролем</h3>
+
+<img src="docs/assets/readme/features/dictionaries.svg" width="22" alt=""> **Словари под контролем**
 Kanjium для акцентов, JMdict для чтений и лексических сведений. Установка, обновление и проверка целостности.
-</td>
-</tr>
-<tr>
-<td valign="top">
-<img src="docs/assets/readme/features/custom-entries.svg" width="340" alt="Иллюстрация редактора записи">
-<h3>Добавляйте свои варианты</h3>
-Сохраняйте собственные пары написания и чтения, задавайте несколько вариантов контура и их порядок.
-</td>
-<td valign="top">
-<img src="docs/assets/readme/features/offline.svg" width="340" alt="Иллюстрация локальной работы">
-<h3>Работайте локально</h3>
+
+<img src="docs/assets/readme/features/custom-entries.svg" width="22" alt=""> **Добавляйте свои варианты**
+Собственные пары написания и чтения, несколько вариантов контура и их порядок.
+
+<img src="docs/assets/readme/features/offline.svg" width="22" alt=""> **Работайте локально**
 Анализ, поиск и редактирование записей работают без сети после установки словарей. Для автоматизации есть самостоятельный CLI.
-</td>
-</tr>
-</table>
 
 ## Интерфейс
 
-### Оформление без изменения шаблонов Anki
+### Оформление контуров в окне дополнения
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/appearance-dark.png">
-  <img src="docs/assets/readme/screenshots/appearance-light.png" width="800" alt="Настройки цветов, толщины, скругления и масштаба тональных контуров">
+  <img src="docs/assets/readme/screenshots/appearance-light.png" width="760" alt="Настройки контура: цвета высокого и низкого тона, толщина линии, скругление и отступ с предпросмотром">
 </picture>
 </p>
 
-Светлая, тёмная и наследуемая от Anki тема. Пример контура обновляется в окне настройки. [Светлый кадр](docs/assets/readme/screenshots/appearance-light.png) · [Тёмный кадр](docs/assets/readme/screenshots/appearance-dark.png).
+<p align="center"><sub>Одно и то же состояние настроек в светлой и тёмной теме. Цвета, толщина линии, скругление, отступ и масштаб действуют на предпросмотр и список слов внутри окна; шаблоны карточек Anki не изменяются. Светлый кадр — Anki Desktop, тёмный — Chromium.</sub></p>
 
 ### Словари и собственные записи
 
 <p align="center">
-<img src="docs/assets/readme/screenshots/dictionaries-light.png" width="400" alt="Сведения об установленном словаре Kanjium и проверка целостности">
+<img src="docs/assets/readme/screenshots/dictionaries-dark.png" width="620" alt="Раздел «Словари»: Kanjium и JMdict со статусом установки и меню проверки обновления, проверки целостности и восстановления">
 </p>
 
-Управляйте источниками в разделе «Словари». В «Мои слова» можно добавлять и редактировать собственные записи.
+Источники перечислены рядом со статусом установки, а операции раздела применяются сразу. В «Мои слова» можно добавлять и редактировать собственные записи.
 
 <p align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/editor-dark.png">
-  <img src="docs/assets/readme/screenshots/editor-light.png" width="640" alt="Редактор собственной записи с вариантами высокого и низкого тона">
-</picture>
+<img src="docs/assets/readme/screenshots/editor-dark.png" width="640" alt="Редактор записи: написание 来客, чтение きゃく, два варианта контура, кнопка «Добавить вариант» и сохранение">
 </p>
 
-<p align="center"><sub>Кадры разных состояний редактора: <a href="docs/assets/readme/screenshots/editor-light.png">светлый — компактное окно</a>, <a href="docs/assets/readme/screenshots/editor-dark.png">тёмный — расширенное</a>. <a href="docs/assets/readme/README.md">Происхождение изображений</a>.</sub></p>
+<p align="center"><sub><a href="docs/assets/readme/README.md">Происхождение кадров, хосты и ограничения</a>.</sub></p>
 
 ## Начало работы
 
@@ -133,5 +117,5 @@ Anki Toolkit — расширяемый инструментарий для Anki
 Проект распространяется по [AGPL-3.0-or-later](LICENSE). Условия сторонних словарных данных и атрибуция — в [документации словарей](docs/dictionaries.md).
 
 <p align="center">
-<img src="docs/assets/readme/branding/logo.svg" width="48" alt="Логотип Anki Toolkit: два тональных контура">
+<img src="docs/assets/readme/branding/logo.svg" width="48" alt="">
 </p>

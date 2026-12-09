@@ -1,3 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="340" height="136" viewBox="0 0 340 136">
-<rect x="1" y="1" width="338" height="134" rx="17" fill="#26232d" stroke="#65576b" stroke-width="2"/><g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" transform="translate(10 0)"><rect x="43" y="35" width="106" height="67" rx="8" stroke="#83b7fa"/><path d="M29 112H163 M82 112L88 102 M110 102L116 112" stroke="#b8a9c5"/><path d="M79 70L90 81L113 57" stroke="#f49abb"/></g><path d="M201 18V118" stroke="#51465b"/><text x="220" y="42" font-family="Arial,sans-serif" font-size="12" letter-spacing="2" fill="#cfc3d4">TOOL / 05</text><text x="220" y="101" font-family="Arial,sans-serif" font-size="47" font-weight="700" fill="#f49abb">05</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+<rect x="1" y="1" width="94" height="94" rx="20" fill="#26232d" stroke="#65576b" stroke-width="2"/>
+<g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="28" y="26" width="40" height="42" rx="7" stroke="#83b7fa"/><path d="M20 76H76" stroke="#b8a9c5"/><path d="M42 68L46 76 M54 68L50 76" stroke="#b8a9c5"/></g>
+<g fill="none" stroke="#f49abb" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"><path d="M42 47L47 52L56 38"/></g>
 </svg>
