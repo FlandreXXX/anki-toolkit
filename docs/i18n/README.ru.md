@@ -23,6 +23,7 @@
 [![Платформы проверки ядра и CLI](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![Лицензия](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](../../LICENSE)
 [![Последний коммит в main](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/FlandreXXX/anki-toolkit)
 
 **[Начать работу](#начало-работы)** · [Возможности](#возможности) · [Интерфейс](#интерфейс) · [Документация](#документация)
 
