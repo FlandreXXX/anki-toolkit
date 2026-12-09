@@ -21,7 +21,7 @@ Use these features in the Anki Desktop add-on's configuration window. The add-on
 [![Core and CLI CI platforms](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](LICENSE)
 [![Latest commit on main](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/FlandreXXX/anki-toolkit)
+[<img src="https://devin.ai/assets/askdeepwiki.png" alt="Ask DeepWiki" height="20">](https://deepwiki.com/FlandreXXX/anki-toolkit)
 
 **[Get started](#getting-started)** · [Features](#features) · [Interface](#interface) · [Documentation](#documentation)
 
