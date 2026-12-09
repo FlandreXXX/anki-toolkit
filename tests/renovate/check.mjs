@@ -246,7 +246,13 @@ async function verifyPolicy(input) {
         return Number(found[1]) * 24 * 60;
     }
     const pyproject = readFileSync("pyproject.toml", "utf8");
-    const uvSection = pyproject.slice(pyproject.indexOf("[tool.uv]"));
+    // Проверка относится именно к корневой таблице [tool.uv]: параметр следующей таблицы
+    // (например [tool.uv.pip]) задаёт другой уровень и на разрешение uv lock не влияет.
+    const uvTableStart = pyproject.indexOf("[tool.uv]");
+    assert.notEqual(uvTableStart, -1, "В pyproject.toml не найден раздел [tool.uv]");
+    const uvTable = pyproject.slice(uvTableStart);
+    const uvTableEnd = uvTable.slice(1).search(/^\[/m);
+    const uvSection = uvTableEnd === -1 ? uvTable : uvTable.slice(0, uvTableEnd + 1);
     const uvExcludeNewer = /^exclude-newer\s*=\s*"(\d+) days?"$/m.exec(uvSection);
     assert.ok(uvExcludeNewer, "В [tool.uv] не найден exclude-newer в сутках");
     assert.equal(Number(uvExcludeNewer[1]) * 24 * 60, ageMinutes(await effective(pypi, "minor")),
@@ -272,7 +278,10 @@ async function verifyPolicy(input) {
     assert.ok(pnpmExceptions.length > 0, "Точечные исключения pnpm должны сохраняться");
 
     // Формирование обновлений из сокращённой и точной деклараций среды исполнения.
-    const pythonRuntime = await formUpdates(python, ["3.13.9", "3.13.10", "3.14.0", "3.15.0", "4.0.0", "5.0.0"]);
+    // Сценарии с сокращённой декларацией подставляют её фикстурой: закрепление, принятое
+    // в реальном файле, не должно менять ожидания этих проверок.
+    const pythonShort = { ...python, currentValue: "3.13" };
+    const pythonRuntime = await formUpdates(pythonShort, ["3.13.9", "3.13.10", "3.14.0", "3.15.0", "4.0.0", "5.0.0"]);
     assert.equal(pythonRuntime.currentVersion, "3.13.10", "Текущая версия из декларации 3.13");
     assert.deepEqual(pythonRuntime.updates.map(update => update.newValue), ["3.14", "3.15", "4.0", "5.0"],
         "Каждая линия интерпретатора предлагается отдельно");
@@ -289,12 +298,13 @@ async function verifyPolicy(input) {
         assert.ok(pinUpdate, "Правило Node.js должно формировать закрепление сокращённой декларации");
         assert.equal(pinUpdate.newValue, runtime.currentVersion, "Закрепление даёт точную версию");
     }
-    const nodeRuntime = await formUpdates(node, nodeReleases);
+    const nodeShort = { ...node, currentValue: "24" };
+    const nodeRuntime = await formUpdates(nodeShort, nodeReleases);
     assert.deepEqual(nodeRuntime.updates.map(update => update.newValue), ["24.10.0", "25", "26"],
         "Закрепление и отдельные линии Node.js предлагаются отдельно");
     assertNodePin(nodeRuntime);
     await assert.rejects(
-        async () => assertNodePin(await formUpdates(node, nodeReleases, { rangeStrategy: "replace" })),
+        async () => assertNodePin(await formUpdates(nodeShort, nodeReleases, { rangeStrategy: "replace" })),
         /закрепление/,
         "Без закрепления в правиле Node.js стенд обязан отказать",
     );
