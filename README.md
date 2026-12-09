@@ -7,134 +7,160 @@
 
 # Anki Toolkit
 
-**Японский тональный акцент — в привычном Anki Desktop.**
+**English** · [Русский](docs/i18n/README.ru.md) · [简体中文](docs/i18n/README.zh-CN.md)
 
-Проверяйте чтения и акценты японских слов, настраивайте вид контуров
-и дополняйте локальные словари собственными вариантами.
+**Japanese pitch accent in Anki Desktop.**
 
-Сейчас всё это работает в окне дополнения Anki Desktop: автоматического
-отображения контуров в карточках пока нет.
+Look up readings and pitch accents for Japanese words, customize how pitch contours look,
+and add your own entries to local dictionaries.
+
+These features are currently available in the Anki Desktop add-on window.
+Automatic display of pitch contours on flashcards is not yet supported.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
-[![Минимальная версия Python из pyproject.toml](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project%5B%27requires-python%27%5D&label=Python&logo=python&logoColor=white&color=3776ab)](pyproject.toml)
-[![Платформы проверки ядра и CLI](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
-[![Лицензия](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](LICENSE)
-[![Последний коммит в main](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
+[![Minimum Python version from pyproject.toml](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project%5B%27requires-python%27%5D&label=Python&logo=python&logoColor=white&color=3776ab)](pyproject.toml)
+[![Core and CLI CI platforms](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](LICENSE)
+[![Latest commit on main](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
 
-**[Начать работу](#начало-работы)** · [Возможности](#возможности) · [Интерфейс](#интерфейс) · [Документация](#документация)
+**[Get started](#getting-started)** · [Features](#features) · [Interface](#interface) · [Documentation](#documentation)
 
 </div>
 
 <p align="center">
-<img src="docs/assets/readme/screenshots/analysis.png" width="760" alt="Окно проверки слов: запрос まゆげ{眉毛}, найденный акцент с контуром и источником kanjium · pitch1">
+<img src="docs/assets/readme/screenshots/analysis.png" width="760" alt="Word lookup window: the query まゆげ{眉毛}, a matching pitch accent with its contour, and the source kanjium · pitch1">
 </p>
 
-<p align="center"><sub>Проверка слова: чтение, контур по морам и источник результата. Кадр 0.7.2 из Anki Desktop.</sub></p>
+<p align="center"><sub>Word lookup: reading, mora-by-mora pitch contour, and data source. Anki Toolkit 0.7.2, captured in Anki Desktop.</sub></p>
 
-## Возможности
+<a name="возможности"></a>
 
-### Тональный акцент, а не только чтение слова
+## Features
+
+<a name="тональный-акцент-а-не-только-чтение-слова"></a>
+
+### See the pitch accent, not just the reading
 
 <p align="center">
-<img src="docs/assets/readme/features/pitch-accent.svg" width="560" alt="Схема контура для まゆげ: высокий тон на море ま, низкий тон на ゆ и げ">
+<img src="docs/assets/readme/features/pitch-accent.svg" width="560" alt="Pitch contour for まゆげ: high pitch on the mora ま, low pitch on ゆ and げ">
 </p>
 
-<p align="center"><strong>ま — высокий тон; ゆ и げ — низкий.</strong></p>
+<p align="center"><strong>ま is high; ゆ and げ are low.</strong></p>
 
-Введите слово или точную пару, например `まゆげ{眉毛}`. Toolkit определит доступные чтения, покажет варианты акцента и цветной контур по морам. Источник результата виден рядом, а неоднозначное чтение можно указать самостоятельно.
+Enter a word or an exact reading and spelling pair, such as `まゆげ{眉毛}`. Anki Toolkit identifies available readings and displays pitch accent variants with color-coded, mora-by-mora pitch contours. The source appears alongside the result, and you can specify the reading yourself if it is ambiguous.
 
-### Дополнительные возможности
+<a name="дополнительные-возможности"></a>
+
+### More features
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/appearance.svg" width="320" alt=""><br>
-      <strong>Настройте под себя</strong>
-      <p>Цвета тонов, толщина линии, скругление, отступы и масштаб. Смотрите результат до сохранения.</p>
+      <strong>Make it your own</strong>
+      <p>Adjust pitch colors, line width, corner rounding, spacing, and scale. Preview changes before saving.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/dictionaries.svg" width="320" alt=""><br>
-      <strong>Словари под контролем</strong>
-      <p>Kanjium — акценты; JMdict — чтения и значения. Установка, проверка и обновление словарей.</p>
+      <strong>Manage dictionaries</strong>
+      <p>Kanjium provides pitch accents; JMdict provides readings and meanings. Install, verify, and update dictionaries.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/custom-entries.svg" width="320" alt=""><br>
-      <strong>Добавляйте свои варианты</strong>
-      <p>Свои пары написания и чтения, варианты контура и их порядок.</p>
+      <strong>Add your own entries</strong>
+      <p>Define spelling and reading pairs, pitch contour variants, and their order.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/offline.svg" width="320" alt=""><br>
-      <strong>Работайте локально</strong>
-      <p>После установки словарей анализ, поиск и правка записей не требуют сети. Для скриптов — автономный CLI.</p>
+      <strong>Work offline</strong>
+      <p>Once the dictionaries are installed, analysis, lookup, and entry editing work offline. A standalone CLI is available for scripts.</p>
     </td>
   </tr>
 </table>
 
-## Интерфейс
+<a name="интерфейс"></a>
 
-### Оформление контуров в окне дополнения
+## Interface
+
+The screenshots use Russian interface labels. Russian add-on labels are included below to help you find the corresponding sections.
+
+<a name="оформление-контуров-в-окне-дополнения"></a>
+
+### Pitch contour appearance in the add-on window
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/appearance-dark.png">
-  <img src="docs/assets/readme/screenshots/appearance-light.png" width="760" alt="Настройки контура: цвета высокого и низкого тона, толщина линии, скругление и отступ с предпросмотром">
+  <img src="docs/assets/readme/screenshots/appearance-light.png" width="760" alt="Pitch contour settings: high and low pitch colors, line width, corner rounding, spacing, and a preview">
 </picture>
 </p>
 
-<p align="center"><sub>Одно и то же состояние настроек в светлой и тёмной теме. Цвета, толщина линии, скругление, отступ и масштаб действуют на предпросмотр и список слов внутри окна; шаблоны карточек Anki не изменяются. Светлый кадр — Anki Desktop, тёмный — Chromium.</sub></p>
+<p align="center"><sub>The same settings in light and dark themes. Colors, line width, corner rounding, spacing, and scale affect the preview and word list within the window; Anki card templates are unchanged. The light screenshot is from Anki Desktop; the dark one is from Chromium.</sub></p>
 
-### Словари и собственные записи
+<a name="словари-и-собственные-записи"></a>
 
-<p align="center">
-<img src="docs/assets/readme/screenshots/dictionaries-dark.png" width="620" alt="Раздел «Словари»: Kanjium и JMdict со статусом установки и меню проверки обновления, проверки целостности и восстановления">
-</p>
-
-Источники перечислены рядом со статусом установки, а операции раздела применяются сразу. В «Мои слова» можно добавлять и редактировать собственные записи.
+### Dictionaries and custom entries
 
 <p align="center">
-<img src="docs/assets/readme/screenshots/editor-dark.png" width="640" alt="Редактор записи: написание 来客, чтение きゃく, два варианта контура, кнопка «Добавить вариант» и сохранение">
+<img src="docs/assets/readme/screenshots/dictionaries-dark.png" width="620" alt="Dictionaries section: Kanjium and JMdict with installation status and options to check for updates, verify integrity, and recover data">
 </p>
 
-<p align="center"><sub><a href="docs/assets/readme/README.md">Происхождение кадров, хосты и ограничения</a>.</sub></p>
+Each dictionary source shows its installation status, and actions in this section take effect immediately. You can add and edit your own entries in My Words (Мои слова).
 
-## Начало работы
+<p align="center">
+<img src="docs/assets/readme/screenshots/editor-dark.png" width="640" alt="Entry editor: spelling 来客, reading きゃく, two pitch contour variants, and controls to add a variant and save">
+</p>
 
-**[Открыть руководство по установке →](docs/installation.md)**
+<p align="center"><sub><a href="docs/assets/readme/README.md">Screenshot sources, test environments, and limitations</a>.</sub></p>
 
-Сейчас подключение к Anki Desktop выполняется вручную из собранного пакета. Готового `.ankiaddon` и кода установки AnkiWeb пока нет. Для первого знакомства используйте отдельный тестовый профиль Anki.
+<a name="начало-работы"></a>
 
-1. Соберите пакет и подключите дополнение по [инструкции](docs/installation.md#подключение-anki-desktop).
-2. Откройте «Инструменты → Дополнения», выберите установленное дополнение по имени созданной папки в `addons21` и нажмите «Конфигурация». Установите Kanjium и JMdict в разделе «Словари».
-3. Перейдите в «Проверка слов» и введите `まゆげ{眉毛}`, чтобы увидеть чтение, контур и источник.
+## Getting started
 
-Предпочитаете терминал? [Установка и первый анализ в CLI](docs/installation.md#первый-анализ-в-cli) · [Справочник команд](docs/cli.md).
+**[Read the installation guide →](docs/installation.md)**
 
-## Состояние и развитие
+The Anki Desktop add-on currently requires manual installation from a built package. There is no ready-to-install `.ankiaddon` file or AnkiWeb add-on code yet. Use a separate test profile in Anki when trying it for the first time.
 
-Anki Toolkit — расширяемый инструментарий для Anki. Японский тональный акцент — первый модуль, а не ограничение будущего направления проекта.
+1. Build the package and install the add-on by following the [installation instructions](docs/installation.md#подключение-anki-desktop).
+2. Open Tools → Add-ons, select the installed add-on by the name of the folder you created in `addons21`, and click Config. Install Kanjium and JMdict in the Dictionaries (Словари) section.
+3. Open Word Lookup (Проверка слов) and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
 
-| Уже доступно | Пока не реализовано |
+Prefer the terminal? [Installation and your first CLI lookup](docs/installation.md#первый-анализ-в-cli) · [CLI reference](docs/cli.md).
+
+<a name="состояние-и-развитие"></a>
+
+## Project status and direction
+
+Anki Toolkit is designed to be extensible. Japanese pitch accent is its first module, with room for other Anki tools in the future.
+
+| Available now | Not yet implemented |
 | --- | --- |
-| Окно настройки Anki Desktop, автономный CLI и общее локальное ядро | Автоматический рендер в карточках и фильтр шаблона Anki |
-| Анализ чтений и акцентов, оформление, словари и собственные записи | Пользовательский импорт/экспорт записей, готовый `.ankiaddon`, опубликованные релизы и мобильная поддержка |
+| Anki Desktop configuration window, standalone CLI, and shared local core | Automatic rendering on flashcards and an Anki template filter |
+| Reading and pitch accent analysis, appearance settings, dictionaries, and custom entries | Import and export of custom entries, a ready-to-install `.ankiaddon` file, published releases, and mobile support |
 
-Ядро и CLI входят в матрицу CI Windows, Linux и macOS; нативный Anki проверяется отдельным Linux-стендом. Совместимость с конкретной версией Anki зависит от встроенного Python и Qt. Для ядра требуется Python 3.13 или новее. Сеть необходима при загрузке и проверке обновлений словарей.
+The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki integration is tested in a separate Linux environment. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
 
-## Документация
+<a name="документация"></a>
 
-| Пользователям | Разработчикам |
+## Documentation
+
+The contributing guide is available in English, Russian, and Simplified Chinese. Other linked documentation is currently in Russian.
+
+| For users | For developers |
 | --- | --- |
-| [Вся документация](docs/README.md) | [Архитектура](docs/architecture.md) |
-| [Установка](docs/installation.md) · [CLI](docs/cli.md) | [Участие в разработке](CONTRIBUTING.md) |
-| [Настройки](docs/configuration.md) · [Словари](docs/dictionaries.md) | [Проверки E2E](docs/pitch-accent-testing.md) · [Визуальные проверки](docs/visual-testing.md) |
-| [Тональный акцент](docs/pitch-accent.md) · [Свои записи](docs/user-entries.md) | [Сообщить о проблеме](https://github.com/FlandreXXX/anki-toolkit/issues) |
+| [All documentation](docs/README.md) | [Architecture](docs/architecture.md) |
+| [Installation](docs/installation.md) · [CLI](docs/cli.md) | [Contributing](CONTRIBUTING.md) |
+| [Configuration](docs/configuration.md) · [Dictionaries](docs/dictionaries.md) | [E2E testing](docs/pitch-accent-testing.md) · [Visual testing](docs/visual-testing.md) |
+| [Pitch accent](docs/pitch-accent.md) · [Custom entries](docs/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) |
 
-## Лицензия
+<a name="лицензия"></a>
 
-Проект распространяется по [AGPL-3.0-or-later](LICENSE). Условия сторонних словарных данных и атрибуция — в [документации словарей](docs/dictionaries.md).
+## License
+
+This project is licensed under [AGPL-3.0-or-later](LICENSE). See the [dictionary documentation](docs/dictionaries.md) for third-party dictionary data terms and attribution.
 
 <p align="center">
 <img src="docs/assets/readme/branding/logo.svg" width="48" alt="">
