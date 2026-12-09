@@ -264,20 +264,20 @@ async function verifyPolicy(input) {
         "Окно pnpm должно совпадать с правилом npm");
     assert.match(pnpmWorkspace, /^minimumReleaseAgeExcludePrune:\s*true$/m,
         "Точечные исключения не удаляются по возрасту");
+    // Список необязателен: minimumReleaseAgeExcludePrune удаляет записи, когда закреплённые
+    // версии уходят из файла блокировки. Проверяется точность имеющихся исключений.
     const excludeStart = pnpmWorkspace.indexOf("minimumReleaseAgeExclude:");
-    assert.notEqual(excludeStart, -1, "В frontend/pnpm-workspace.yaml не найден minimumReleaseAgeExclude");
-    const pnpmExceptions = [];
-    for (const line of pnpmWorkspace.slice(excludeStart).split("\n").slice(1)) {
-        // Пустая строка внутри списка не завершает разбор: иначе следующие записи
-        // остались бы вне проверки точной версии.
-        if (!line.trim() || line.trimStart().startsWith("#")) continue;
-        if (!/^\s/.test(line)) break;
-        const item = /^\s+-\s+"?([^"\s]+)"?\s*$/.exec(line);
-        assert.ok(item, "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
-        assert.match(item[1], /^@?[\w./-]+@\d+\.\d+\.\d+$/, "Исключение должно быть точной версией: " + item[1]);
-        pnpmExceptions.push(item[1]);
+    if (excludeStart !== -1) {
+        for (const line of pnpmWorkspace.slice(excludeStart).split("\n").slice(1)) {
+            // Пустая строка внутри списка не завершает разбор: иначе следующие записи
+            // остались бы вне проверки точной версии.
+            if (!line.trim() || line.trimStart().startsWith("#")) continue;
+            if (!/^\s/.test(line)) break;
+            const item = /^\s+-\s+"?([^"\s]+)"?\s*$/.exec(line);
+            assert.ok(item, "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
+            assert.match(item[1], /^@?[\w./-]+@\d+\.\d+\.\d+$/, "Исключение должно быть точной версией: " + item[1]);
+        }
     }
-    assert.ok(pnpmExceptions.length > 0, "Точечные исключения pnpm должны сохраняться");
 
     // Формирование обновлений из сокращённой и точной деклараций среды исполнения.
     // Сценарии с сокращённой декларацией подставляют её фикстурой: закрепление, принятое
