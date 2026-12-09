@@ -96,13 +96,15 @@ jobs:
 
       # Минимальная совместимость объявлена отдельно в requires-python и ботом не меняется,
       # поэтому при переходе линии разработки выше неё совместимость подтверждает прогон на
-      # минимальной версии. Отдельное окружение не подменяет .venv основного прогона.
+      # минимальной версии. Нижняя граница берётся целиком, вместе с номером патча, когда он
+      # задан; uv подбирает или загружает именно запрошенный интерпретатор. Отдельное окружение
+      # не подменяет .venv основного прогона.
       - name: Проверка минимальной поддерживаемой версии Python
         if: runner.os == 'Linux'
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/minimum-python
         run: |
-          minimum=$(grep -m1 '^requires-python' pyproject.toml | grep -oE '[0-9]+\.[0-9]+' | head -n1)
+          minimum=$(grep -m1 '^requires-python' pyproject.toml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)
           test -n "$minimum"
           uv run --python "$minimum" --group visual python -X utf8 -c "import sys; print('Минимальная поддерживаемая версия:', sys.version.split()[0])"
           uv run --python "$minimum" --group visual pytest

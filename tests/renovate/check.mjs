@@ -21,6 +21,7 @@ import { resolveCurrentVersion } from "/usr/local/renovate/dist/workers/reposito
 import { resolveUpdateTypeConfig } from "/usr/local/renovate/dist/workers/repository/process/lookup/filter-checks.js";
 import { filterVersions } from "/usr/local/renovate/dist/workers/repository/process/lookup/filter.js";
 import { generateUpdate } from "/usr/local/renovate/dist/workers/repository/process/lookup/generate.js";
+import { lookupUpdates } from "/usr/local/renovate/dist/workers/repository/process/lookup/index.js";
 import { resolveRangeStrategy } from "/usr/local/renovate/dist/workers/repository/process/lookup/range-strategy.js";
 import { flattenUpdates } from "/usr/local/renovate/dist/workers/repository/updates/flatten.js";
 
@@ -107,8 +108,9 @@ async function verifyPolicy(input) {
         assert.equal(rule.automerge, false);
         assert.equal(rule.platformAutomerge, false);
     }
-    // Штатный отрезок поиска Renovate: текущую версию, закрепление, newValue и тип обновления
-    // вычисляют функции Renovate, тест задаёт только контролируемый набор релизов.
+    // Штатный отрезок поиска Renovate после закрепления: текущую версию, newValue и тип
+    // обновления вычисляют функции Renovate, тест задаёт только контролируемый набор релизов.
+    // Само закрепление проверяется штатным поиском в lookupOnControlledReleases.
     async function formUpdates(spec, releases, rulePatch) {
         const rule = rulePatch
             ? mergeChildConfig(await effective(spec), rulePatch)
@@ -122,15 +124,6 @@ async function verifyPolicy(input) {
         );
         assert.ok(currentVersion, "Renovate не определил текущую версию: " + spec.packageFile);
         const updates = [];
-        if (rangeStrategy === "pin" && !api.isSingleVersion(spec.currentValue)) {
-            updates.push({
-                updateType: "pin",
-                isPin: true,
-                newVersion: currentVersion,
-                newValue: api.getPinnedValue?.(currentVersion) ?? currentVersion,
-                newMajor: api.getMajor(currentVersion),
-            });
-        }
         if (rangeStrategy === "pin") {
             rangeStrategy = "replace";
         }
@@ -142,6 +135,40 @@ async function verifyPolicy(input) {
             ));
         }
         return { currentVersion, updates };
+    }
+    // Штатный поиск Renovate на управляемом наборе релизов: источник данных — локальный файл,
+    // сети нет. Так проверяется настоящее поведение Renovate, а не его повтор в тесте.
+    async function lookupOnControlledReleases(spec, currentValue, releases, rulePatch) {
+        const releaseDir = mkdtempSync(join(tmpdir(), "renovate-releases-"));
+        const localDir = GlobalConfig.get("localDir");
+        try {
+            writeFileSync(join(releaseDir, "releases.json"), JSON.stringify({
+                releases: releases.map(version => ({
+                    version,
+                    releaseTimestamp: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+                })),
+            }));
+            GlobalConfig.set({ localDir: releaseDir });
+            // Правила пакета перекрываются напрямую: mergeChildConfig объединяет массивы,
+            // поэтому очистить набор правил им нельзя.
+            const rule = {
+                ...await effective(spec),
+                ...rulePatch,
+                currentValue,
+                datasource: "custom.controlled-releases",
+                customDatasources: {
+                    "controlled-releases": { defaultRegistryUrlTemplate: "file://releases.json" },
+                },
+            };
+            const { val: dependency } = (await lookupUpdates(rule)).unwrap();
+            assert.ok(dependency, "Штатный поиск Renovate не вернул результат");
+            assert.deepEqual(dependency.warnings, [],
+                "Штатный поиск Renovate вернул предупреждения: " + JSON.stringify(dependency.warnings));
+            return dependency.updates ?? [];
+        } finally {
+            GlobalConfig.set({ localDir });
+            rmSync(releaseDir, { recursive: true, force: true });
+        }
     }
     const python = dep("pyenv", ".python-version", d => d.depName === "python");
     const minimum = dep("pep621", "pyproject.toml", d => d.depType === "requires-python");
@@ -283,13 +310,13 @@ async function verifyPolicy(input) {
                 if (!line.trim() || line.trimStart().startsWith("#")) continue;
                 // Отступ записи допустим любой, включая нулевой: YAML разрешает запись списка
                 // на одном уровне с ключом.
-                const item = /^\s*-\s*(.*)$/.exec(line);
-                if (!item) {
-                    assert.ok(!/^\s/.test(line),
+                const body = line.trimStart();
+                if (!body.startsWith("-")) {
+                    assert.ok(body === line,
                         "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
                     break;
                 }
-                entries.push(item[1]);
+                entries.push(body.slice(1).trimStart());
             }
         }
         for (const entry of entries) {
@@ -313,31 +340,44 @@ async function verifyPolicy(input) {
     assert.equal(pythonUpdates.get("4.0.0").updateType, "major");
     assert.equal(pythonUpdates.get("4.0.0").newValue, "4.0");
 
-    // Сокращённая декларация Node.js выражается только закреплением версии.
+    // Сокращённая декларация Node.js выражается закреплением версии: закрепление строит
+    // штатный поиск Renovate, а не тест.
     const nodeReleases = ["24.9.0", "24.10.0", "25.0.0", "26.1.0"];
-    function assertNodePin(runtime) {
-        const pinUpdate = runtime.updates.find(update => update.updateType === "pin");
-        assert.ok(pinUpdate, "Правило Node.js должно формировать закрепление сокращённой декларации");
-        assert.equal(pinUpdate.newValue, runtime.currentVersion, "Закрепление даёт точную версию");
+    function assertNodePin(updates) {
+        const pinUpdate = updates.find(update => update.updateType === "pin");
+        assert.ok(pinUpdate, "Renovate должен формировать закрепление сокращённой декларации Node.js");
+        assert.equal(pinUpdate.newValue, pinUpdate.newVersion, "Закрепление даёт точную версию");
+        assert.equal(pinUpdate.newVersion, "24.10.0", "Закрепление даёт последнюю версию линии");
     }
-    const nodeShort = { ...node, currentValue: "24" };
-    const nodeRuntime = await formUpdates(nodeShort, nodeReleases);
-    assert.deepEqual(nodeRuntime.updates.map(update => update.newValue), ["24.10.0", "25", "26"],
-        "Закрепление и отдельные линии Node.js предлагаются отдельно");
-    assertNodePin(nodeRuntime);
+    assertNodePin(await lookupOnControlledReleases(node, "24", nodeReleases));
+    // Снятие закрепления из правила Node.js: набор правил очищен, иначе штатный поиск
+    // применил бы правило конфигурации повторно и вернул бы закрепление.
     await assert.rejects(
-        async () => assertNodePin(await formUpdates(nodeShort, nodeReleases, { rangeStrategy: "replace" })),
+        async () => assertNodePin(await lookupOnControlledReleases(node, "24", nodeReleases, {
+            rangeStrategy: "replace",
+            packageRules: [],
+        })),
         /закрепление/,
         "Без закрепления в правиле Node.js стенд обязан отказать",
     );
+    assert.equal(
+        (await lookupOnControlledReleases(node, "24.9.0", ["24.9.0", "24.10.0", "25.0.0"]))
+            .some(update => update.updateType === "pin"),
+        false,
+        "Точная декларация не порождает закрепление",
+    );
+
+    // Линии сокращённой и точной деклараций: newValue и тип обновления даёт тот же отрезок поиска.
+    const nodeShort = { ...node, currentValue: "24" };
+    const nodeRuntime = await formUpdates(nodeShort, nodeReleases);
+    assert.deepEqual(nodeRuntime.updates.map(update => update.newValue), ["25", "26"],
+        "Отдельные линии Node.js предлагаются отдельно");
     const pinnedNode = await formUpdates({ ...node, currentValue: "24.9.0" }, ["24.9.0", "24.10.0", "25.0.0"]);
     const pinnedUpdates = new Map(pinnedNode.updates.map(update => [update.newVersion, update]));
     assert.equal(pinnedUpdates.get("24.10.0").updateType, "minor");
     assert.equal(pinnedUpdates.get("24.10.0").newValue, "24.10.0", "Точная декларация получает точное значение");
     assert.equal(pinnedUpdates.get("25.0.0").updateType, "major");
     assert.equal(pinnedUpdates.get("25.0.0").newValue, "25.0.0");
-    assert.equal(pinnedNode.updates.some(update => update.updateType === "pin"), false,
-        "Точная декларация не порождает закрепление");
 
     // Кандидаты веток собираются из сформированных обновлений, имена веток даёт Renovate.
     const imageRuntime = await formUpdates(image, [
