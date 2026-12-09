@@ -6,7 +6,7 @@
 
 [English documentation](docs/i18n/en/README.md) · [Architecture (Russian)](docs/architecture.md)
 
-The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/dd38688f7cceb0947e30708cd3a918d67a0186b3/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. Development environment wording has been updated after the linked baseline; the rest of the translation has not been re-reviewed.
+The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/ec60ecdf7db7329dfc4f4f0aa1f10163297ff43a/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The translation was checked against the linked revision and may not include later changes.
 
 Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interface running inside Anki Desktop. Most checks use synthetic data, so you can start contributing without installing Anki or using a personal deck.
 
