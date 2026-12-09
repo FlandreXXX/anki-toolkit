@@ -8,6 +8,7 @@ import { getConfig } from "/usr/local/renovate/dist/config/defaults.js";
 import { GlobalConfig } from "/usr/local/renovate/dist/config/global.js";
 import { applyDatasourceDefaultConfig, getManagerConfig, mergeChildConfig } from "/usr/local/renovate/dist/config/index.js";
 import { resolveConfigPresets } from "/usr/local/renovate/dist/config/presets/index.js";
+import { getDefaultVersioning } from "/usr/local/renovate/dist/modules/datasource/common.js";
 import { get as getVersioning } from "/usr/local/renovate/dist/modules/versioning/index.js";
 import { applyPackageRules } from "/usr/local/renovate/dist/util/package-rules/index.js";
 import { regexEngineStatus } from "/usr/local/renovate/dist/util/regex.js";
@@ -129,12 +130,14 @@ async function verifyPolicy(input) {
         const spec = dep(manager, path, d => d.depName === name || d.packageName === name);
         for (const type of ["patch", "minor"]) {
             const rule = await effective(spec, type);
-            assert.equal(rule.groupName, group);
+            assert.equal(rule.groupName, group, name + ": " + type);
+            assert.notEqual(rule.isVulnerabilityAlert, true, "Обычное обновление ошибочно признано уязвимостью");
             noMerge(rule);
         }
         const major = await effective(spec, "major");
         assert.equal(major.groupName, null);
         assert.equal(major.dependencyDashboardApproval, true);
+        assert.notEqual(major.isVulnerabilityAlert, true);
         noMerge(major);
         const security = await effective({ ...spec, isVulnerabilityAlert: true }, "major");
         assert.equal(security.dependencyDashboardApproval, false);
@@ -144,14 +147,14 @@ async function verifyPolicy(input) {
     }
 
     for (const spec of [image, validator, pnpm]) {
-        for (const type of ["patch", "minor", "major", "digest"]) {
+        for (const type of ["patch", "minor", "major", "pin", "pinDigest", "digest"]) {
             const rule = await effective(spec, type);
             assert.equal(rule.groupName, null);
             noMerge(rule);
         }
     }
     const imageRule = await effective(image);
-    const imageApi = getVersioning(imageRule.versioning);
+    const imageApi = getVersioning(imageRule.versioning ?? getDefaultVersioning(imageRule.datasource));
     const tags = ["3.10-slim-trixie", "3.11-slim-trixie", "3.11-alpine", "3.11-slim-bookworm"];
     assert.deepEqual(
         filterVersions(imageRule, tags[0], tags[1], tags.map(version => ({ version })), imageApi)
@@ -167,6 +170,7 @@ async function verifyPolicy(input) {
     for (const [spec, age] of [[npm, "7 days"], [pypi, "3 days"], [node, "3 days"]]) {
         const rule = await effective(spec, "minor");
         assert.equal(rule.minimumReleaseAge, age);
+        assert.notEqual(rule.isVulnerabilityAlert, true);
         assert.equal(rule.minimumReleaseAgeBehaviour, "timestamp-required");
         assert.equal(checkMinimumReleaseAge(rule, recent).isPending, true);
         assert.equal(checkMinimumReleaseAge(rule, old).isPending, false);
@@ -182,7 +186,41 @@ async function verifyPolicy(input) {
             for (const dependency of file.deps) dependency.updates = [];
         }
     }
+    // Кандидаты версий контролируются тестом, а имена веток формирует Renovate.
+    const expectedRuntime = [
+        [python, "3.10.0", "3.10.1", "patch"],
+        [python, "3.10.0", "3.11.0", "minor"],
+        [python, "3.10.0", "3.12.0", "minor"],
+        [python, "3.10.0", "4.0.0", "major"],
+        [node, "20.1.0", "20.1.1", "patch"],
+        [node, "20.1.0", "20.2.0", "minor"],
+        [node, "20.1.0", "21.0.0", "major"],
+        [image, "3.10-slim-trixie", "3.11-slim-trixie", "minor"],
+        [pnpm, "10.1.0", "10.2.0", "minor"],
+    ];
+    for (const [spec, current, version, type] of expectedRuntime) {
+        const dependency = packageFiles[spec.manager]
+            .find(f => f.packageFile === spec.packageFile).deps
+            .find(d => d.depName === spec.depName && d.depType === spec.depType);
+        const api = getVersioning((await effective(spec)).versioning ?? getDefaultVersioning(spec.datasource));
+        dependency.currentVersion = current;
+        dependency.updates.push({
+            updateType: type, newVersion: version, newValue: version,
+            newMajor: api.getMajor(version), newMinor: api.getMinor(version), newPatch: api.getPatch(version),
+        });
+    }
     const flattened = await flattenUpdates({ ...config, semanticCommits: "enabled" }, packageFiles);
+    const runtimeBranches = flattened.filter(u => expectedRuntime.some(([d]) =>
+        u.manager === d.manager && u.packageFile === d.packageFile && u.depName === d.depName));
+    assert.equal(runtimeBranches.length, expectedRuntime.length);
+    assert.equal(new Set(runtimeBranches.map(u => u.branchName)).size, expectedRuntime.length,
+        "Независимые обновления не должны попадать в одну ветку");
+    for (const update of runtimeBranches) {
+        noMerge(update);
+        if (update.manager === "pyenv" || update.depType === "uses-with") {
+            assert.equal(update.dependencyDashboardApproval, false);
+        }
+    }
     const maintenance = flattened.filter(u => u.updateType === "lockFileMaintenance");
     assert.deepEqual([...new Set(maintenance.map(u => u.branchName))].sort(), [
         "renovate/lock-file-maintenance-pnpm", "renovate/lock-file-maintenance-uv",

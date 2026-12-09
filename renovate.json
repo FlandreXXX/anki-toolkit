@@ -285,7 +285,6 @@
     },
     {
       "description": "Ускоренное исправление уязвимостей без группировки и предварительного одобрения",
-      "isVulnerabilityAlert": true,
       "matchUpdateTypes": [
         "patch",
         "minor",
@@ -294,7 +293,10 @@
       "minimumReleaseAge": null,
       "dependencyDashboardApproval": false,
       "groupName": null,
-      "groupSlug": null
+      "groupSlug": null,
+      "matchJsonata": [
+        "isVulnerabilityAlert = true"
+      ]
     }
   ],
   "lockFileMaintenance": {
