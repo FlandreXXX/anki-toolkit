@@ -14,7 +14,7 @@ The project is currently available as source code, without prebuilt releases or 
 | --- | --- |
 | Run the CLI from source | Git, Python 3.13 or later, [uv](https://docs.astral.sh/uv/); Python 3.13 is the recommended project environment |
 | Install the CLI from an existing local wheel | A compatible Python version and a package installer (the examples use uv) |
-| Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md), Node.js 24, pnpm 12.26.0 |
+| Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md): Node.js and pnpm versions are declared in `frontend/package.json` and `.github/workflows/ci.yml` and are not duplicated here |
 | Install the Anki Desktop add-on | Anki Desktop with compatible bundled Python (at least 3.13) and Qt/WebEngine; a built wheel and runtime dependencies |
 
 Once the CLI or add-on is installed, you do not need Node.js, pnpm, the development dependency group, or Docker. The CLI does not require Anki, Qt, or aqt. You need internet access to install dependencies and download dictionaries, but not to analyze words locally. The native test environment uses Linux x86-64; CLI tests across platforms do not establish that every version of Anki works on every OS.

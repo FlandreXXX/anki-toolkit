@@ -14,7 +14,7 @@ Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interfa
 
 ## Set up the development environment
 
-Use Git, Python 3.13 (the development version), and [uv](https://docs.astral.sh/uv/). Building the add-on interface also requires Node.js 24 and pnpm 12.26.0. The package requires Python 3.13 or later. For the exact dependencies and tool versions, see [pyproject.toml](pyproject.toml), [uv.lock](uv.lock), [`frontend/package.json`](frontend/package.json), and [pnpm-lock.yaml](frontend/pnpm-lock.yaml).
+Use Git, Python 3.13 (the development version), and [uv](https://docs.astral.sh/uv/). Building the add-on interface also requires Node.js and pnpm. The package requires Python 3.13 or later. For the exact dependencies and tool versions, see [pyproject.toml](pyproject.toml), [uv.lock](uv.lock), [`frontend/package.json`](frontend/package.json), and [pnpm-lock.yaml](frontend/pnpm-lock.yaml). The pnpm version is declared only by `packageManager` in `frontend/package.json`, and CI installs exactly that version, so there is no second editable version of it; the Node.js line is declared by `node-version` in [.github/workflows/ci.yml](.github/workflows/ci.yml), and dependency updates are maintained by Renovate ([dependency-updates.md](docs/dependency-updates.md)).
 
 ```console
 git clone https://github.com/FlandreXXX/anki-toolkit.git

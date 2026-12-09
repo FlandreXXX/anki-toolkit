@@ -144,6 +144,8 @@ Anki: [Anki Add-on Folders](https://addon-docs.ankiweb.net/addon-folders.html).
 
 Минимум Python 3.13 определяется `requires-python`. Подготовка среды, версии Node.js/pnpm и воспроизводимая сборка находятся в [руководстве разработчика](../CONTRIBUTING.md#подготовка-окружения). Для [стенда Anki Desktop](pitch-accent-testing.md) версия программы и встроенного интерпретатора записываются при прогоне.
 
+Обновления зависимостей всех экосистем сопровождает Renovate: обнаружение, группировка, выдержка релизов, защита линий Python и Node.js и порядок одобрения описаны в [dependency-updates.md](dependency-updates.md). Версия pnpm объявлена только полем `packageManager` в `frontend/package.json`; второй редактируемый источник версии не заводится.
+
 ## Границы тестовых окружений
 
 - Модульные и компонентные проверки (`pytest`, `tmp_path`) не требуют Docker, сети, Anki и

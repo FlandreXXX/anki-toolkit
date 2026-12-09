@@ -1,2 +1,16 @@
+# Политика возраста релизов применяется pnpm ко всем записям lock-файла, включая
+# транзитивные, поэтому она закрывает тот разрыв, который правило Renovate
+# minimumReleaseAge не покрывает при сопровождении lock-файла.
+minimumReleaseAge: 10080 # 7 суток, как и minimumReleaseAge у Renovate для npm
+# Записи minimumReleaseAgeExclude, которых больше нет в lock-файле, удаляются;
+# по возрасту записи не удаляются.
+minimumReleaseAgeExcludePrune: true
+# Точные версии, зафиксированные до включения политики: на момент включения они моложе
+# семи суток, поэтому установка без исключения завершается отказом
+# ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION. Записи привязаны к точной версии, поэтому
+# будущие версии этих пакетов снова проходят общую проверку. Каждая запись подтверждена
+# реальным отказом `pnpm --dir frontend install --frozen-lockfile` без неё.
 minimumReleaseAgeExclude:
   - svelte@5.60.2
+  - "@lucide/svelte@1.87.0"
+  - "@sveltejs/vite-plugin-svelte@7.3.3"

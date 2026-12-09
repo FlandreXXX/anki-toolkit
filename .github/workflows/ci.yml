@@ -41,6 +41,16 @@ jobs:
         with:
           enable-cache: true
 
+      # Штатная проверка политики обновлений. Шаг входит в уже существующий job
+      # «Проверки (ubuntu-latest)», поэтому невалидный конфигурационный файл не может
+      # остаться за зелёным обязательным результатом и новый обязательный контекст
+      # не создаётся. Версия Renovate закреплена точной и отслеживается renovate.json
+      # как обычная зависимость: результат не должен зависеть от дня запуска.
+      # Один раз на Linux: остальные ОС проверяют продукт, а не бота.
+      - name: Проверка конфигурации Renovate
+        if: runner.os == 'Linux'
+        run: npx --yes --package renovate@45.25.0 -- renovate-config-validator --strict --no-global renovate.json
+
       # Стоит первым: при рассинхроне отказом завершается именно этот шаг с понятным
       # именем, а не uv sync. --check ничего не переписывает, в отличие от uv lock.
       - name: Проверка соответствия uv.lock файлу pyproject.toml
@@ -54,8 +64,13 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Установка pnpm
-        run: npm install --global pnpm@12.26.0
+      # Версия pnpm объявлена только в frontend/package.json (packageManager).
+      # Действие читает её оттуда и не принимает собственную версию, поэтому версия
+      # остаётся в одном редактируемом месте. Действие закреплено полным SHA.
+      - name: Установка pnpm из packageManager
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
 
       - name: Установка зависимостей интерфейса из lock-файла
         run: pnpm --dir frontend install --frozen-lockfile

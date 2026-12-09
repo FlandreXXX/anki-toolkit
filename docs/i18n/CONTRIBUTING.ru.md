@@ -8,7 +8,7 @@
 
 ## Подготовка окружения
 
-Нужны Git, Python 3.13 (версия разработки), [uv](https://docs.astral.sh/uv/), Node.js 24 и pnpm 12.26.0 для сборки окна. Минимальный Python пакета — 3.13; точные зависимости и версии инструментов определяют [pyproject.toml](../../pyproject.toml), [uv.lock](../../uv.lock), [`frontend/package.json`](../../frontend/package.json) и [pnpm-lock.yaml](../../frontend/pnpm-lock.yaml).
+Нужны Git, Python 3.13 (версия разработки), [uv](https://docs.astral.sh/uv/), Node.js и pnpm для сборки окна. Минимальный Python пакета — 3.13; точные зависимости и версии инструментов определяют [pyproject.toml](../../pyproject.toml), [uv.lock](../../uv.lock), [`frontend/package.json`](../../frontend/package.json) и [pnpm-lock.yaml](../../frontend/pnpm-lock.yaml). Версию pnpm объявляет только поле `packageManager` в `frontend/package.json`, и CI ставит именно её, поэтому второго редактируемого источника версии нет; линию Node.js объявляет `node-version` в [.github/workflows/ci.yml](../../.github/workflows/ci.yml), а обновления зависимостей сопровождает Renovate ([dependency-updates.md](../dependency-updates.md)).
 
 ```console
 git clone https://github.com/FlandreXXX/anki-toolkit.git
