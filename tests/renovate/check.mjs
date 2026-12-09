@@ -9,15 +9,19 @@ import { GlobalConfig } from "/usr/local/renovate/dist/config/global.js";
 import { applyDatasourceDefaultConfig, getManagerConfig, mergeChildConfig } from "/usr/local/renovate/dist/config/index.js";
 import { resolveConfigPresets } from "/usr/local/renovate/dist/config/presets/index.js";
 import { getDefaultVersioning } from "/usr/local/renovate/dist/modules/datasource/common.js";
+import { getEnabledManagersList } from "/usr/local/renovate/dist/modules/manager/index.js";
 import { get as getVersioning } from "/usr/local/renovate/dist/modules/versioning/index.js";
 import { applyPackageRules } from "/usr/local/renovate/dist/util/package-rules/index.js";
 import { regexEngineStatus } from "/usr/local/renovate/dist/util/regex.js";
 import { checkMinimumReleaseAge } from "/usr/local/renovate/dist/util/minimum-release-age.js";
 import { getMatchingFiles } from "/usr/local/renovate/dist/workers/repository/extract/file-match.js";
 import { getManagerPackageFiles } from "/usr/local/renovate/dist/workers/repository/extract/manager-files.js";
-import { filterVersions } from "/usr/local/renovate/dist/workers/repository/process/lookup/filter.js";
 import { groupReleasesIntoBuckets } from "/usr/local/renovate/dist/workers/repository/process/lookup/bucket.js";
+import { resolveCurrentVersion } from "/usr/local/renovate/dist/workers/repository/process/lookup/current.js";
 import { resolveUpdateTypeConfig } from "/usr/local/renovate/dist/workers/repository/process/lookup/filter-checks.js";
+import { filterVersions } from "/usr/local/renovate/dist/workers/repository/process/lookup/filter.js";
+import { generateUpdate } from "/usr/local/renovate/dist/workers/repository/process/lookup/generate.js";
+import { resolveRangeStrategy } from "/usr/local/renovate/dist/workers/repository/process/lookup/range-strategy.js";
 import { flattenUpdates } from "/usr/local/renovate/dist/workers/repository/updates/flatten.js";
 
 const raw = JSON.parse(readFileSync("renovate.json", "utf8"));
@@ -26,6 +30,8 @@ const files = [
     "frontend/pnpm-workspace.yaml", ".github/workflows/ci.yml",
     "tests/e2e/Dockerfile", "tests/renovate/Dockerfile",
 ];
+// Независимое ожидание теста: без любого из этих менеджеров политика проекта не работает.
+const requiredManagers = ["dockerfile", "github-actions", "npm", "pep621", "pyenv"];
 
 function validate(path) {
     const run = spawnSync(process.execPath, [
@@ -63,12 +69,26 @@ async function verifyPolicy(input) {
     assert.equal(config.toolSettings.pnpmMinimumReleaseAgeExcludeSecurityUpdates, true);
     assert.equal(config.osvVulnerabilityAlerts, true);
 
+    // Включённые менеджеры определяет Renovate по enabledManagers; список выше — независимое
+    // ожидание теста, поэтому сужение enabledManagers обязано ронять проверку.
+    function enabledManagers(candidate) {
+        const enabled = getEnabledManagersList(candidate.enabledManagers);
+        for (const manager of requiredManagers) {
+            assert.ok(enabled.includes(manager), "Менеджер не включён: " + manager);
+        }
+        return enabled.filter(manager => requiredManagers.includes(manager));
+    }
     const packageFiles = {};
-    for (const manager of ["pyenv", "pep621", "npm", "github-actions", "dockerfile"]) {
+    for (const manager of enabledManagers(config)) {
         const mc = getManagerConfig(config, manager);
         const fileList = getMatchingFiles(mc, files);
         packageFiles[manager] = await getManagerPackageFiles({ ...mc, fileList });
     }
+    assert.throws(
+        () => enabledManagers({ ...config, enabledManagers: ["npm"] }),
+        /Менеджер не включён/,
+        "Сужение enabledManagers должно обнаруживаться",
+    );
     function dep(manager, path, predicate) {
         const file = packageFiles[manager].find(item => item.packageFile === path);
         assert.ok(file, "Не обнаружен файл: " + path);
@@ -86,6 +106,42 @@ async function verifyPolicy(input) {
     function noMerge(rule) {
         assert.equal(rule.automerge, false);
         assert.equal(rule.platformAutomerge, false);
+    }
+    // Штатный отрезок поиска Renovate: текущую версию, закрепление, newValue и тип обновления
+    // вычисляют функции Renovate, тест задаёт только контролируемый набор релизов.
+    async function formUpdates(spec, releases, rulePatch) {
+        const rule = rulePatch
+            ? mergeChildConfig(await effective(spec), rulePatch)
+            : await effective(spec);
+        const api = getVersioning(rule.versioning ?? getDefaultVersioning(rule.datasource));
+        const allReleases = releases.map(version => ({ version }));
+        const versions = allReleases.map(release => release.version);
+        let rangeStrategy = resolveRangeStrategy(rule);
+        const currentVersion = resolveCurrentVersion(
+            spec.currentValue, rule.lockedVersion, api, rangeStrategy, versions.at(-1), allReleases,
+        );
+        assert.ok(currentVersion, "Renovate не определил текущую версию: " + spec.packageFile);
+        const updates = [];
+        if (rangeStrategy === "pin" && !api.isSingleVersion(spec.currentValue)) {
+            updates.push({
+                updateType: "pin",
+                isPin: true,
+                newVersion: currentVersion,
+                newValue: api.getPinnedValue?.(currentVersion) ?? currentVersion,
+                newMajor: api.getMajor(currentVersion),
+            });
+        }
+        if (rangeStrategy === "pin") {
+            rangeStrategy = "replace";
+        }
+        const accepted = filterVersions(rule, currentVersion, versions.at(-1), allReleases, api);
+        for (const [bucket, bucketReleases] of Object.entries(groupReleasesIntoBuckets(rule, currentVersion, accepted, api))) {
+            const release = bucketReleases.sort((left, right) => api.sortVersions(left.version, right.version)).at(-1);
+            updates.push(await generateUpdate(
+                rule, spec.currentValue, api, rangeStrategy, currentVersion, bucket, release, versions,
+            ));
+        }
+        return { currentVersion, updates };
     }
     const python = dep("pyenv", ".python-version", d => d.depName === "python");
     const minimum = dep("pep621", "pyproject.toml", d => d.depType === "requires-python");
@@ -182,45 +238,107 @@ async function verifyPolicy(input) {
     assert.equal(checkMinimumReleaseAge(pythonRule, undefined).isPending, false);
     assert.equal(checkMinimumReleaseAge(pythonRule, recent).isPending, true);
 
-    // Формируем кандидатов веток штатным кодом, не обращаясь к платформе.
+    // Выдержка задана на двух уровнях: Renovate удерживает предлагаемые обновления, uv и pnpm
+    // разрешают зависимости с тем же окном. Расхождение уровней обязано ронять проверку.
+    function ageMinutes(rule) {
+        const found = /^(\d+) days?$/.exec(String(rule.minimumReleaseAge));
+        assert.ok(found, "Ожидается выдержка в сутках: " + rule.minimumReleaseAge);
+        return Number(found[1]) * 24 * 60;
+    }
+    const pyproject = readFileSync("pyproject.toml", "utf8");
+    const uvSection = pyproject.slice(pyproject.indexOf("[tool.uv]"));
+    const uvExcludeNewer = /^exclude-newer\s*=\s*"(\d+) days?"$/m.exec(uvSection);
+    assert.ok(uvExcludeNewer, "В [tool.uv] не найден exclude-newer в сутках");
+    assert.equal(Number(uvExcludeNewer[1]) * 24 * 60, ageMinutes(await effective(pypi, "minor")),
+        "Окно uv должно совпадать с правилом PyPI");
+    const pnpmWorkspace = readFileSync("frontend/pnpm-workspace.yaml", "utf8");
+    const pnpmAge = /^minimumReleaseAge:\s*(\d+)\s*(?:#.*)?$/m.exec(pnpmWorkspace);
+    assert.ok(pnpmAge, "В frontend/pnpm-workspace.yaml не найден minimumReleaseAge");
+    assert.equal(Number(pnpmAge[1]), ageMinutes(await effective(npm, "minor")),
+        "Окно pnpm должно совпадать с правилом npm");
+    assert.match(pnpmWorkspace, /^minimumReleaseAgeExcludePrune:\s*true$/m,
+        "Точечные исключения не удаляются по возрасту");
+    const excludeStart = pnpmWorkspace.indexOf("minimumReleaseAgeExclude:");
+    assert.notEqual(excludeStart, -1, "В frontend/pnpm-workspace.yaml не найден minimumReleaseAgeExclude");
+    const pnpmExceptions = [];
+    for (const line of pnpmWorkspace.slice(excludeStart).split("\n").slice(1)) {
+        if (!/^\s/.test(line)) break;
+        if (!line.trim() || line.trimStart().startsWith("#")) continue;
+        const item = /^\s+-\s+"?([^"\s]+)"?\s*$/.exec(line);
+        assert.ok(item, "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
+        assert.match(item[1], /^@?[\w./-]+@\d+\.\d+\.\d+$/, "Исключение должно быть точной версией: " + item[1]);
+        pnpmExceptions.push(item[1]);
+    }
+    assert.ok(pnpmExceptions.length > 0, "Точечные исключения pnpm должны сохраняться");
+
+    // Формирование обновлений из сокращённой и точной деклараций среды исполнения.
+    const pythonRuntime = await formUpdates(python, ["3.13.9", "3.13.10", "3.14.0", "3.15.0", "4.0.0", "5.0.0"]);
+    assert.equal(pythonRuntime.currentVersion, "3.13.10", "Текущая версия из декларации 3.13");
+    assert.deepEqual(pythonRuntime.updates.map(update => update.newValue), ["3.14", "3.15", "4.0", "5.0"],
+        "Каждая линия интерпретатора предлагается отдельно");
+    const pythonUpdates = new Map(pythonRuntime.updates.map(update => [update.newVersion, update]));
+    assert.equal(pythonUpdates.get("3.14.0").updateType, "minor");
+    assert.equal(pythonUpdates.get("3.14.0").newValue, "3.14", "Сокращённая декларация сохраняет точность");
+    assert.equal(pythonUpdates.get("4.0.0").updateType, "major");
+    assert.equal(pythonUpdates.get("4.0.0").newValue, "4.0");
+
+    // Сокращённая декларация Node.js выражается только закреплением версии.
+    const nodeReleases = ["24.9.0", "24.10.0", "25.0.0", "26.1.0"];
+    function assertNodePin(runtime) {
+        const pinUpdate = runtime.updates.find(update => update.updateType === "pin");
+        assert.ok(pinUpdate, "Правило Node.js должно формировать закрепление сокращённой декларации");
+        assert.equal(pinUpdate.newValue, runtime.currentVersion, "Закрепление даёт точную версию");
+    }
+    const nodeRuntime = await formUpdates(node, nodeReleases);
+    assert.deepEqual(nodeRuntime.updates.map(update => update.newValue), ["24.10.0", "25", "26"],
+        "Закрепление и отдельные линии Node.js предлагаются отдельно");
+    assertNodePin(nodeRuntime);
+    await assert.rejects(
+        async () => assertNodePin(await formUpdates(node, nodeReleases, { rangeStrategy: "replace" })),
+        /закрепление/,
+        "Без закрепления в правиле Node.js стенд обязан отказать",
+    );
+    const pinnedNode = await formUpdates({ ...node, currentValue: "24.9.0" }, ["24.9.0", "24.10.0", "25.0.0"]);
+    const pinnedUpdates = new Map(pinnedNode.updates.map(update => [update.newVersion, update]));
+    assert.equal(pinnedUpdates.get("24.10.0").updateType, "minor");
+    assert.equal(pinnedUpdates.get("24.10.0").newValue, "24.10.0", "Точная декларация получает точное значение");
+    assert.equal(pinnedUpdates.get("25.0.0").updateType, "major");
+    assert.equal(pinnedUpdates.get("25.0.0").newValue, "25.0.0");
+    assert.equal(pinnedNode.updates.some(update => update.updateType === "pin"), false,
+        "Точная декларация не порождает закрепление");
+
+    // Кандидаты веток собираются из сформированных обновлений, имена веток даёт Renovate.
+    const imageRuntime = await formUpdates(image, [
+        "3.13-slim-trixie", "3.13.1-slim-trixie", "3.13.2-slim-trixie", "3.14-slim-trixie",
+    ]);
+    const pnpmRuntime = await formUpdates(pnpm, ["12.26.0", "12.27.0", "13.0.0"]);
+    const runtimes = [[python, pythonRuntime], [node, nodeRuntime], [image, imageRuntime], [pnpm, pnpmRuntime]];
     for (const packages of Object.values(packageFiles)) {
         for (const file of packages) {
             for (const dependency of file.deps) dependency.updates = [];
         }
     }
-    // Кандидаты версий контролируются тестом, а имена веток формирует Renovate.
-    const expectedRuntime = [
-        [python, "3.10.0", "3.10.1", "patch"],
-        [python, "3.10.0", "3.11.0", "minor"],
-        [python, "3.10.0", "3.12.0", "minor"],
-        [python, "3.10.0", "4.0.0", "major"],
-        [node, "20.1.0", "20.1.1", "patch"],
-        [node, "20.1.0", "20.2.0", "minor"],
-        [node, "20.1.0", "21.0.0", "major"],
-        [image, "3.10-slim-trixie", "3.11-slim-trixie", "minor"],
-        [pnpm, "10.1.0", "10.2.0", "minor"],
-    ];
-    for (const [spec, current, version, type] of expectedRuntime) {
+    for (const [spec, runtime] of runtimes) {
         const dependency = packageFiles[spec.manager]
             .find(f => f.packageFile === spec.packageFile).deps
             .find(d => d.depName === spec.depName && d.depType === spec.depType);
-        const api = getVersioning((await effective(spec)).versioning ?? getDefaultVersioning(spec.datasource));
-        dependency.currentVersion = current;
-        dependency.updates.push({
-            updateType: type, newVersion: version, newValue: version,
-            newMajor: api.getMajor(version), newMinor: api.getMinor(version), newPatch: api.getPatch(version),
-        });
+        dependency.currentVersion = runtime.currentVersion;
+        dependency.updates.push(...runtime.updates);
     }
     const flattened = await flattenUpdates({ ...config, semanticCommits: "enabled" }, packageFiles);
-    const runtimeBranches = flattened.filter(u => expectedRuntime.some(([d]) =>
-        u.manager === d.manager && u.packageFile === d.packageFile && u.depName === d.depName));
-    assert.equal(runtimeBranches.length, expectedRuntime.length);
-    assert.equal(new Set(runtimeBranches.map(u => u.branchName)).size, expectedRuntime.length,
+    const runtimeBranches = flattened.filter(update => runtimes.some(([spec]) =>
+        update.manager === spec.manager && update.packageFile === spec.packageFile && update.depName === spec.depName));
+    const formed = runtimes.flatMap(([, runtime]) => runtime.updates);
+    assert.equal(runtimeBranches.length, formed.length, "Каждый сформированный кандидат должен попасть в ветку");
+    assert.equal(new Set(runtimeBranches.map(update => update.branchName)).size, formed.length,
         "Независимые обновления не должны попадать в одну ветку");
     for (const update of runtimeBranches) {
         noMerge(update);
         if (update.manager === "pyenv" || update.depType === "uses-with") {
             assert.equal(update.dependencyDashboardApproval, false);
+        }
+        if (update.depName === "pnpm" && update.updateType === "major") {
+            assert.equal(update.dependencyDashboardApproval, true, "Обычный major pnpm требует одобрения");
         }
     }
     const maintenance = flattened.filter(u => u.updateType === "lockFileMaintenance");

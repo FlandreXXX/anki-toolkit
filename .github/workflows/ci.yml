@@ -94,6 +94,18 @@ jobs:
       - name: Тесты (pytest)
         run: uv run --group visual pytest
 
+      # Минимальная совместимость объявлена отдельно в requires-python и ботом не меняется,
+      # поэтому при переходе линии разработки выше неё совместимость подтверждает прогон на
+      # минимальной версии. Отдельное окружение не подменяет .venv основного прогона.
+      - name: Проверка минимальной поддерживаемой версии Python
+        if: runner.os == 'Linux'
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/minimum-python
+        run: |
+          minimum=$(uv run --no-project python -c "import pathlib,re,tomllib; spec=tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['requires-python']; print(re.search(r'[0-9]+\.[0-9]+', spec).group(0))")
+          uv run --python "$minimum" --group visual python -X utf8 -c "import sys; print('Минимальная поддерживаемая версия:', sys.version.split()[0])"
+          uv run --python "$minimum" --group visual pytest
+
       - name: Установка Chromium для автономной проверки
         if: runner.os == 'Linux'
         run: uv run --group visual playwright install --with-deps chromium
