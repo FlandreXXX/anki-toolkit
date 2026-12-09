@@ -1,6 +1,6 @@
 # Anki Toolkit documentation
 
-[Русский оригинал](../../README.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/dd38688f7cceb0947e30708cd3a918d67a0186b3/docs/README.md)
+[Русский оригинал](../../README.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/README.md)
 
 > The Russian originals are authoritative and receive updates first. English is the main translation for international readers; Chinese and other translations may follow later. Translations are not separate specifications, and they need not be updated with every change or release. Each reviewed translation links to the Russian revision it reflects; newer changes may not yet be included. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 

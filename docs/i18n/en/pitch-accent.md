@@ -1,11 +1,13 @@
 # Japanese pitch accent analysis
 
-[Русский оригинал](../../pitch-accent.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/8cc785debde6aa27112d69ec2be3676a7c33b84d/docs/pitch-accent.md)
+[Русский оригинал](../../pitch-accent.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/pitch-accent.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
+Before the first example, set `$dictDir` in your current PowerShell session to the absolute path of the directory containing installed dictionaries. See [dictionary setup](installation.md#first-cli-analysis). The second example uses an existing `config.json` with the data directory configured; see [configuration](configuration.md).
+
 ```powershell
-anki-toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir $dictDir --json
+anki-toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir "$dictDir" --json
 python -m anki_toolkit pitch analyze '{工場}' -c ./config.json
 ```
 
@@ -77,7 +79,7 @@ Automatic reading selection, explicit reading lists, all-reading queries, and qu
 | Schema 2 status | Code | Meaning |
 | --- | --- | --- |
 | `found`, `partial` | 0 | Accents found for all or some of the selected readings |
-| `no_accent`, `reading_not_found` | 3 | No accent was found for any reading, or no dictionary knows a reading for the spelling. Individual statuses include `reading_mismatch` |
+| `no_accent`, `reading_not_found` | 3 | No accent was found for any reading (`no_accent`); no reading is known for the spelling, or none of the known readings can be segmented into morae (`reading_not_found`, with `reason: "no_usable_reading"` in the latter case). Individual statuses include `reading_mismatch` |
 | `no_accent_dictionary`, `no_reading_dictionary` | 4 | A required type of dictionary source is missing |
 | `invalid_input` | 5 | Invalid query |
 | `dictionary_error` | 4 or 5 | Technical error with original `dictionary_kind` |

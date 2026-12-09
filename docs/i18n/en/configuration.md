@@ -1,6 +1,6 @@
 # Configuration
 
-[Русский оригинал](../../configuration.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/configuration.md)
+[Русский оригинал](../../configuration.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/configuration.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -202,7 +202,7 @@ Open the installed add-on's configuration window from Anki's add-on manager. If 
 - Preview changes to theme, colors, and geometry in the appearance settings. Resetting to defaults changes the draft; saving persists it through Anki. Closing the window with unsaved changes requires confirmation.
 - The dictionary manager lists installed sources and the catalog. Use it to install dictionaries, import files through the system file picker, verify, update, recover, remove, and reorder sources. Long-running operations report progress and can be canceled when the service supports cancellation.
 - Search custom entries by spelling or reading. To set a tone in the editor, click the upper or lower point for the mora, or use Tab to focus it and Space to select it. Set every mora's tone for every variant. You can leave the following tone unknown. New variants start without assigned tones.
-- The lookup tool accepts [CLI query syntax](pitch-accent.md#input-and-reading-selection) and shows the selected readings, contours, and dictionary sources. Open an entry for the selected pair in the shared editor. Saving or deleting entries takes effect independently of unsaved appearance settings.
+- In raw query mode, the lookup tool accepts [CLI query syntax](pitch-accent.md#input-and-reading-selection); in automatic mode, enter only the spelling without braces. The tool shows the selected readings, contours, and dictionary sources. Open an entry for the selected pair in the shared editor. Saving or deleting entries takes effect independently of unsaved appearance settings.
 
 Anki uses the configured `dictionaries.data_dir` or `user_files/dictionaries/` within the add-on. The add-on's information panel displays the data directory. Anki settings and dictionary data are stored separately. The CLI accepts the same absolute path through `--data-dir` or `dictionaries.data_dir`.
 

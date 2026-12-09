@@ -1,6 +1,6 @@
 # Custom pitch accent dictionary entries
 
-[Русский оригинал](../../user-entries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/8cc785debde6aa27112d69ec2be3676a7c33b84d/docs/user-entries.md)
+[Русский оригинал](../../user-entries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/user-entries.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -20,14 +20,14 @@ Use the absolute path of an isolated data directory for `$dictDir` in the follow
 
 ```powershell
 $dictDir = Join-Path ([IO.Path]::GetTempPath()) "anki-user-example-$([guid]::NewGuid())"
-anki-toolkit dictionary user preview '電源を切る' 'でんげんをきる' --position LHHLLLL --data-dir $dictDir --json
-anki-toolkit dictionary user add '電源を切る' 'でんげんをきる' --position LHHLLLL --position 3 --data-dir $dictDir
-anki-toolkit dictionary user list --data-dir $dictDir
-anki-toolkit dictionary user edit '電源を切る' 'でんげんをきる' --position LHHLLLLL --data-dir $dictDir
-anki-toolkit dictionary user remove '電源を切る' 'でんげんをきる' --data-dir $dictDir
+anki-toolkit dictionary user preview '電源を切る' 'でんげんをきる' --position LHHLLLL --data-dir "$dictDir" --json
+anki-toolkit dictionary user add '電源を切る' 'でんげんをきる' --position LHHLLLL --position 3 --data-dir "$dictDir"
+anki-toolkit dictionary user list --data-dir "$dictDir"
+anki-toolkit dictionary user edit '電源を切る' 'でんげんをきる' --position LHHLLLLL --data-dir "$dictDir"
+anki-toolkit dictionary user remove '電源を切る' 'でんげんをきる' --data-dir "$dictDir"
 ```
 
-In a POSIX-compatible shell, replace the first line of the example with `dictDir=$(mktemp -d)`. Proceed only if this creates a separate, empty directory with an absolute path. Pass `--data-dir "$dictDir"` in the remaining commands. Do not substitute your working dictionary directory.
+In a POSIX-compatible shell, replace the first line of the example with `dictDir=$(mktemp -d)`. Proceed only if this creates a separate, empty directory with an absolute path. Keep `--data-dir "$dictDir"` in the remaining commands of the example above. Do not substitute your working dictionary directory.
 
 Use `--term` and `--reading` with `edit` to change an entry's key. Deleting an entry removes it from reading selection and restores precedence to the external pitch accent for that exact pair. The CLI and Anki share a database when they use the same data directory.
 

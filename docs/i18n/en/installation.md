@@ -1,6 +1,6 @@
 # Installation and quick start
 
-[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/8cc785debde6aa27112d69ec2be3676a7c33b84d/docs/installation.md)
+[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/installation.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -87,7 +87,7 @@ uv pip install --python 3.13 --target (Join-Path $addon 'vendor') $wheel
 Copy-Item (Join-Path $addon 'vendor/anki_toolkit/anki/launcher.py') (Join-Path $addon '__init__.py')
 ```
 
-On first launch, `launcher.py` adds `vendor` to the Python import path and registers the add-on's configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, select the installed add-on by its folder name in `addons21` in the add-on manager, and open its configuration window. Install Kanjium and JMdict using the dictionary manager. Enter `まゆげ{眉毛}` in the word lookup tool and check the reading, contour, and source.
+On first launch, `launcher.py` adds `vendor` to the Python import path and registers the add-on's configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, select the installed add-on by its folder name in `addons21` in the add-on manager, and open its configuration window. Install Kanjium and JMdict using the dictionary manager. Switch the word lookup tool to raw query mode, enter `まゆげ{眉毛}`, and check the reading, contour, and source.
 
 If the window does not open, make sure `vendor/anki_toolkit/resources/configuration/index.html` and its JS/CSS files exist, verify Anki's bundled Python version, and inspect its error message. See the full native test procedure in the [isolated test environment (Russian)](../../pitch-accent-testing.md#живой-прогон). The add-on does not yet provide a card filter; the configuration window does not modify card templates.
 

@@ -48,7 +48,7 @@ Use these features in the Anki Desktop add-on's configuration window. The add-on
 
 <p align="center"><strong>ま is high; ゆ and げ are low.</strong></p>
 
-Enter a spelling in braces, such as `{眉毛}`, or specify an exact spelling–reading pair with `まゆげ{眉毛}`. Anki Toolkit identifies available readings and displays pitch accent variants as color-coded, mora-by-mora graphs. Each result identifies its dictionary source. You can specify a reading when the spelling is ambiguous.
+In the add-on window's automatic mode, enter a spelling without braces, such as `眉毛`. To enter a complete query with braces, switch to raw query mode and enter `{眉毛}` or an exact spelling–reading pair such as `まゆげ{眉毛}`. Anki Toolkit identifies available readings and displays pitch accent variants as color-coded, mora-by-mora graphs. Each result identifies its dictionary source. You can specify a reading when the spelling is ambiguous.
 
 <a name="дополнительные-возможности"></a>
 
@@ -128,7 +128,7 @@ For now, install the Anki Desktop add-on manually from a built package. A ready-
 
 1. Build the package and install the add-on by following the [installation instructions](docs/i18n/en/installation.md#connecting-anki-desktop).
 2. Open Anki's add-on manager, select the add-on by its folder name in `addons21`, and open its configuration window. Install Kanjium and JMdict in the dictionary manager.
-3. Open the word lookup tool and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
+3. Open the word lookup tool, switch to raw query mode, and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
 
 Prefer the terminal? [Installation and your first CLI lookup](docs/i18n/en/installation.md#first-cli-analysis) · [CLI reference](docs/i18n/en/cli.md).
 
@@ -149,7 +149,7 @@ The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are the authoritative documentation and receive updates first; translations may lag behind. See [documentation and language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/8cc785debde6aa27112d69ec2be3676a7c33b84d/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are the authoritative documentation and receive updates first; translations may lag behind. See [documentation and language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |

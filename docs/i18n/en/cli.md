@@ -1,6 +1,6 @@
 # CLI reference
 
-[Русский оригинал](../../cli.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/8cc785debde6aa27112d69ec2be3676a7c33b84d/docs/cli.md)
+[Русский оригинал](../../cli.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/cli.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -151,7 +151,7 @@ Each dictionary subcommand accepts `-c/--config`, `--data-dir`, and `--json`. Th
 | `lookup --term TERM --reading READING` | Retrieve the exact pair and all its accents |
 | `check-updates [ID]` | Check for updates to one or all installed sources |
 | `update ID [--replace]` | Download and install a verified update; `--replace` authorizes replacing content under the same revision or release |
-| `rebuild ID` | Recover the index from stored original data |
+| `rebuild ID` | Recover the index from stored original data; ID must identify an installed source |
 | `remove ID` | Remove an installed source and its entries |
 | `priority [ID ...]` | Show source priority, or set it by supplying every installed source ID in order |
 
