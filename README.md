@@ -15,10 +15,12 @@
 Сейчас всё это работает в окне дополнения Anki Desktop: автоматического
 отображения контуров в карточках пока нет.
 
-[![Лицензия: AGPL-3.0-or-later](https://img.shields.io/badge/лицензия-AGPL--3.0--or--later-326eb3)](LICENSE)
-[![CI](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
-[![Звёзды GitHub](https://img.shields.io/github/stars/FlandreXXX/anki-toolkit?style=flat&label=%D0%B7%D0%B2%D1%91%D0%B7%D0%B4%D1%8B&color=a53262)](https://github.com/FlandreXXX/anki-toolkit/stargazers)
-[![Открытые задачи GitHub](https://img.shields.io/github/issues/FlandreXXX/anki-toolkit?label=%D0%B7%D0%B0%D0%B4%D0%B0%D1%87%D0%B8&color=326eb3)](https://github.com/FlandreXXX/anki-toolkit/issues)
+[![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
+[![CodeQL](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/437675463?branch=main&label=CodeQL&logo=github)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
+[![Минимальная версия Python из pyproject.toml](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project%5B%27requires-python%27%5D&label=Python&logo=python&logoColor=white&color=3776ab)](pyproject.toml)
+[![Платформы проверки ядра и CLI](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
+[![Лицензия](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](LICENSE)
+[![Последний коммит в main](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
 
 **[Начать работу](#начало-работы)** · [Возможности](#возможности) · [Интерфейс](#интерфейс) · [Документация](#документация)
 
