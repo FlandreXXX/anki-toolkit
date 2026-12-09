@@ -102,7 +102,8 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/minimum-python
         run: |
-          minimum=$(uv run --no-project python -c "import pathlib,re,tomllib; spec=tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['requires-python']; print(re.search(r'[0-9]+\.[0-9]+', spec).group(0))")
+          minimum=$(grep -m1 '^requires-python' pyproject.toml | grep -oE '[0-9]+\.[0-9]+' | head -n1)
+          test -n "$minimum"
           uv run --python "$minimum" --group visual python -X utf8 -c "import sys; print('Минимальная поддерживаемая версия:', sys.version.split()[0])"
           uv run --python "$minimum" --group visual pytest
 
