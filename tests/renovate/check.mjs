@@ -278,12 +278,17 @@ async function verifyPolicy(input) {
         } else {
             entries = [];
             for (const line of pnpmWorkspace.slice(excludeEntry.index + excludeEntry[0].length).split("\n")) {
-                // Пустая строка внутри списка не завершает разбор: иначе следующие записи
-                // остались бы вне проверки точной версии.
+                // Пустая строка и комментарий внутри списка не завершают разбор: иначе следующие
+                // записи остались бы вне проверки точной версии.
                 if (!line.trim() || line.trimStart().startsWith("#")) continue;
-                if (!/^\s/.test(line)) break;
-                const item = /^\s+-\s*(.*)$/.exec(line);
-                assert.ok(item, "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
+                // Отступ записи допустим любой, включая нулевой: YAML разрешает запись списка
+                // на одном уровне с ключом.
+                const item = /^\s*-\s*(.*)$/.exec(line);
+                if (!item) {
+                    assert.ok(!/^\s/.test(line),
+                        "Неожиданная запись в minimumReleaseAgeExclude: " + line.trim());
+                    break;
+                }
                 entries.push(item[1]);
             }
         }
