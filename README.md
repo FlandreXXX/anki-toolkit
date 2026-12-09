@@ -15,9 +15,10 @@
 Сейчас всё это работает в окне дополнения Anki Desktop: автоматического
 отображения контуров в карточках пока нет.
 
-[![Статус: альфа](https://img.shields.io/badge/статус-альфа-a53262)](#состояние-и-развитие)
 [![Лицензия: AGPL-3.0-or-later](https://img.shields.io/badge/лицензия-AGPL--3.0--or--later-326eb3)](LICENSE)
 [![CI](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
+[![Звёзды GitHub](https://img.shields.io/github/stars/FlandreXXX/anki-toolkit?style=flat&label=%D0%B7%D0%B2%D1%91%D0%B7%D0%B4%D1%8B&color=a53262)](https://github.com/FlandreXXX/anki-toolkit/stargazers)
+[![Открытые задачи GitHub](https://img.shields.io/github/issues/FlandreXXX/anki-toolkit?label=%D0%B7%D0%B0%D0%B4%D0%B0%D1%87%D0%B8&color=326eb3)](https://github.com/FlandreXXX/anki-toolkit/issues)
 
 **[Начать работу](#начало-работы)** · [Возможности](#возможности) · [Интерфейс](#интерфейс) · [Документация](#документация)
 
@@ -34,24 +35,41 @@
 ### Тональный акцент, а не только чтение слова
 
 <p align="center">
-<img src="docs/assets/readme/features/pitch-accent.svg" width="640" alt="Схема контура для まゆげ: высокий тон на море ま, низкий тон на ゆ и げ">
+<img src="docs/assets/readme/features/pitch-accent.svg" width="560" alt="Схема контура для まゆげ: высокий тон на море ま, низкий тон на ゆ и げ">
 </p>
+
+<p align="center"><strong>ま — высокий тон; ゆ и げ — низкий.</strong></p>
 
 Введите слово или точную пару, например `まゆげ{眉毛}`. Toolkit определит доступные чтения, покажет варианты акцента и цветной контур по морам. Источник результата виден рядом, а неоднозначное чтение можно указать самостоятельно.
 
-**Всё остальное — вокруг этого**
+### Дополнительные возможности
 
-<img src="docs/assets/readme/features/appearance.svg" width="22" alt=""> **Настройте под себя**
-Цвета высокого и низкого тона, толщина линии, скругление, отступы и масштаб. Предпросмотр перед сохранением.
-
-<img src="docs/assets/readme/features/dictionaries.svg" width="22" alt=""> **Словари под контролем**
-Kanjium для акцентов, JMdict для чтений и лексических сведений. Установка, обновление и проверка целостности.
-
-<img src="docs/assets/readme/features/custom-entries.svg" width="22" alt=""> **Добавляйте свои варианты**
-Собственные пары написания и чтения, несколько вариантов контура и их порядок.
-
-<img src="docs/assets/readme/features/offline.svg" width="22" alt=""> **Работайте локально**
-Анализ, поиск и редактирование записей работают без сети после установки словарей. Для автоматизации есть самостоятельный CLI.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/features/appearance.svg" width="320" alt=""><br>
+      <strong>Настройте под себя</strong>
+      <p>Цвета тонов, толщина линии, скругление, отступы и масштаб. Смотрите результат до сохранения.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/features/dictionaries.svg" width="320" alt=""><br>
+      <strong>Словари под контролем</strong>
+      <p>Kanjium — акценты; JMdict — чтения и значения. Установка, проверка и обновление словарей.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/features/custom-entries.svg" width="320" alt=""><br>
+      <strong>Добавляйте свои варианты</strong>
+      <p>Свои пары написания и чтения, варианты контура и их порядок.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/features/offline.svg" width="320" alt=""><br>
+      <strong>Работайте локально</strong>
+      <p>После установки словарей анализ, поиск и правка записей не требуют сети. Для скриптов — автономный CLI.</p>
+    </td>
+  </tr>
+</table>
 
 ## Интерфейс
 

@@ -1,9 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="220" viewBox="0 0 800 220">
-<rect x="1" y="1" width="798" height="218" rx="24" fill="#fbf5f7" stroke="#e4d4de" stroke-width="2"/>
-<g stroke="#ecdfe6" stroke-width="1"><path d="M196 56H756 M196 110H756 M196 164H756"/><path d="M228 42V198 M324 42V198 M420 42V198 M516 42V198 M612 42V198 M708 42V198"/></g>
-<path d="M196 74H430Q448 74 448 92V108Q448 126 466 126H756" fill="none" stroke="#a53262" stroke-width="5" stroke-linecap="round"/>
-<path d="M196 126H330Q348 126 348 144V160Q348 178 366 178H756" fill="none" stroke="#326eb3" stroke-width="5" stroke-linecap="round"/>
-<circle cx="196" cy="74" r="5" fill="#a53262"/><circle cx="756" cy="126" r="5" fill="#a53262"/>
-<circle cx="196" cy="126" r="5" fill="#326eb3"/><circle cx="756" cy="178" r="5" fill="#326eb3"/>
-<g transform="translate(44 66)"><rect x="0" y="0" width="88" height="88" rx="25" fill="#29242f"/><path d="M17 56 H35 Q42 56 42 49 V30 Q42 23 49 23 H70" fill="none" stroke="#f49abb" stroke-width="5" stroke-linecap="round"/><path d="M18 69 H51 Q58 69 58 62 V49 Q58 42 65 42 H71" fill="none" stroke="#83b7fa" stroke-width="5" stroke-linecap="round"/><circle cx="18" cy="56" r="3" fill="#f49abb"/><circle cx="70" cy="23" r="3" fill="#f49abb"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="220" viewBox="0 0 640 220">
+<rect x="1" y="1" width="638" height="218" rx="24" fill="#fbf5f7" stroke="#e4d4de" stroke-width="2"/>
+<g transform="translate(42 35)"><rect x="0" y="0" width="88" height="88" rx="25" fill="#29242f"/><path d="M17 56 H35 Q42 56 42 49 V30 Q42 23 49 23 H70" fill="none" stroke="#f49abb" stroke-width="5" stroke-linecap="round"/><path d="M18 69 H51 Q58 69 58 62 V49 Q58 42 65 42 H71" fill="none" stroke="#83b7fa" stroke-width="5" stroke-linecap="round"/><circle cx="18" cy="56" r="3" fill="#f49abb"/><circle cx="70" cy="23" r="3" fill="#f49abb"/></g>
+<text x="152" y="101" font-family="Arial, Helvetica, sans-serif" font-size="60" font-weight="700" fill="#29242f">Anki Toolkit</text>
+<g stroke="#ecdfe6" fill="none"><path d="M42 146H598 M42 178H598 M42 202H598 M110 138V202 M210 138V202 M310 138V202 M410 138V202 M510 138V202"/></g>
+<g fill="none" stroke-width="5" stroke-linecap="round"><path d="M42 146H302Q320 146 320 162V162Q320 178 338 178H598" stroke="#a53262"/><path d="M42 178H202Q220 178 220 190Q220 202 238 202H598" stroke="#326eb3"/></g>
+<g fill="#a53262"><circle cx="42" cy="146" r="4"/><circle cx="598" cy="178" r="4"/></g><g fill="#326eb3"><circle cx="42" cy="178" r="4"/><circle cx="598" cy="202" r="4"/></g>
 </svg>

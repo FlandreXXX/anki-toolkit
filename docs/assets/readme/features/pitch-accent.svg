@@ -1,13 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="180" viewBox="0 0 800 180">
-<rect x="1" y="1" width="798" height="178" rx="20" fill="#26232d" stroke="#65576b" stroke-width="2"/>
-<g stroke="#453d4e" stroke-width="1"><path d="M64 52H500 M64 108H500"/></g>
-<g stroke="#453d4e" stroke-width="1" stroke-dasharray="2 6"><path d="M84 34V126 M218 34V126 M352 34V126 M486 34V126"/></g>
-<path d="M84 52H186Q218 52 218 80Q218 108 250 108H486" fill="none" stroke="#f49abb" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M250 108H500" fill="none" stroke="#83b7fa" stroke-width="5" stroke-linecap="round"/>
-<g fill="#cfc3d4" font-family="Arial, Helvetica, sans-serif" font-size="25" text-anchor="middle"><text x="151" y="162">ま</text><text x="285" y="162">ゆ</text><text x="419" y="162">げ</text></g>
-<path d="M540 30V150" stroke="#65576b" stroke-width="1"/>
-<path d="M572 56H682" stroke="#f49abb" stroke-width="5" stroke-linecap="round"/>
-<text x="572" y="84" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#e6dce9">Высокий</text>
-<path d="M572 112H682" stroke="#83b7fa" stroke-width="5" stroke-linecap="round"/>
-<text x="572" y="140" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#e6dce9">Низкий</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="144" viewBox="0 0 360 144">
+<rect x="1" y="1" width="358" height="142" rx="18" fill="#26232d" stroke="#65576b" stroke-width="2"/>
+<g stroke="#50465a" stroke-dasharray="3 5"><path d="M22 30H338 M22 82H338 M124 18V96 M236 18V96"/></g>
+<path d="M22 30H108Q124 30 124 46V66Q124 82 140 82" fill="none" stroke="#f49abb" stroke-width="5" stroke-linecap="round"/>
+<path d="M140 82H338" fill="none" stroke="#83b7fa" stroke-width="5" stroke-linecap="round"/>
+<g fill="#f49abb"><circle cx="68" cy="30" r="6"/></g><g fill="#83b7fa"><circle cx="180" cy="82" r="6"/><circle cx="292" cy="82" r="6"/></g>
+<g fill="#f5edf6" font-family="sans-serif" font-size="32" text-anchor="middle"><text x="68" y="125">ま</text><text x="180" y="125">ゆ</text><text x="292" y="125">げ</text></g>
 </svg>
