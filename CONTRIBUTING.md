@@ -1,12 +1,20 @@
-# Участие в разработке Anki Toolkit
+# Contributing to Anki Toolkit
 
-[Документация](docs/README.md) · [Архитектура](docs/architecture.md)
+**English** · [Русский](docs/i18n/CONTRIBUTING.ru.md) · [简体中文](docs/i18n/CONTRIBUTING.zh-CN.md)
 
-Проект — Python-пакет с общим ядром, CLI и Svelte-интерфейсом внутри Anki Desktop. Для первого вклада не нужно устанавливать Anki или использовать личную колоду: большая часть проверок работает на синтетических данных.
+<a name="участие-в-разработке-anki-toolkit"></a>
 
-## Подготовка окружения
+[Documentation](docs/README.md) · [Architecture](docs/architecture.md)
 
-Нужны Git, Python 3.13 (версия разработки), [uv](https://docs.astral.sh/uv/), Node.js 24 и pnpm 12.26.0 для сборки окна. Минимальный Python пакета — 3.13; точные зависимости и версии инструментов определяют [pyproject.toml](pyproject.toml), [uv.lock](uv.lock), [`frontend/package.json`](frontend/package.json) и [pnpm-lock.yaml](frontend/pnpm-lock.yaml).
+The linked technical guides are currently available in Russian.
+
+Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interface running inside Anki Desktop. You don't need to install Anki or use a personal deck to make your first contribution: most checks use synthetic data.
+
+<a name="подготовка-окружения"></a>
+
+## Set up the development environment
+
+For development, you'll need Git, Python 3.13 (the version used for development), and [uv](https://docs.astral.sh/uv/). Building the add-on interface also requires Node.js 24 and pnpm 12.26.0. The package requires Python 3.13 or later. For the exact dependencies and tool versions, see [pyproject.toml](pyproject.toml), [uv.lock](uv.lock), [`frontend/package.json`](frontend/package.json), and [pnpm-lock.yaml](frontend/pnpm-lock.yaml).
 
 ```console
 git clone https://github.com/FlandreXXX/anki-toolkit.git
@@ -18,23 +26,27 @@ pnpm --dir frontend check
 pnpm --dir frontend build
 ```
 
-`uv sync` создаёт `.venv`, устанавливает проект в режиме разработки, группу зависимостей разработки (Ruff, Pyright, pytest и pytest-benchmark) и при `--group visual` Playwright/Pillow. Сборка Vite создаёт ресурсы `src/anki_toolkit/resources/configuration/`. Редактируйте исходники в `frontend/src/`, не сгенерированный бандл.
+`uv sync` creates `.venv`, installs the project in editable mode along with the development dependency group (Ruff, Pyright, pytest, and pytest-benchmark), and includes Playwright and Pillow when `--group visual` is specified. The Vite build generates resources in `src/anki_toolkit/resources/configuration/`. Edit the source files in `frontend/src/`, not the generated bundle.
 
-## Где начать изменение
+<a name="где-начать-изменение"></a>
 
-| Задача | Область |
+## Where to make changes
+
+| Task | Area |
 | --- | --- |
-| Схема настроек, ошибки, пути | [core](src/anki_toolkit/core) и [конфигурация](docs/configuration.md) |
-| Команды и сериализация CLI | [cli](src/anki_toolkit/cli) и [справочник CLI](docs/cli.md) |
-| Источники, импорт, поиск, восстановление | [dictionaries](src/anki_toolkit/dictionaries) |
-| Чтения, моры и контуры | [modules/pitch_accent](src/anki_toolkit/modules/pitch_accent) |
-| Нативное окно и мост | [anki](src/anki_toolkit/anki) |
-| Внешний вид и взаимодействие | [`frontend/src`](frontend/src) |
-| Регрессии и интеграция | [tests](tests), [tests/e2e](tests/e2e) |
+| Configuration schema, errors, and paths | [core](src/anki_toolkit/core) and [configuration documentation](docs/configuration.md) |
+| CLI commands and serialization | [cli](src/anki_toolkit/cli) and the [CLI reference](docs/cli.md) |
+| Dictionary sources, import, lookup, and recovery | [dictionaries](src/anki_toolkit/dictionaries) |
+| Readings, morae, and pitch contours | [modules/pitch_accent](src/anki_toolkit/modules/pitch_accent) |
+| Native window and bridge | [anki](src/anki_toolkit/anki) |
+| Appearance and interactions | [`frontend/src`](frontend/src) |
+| Regression and integration tests | [tests](tests), [tests/e2e](tests/e2e) |
 
-Проследите вызов от входной точки до владельца логики. Не переносите лингвистику или операции SQLite в UI. При изменении публичного поведения обновляйте соответствующий документ вместе с тестом.
+Trace the call from its entry point to the component responsible for the logic. Keep linguistic logic and SQLite operations out of the UI. When changing public behavior, update the relevant documentation and test together.
 
-## Проверки
+<a name="проверки"></a>
+
+## Run the checks
 
 ```console
 uv run --group visual ruff format --check
@@ -43,19 +55,21 @@ uv run --group visual pyright
 uv run --group visual pytest
 ```
 
-Это стандартные проверки Python. CI выполняет также проверку веб-интерфейса, сборку, проверку установленного колеса на Ubuntu, Windows и macOS, а на Linux — функциональные сценарии Chromium. Фактические команды и актуальная матрица — в [конфигурации CI](https://github.com/FlandreXXX/anki-toolkit/blob/main/.github/workflows/ci.yml). Личная колода, сеть во время тестов и Docker для обычных модульных проверок не нужны.
+These are the standard Python checks. CI also checks and builds the web interface, verifies the installed wheel on Ubuntu, Windows, and macOS, and runs functional Chromium scenarios on Linux. See the [CI configuration](https://github.com/FlandreXXX/anki-toolkit/blob/main/.github/workflows/ci.yml) for the actual commands and current test matrix. Routine unit tests don't require a personal deck, network access during testing, or Docker.
 
-Для изменений лингвистики, словарей и миграций выбирайте [проверки анализа и E2E](docs/pitch-accent-testing.md). Для интерфейса — [Chromium и нативный Anki](docs/visual-testing.md). Живой APKG/Anki-стенд, визуальные захваты и бенчмарки — отдельные запуски; успешный pytest не означает, что они выполнены.
+For changes to linguistic logic, dictionaries, or migrations, use the [analysis and E2E tests](docs/pitch-accent-testing.md). For UI changes, see [Chromium and native Anki testing](docs/visual-testing.md). Live APKG testing in Anki, visual capture runs, and benchmarks must be run separately; a passing pytest run does not establish that they were performed.
 
-## Сборка дистрибутивов
+<a name="сборка-дистрибутивов"></a>
 
-После сборки веб-интерфейса из раздела подготовки:
+## Build distributions
+
+After building the web interface as described in the environment setup section, run:
 
 ```console
 uv build
 ```
 
-В `dist/` появятся колесо и архив исходников. Hatchling закреплён в `pyproject.toml`; фиксация одного сборочного пакета не означает побитовой воспроизводимости транзитивных зависимостей. Проверяйте установленный пакет из каталога вне исходников. Например, в PowerShell задайте `$wheel` абсолютным путём к фактическому колесу:
+The `dist/` directory will contain a wheel and a source distribution (sdist). Hatchling is pinned in `pyproject.toml`, but pinning one build dependency does not guarantee bit-for-bit reproducibility of its transitive dependencies. Verify the installed package from a directory outside the source checkout. For example, in PowerShell, set `$wheel` to the absolute path of the actual wheel:
 
 ```powershell
 $verify = Join-Path ([IO.Path]::GetTempPath()) "anki-verify-$([guid]::NewGuid())"
@@ -73,10 +87,12 @@ try {
 }
 ```
 
-На POSIX используйте `bin/python` и `bin/anki-toolkit`. CI дополнительно сверяет версию источника, модуля, метаданных и обеих точек входа, выполняет сквозную проверку чтения и записи JSON, проверяет наличие ресурсов интерфейса и схем словарей. При изменении состава дистрибутива просмотрите содержимое обоих архивов (например, `python -m zipfile -l WHEEL` и `python -m tarfile -l SDIST`, подставив реальные файлы). Архив исходников включает документацию, исходники веб-интерфейса и тесты; колесо содержит Python-пакет и собранные ресурсы, а не всю рабочую копию. Подключение колеса в Anki описано в [установке](docs/installation.md#подключение-anki-desktop).
+On POSIX systems, use `bin/python` and `bin/anki-toolkit`. CI also checks that the version in the source, installed module, package metadata, and both CLI entry points matches; performs an end-to-end JSON read/write check; and verifies that UI resources and dictionary schemas are present. When changing distribution contents, inspect both archives (for example, run `python -m zipfile -l WHEEL` and `python -m tarfile -l SDIST`, substituting the actual file paths). The source distribution includes documentation, web interface source files, and tests; the wheel contains the Python package and built resources, not the entire checkout. See the [installation guide](docs/installation.md#подключение-anki-desktop) for how to install the wheel in Anki.
 
-## Как предложить вклад
+<a name="как-предложить-вклад"></a>
 
-Создайте отдельную ветку в своей копии репозитория или форке. Сосредоточьтесь на одной задаче, добавьте проверку наблюдаемого поведения при необходимости, выполните применимые проверки. Откройте PR в [репозиторий проекта](https://github.com/FlandreXXX/anki-toolkit), опишите причину, изменения, реальные проверки и ограничения. Не публикуйте личные APKG, пользовательские словари, временные отчёты, зависимости окружения или сгенерированные ресурсы.
+## Submit a contribution
 
-Версия проекта берётся из `src/anki_toolkit/_version.py`; не создавайте второй редактируемый источник версии. Изменения должны сохранять действующие интерфейсы либо явно объяснять несовместимость. Лицензия проекта — [AGPL-3.0-or-later](LICENSE); условия внешних словарных данных описаны [отдельно](docs/dictionaries.md#источники-и-обновления).
+Create a separate branch in your local copy or fork of the repository. Keep your changes focused on a single task, add a test of observable behavior where needed, and run the applicable checks. Open a pull request in the [project repository](https://github.com/FlandreXXX/anki-toolkit) and describe the motivation, changes, checks actually run, and any limitations. Do not commit personal APKG files, user dictionaries, temporary reports, installed environment dependencies, or generated resources.
+
+The project version is defined in `src/anki_toolkit/_version.py`. Do not introduce a second editable version source. Changes must preserve existing interfaces or explicitly explain any incompatibility. The project is licensed under [AGPL-3.0-or-later](LICENSE); terms for external dictionary data are documented [separately](docs/dictionaries.md#источники-и-обновления).
