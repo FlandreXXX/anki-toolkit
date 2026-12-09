@@ -4,7 +4,7 @@
 
 [文档](../../docs/README.md) · [架构](../../docs/architecture.md)
 
-链接中的技术指南目前仅提供俄文版本。
+俄文文档是规范来源，简体中文翻译可能滞后。本次仅更新中文页面的导航，未全面复核译文正文。[当前俄文原文](CONTRIBUTING.ru.md) · [本次导航更新前的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/i18n/CONTRIBUTING.ru.md) · [英文用户指南](en/README.md)。本页技术指南链接仍指向俄文原文；架构和测试指南目前仅提供俄文。
 
 Anki Toolkit 是一个 Python 软件包，包含共用的核心模块、CLI，以及运行在 Anki 桌面版中的 Svelte 界面。初次参与项目开发时，无需安装 Anki 或使用个人牌组：大部分检查都使用合成测试数据。
 

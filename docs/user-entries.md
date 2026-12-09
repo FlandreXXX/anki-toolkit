@@ -1,5 +1,7 @@
 # Пользовательские словарные записи
 
+[English](i18n/en/user-entries.md) · **Русский**
+
 [К документации](README.md) · [Словарные источники](dictionaries.md)
 
 Личные записи дополняют внешние словари и переопределяют контуры точной пары «написание — чтение». Для повседневного использования создавайте их в «Мои слова» окна Anki или через CLI. Общего пользовательского импорта/экспорта JSON пока нет. Отдельный JSON-файл ниже предназначен для испытательного стенда, а не для ручной правки SQLite.
@@ -27,12 +29,14 @@
 
 ```powershell
 $dictDir = Join-Path ([IO.Path]::GetTempPath()) "anki-user-example-$([guid]::NewGuid())"
-anki-toolkit dictionary user preview '電源を切る' 'でんげんをきる' --position LHHLLLL --data-dir $dictDir --json
-anki-toolkit dictionary user add '電源を切る' 'でんげんをきる' --position LHHLLLL --position 3 --data-dir $dictDir
-anki-toolkit dictionary user list --data-dir $dictDir
-anki-toolkit dictionary user edit '電源を切る' 'でんげんをきる' --position LHHLLLLL --data-dir $dictDir
-anki-toolkit dictionary user remove '電源を切る' 'でんげんをきる' --data-dir $dictDir
+anki-toolkit dictionary user preview '電源を切る' 'でんげんをきる' --position LHHLLLL --data-dir "$dictDir" --json
+anki-toolkit dictionary user add '電源を切る' 'でんげんをきる' --position LHHLLLL --position 3 --data-dir "$dictDir"
+anki-toolkit dictionary user list --data-dir "$dictDir"
+anki-toolkit dictionary user edit '電源を切る' 'でんげんをきる' --position LHHLLLLL --data-dir "$dictDir"
+anki-toolkit dictionary user remove '電源を切る' 'でんげんをきる' --data-dir "$dictDir"
 ```
+
+В POSIX-совместимой оболочке вместо первой строки примера используйте `dictDir=$(mktemp -d)`. Продолжайте только после успешного создания отдельного пустого каталога с абсолютным путём; в остальных командах примера выше сохраните `--data-dir "$dictDir"`. Не подставляйте рабочий личный словарь.
 
 `edit` принимает `--term` и `--reading` для изменения ключа. После удаления запись
 перестаёт участвовать в выборе чтений, а внешний акцент точной пары снова становится

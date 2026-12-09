@@ -9,13 +9,11 @@
 
 **English** · [Русский](docs/i18n/README.ru.md) · [简体中文](docs/i18n/README.zh-CN.md)
 
-**Japanese pitch accent in Anki Desktop.**
+**Japanese pitch accent add-on for Anki Desktop.**
 
-Look up readings and pitch accents for Japanese words, customize how pitch contours look,
-and add your own entries to local dictionaries.
+Look up readings and pitch accents for Japanese words, customize pitch accent graphs, and add your own dictionary entries.
 
-These features are currently available in the Anki Desktop add-on window.
-Automatic display of pitch contours on flashcards is not yet supported.
+Use these features in the Anki Desktop add-on's configuration window. The add-on does not yet render pitch contours on flashcards.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
@@ -40,7 +38,9 @@ Automatic display of pitch contours on flashcards is not yet supported.
 
 <a name="тональный-акцент-а-не-только-чтение-слова"></a>
 
-### See the pitch accent, not just the reading
+<a name="see-the-pitch-accent-not-just-the-reading"></a>
+
+### Japanese pitch accent lookup
 
 <p align="center">
 <img src="docs/assets/readme/features/pitch-accent.svg" width="560" alt="Pitch contour for まゆげ: high pitch on the mora ま, low pitch on ゆ and げ">
@@ -48,7 +48,7 @@ Automatic display of pitch contours on flashcards is not yet supported.
 
 <p align="center"><strong>ま is high; ゆ and げ are low.</strong></p>
 
-Enter a word or an exact reading and spelling pair, such as `まゆげ{眉毛}`. Anki Toolkit identifies available readings and displays pitch accent variants with color-coded, mora-by-mora pitch contours. The source appears alongside the result, and you can specify the reading yourself if it is ambiguous.
+In the add-on window's automatic mode, enter a spelling without braces, such as `眉毛`. To enter a complete query with braces, switch to raw query mode and enter `{眉毛}` or an exact spelling–reading pair such as `まゆげ{眉毛}`. Anki Toolkit identifies available readings and displays pitch accent variants as color-coded, mora-by-mora graphs. Each result identifies its dictionary source. You can specify a reading when the spelling is ambiguous.
 
 <a name="дополнительные-возможности"></a>
 
@@ -58,25 +58,25 @@ Enter a word or an exact reading and spelling pair, such as `まゆげ{眉毛}`.
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/appearance.svg" width="320" alt=""><br>
-      <strong>Make it your own</strong>
+      <strong>Customizable pitch accent graphs</strong>
       <p>Adjust pitch colors, line width, corner rounding, spacing, and scale. Preview changes before saving.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/dictionaries.svg" width="320" alt=""><br>
-      <strong>Manage dictionaries</strong>
-      <p>Kanjium provides pitch accents; JMdict provides readings and meanings. Install, verify, and update dictionaries.</p>
+      <strong>Offline Japanese dictionaries</strong>
+      <p>Install, verify, and update dictionaries: Kanjium supplies pitch accents, and JMdict supplies readings and meanings. Once installed, the dictionaries support offline analysis, lookup, and entry editing.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/custom-entries.svg" width="320" alt=""><br>
-      <strong>Add your own entries</strong>
-      <p>Define spelling and reading pairs, pitch contour variants, and their order.</p>
+      <strong>Custom pitch accent dictionary entries</strong>
+      <p>Add custom spelling–reading pairs and choose their pitch contour variants and order.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/offline.svg" width="320" alt=""><br>
-      <strong>Work offline</strong>
-      <p>Once the dictionaries are installed, analysis, lookup, and entry editing work offline. A standalone CLI is available for scripts.</p>
+      <strong>Standalone command-line interface</strong>
+      <p>Analyze words and manage dictionaries from a terminal or script without launching Anki. Get machine-readable JSON output.</p>
     </td>
   </tr>
 </table>
@@ -85,7 +85,7 @@ Enter a word or an exact reading and spelling pair, such as `まゆげ{眉毛}`.
 
 ## Interface
 
-The screenshots use Russian interface labels. Russian add-on labels are included below to help you find the corresponding sections.
+The screenshots show the interface in Russian.
 
 <a name="оформление-контуров-в-окне-дополнения"></a>
 
@@ -108,33 +108,35 @@ The screenshots use Russian interface labels. Russian add-on labels are included
 <img src="docs/assets/readme/screenshots/dictionaries-dark.png" width="620" alt="Dictionaries section: Kanjium and JMdict with installation status and options to check for updates, verify integrity, and recover data">
 </p>
 
-Each dictionary source shows its installation status, and actions in this section take effect immediately. You can add and edit your own entries in My Words (Мои слова).
+The dictionary manager shows each source's installation status. Dictionary operations take effect immediately, and the custom entry editor lets you add and edit your own entries.
 
 <p align="center">
 <img src="docs/assets/readme/screenshots/editor-dark.png" width="640" alt="Entry editor: spelling 来客, reading きゃく, two pitch contour variants, and controls to add a variant and save">
 </p>
 
-<p align="center"><sub><a href="docs/assets/readme/README.md">Screenshot sources, test environments, and limitations</a>.</sub></p>
+<p align="center"><sub><a href="docs/assets/readme/README.md">Screenshot sources, test environments, and limitations (Russian)</a>.</sub></p>
 
 <a name="начало-работы"></a>
 
-## Getting started
+<a name="getting-started"></a>
 
-**[Read the installation guide →](docs/installation.md)**
+## Installation and quick start
 
-The Anki Desktop add-on currently requires manual installation from a built package. There is no ready-to-install `.ankiaddon` file or AnkiWeb add-on code yet. Use a separate test profile in Anki when trying it for the first time.
+**[Read the installation guide →](docs/i18n/en/installation.md)**
 
-1. Build the package and install the add-on by following the [installation instructions](docs/installation.md#подключение-anki-desktop).
-2. Open Tools → Add-ons, select the installed add-on by the name of the folder you created in `addons21`, and click Config. Install Kanjium and JMdict in the Dictionaries (Словари) section.
-3. Open Word Lookup (Проверка слов) and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
+For now, install the Anki Desktop add-on manually from a built package. A ready-to-install `.ankiaddon` file and AnkiWeb installation code are not available. Try it in a separate Anki test profile.
 
-Prefer the terminal? [Installation and your first CLI lookup](docs/installation.md#первый-анализ-в-cli) · [CLI reference](docs/cli.md).
+1. Build the package and install the add-on by following the [installation instructions](docs/i18n/en/installation.md#connecting-anki-desktop).
+2. Open Anki's add-on manager, select the add-on by its folder name in `addons21`, and open its configuration window. Install Kanjium and JMdict in the dictionary manager.
+3. Open the word lookup tool, switch to raw query mode, and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
+
+Prefer the terminal? [Installation and your first CLI lookup](docs/i18n/en/installation.md#first-cli-analysis) · [CLI reference](docs/i18n/en/cli.md).
 
 <a name="состояние-и-развитие"></a>
 
 ## Project status and direction
 
-Anki Toolkit is designed to be extensible. Japanese pitch accent is its first module, with room for other Anki tools in the future.
+Anki Toolkit is an extensible toolkit for Anki. Japanese pitch accent is its first module, not the limit of its scope.
 
 | Available now | Not yet implemented |
 | --- | --- |
@@ -147,20 +149,20 @@ The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki 
 
 ## Documentation
 
-The contributing guide is available in English, Russian, and Simplified Chinese. Other linked documentation is currently in Russian.
+The guides below are available in English unless marked otherwise. The Russian originals are the authoritative documentation and receive updates first; translations may lag behind. See [documentation and language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |
-| [All documentation](docs/README.md) | [Architecture](docs/architecture.md) |
-| [Installation](docs/installation.md) · [CLI](docs/cli.md) | [Contributing](CONTRIBUTING.md) |
-| [Configuration](docs/configuration.md) · [Dictionaries](docs/dictionaries.md) | [E2E testing](docs/pitch-accent-testing.md) · [Visual testing](docs/visual-testing.md) |
-| [Pitch accent](docs/pitch-accent.md) · [Custom entries](docs/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) |
+| [All documentation](docs/i18n/en/README.md) | [Architecture (Russian)](docs/architecture.md) |
+| [Installation](docs/i18n/en/installation.md) · [CLI](docs/i18n/en/cli.md) | [Contributing](CONTRIBUTING.md) |
+| [Configuration](docs/i18n/en/configuration.md) · [Dictionaries](docs/i18n/en/dictionaries.md) | [E2E testing (Russian)](docs/pitch-accent-testing.md) · [Visual testing (Russian)](docs/visual-testing.md) |
+| [Pitch accent](docs/i18n/en/pitch-accent.md) · [Custom entries](docs/i18n/en/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) |
 
 <a name="лицензия"></a>
 
 ## License
 
-This project is licensed under [AGPL-3.0-or-later](LICENSE). See the [dictionary documentation](docs/dictionaries.md) for third-party dictionary data terms and attribution.
+This project is licensed under [AGPL-3.0-or-later](LICENSE). See the [dictionary documentation](docs/i18n/en/dictionaries.md) for third-party dictionary data terms and attribution.
 
 <p align="center">
 <img src="docs/assets/readme/branding/logo.svg" width="48" alt="">

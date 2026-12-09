@@ -1,5 +1,7 @@
 # Справочник CLI
 
+[English](i18n/en/cli.md) · **Русский**
+
 [К документации](README.md) · [Установка](installation.md)
 
 Используйте установленную команду `anki-toolkit` или `python -m anki_toolkit`. В корне исходников можно запускать `uv run anki-toolkit` (среда разработчика) или `uv run --no-dev anki-toolkit` (пользовательская установка).
@@ -165,7 +167,7 @@ $ anki-toolkit config validate -c ./config.json --json
 | `lookup --term TERM --reading READING` | Получить точную пару и все её акценты |
 | `check-updates [ID]` | Сверить публикацию для одного или всех установленных источников |
 | `update ID [--replace]` | Скачать и применить проверенную публикацию; `--replace` подтверждает замену байтов при той же ревизии или публикации |
-| `rebuild ID` | Восстановить индекс из сохранённых исходных данных |
+| `rebuild ID` | Восстановить индекс из сохранённых исходных данных; ID должен принадлежать установленному источнику |
 | `remove ID` | Удалить установленный источник и его записи |
 | `priority [ID ...]` | Показать порядок или задать его полным списком установленных ID |
 
@@ -221,11 +223,13 @@ $ anki-toolkit config validate -c ./config.json --json
 
 ## Анализ тонального акцента
 
-Перед примерами задайте в текущей сессии PowerShell переменную `$dictDir` абсолютным путём к каталогу с установленными словарями. Если словари ещё не установлены, выполните [первый анализ и подготовку словарей](installation.md#первый-анализ-в-cli). Например, для каталога из той инструкции:
+Перед примерами задайте в текущей оболочке переменную `$dictDir` абсолютным путём к каталогу с установленными словарями. Если словари ещё не установлены, выполните [первый анализ и подготовку словарей](installation.md#первый-анализ-в-cli). Например, для каталога из той инструкции:
 
 ```powershell
 $dictDir = Join-Path (Get-Location).Path 'toolkit-dictionaries'
 ```
+
+В POSIX-совместимой оболочке: `dictDir="$PWD/toolkit-dictionaries"`. В последующих командах заключайте путь в кавычки: `--data-dir "$dictDir"`.
 
 ```powershell
 anki-toolkit pitch analyze 'まゆげ{眉毛}' --data-dir $dictDir --json
@@ -258,6 +262,8 @@ anki-toolkit dictionary rebuild kanjium --data-dir $dictDir
 anki-toolkit dictionary priority kanjium --data-dir $dictDir
 anki-toolkit dictionary remove kanjium --data-dir $dictDir
 ```
+
+На Linux/macOS для полного цикла вместо первой строки PowerShell создайте отдельный пустой каталог командой `dictDir=$(mktemp -d)`. Продолжайте только при успешном создании каталога с абсолютным путём; в остальных командах используйте `--data-dir "$dictDir"`. Команда `remove` удаляет словарь из этого тестового хранилища, а не сам каталог.
 
 Для собственного ZIP используйте `dictionary verify --archive ARCHIVE` и
 `dictionary import ARCHIVE --id ID --data-dir PATH`. Используйте выданный или

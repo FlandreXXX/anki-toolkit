@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-Anki Toolkit provides an installable Python package, a CLI and an Anki Desktop configuration window using the same dictionary and pitch-accent logic. [Architecture](../../docs/architecture.md) and the [README](../../README.md) own the public status. It is not a deck repository, a second Anki runtime, or a standalone production frontend server. The current native window is not a card-rendering filter. See [Anki integration](05-ANKI-INTEGRATION.md) for the actual host boundary.
+Anki Toolkit provides an installable Python package, a CLI and an Anki Desktop configuration window using the same dictionary and pitch-accent logic. [Architecture](../../docs/architecture.md) and the [canonical Russian README](../../docs/i18n/README.ru.md) own the public status. It is not a deck repository, a second Anki runtime, or a standalone production frontend server. The current native window is not a card-rendering filter. See [Anki integration](05-ANKI-INTEGRATION.md) for the actual host boundary.
 
 ## Tracked structure and owners
 
@@ -16,7 +16,7 @@ Anki Toolkit provides an installable Python package, a CLI and an Anki Desktop c
 | [anki](../../src/anki_toolkit/anki) | Add-on launcher, native configuration dialog and Python UI model. See [05](05-ANKI-INTEGRATION.md). |
 | [frontend](../../frontend) | Svelte source, components, TypeScript bridge, contour layout and build configuration. See [06](06-FRONTEND.md). |
 | [tests](../../tests), [tests/e2e](../../tests/e2e), [tests/benchmarks](../../tests/benchmarks) | Synthetic/unit and contract checks; isolated end-to-end harnesses; opt-in measurements. See [07](07-VERIFICATION.md). |
-| [docs](../../docs), [README](../../README.md) | Public Russian product contracts, usage and test environment instructions. Not agent workflow. |
+| [docs](../../docs), [README](../../README.md), [English user guides](../../docs/i18n/en/README.md) | Canonical Russian product contracts, translations and test environment instructions. Not agent workflow. Language ownership: [AGENTS.md](../../AGENTS.md#language-and-style). |
 | [pyproject.toml](../../pyproject.toml), [uv.lock](../../uv.lock), [frontend/package.json](../../frontend/package.json), [frontend/pnpm-lock.yaml](../../frontend/pnpm-lock.yaml) | Dependency, tool and distribution ownership. See [08](08-DEVELOPMENT-ENVIRONMENT.md). |
 | [.github/workflows/ci.yml](../../.github/workflows/ci.yml), [.coderabbit.yaml](../../.coderabbit.yaml), [.serena/project.yml](../../.serena/project.yml) | CI, CodeRabbit configuration and Python navigation configuration. The corresponding skills retain their procedures. |
 | [AGENTS.md](../../AGENTS.md), [.agents/skills](../../.agents/skills), [context index](INDEX.md) | Normative contract, specialized procedures and selective technical context. |
