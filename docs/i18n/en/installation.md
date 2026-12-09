@@ -1,8 +1,8 @@
 # Installation and quick start
 
-[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/installation.md)
+[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/ec60ecdf7db7329dfc4f4f0aa1f10163297ff43a/docs/installation.md)
 
-> The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
+> The Russian original is authoritative. This translation was checked against the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
 [Documentation](README.md) · [CLI](cli.md) · [Anki settings](configuration.md#anki-desktop-dictionary-window)
 
@@ -12,9 +12,9 @@ The project is currently available as source code, without prebuilt releases or 
 
 | Method | Requirements |
 | --- | --- |
-| Run the CLI from source | Git, Python 3.13 or later, [uv](https://docs.astral.sh/uv/); Python 3.13 is the recommended project environment |
+| Run the CLI from source | Git, Python 3.13 or later, [uv](https://docs.astral.sh/uv/); the development environment is defined by [`.python-version`](../../../.python-version) |
 | Install the CLI from an existing local wheel | A compatible Python version and a package installer (the examples use uv) |
-| Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md), Node.js 24, pnpm 12.26.0 |
+| Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md): Node.js and pnpm versions are declared in `.github/workflows/ci.yml` and `frontend/package.json` and are not duplicated here |
 | Install the Anki Desktop add-on | Anki Desktop with compatible bundled Python (at least 3.13) and Qt/WebEngine; a built wheel and runtime dependencies |
 
 Once the CLI or add-on is installed, you do not need Node.js, pnpm, the development dependency group, or Docker. The CLI does not require Anki, Qt, or aqt. You need internet access to install dependencies and download dictionaries, but not to analyze words locally. The native test environment uses Linux x86-64; CLI tests across platforms do not establish that every version of Anki works on every OS.
@@ -87,7 +87,7 @@ uv pip install --python 3.13 --target (Join-Path $addon 'vendor') $wheel
 Copy-Item (Join-Path $addon 'vendor/anki_toolkit/anki/launcher.py') (Join-Path $addon '__init__.py')
 ```
 
-On first launch, `launcher.py` adds `vendor` to the Python import path and registers the add-on's configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, select the installed add-on by its folder name in `addons21` in the add-on manager, and open its configuration window. Install Kanjium and JMdict using the dictionary manager. Switch the word lookup tool to raw query mode, enter `まゆげ{眉毛}`, and check the reading, contour, and source.
+On first launch, `launcher.py` adds `vendor` to the Python import path and registers the add-on's configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, open Tools → Add-ons, select the installed add-on and click Config. Install Kanjium and JMdict in Dictionaries. Then switch the word lookup tool to raw query mode, enter `まゆげ{眉毛}`, and check the reading, contour, and source.
 
 If the window does not open, make sure `vendor/anki_toolkit/resources/configuration/index.html` and its JS/CSS files exist, verify Anki's bundled Python version, and inspect its error message. See the full native test procedure in the [isolated test environment (Russian)](../../pitch-accent-testing.md#живой-прогон). The add-on does not yet provide a card filter; the configuration window does not modify card templates.
 

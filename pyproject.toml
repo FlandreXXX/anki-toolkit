@@ -81,3 +81,10 @@ include = ["src", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.uv]
+# Отсечка по дате публикации для PyPI. Renovate задаёт выдержку своим правилом
+# minimumReleaseAge и проверяет только прямые зависимости, поэтому та же политика
+# 3 суток задана здесь: uv применяет exclude-newer при разрешении, в том числе
+# к транзитивным зависимостям, которые Renovate сам не обновляет.
+exclude-newer = "3 days"

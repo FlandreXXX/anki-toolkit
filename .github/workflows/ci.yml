@@ -33,13 +33,27 @@ jobs:
         # Полный SHA вместо тега: подвижная ссылка на стороннее действие —
         # исполняемый код, который может быть перенаправлен без нашего участия.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # У setup-uv нет подвижного мажорного тега v10, поэтому закреплён
       # проверенный полный SHA тега v10.4.0.
-      - name: Установка uv (Python 3.13 из .python-version)
+      - name: Установка uv (Python из .python-version)
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+
+      # Проверка использует собственную закреплённую среду и тот же сценарий, что локально.
+      # Оба шага входят в существующее задание Linux, не создавая новых контекстов.
+      - name: Проверка конфигурации и политики Renovate
+        if: runner.os == 'Linux'
+        run: bash tests/renovate/check.sh
+
+      - name: Сборка и запуск базового образа стенда E2E
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          docker build --tag anki-toolkit-e2e-check tests/e2e
+          docker run --rm --entrypoint python anki-toolkit-e2e-check -c "import sys; print(sys.version)"
 
       # Стоит первым: при рассинхроне отказом завершается именно этот шаг с понятным
       # именем, а не uv sync. --check ничего не переписывает, в отличие от uv lock.
@@ -54,10 +68,15 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Установка pnpm
-        run: npm install --global pnpm@12.26.0
+      # Версия pnpm объявлена только в frontend/package.json (packageManager).
+      # Действие читает её оттуда и не принимает собственную версию, поэтому версия
+      # остаётся в одном редактируемом месте. Действие закреплено полным SHA.
+      - name: Установка pnpm из packageManager
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
 
-      - name: Установка зависимостей интерфейса из lock-файла
+      - name: Установка зависимостей интерфейса из файла блокировки
         run: pnpm --dir frontend install --frozen-lockfile
 
       - name: Проверка типов и сборка интерфейса
@@ -74,6 +93,21 @@ jobs:
 
       - name: Тесты (pytest)
         run: uv run --group visual pytest
+
+      # Минимальная совместимость объявлена отдельно в requires-python и ботом не меняется,
+      # поэтому при переходе линии разработки выше неё совместимость подтверждает прогон на
+      # минимальной версии. Нижняя граница берётся целиком, вместе с номером патча, когда он
+      # задан; uv подбирает или загружает именно запрошенный интерпретатор. Отдельное окружение
+      # не подменяет .venv основного прогона.
+      - name: Проверка минимальной поддерживаемой версии Python
+        if: runner.os == 'Linux'
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/minimum-python
+        run: |
+          minimum=$(grep -m1 '^requires-python' pyproject.toml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)
+          test -n "$minimum"
+          uv run --python "$minimum" --group visual python -X utf8 -c "import sys; print('Минимальная поддерживаемая версия:', sys.version.split()[0])"
+          uv run --python "$minimum" --group visual pytest
 
       - name: Установка Chromium для автономной проверки
         if: runner.os == 'Linux'
@@ -118,7 +152,7 @@ jobs:
       # JSON и проверка кода возврата — внутри Python. Сквозной цикл
       # «вывод CLI → файл → проверка CLI» подтверждает разбор, а не наличие поля.
       # Двоеточие с пробелом внутри однострочной команды недопустимо: YAML
-      # разбирает его как ключ и отбрасывает весь workflow. Собственный stdout
+      # разбирает его как ключ и отбрасывает весь рабочий процесс. Собственный stdout
       # шага пуст, а `-X utf8` не даёт диагностике упасть в cp1252-консоли.
       - name: CLI config show --json из каталога вне репозитория
         working-directory: ${{ runner.temp }}

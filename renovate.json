@@ -1,0 +1,339 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices"
+  ],
+  "automerge": false,
+  "platformAutomerge": false,
+  "timezone": "Europe/Moscow",
+  "labels": [
+    "dependencies"
+  ],
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "internalChecksFilter": "strict",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "minimumReleaseAge": "7 days",
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**"
+  ],
+  "osvVulnerabilityAlerts": true,
+  "toolSettings": {
+    "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
+  },
+  "packageRules": [
+    {
+      "description": "Совместимые обновления инструмента сборки Hatchling",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchPackageNames": [
+        "hatchling"
+      ],
+      "groupName": "Python build",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "Инструменты разработки Python из группы dev обновляются одной группой совместимых версий",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchJsonata": [
+        "managerData.depGroup = 'dev'"
+      ],
+      "groupName": "Python dev",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "Визуальные инструменты Python из группы visual обновляются одной группой совместимых версий",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchJsonata": [
+        "managerData.depGroup = 'visual'"
+      ],
+      "groupName": "Python visual",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "Сборочная цепочка Svelte и Vite обновляется одной группой совместимых версий",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "svelte",
+        "@sveltejs/vite-plugin-svelte",
+        "svelte-check",
+        "vite"
+      ],
+      "groupName": "Svelte and Vite toolchain",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "UI-библиотеки интерфейса обновляются одной группой совместимых версий",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "bits-ui",
+        "@lucide/svelte",
+        "@internationalized/date"
+      ],
+      "groupName": "Frontend UI",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "Tailwind CSS обновляется одной группой совместимых версий",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "tailwindcss",
+        "@tailwindcss/vite",
+        "tailwind-variants",
+        "tw-animate-css"
+      ],
+      "groupName": "Tailwind CSS",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "Ссылки действий GitHub обновляются одной группой совместимых версий; версии из with: не попадают в неё",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action"
+      ],
+      "groupName": "GitHub Actions",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "Выдержка релизов npm — 7 дней",
+      "matchDatasources": [
+        "npm"
+      ],
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "Выдержка релизов PyPI — 3 дня",
+      "matchDatasources": [
+        "pypi"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Выдержка релизов GitHub Actions и исполняемых образов GitHub — 3 дня",
+      "matchDatasources": [
+        "github-tags",
+        "github-releases",
+        "github-runners"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Отсутствие метки времени тега Docker Hub не блокирует обновление образа",
+      "matchDatasources": [
+        "docker"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Выдержка не применяется к закреплению версии, digest и сопровождению lock-файлов",
+      "matchUpdateTypes": [
+        "pin",
+        "pinDigest",
+        "digest",
+        "lockFileMaintenance"
+      ],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Отдельные мажорные обновления обычных зависимостей требуют одобрения",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": null,
+      "groupSlug": null,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Минимальная совместимость Python задаётся владельцем, а не ботом",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchDepTypes": [
+        "requires-python"
+      ],
+      "matchPackageNames": [
+        "python"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Интерпретатор разработки: отдельные стабильные линии и исправления без предварительного одобрения",
+      "matchManagers": [
+        "pyenv"
+      ],
+      "matchFileNames": [
+        ".python-version"
+      ],
+      "matchDepNames": [
+        "python"
+      ],
+      "overrideDatasource": "python-version",
+      "versioning": "python",
+      "pinDigests": false,
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "groupName": null,
+      "groupSlug": null,
+      "dependencyDashboardApproval": false,
+      "separateMajorMinor": true,
+      "separateMultipleMajor": true,
+      "separateMultipleMinor": true,
+      "separateMinorPatch": true,
+      "additionalBranchPrefix": "dev-python-"
+    },
+    {
+      "description": "Node.js в параметре действия setup-node: стабильные версии без предварительного одобрения",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "uses-with"
+      ],
+      "matchPackageNames": [
+        "actions/node-versions"
+      ],
+      "versioning": "npm",
+      "rangeStrategy": "pin",
+      "groupName": null,
+      "groupSlug": null,
+      "dependencyDashboardApproval": false,
+      "separateMajorMinor": true,
+      "separateMultipleMajor": true,
+      "separateMultipleMinor": true,
+      "separateMinorPatch": true,
+      "additionalBranchPrefix": "node-runtime-"
+    },
+    {
+      "description": "Образ стенда обновляется отдельно с сохранением варианта slim-trixie",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "tests/e2e/Dockerfile"
+      ],
+      "matchPackageNames": [
+        "python"
+      ],
+      "allowedVersions": "/^\\d+\\.\\d+(?:\\.\\d+)?-slim-trixie$/",
+      "groupName": null,
+      "groupSlug": null,
+      "additionalBranchPrefix": "e2e-image-"
+    },
+    {
+      "description": "Проверочный образ Renovate обновляется отдельно",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "tests/renovate/Dockerfile"
+      ],
+      "groupName": null,
+      "groupSlug": null,
+      "additionalBranchPrefix": "renovate-check-"
+    },
+    {
+      "description": "pnpm обслуживается отдельно от зависимостей интерфейса",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchDepNames": [
+        "pnpm"
+      ],
+      "groupName": null,
+      "groupSlug": null
+    },
+    {
+      "description": "Ускоренное исправление уязвимостей без группировки и предварительного одобрения",
+      "matchUpdateTypes": [
+        "patch",
+        "minor",
+        "major"
+      ],
+      "minimumReleaseAge": null,
+      "dependencyDashboardApproval": false,
+      "groupName": null,
+      "groupSlug": null,
+      "matchJsonata": [
+        "isVulnerabilityAlert = true"
+      ]
+    }
+  ],
+  "lockFileMaintenance": {
+    "enabled": false
+  },
+  "ignorePresets": [
+    "group:monorepos",
+    "group:recommended",
+    ":maintainLockFilesWeekly"
+  ],
+  "ignoreUnstable": true,
+  "vulnerabilityAlerts": {
+    "automerge": false,
+    "platformAutomerge": false,
+    "dependencyDashboardApproval": false,
+    "groupName": null,
+    "groupSlug": null,
+    "minimumReleaseAge": null
+  },
+  "pep621": {
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": [
+        "before 4am on monday"
+      ],
+      "commitMessageTopic": "uv.lock",
+      "branchTopic": "lock-file-maintenance-uv"
+    }
+  },
+  "npm": {
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": [
+        "before 4am on monday"
+      ],
+      "commitMessageTopic": "pnpm-lock.yaml",
+      "branchTopic": "lock-file-maintenance-pnpm"
+    }
+  }
+}

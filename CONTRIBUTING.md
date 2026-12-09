@@ -6,7 +6,7 @@
 
 [English documentation](docs/i18n/en/README.md) · [Architecture (Russian)](docs/architecture.md)
 
-The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/dd38688f7cceb0947e30708cd3a918d67a0186b3/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian.
+The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/ec60ecdf7db7329dfc4f4f0aa1f10163297ff43a/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The translation was checked against the linked revision and may not include later changes.
 
 Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interface running inside Anki Desktop. Most checks use synthetic data, so you can start contributing without installing Anki or using a personal deck.
 
@@ -14,7 +14,7 @@ Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interfa
 
 ## Set up the development environment
 
-Use Git, Python 3.13 (the development version), and [uv](https://docs.astral.sh/uv/). Building the add-on interface also requires Node.js 24 and pnpm 12.26.0. The package requires Python 3.13 or later. For the exact dependencies and tool versions, see [pyproject.toml](pyproject.toml), [uv.lock](uv.lock), [`frontend/package.json`](frontend/package.json), and [pnpm-lock.yaml](frontend/pnpm-lock.yaml).
+Use Git, Python from [`.python-version`](.python-version), and [uv](https://docs.astral.sh/uv/). Building the add-on interface also requires Node.js and pnpm. The package requires Python 3.13 or later. For the exact dependencies and tool versions, see [pyproject.toml](pyproject.toml), [uv.lock](uv.lock), [`frontend/package.json`](frontend/package.json), and [pnpm-lock.yaml](frontend/pnpm-lock.yaml). The pnpm version is declared only by `packageManager` in `frontend/package.json`, and CI installs exactly that version, so there is no second editable version of it; the Node.js version is declared by `node-version` in [.github/workflows/ci.yml](.github/workflows/ci.yml), and dependency updates are maintained by Renovate ([dependency-updates.md](docs/dependency-updates.md)).
 
 ```console
 git clone https://github.com/FlandreXXX/anki-toolkit.git
