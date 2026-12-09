@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "anki-toolkit"
 dynamic = ["version"]
-description = "Инструменты для Anki: конфигурация, тоновая раскраска и словари"
+description = "Japanese pitch accent lookup, customizable contours, and offline dictionaries for Anki Desktop and the CLI"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.13"
 dependencies = ["jsonschema>=4.26.0,<5"]
-keywords = ["anki", "flashcards", "dictionary", "pitch-accent"]
+keywords = ["anki", "flashcards", "dictionary", "pitch-accent", "japanese", "anki-addon", "jmdict", "kanjium", "yomitan"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
@@ -19,6 +19,12 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Topic :: Education",
 ]
+
+[project.urls]
+Homepage = "https://github.com/FlandreXXX/anki-toolkit"
+Repository = "https://github.com/FlandreXXX/anki-toolkit"
+Documentation = "https://github.com/FlandreXXX/anki-toolkit/blob/main/docs/i18n/en/README.md"
+Issues = "https://github.com/FlandreXXX/anki-toolkit/issues"
 
 [project.scripts]
 anki-toolkit = "anki_toolkit.cli.main:main"

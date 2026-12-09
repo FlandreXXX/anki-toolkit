@@ -9,7 +9,7 @@
 
 **English** · [Русский](docs/i18n/README.ru.md) · [简体中文](docs/i18n/README.zh-CN.md)
 
-**Japanese pitch accent in Anki Desktop.**
+**Japanese pitch accent add-on for Anki Desktop.**
 
 Look up readings and pitch accents for Japanese words, customize how pitch contours look,
 and add your own entries to local dictionaries.
@@ -40,7 +40,9 @@ Automatic display of pitch contours on flashcards is not yet supported.
 
 <a name="тональный-акцент-а-не-только-чтение-слова"></a>
 
-### See the pitch accent, not just the reading
+<a name="see-the-pitch-accent-not-just-the-reading"></a>
+
+### Japanese pitch accent lookup
 
 <p align="center">
 <img src="docs/assets/readme/features/pitch-accent.svg" width="560" alt="Pitch contour for まゆげ: high pitch on the mora ま, low pitch on ゆ and げ">
@@ -58,19 +60,19 @@ Enter a word or an exact reading and spelling pair, such as `まゆげ{眉毛}`.
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/appearance.svg" width="320" alt=""><br>
-      <strong>Make it your own</strong>
+      <strong>Customizable pitch accent graphs</strong>
       <p>Adjust pitch colors, line width, corner rounding, spacing, and scale. Preview changes before saving.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/dictionaries.svg" width="320" alt=""><br>
-      <strong>Manage dictionaries</strong>
+      <strong>Offline Japanese dictionaries</strong>
       <p>Kanjium provides pitch accents; JMdict provides readings and meanings. Install, verify, and update dictionaries.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/features/custom-entries.svg" width="320" alt=""><br>
-      <strong>Add your own entries</strong>
+      <strong>Custom pitch accent dictionary entries</strong>
       <p>Define spelling and reading pairs, pitch contour variants, and their order.</p>
     </td>
     <td width="50%" valign="top">
@@ -114,21 +116,23 @@ Each dictionary source shows its installation status, and actions in this sectio
 <img src="docs/assets/readme/screenshots/editor-dark.png" width="640" alt="Entry editor: spelling 来客, reading きゃく, two pitch contour variants, and controls to add a variant and save">
 </p>
 
-<p align="center"><sub><a href="docs/assets/readme/README.md">Screenshot sources, test environments, and limitations</a>.</sub></p>
+<p align="center"><sub><a href="docs/assets/readme/README.md">Screenshot sources, test environments, and limitations (Russian)</a>.</sub></p>
 
 <a name="начало-работы"></a>
 
-## Getting started
+<a name="getting-started"></a>
 
-**[Read the installation guide →](docs/installation.md)**
+## Installation and quick start
+
+**[Read the installation guide →](docs/i18n/en/installation.md)**
 
 The Anki Desktop add-on currently requires manual installation from a built package. There is no ready-to-install `.ankiaddon` file or AnkiWeb add-on code yet. Use a separate test profile in Anki when trying it for the first time.
 
-1. Build the package and install the add-on by following the [installation instructions](docs/installation.md#подключение-anki-desktop).
+1. Build the package and install the add-on by following the [installation instructions](docs/i18n/en/installation.md#connecting-anki-desktop).
 2. Open Tools → Add-ons, select the installed add-on by the name of the folder you created in `addons21`, and click Config. Install Kanjium and JMdict in the Dictionaries (Словари) section.
 3. Open Word Lookup (Проверка слов) and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
 
-Prefer the terminal? [Installation and your first CLI lookup](docs/installation.md#первый-анализ-в-cli) · [CLI reference](docs/cli.md).
+Prefer the terminal? [Installation and your first CLI lookup](docs/i18n/en/installation.md#first-cli-analysis) · [CLI reference](docs/i18n/en/cli.md).
 
 <a name="состояние-и-развитие"></a>
 
@@ -147,20 +151,20 @@ The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki 
 
 ## Documentation
 
-The contributing guide is available in English, Russian, and Simplified Chinese. Other linked documentation is currently in Russian.
+Full English user guides are available below. Russian is the canonical documentation and is updated first; translations may lag behind it. See [documentation and language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not translated yet.
 
 | For users | For developers |
 | --- | --- |
-| [All documentation](docs/README.md) | [Architecture](docs/architecture.md) |
-| [Installation](docs/installation.md) · [CLI](docs/cli.md) | [Contributing](CONTRIBUTING.md) |
-| [Configuration](docs/configuration.md) · [Dictionaries](docs/dictionaries.md) | [E2E testing](docs/pitch-accent-testing.md) · [Visual testing](docs/visual-testing.md) |
-| [Pitch accent](docs/pitch-accent.md) · [Custom entries](docs/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) |
+| [All documentation](docs/i18n/en/README.md) | [Architecture (Russian)](docs/architecture.md) |
+| [Installation](docs/i18n/en/installation.md) · [CLI](docs/i18n/en/cli.md) | [Contributing](CONTRIBUTING.md) |
+| [Configuration](docs/i18n/en/configuration.md) · [Dictionaries](docs/i18n/en/dictionaries.md) | [E2E testing (Russian)](docs/pitch-accent-testing.md) · [Visual testing (Russian)](docs/visual-testing.md) |
+| [Pitch accent](docs/i18n/en/pitch-accent.md) · [Custom entries](docs/i18n/en/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) |
 
 <a name="лицензия"></a>
 
 ## License
 
-This project is licensed under [AGPL-3.0-or-later](LICENSE). See the [dictionary documentation](docs/dictionaries.md) for third-party dictionary data terms and attribution.
+This project is licensed under [AGPL-3.0-or-later](LICENSE). See the [dictionary documentation](docs/i18n/en/dictionaries.md) for third-party dictionary data terms and attribution.
 
 <p align="center">
 <img src="docs/assets/readme/branding/logo.svg" width="48" alt="">

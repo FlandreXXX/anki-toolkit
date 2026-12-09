@@ -1,5 +1,7 @@
 # Анализ японского тонального акцента
 
+[English](i18n/en/pitch-accent.md) · **Русский**
+
 ```powershell
 anki-toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir $dictDir --json
 python -m anki_toolkit pitch analyze '{工場}' -c ./config.json

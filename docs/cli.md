@@ -1,5 +1,7 @@
 # Справочник CLI
 
+[English](i18n/en/cli.md) · **Русский**
+
 [К документации](README.md) · [Установка](installation.md)
 
 Используйте установленную команду `anki-toolkit` или `python -m anki_toolkit`. В корне исходников можно запускать `uv run anki-toolkit` (среда разработчика) или `uv run --no-dev anki-toolkit` (пользовательская установка).

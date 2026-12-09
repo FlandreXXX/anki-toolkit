@@ -36,11 +36,11 @@ For ordinary read-only review, select the relevant technical owners and applicab
 
 ## Public contracts
 
-- [Public documentation index](../../docs/README.md), [README](../../README.md), [installation](../../docs/installation.md), [CLI](../../docs/cli.md): product status, first run and command reference.
-- [Architecture](../../docs/architecture.md) and [contributing](../../CONTRIBUTING.md): public boundaries, development and build.
+- [Canonical Russian documentation index](../../docs/README.md), [Russian product overview](../../docs/i18n/README.ru.md), [installation](../../docs/installation.md), [CLI](../../docs/cli.md): product status, first run and command reference. [English product entry point](../../README.md) and [English user guides](../../docs/i18n/en/README.md) are public translation routes.
+- [Architecture](../../docs/architecture.md) and [canonical contributing guide](../../docs/i18n/CONTRIBUTING.ru.md): public boundaries, development and build.
 - [Configuration](../../docs/configuration.md): effective model, CLI and Anki configuration.
 - [Dictionaries](../../docs/dictionaries.md), [user entries](../../docs/user-entries.md): source lifecycle and data, including fixture guidance.
 - [Pitch accent](../../docs/pitch-accent.md): request grammar, readings, morae, variants and result formats.
 - [Pitch accent E2E](../../docs/pitch-accent-testing.md), [visual testing](../../docs/visual-testing.md): actual test environment inputs and commands.
 
-The public contracts remain in Russian; agent instructions are English. When a contract and implementation disagree, establish which is intended and what is actually implemented; report discrepancies rather than inventing support. Follow links to the current source, not a remembered version. Update the relevant context when its described owner, boundary, route or verification changes.
+The language contract is owned by [AGENTS.md](../../AGENTS.md#language-and-style). When a contract and implementation disagree, establish which is intended and what is actually implemented; report discrepancies rather than inventing support. Follow links to the current source, not a remembered version. Update the relevant context when its described owner, boundary, route or verification changes.
