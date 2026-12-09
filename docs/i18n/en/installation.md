@@ -1,23 +1,23 @@
 # Installation and quick start
 
-[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/installation.md)
+[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/8cc785debde6aa27112d69ec2be3676a7c33b84d/docs/installation.md)
 
-> Russian is the canonical documentation. This English translation was checked against the linked revision; later changes may not yet be reflected. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
+> The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
 [Documentation](README.md) · [CLI](cli.md) · [Anki settings](configuration.md#anki-desktop-dictionary-window)
 
-The project is currently distributed as source code; there is no prebuilt release or `.ankiaddon` package. You can run the CLI from source or install it from a locally built wheel. Anki Desktop uses a separate add-on folder with the same Python package and built interface.
+The project is currently available as source code, without prebuilt releases or an `.ankiaddon` package. Run the CLI from source or install it from a locally built wheel. The Anki Desktop add-on uses the same Python package and compiled interface in its own add-on folder.
 
 ## Requirements
 
 | Method | Requirements |
 | --- | --- |
 | Run the CLI from source | Git, Python 3.13 or later, [uv](https://docs.astral.sh/uv/); Python 3.13 is the recommended project environment |
-| Install the CLI from an existing local wheel | A compatible Python and a Python package installer; the examples below use uv |
-| Build a wheel with the interface yourself | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md), Node.js 24, pnpm 12.26.0 |
-| Connect the Anki window | Anki Desktop with compatible bundled Python (at least 3.13) and Qt/WebEngine; a built wheel and runtime dependencies |
+| Install the CLI from an existing local wheel | A compatible Python version and a package installer (the examples use uv) |
+| Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md), Node.js 24, pnpm 12.26.0 |
+| Install the Anki Desktop add-on | Anki Desktop with compatible bundled Python (at least 3.13) and Qt/WebEngine; a built wheel and runtime dependencies |
 
-An installed CLI or add-on does not require Node.js, pnpm, the development dependency group, or Docker. The CLI does not require Anki, Qt, or aqt. Internet access is needed to obtain dependencies and download dictionaries, but not for local analysis. The native test environment uses Linux x86-64; the standalone CLI test matrix does not prove compatibility with every Anki version on every OS.
+Once the CLI or add-on is installed, you do not need Node.js, pnpm, the development dependency group, or Docker. The CLI does not require Anki, Qt, or aqt. You need internet access to install dependencies and download dictionaries, but not to analyze words locally. The native test environment uses Linux x86-64; CLI tests across platforms do not establish that every version of Anki works on every OS.
 
 ## CLI from source
 
@@ -29,11 +29,11 @@ uv run --no-dev anki-toolkit --version
 uv run --no-dev anki-toolkit config validate
 ```
 
-You do not need to build the web interface to check the CLI this way. In the following examples, `anki-toolkit` refers to the installed command; when running from the source checkout root, replace it with `uv run --no-dev anki-toolkit`.
+These CLI checks do not require a web interface build. In the following examples, `anki-toolkit` refers to the installed command; when running from the source checkout root, replace it with `uv run --no-dev anki-toolkit`.
 
 ## CLI from a wheel
 
-Build the distribution according to the [contributor guide](../../../CONTRIBUTING.md#build-distributions), or use an already built, trusted wheel. Create a separate environment; in the PowerShell example, `$wheel` must contain the absolute path to the actual `.whl` file.
+Build the distribution by following the [contributor guide](../../../CONTRIBUTING.md#build-distributions), or use a trusted wheel you have already built. Create a separate environment. In PowerShell, set `$wheel` to the absolute path of the actual `.whl` file.
 
 ```powershell
 $envDir = Join-Path (Get-Location).Path 'toolkit-venv'
@@ -43,11 +43,22 @@ uv pip install --python $envDir $wheel
 & (Join-Path $envDir 'Scripts/anki-toolkit.exe') config validate
 ```
 
-On Linux/macOS, the executable is at `bin/anki-toolkit`. Activate the environment or run its executable directly. For reproducible installation from locked dependencies, follow the CI procedure described in [CONTRIBUTING.md](../../../CONTRIBUTING.md#build-distributions).
+On Linux or macOS, set `wheel` to the absolute path of the actual `.whl` file and run the following in a POSIX-compatible shell:
+
+```sh
+wheel='/absolute/path/to/package.whl'
+envDir="$PWD/toolkit-venv"
+uv venv --python 3.13 "$envDir"
+uv pip install --python "$envDir" "$wheel"
+"$envDir/bin/anki-toolkit" --version
+"$envDir/bin/anki-toolkit" config validate
+```
+
+Activate the environment or invoke its executable directly. For reproducible installation from locked dependencies, follow the locked-dependency installation procedure in [CONTRIBUTING.md](../../../CONTRIBUTING.md#build-distributions).
 
 ## First CLI analysis
 
-Create a separate data directory (dictionary installation creates the storage if it does not exist). PowerShell example:
+Use a separate data directory. Dictionary installation creates the storage if necessary. In PowerShell:
 
 ```powershell
 $dictDir = Join-Path (Get-Location).Path 'toolkit-dictionaries'
@@ -58,15 +69,17 @@ anki-toolkit dictionary verify --id kanjium --data-dir $dictDir
 anki-toolkit pitch analyze 'まゆげ{眉毛}' --data-dir $dictDir --json
 ```
 
-In a POSIX-compatible shell, you can set the equivalent absolute path with `dictDir="$PWD/toolkit-dictionaries"` and substitute `"$dictDir"`. Kanjium supplies pitch accents; JMdict provides lexical information and improves automatic reading selection. Successful analysis of an exact pair reports `status: "found"` and the selected variant. If there is no result, see [analysis statuses](pitch-accent.md#json-api-and-errors); for storage errors, see [recovery](dictionaries.md#storage-and-recovery).
+In a POSIX-compatible shell, you can set the equivalent absolute path with `dictDir="$PWD/toolkit-dictionaries"` and pass it as `--data-dir "$dictDir"` in the commands above. Kanjium supplies pitch accents; JMdict provides lexical information and improves automatic reading selection. If analysis of an exact pair succeeds, the output reports `status: "found"` and the selected variant. If no accent is found, see [analysis statuses](pitch-accent.md#json-api-and-errors); for storage errors, see [recovery](dictionaries.md#storage-and-recovery).
 
-To avoid repeating the path, save it in a JSON configuration file and supply `-c PATH`. The CLI does not discover configuration files automatically. [Example and path rules](configuration.md#path-semantics).
+To avoid repeating the path, store it in a JSON configuration file and pass `-c PATH`. The CLI does not discover configuration files automatically. [Example and path rules](configuration.md#path-semantics).
 
-## Connecting Anki Desktop
+<a name="connecting-anki-desktop"></a>
 
-This is manual installation from a built package, not installation through AnkiWeb. Use a separate Anki test profile/data directory and a new folder within its `addons21`, without replacing an existing working add-on. Close Anki before installation. Anki's bundled Python must meet the package requirements; installing dependencies for a different interpreter does not guarantee that they will work. For the initial build, prepare the [web interface and wheel](../../../CONTRIBUTING.md#build-distributions).
+## Install the Anki Desktop add-on
 
-The PowerShell example assumes Anki bundles Python 3.13: `$addon` is the absolute path to the new add-on folder in the Anki test environment, and `$wheel` is the absolute path to the built wheel. If Anki uses another supported Python version, replace `3.13` in `--python` with the actual compatible version or the path to the corresponding interpreter. Take the OS and architecture into account when selecting dependencies.
+Install the add-on manually from a built package, not through AnkiWeb. Use a separate Anki test profile or data directory and a new folder inside its `addons21` directory. Do not overwrite a working add-on. Close Anki before installation. Anki's bundled Python must meet the package requirements; installing dependencies for a different interpreter does not guarantee that they will work. To build the package, follow the instructions for the [web interface and wheel](../../../CONTRIBUTING.md#build-distributions).
+
+The PowerShell example assumes Anki includes Python 3.13: `$addon` is the absolute path to the new add-on folder in the Anki test environment, and `$wheel` is the absolute path to the built wheel. If Anki uses another supported Python version, replace `3.13` in `--python` with the actual compatible version or the path to the corresponding interpreter. Choose dependencies that match Anki's OS and architecture.
 
 ```powershell
 New-Item -ItemType Directory -Path $addon
@@ -74,8 +87,8 @@ uv pip install --python 3.13 --target (Join-Path $addon 'vendor') $wheel
 Copy-Item (Join-Path $addon 'vendor/anki_toolkit/anki/launcher.py') (Join-Path $addon '__init__.py')
 ```
 
-On first launch, `launcher.py` adds `vendor` and registers the configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, open Tools → Add-ons («Инструменты → Дополнения»), select the installed add-on by its folder name in `addons21`, and click Config («Конфигурация»). Install Kanjium and JMdict in Dictionaries («Словари»), then enter `まゆげ{眉毛}` in Word Lookup («Проверка слов») and check for the reading, contour, and source.
+On first launch, `launcher.py` adds `vendor` to the Python import path and registers the add-on's configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, select the installed add-on by its folder name in `addons21` in the add-on manager, and open its configuration window. Install Kanjium and JMdict using the dictionary manager. Enter `まゆげ{眉毛}` in the word lookup tool and check the reading, contour, and source.
 
-If the window does not open, check for `vendor/anki_toolkit/resources/configuration/index.html` and the corresponding JS/CSS, the bundled Python version, and Anki's error message. The complete native scenario is run in an [isolated test environment (Russian)](../../pitch-accent-testing.md#живой-прогон). There is no card filter for the working collection yet: the configuration window does not change card templates.
+If the window does not open, make sure `vendor/anki_toolkit/resources/configuration/index.html` and its JS/CSS files exist, verify Anki's bundled Python version, and inspect its error message. See the full native test procedure in the [isolated test environment (Russian)](../../pitch-accent-testing.md#живой-прогон). The add-on does not yet provide a card filter; the configuration window does not modify card templates.
 
-By default, Anki uses `user_files/dictionaries/` within the add-on. To use the same data in the CLI, copy the absolute path from About («О дополнении») and pass it with `--data-dir`. Before making a backup or manually moving data, stop all processes using the storage. [Storage rules](dictionaries.md#storage-and-recovery) · [Window settings and operation](configuration.md#anki-desktop-dictionary-window) · [Anki add-on folders documentation](https://addon-docs.ankiweb.net/addon-folders.html).
+By default, Anki uses `user_files/dictionaries/` within the add-on. To use the same data in the CLI, copy the absolute path shown in the add-on's information panel and pass it with `--data-dir`. Stop all processes using the storage before backing up or moving the data. [Storage rules](dictionaries.md#storage-and-recovery) · [Window settings and operation](configuration.md#anki-desktop-dictionary-window) · [Anki add-on folders documentation](https://addon-docs.ankiweb.net/addon-folders.html).

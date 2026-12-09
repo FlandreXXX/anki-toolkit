@@ -1,85 +1,85 @@
 # Japanese pitch accent analysis
 
-[Русский оригинал](../../pitch-accent.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/pitch-accent.md)
+[Русский оригинал](../../pitch-accent.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/8cc785debde6aa27112d69ec2be3676a7c33b84d/docs/pitch-accent.md)
 
-> Russian is the canonical documentation. This English translation was checked against the linked revision; later changes may not yet be reflected. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
+> The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
 ```powershell
 anki-toolkit pitch analyze 'おじょうさん{お嬢さん}' --data-dir $dictDir --json
 python -m anki_toolkit pitch analyze '{工場}' -c ./config.json
 ```
 
-`--data-dir` overrides `dictionaries.data_dir` before validation. An explicit analysis command is available even when `pitch_accent.enabled = false`. Installation, updates, and priorities are configured separately through [dictionary commands](dictionaries.md). Analysis runs locally. After readings have been determined, pitch accents are looked up for each exact pair.
+`--data-dir` overrides `dictionaries.data_dir` before validation. You can run an explicit analysis even when `pitch_accent.enabled = false`. Manage dictionary installation, updates, and priorities separately with the [dictionary commands](dictionaries.md). Analysis runs locally. Once the analyzer has selected the readings, it looks up pitch accents for each exact spelling–reading pair.
 
 ## Input and reading selection
 
 | Input | Readings |
 | --- | --- |
-| `{工場}` | One reading based on custom entries, JMdict, and pitch accent dictionaries |
+| `{工場}` | One reading selected using custom entries, JMdict, and pitch accent dictionaries |
 | `こうば{工場}` | One explicit reading |
-| `こうじょう,こうば{工場}` | Explicit list in the supplied order |
+| `こうじょう,こうば{工場}` | All specified readings, in the order supplied |
 | `*{工場}` | All known readings of the exact spelling, including rare, historical, and custom readings |
 
-The spelling may contain kana, kanji, ASCII Latin letters (`A–Z`, `a–z`) after width normalization, and the characters `々〆〇・`. Fullwidth Latin letters are accepted; other Latin letters such as `é` are not: `かふぇ{café}` returns `invalid_input`. Mixed spellings such as `{Tシャツ}` and `{PETボトル}` and abbreviations such as `{DQN}` are accepted. Lookup treats `Ｔシャツ` and `Tシャツ` as the same spelling while preserving the original form for display. Readings are still supplied in kana. Ordinary and ideographic spaces are allowed around components.
+Spellings may contain kana, kanji, ASCII Latin letters (`A–Z`, `a–z`) after width normalization, and the characters `々〆〇・`. Fullwidth Latin letters are valid, but letters outside ASCII after width normalization, such as `é`, are not: `かふぇ{café}` returns `invalid_input`. You can use mixed spellings such as `{Tシャツ}` and `{PETボトル}`, as well as abbreviations such as `{DQN}`. Lookup treats `Ｔシャツ` and `Tシャツ` as the same spelling while preserving the original form for display. Specify readings in kana. Components may have leading or trailing ordinary or ideographic spaces.
 
-The analyzer validates the entire field. An empty field and ordinary text such as `工場` do not trigger lookup. Explicit API or CLI calls with these inputs return `invalid_input`. List separators and braces must be ASCII. Empty elements, duplicates after kana normalization, mixing `*` with a list, HTML, internal spaces, and nested braces produce an input error. An explicit reading is retained even if it is absent from JMdict.
+The analyzer validates the entire field. Empty fields and plain text such as `工場` do not trigger lookup. When you pass either input explicitly to the API or CLI, it returns `invalid_input`. List separators and braces must be ASCII. Empty elements, duplicates after kana normalization, mixing `*` with a list, HTML, internal spaces, and nested braces are invalid. The analyzer retains an explicit reading even if JMdict does not contain it.
 
-Automatic mode selects one reading of the exact spelling. Custom readings take precedence over external ones. If multiple custom readings exist, selection follows the stable candidate order. For external readings, commonness markers and `nfXX` groups for the reading itself are compared first, followed by facts about the exact spelling and usage restrictions. A smaller `nfXX` number corresponds to a more frequent JMdict group. These markers provide an approximate measure of commonness. Ties use the configured source priority, then the stable order within the source. Different meanings and conflicting markers leave alternatives in the diagnostics. A single technically usable reading is selected immediately.
+Automatic mode selects one reading of the exact spelling. Custom readings take precedence over external ones. If several custom readings qualify, the analyzer selects one using a stable candidate order. For external readings, the analyzer first compares the reading's own commonness markers and `nfXX` frequency groups, then considers evidence about the exact spelling and usage restrictions. A smaller `nfXX` number corresponds to a more frequent JMdict group. These markers estimate how common a reading is. If readings tie, the analyzer uses the configured source priority, then the stable order within the source. When meanings differ or markers conflict, the diagnostics retain the alternatives. If only one technically usable reading exists, the analyzer selects it immediately.
 
-A pitch accent dictionary can supply a reading of the exact spelling even if it is not in JMdict. Selection among external readings by commonness takes place before contour validation. If the selected pair has no usable accent, the result reports this. An explicit list checks all supplied readings in input order. `*` includes all sources and removes duplicates by normalized reading key. For each exact pair, the custom contour takes precedence.
+A pitch accent dictionary can supply a reading of the exact spelling even if it is not in JMdict. The analyzer ranks external readings by commonness before validating their contours. If the selected pair has no usable accent, the result reports that condition. An explicit list checks all supplied readings in input order. The `*` mode includes all sources and deduplicates readings by their normalized keys. For each exact pair, the custom contour takes precedence.
 
-Analysis receives a complete string; the note's field name and other fields do not participate in reading selection. The E2E test environment assigns the field separately; card-filter integration does not exist yet. An accepted spelling is checked within its own dictionary entry. For an unknown expression, supply the full reading and, if there is no accent, add a [custom dictionary entry](user-entries.md#working-with-entries). An explicit pair works without JMdict. JMdict alone supplies readings and a separate report that an accent source is missing. External dictionaries are not required for custom entries.
+The analyzer takes a complete query string. It does not use the note's field name or any other fields to select readings. End-to-end tests specify which field to read separately; Anki card-filter integration is not yet available. The analyzer checks valid spellings against their own dictionary entries. For an unknown expression, supply the full reading and, if there is no accent, add a [custom dictionary entry](user-entries.md#working-with-entries). You can analyze an explicit pair without JMdict. With JMdict alone, the analyzer can identify readings but reports the absence of an accent source separately. Custom entries do not require external dictionaries.
 
 ## Morae
 
-For display, halfwidth Japanese characters are converted to fullwidth with NFC. Hiragana versus katakana is preserved in the text, while lookup equivalence is determined by the dictionary. The spelling and reading are passed to the dictionary in their original forms after trimming leading and trailing spaces. Long vowels written with `ー` or vowel kana remain separate morae, without replacing one representation with the other.
+For display, the analyzer converts halfwidth Japanese characters to fullwidth and applies NFC normalization. It preserves hiragana and katakana in the displayed text; the dictionary determines which forms are equivalent for lookup. After trimming leading and trailing spaces, the analyzer passes the original spelling and reading to the dictionary. Long-vowel marks (`ー`) and written vowel kana remain separate morae; neither notation is converted into the other.
 
-Small kana combine into yōon and loanword combinations, including `ディ`, `ファ`, `ツァ`, `クヮ`, `スィ`, and `フョ`. The basis is the [tables and notes of Japan's Agency for Cultural Affairs](https://www.bunka.go.jp/kokugo_nihongo/sisaku/joho/joho/kijun/naikaku/gairai/honbun02.html). An isolated small kana or a combination outside the supported table forms a separate mora. `っ/ッ`, `ん/ン`, and `ー` are individual morae. Initial `ー` is rejected. `ゝゞヽヾ` count as one mora after a single kana of the same script. Iteration marks after a compound, small, or special mora are rejected. Non-composable diacritics, extensions for Ainu writing, and other characters outside the supported kana set are rejected.
+The analyzer groups small kana into yōon and loanword combinations, including `ディ`, `ファ`, `ツァ`, `クヮ`, `スィ`, and `フョ`. These combinations follow the [tables and notes of Japan's Agency for Cultural Affairs](https://www.bunka.go.jp/kokugo_nihongo/sisaku/joho/joho/kijun/naikaku/gairai/honbun02.html). An isolated small kana or a combination outside the supported table forms a separate mora. `っ/ッ`, `ん/ン`, and `ー` are individual morae. The analyzer rejects an initial `ー`. `ゝゞヽヾ` count as one mora after a single kana of the same script. It rejects iteration marks after a compound, small, or special mora, as well as non-composable diacritics, extensions for Ainu writing, and other characters outside the supported kana set.
 
 ## Contour and selection
 
-For `N` morae, a numeric position `p` is valid in the range `0..N`. Position `0` gives a low first tone, followed by high tones including the following tone. Position `1` gives a high first tone, followed by low tones including the following tone. When `p > 1`, the first tone is low, the second through `p` inclusive are high, and the remaining tones and following tone are low. Thus for three morae, positions `0` and `3` give the same `LHH` within the word but different tones after it. For one mora, positions `0` and `1` give `L + H` and `H + L` respectively.
+For `N` morae, a numeric position `p` is valid in the range `0..N`. Position `0` starts low and stays high from the second mora onward, including the tone after the word. Position `1` starts high and stays low thereafter, including the following tone. When `p > 1`, the first tone is low, the second through `p` inclusive are high, and the remaining tones and following tone are low. Thus for three morae, positions `0` and `3` give the same `LHH` within the word but different tones after it. For a one-mora word, positions `0` and `1` give `L + H` and `H + L` respectively.
 
-An explicit string of `H` and `L` can specify `N` word tones or `N+1` including the following tone. For three morae, `LHH` leaves the following tone and word boundary state unknown. `LHHH` explicitly specifies a high following tone without a drop, while `LHHL` specifies a low tone and a drop after the third mora. Internal transitions are preserved in either case. The `tags`, `nasal`, and `devoice` metadata are passed through unchanged. [Yomitan schema](https://github.com/yomidevs/yomitan/blob/master/ext/data/schemas/dictionary-term-meta-bank-v3-schema.json).
+An explicit string of `H` and `L` can specify `N` word tones or `N+1` including the following tone. For three morae, `LHH` leaves both the following tone and whether pitch drops at the word boundary unknown. `LHHH` explicitly specifies a high following tone without a drop, while `LHHL` specifies a low tone and a drop after the third mora. Internal transitions are preserved in either case. The analyzer preserves `tags`, `nasal`, and `devoice` metadata unchanged. [Yomitan schema](https://github.com/yomidevs/yomitan/blob/master/ext/data/schemas/dictionary-term-meta-bank-v3-schema.json).
 
-Custom variants come first. External variants follow the configured source priority, then source ID, entry order, and variant order. The first interpretable variant is selected. Rejection reasons and provenance remain in the result. If no match is usable, the result is `invalid_accent`.
+Custom variants come first. The analyzer orders external variants by configured source priority, then source ID, entry order, and variant order. It selects the first variant it can interpret and retains the provenance and reasons for rejecting other variants in the result. If exact matches exist but none is usable, the result is `invalid_accent`.
 
-Historical custom contours are interpreted according to their stored semantics: `current`, `legacy`, or unknown. When converting old segmentation, a merged mora receives the tone at its beginning, and the following tone is preserved. With unknown semantics, only an interpretation yielding the same result under both schemes is accepted; otherwise the variant is unusable until its provenance is established. [How to identify archive semantics](user-entries.md#working-with-entries).
+The analyzer interprets historical custom contours according to their stored semantics: `current`, `legacy`, or unknown. When converting from legacy segmentation, assign each merged mora the tone at its beginning and preserve the following tone. If the semantics are unknown, the analyzer accepts a variant only when both interpretations produce the same contour. Otherwise it rejects the variant until its provenance is established. [How to identify archive semantics](user-entries.md#working-with-entries).
 
 ## JSON, API and errors
 
-A successfully parsed query with a single explicit pair uses JSON with `schema_version: 1`, including when analysis of the pair fails. If the request grammar itself is rejected by `parse_request`, `analyze_request` returns `RequestAnalysis` with schema 2 and `invalid_input`, even when the user attempted to supply a single pair. The separate `analyze` API always returns `Analysis`.
+A valid query specifying a single explicit pair returns JSON with `schema_version: 1`, even when analysis of the pair fails. If `parse_request` rejects the query syntax, `analyze_request` returns `RequestAnalysis` with schema 2 and `invalid_input`, even for an attempted single-pair query. The separate `analyze` API always returns `Analysis`.
 
 | Field | Contents |
 | --- | --- |
-| `input` | Input string including leading and trailing spaces. |
+| `input` | Original input string, including leading and trailing spaces. |
 | `term`, `reading` | Original components after trimming leading and trailing spaces, or `null`. |
-| `normalized_term`, `display_reading` | Forms after Unicode preparation, or `null`. |
-| `morae` | Array of objects with `text`, `start`, `end`. Half-open ranges, zero-based Python code-point offsets into `display_reading`. For JS they must be converted separately to UTF-16. |
+| `normalized_term`, `display_reading` | Unicode-normalized forms, or `null`. |
+| `morae` | Array of objects with `text`, `start`, `end`. Half-open ranges with zero-based Python code-point offsets into `display_reading`. Convert these offsets to UTF-16 separately for JavaScript. |
 | `variants` | Ordered array. `match` contains original dictionary forms, `pitch.position`, available metadata, `source_id`, `revision`, `priority`, `record_order`, and `variant_order`. |
-| `variants[].contour` | `tones` in mora order, `following_tone`, `downsteps`, and `word_final_drop`. Downsteps are one-based mora numbers after which an H→L transition occurs. If the boundary is unknown, `word_final_drop` is `null`. For an unusable variant the entire contour is `null` and `diagnostic` is present. |
-| `selected`, `selection_reason` | Zero-based index of the selected variant and `first_valid` or `first_valid_after_rejections`. If none is selected, both are `null`. |
-| `diagnostic` | On error, contains `code`, a Russian `message`, and the original `dictionary_kind` when available. On success it is `null`. |
+| `variants[].contour` | `tones` in mora order, `following_tone`, `downsteps`, and `word_final_drop`. Downsteps are one-based mora numbers after which an H→L transition occurs. If the boundary is unknown, `word_final_drop` is `null`. An unusable variant has a `null` contour and a `diagnostic`. |
+| `selected`, `selection_reason` | Zero-based index of the selected variant and the reason, `first_valid` or `first_valid_after_rejections`. If none is selected, both are `null`. |
+| `diagnostic` | On error, contains `code`, a Russian `message`, and the original `dictionary_kind` when available. On success, this field is `null`. |
 
 | `status` | Exit code | Meaning |
 | --- | --- | --- |
-| `found` | 0 | One dictionary variant selected. |
-| `not_found` | 3 | Spelling absent from installed dictionaries. |
-| `reading_mismatch` | 3 | Spelling known, specified reading absent. |
-| `dictionary_unavailable` | 4 or 5 | Storage unavailable, operation canceled, or dictionaries absent. Corruption and unsupported schemas give 5 according to the original `ErrorKind`. |
-| `invalid_input` | 5 | Field or components rejected. |
-| `invalid_accent` | 5 | Exact matches exist but no usable contour does. |
+| `found` | 0 | The analyzer selected a dictionary variant. |
+| `not_found` | 3 | The spelling is absent from installed dictionaries. |
+| `reading_mismatch` | 3 | The spelling exists, but not with the specified reading. |
+| `dictionary_unavailable` | 4 or 5 | Storage is unavailable, the operation was canceled, or dictionaries are missing. Corruption and unsupported schemas return code 5 according to the original `ErrorKind`. |
+| `invalid_input` | 5 | The query or one of its components is invalid. |
+| `invalid_accent` | 5 | Exact matches exist, but none has a usable contour. |
 
-Before analysis, the usual CLI rules apply. A configuration error gives exit code 1 and a `{"error": …}` document with `--json`. A syntax error gives code 2 and argparse help in stderr.
+The CLI validates configuration and arguments before analysis. A configuration error gives exit code 1 and a `{"error": …}` document with `--json`. A command-line syntax error returns code 2 and prints argparse help to stderr.
 
-Automatic mode, lists, all readings, and request parsing errors return `schema_version: 2` with `mode`, `term`, `reason`, `candidates`, and `analyses`. Each `analyses` item has the schema 1 structure, including provenance, contours, and its own diagnostics. `candidates` contains selected and rejected readings with lexical facts and sources. On cancellation the CLI preserves the mode's schema and returns code 4 and `cancelled` diagnostics. The `reason` field explains reading selection. For example, `user_priority` denotes custom-entry priority, `reading_frequency_group` identifies the decisive reading frequency group, and `source_order` denotes selection by order when other indicators are equal.
+Automatic reading selection, explicit reading lists, all-reading queries, and query parsing errors return `schema_version: 2` with `mode`, `term`, `reason`, `candidates`, and `analyses`. Each item in `analyses` follows schema 1 and includes provenance, contours, and its own diagnostics. `candidates` contains selected and rejected readings with lexical facts and sources. On cancellation, the CLI preserves the schema for the requested mode, returns code 4, and reports `cancelled`. The `reason` field explains reading selection. For example, `user_priority` denotes custom-entry priority, `reading_frequency_group` identifies the reading frequency group that determined the choice, and `source_order` indicates that source order broke a tie.
 
 | Schema 2 status | Code | Meaning |
 | --- | --- | --- |
-| `found`, `partial` | 0 | Accents found for all or some selected readings |
-| `no_accent`, `reading_not_found` | 3 | No accent found for any reading, or the dictionary has no known reading for the spelling. Individual statuses include `reading_mismatch` |
-| `no_accent_dictionary`, `no_reading_dictionary` | 4 | Required source type absent |
-| `invalid_input` | 5 | Input rejected |
+| `found`, `partial` | 0 | Accents found for all or some of the selected readings |
+| `no_accent`, `reading_not_found` | 3 | No accent was found for any reading, or no dictionary knows a reading for the spelling. Individual statuses include `reading_mismatch` |
+| `no_accent_dictionary`, `no_reading_dictionary` | 4 | A required type of dictionary source is missing |
+| `invalid_input` | 5 | Invalid query |
 | `dictionary_error` | 4 or 5 | Technical error with original `dictionary_kind` |
 
-For all modes, use `anki_toolkit.modules.pitch_accent.analyze_request(value, dictionary)`. Existing `analyze(value, dictionary)` preserves the single-pair contract and accepts an implementation of `PitchLookup`. For the new modes, pass a configured `DictionaryService` with exact and lexical lookup.
+For all modes, use `anki_toolkit.modules.pitch_accent.analyze_request(value, dictionary)`. The `analyze(value, dictionary)` API handles single explicit pairs and accepts a `PitchLookup` implementation. For automatic reading selection, explicit reading lists, or all-reading queries, pass a configured `DictionaryService` that supports both exact and lexical lookup.
