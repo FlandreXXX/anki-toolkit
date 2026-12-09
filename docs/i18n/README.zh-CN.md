@@ -21,6 +21,7 @@
 [![核心模块和 CLI 的 CI 测试平台](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![许可证](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](../../LICENSE)
 [![main 分支的最新提交](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
+[<img src="https://devin.ai/assets/askdeepwiki.png" alt="Ask DeepWiki" height="20">](https://deepwiki.com/FlandreXXX/anki-toolkit)
 
 **[快速上手](#快速上手)** · [功能](#功能) · [界面](#界面) · [文档](#文档)
 
