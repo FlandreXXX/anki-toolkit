@@ -47,7 +47,9 @@ try {
     rmSync(temp, { recursive: true, force: true });
 }
 
-GlobalConfig.set({ localDir: process.cwd(), platform: "local", cacheDir: "/tmp/renovate-cache" });
+// Кэш проверки — закрытый каталог процесса: общий /tmp открыт на запись всем пользователям.
+const cache = mkdtempSync(join(tmpdir(), "renovate-cache-"));
+GlobalConfig.set({ localDir: process.cwd(), platform: "local", cacheDir: cache });
 
 async function verifyPolicy(input) {
     const { config: resolved } = await resolveConfigPresets(input);
@@ -222,7 +224,8 @@ async function verifyPolicy(input) {
         }
     }
     const maintenance = flattened.filter(u => u.updateType === "lockFileMaintenance");
-    assert.deepEqual([...new Set(maintenance.map(u => u.branchName))].sort(), [
+    const branches = [...new Set(maintenance.map(u => u.branchName))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    assert.deepEqual(branches, [
         "renovate/lock-file-maintenance-pnpm", "renovate/lock-file-maintenance-uv",
     ]);
     for (const rule of maintenance) {
@@ -231,6 +234,12 @@ async function verifyPolicy(input) {
     }
 }
 
-await verifyPolicy(raw);
-await assert.rejects(() => verifyPolicy({ ...raw, automerge: true }), /Автоматическое слияние запрещено/);
+try {
+    await verifyPolicy(raw);
+    await assert.rejects(
+        () => verifyPolicy({ ...raw, automerge: true }), /Автоматическое слияние запрещено/,
+    );
+} finally {
+    rmSync(cache, { recursive: true, force: true });
+}
 console.log("Штатная валидация, отрицательные сценарии и проверка политики Renovate пройдены.");
