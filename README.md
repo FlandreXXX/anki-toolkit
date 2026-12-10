@@ -13,7 +13,7 @@
 
 Look up readings and pitch accents for Japanese words, customize pitch accent graphs, and add your own dictionary entries.
 
-Use these features in the Anki Desktop add-on's configuration window. The add-on does not yet render pitch contours on flashcards.
+Use these features in the Anki Desktop add-on's configuration window. Add the [`toolkit-pitch` template filter](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) to display the same pitch contour on the card side you choose.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
@@ -99,7 +99,7 @@ The screenshots show the interface in Russian.
 </picture>
 </p>
 
-<p align="center"><sub>The same settings in light and dark themes. Colors, line width, corner rounding, spacing, and scale affect the preview and word list within the window; Anki card templates are unchanged. The light screenshot is from Anki Desktop; the dark one is from Chromium.</sub></p>
+<p align="center"><sub>The same settings in light and dark themes. Cards with the Toolkit filter use the saved appearance settings. The light screenshot is from Anki Desktop. The dark screenshot is from Chromium.</sub></p>
 
 <a name="словари-и-собственные-записи"></a>
 
@@ -141,8 +141,8 @@ Anki Toolkit is an extensible toolkit for Anki. Japanese pitch accent is its fir
 
 | Available now | Not yet implemented |
 | --- | --- |
-| Anki Desktop configuration window, standalone CLI, and shared local core | Automatic rendering on flashcards and an Anki template filter |
-| Reading and pitch accent analysis, appearance settings, dictionaries, and custom entries | Import and export of custom entries, a ready-to-install `.ankiaddon` file, published releases, and mobile support |
+| Anki Desktop configuration window and template filter, standalone CLI, and shared local core | A ready-to-install `.ankiaddon` file, published releases, and mobile support |
+| Reading and pitch accent analysis, appearance settings, dictionaries, and custom entries | Import and export of custom entries |
 
 The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki integration is tested in a separate Linux environment. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
 
@@ -150,7 +150,7 @@ The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are the authoritative documentation and receive updates first; translations may lag behind. See [documentation and language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first. Translations may lag behind. See the [language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/i18n/README.ru.md), [revision used for the card rendering update](https://github.com/FlandreXXX/anki-toolkit/blob/308d11f1aaaa741e65dc84b96e48c8a088234a3b/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are available in Russian.
 
 | For users | For developers |
 | --- | --- |
