@@ -178,11 +178,13 @@ def test_report_of_another_format_fails(project: Path) -> None:
 def test_report_without_measurements_fails(project: Path, surface: str, document: str) -> None:
     """Формально корректный отчёт без единого файла измерять нечего."""
     if surface == PYTHON_SOURCE:
+        path = python_report(project, document)
         with pytest.raises(ReportError, match="ни одного класса"):
-            python_summary(python_report(project, document), project)
+            python_summary(path, project)
     else:
+        path = frontend_report(project, document)
         with pytest.raises(ReportError, match="ни одного файла"):
-            frontend_summary(frontend_report(project, document), project)
+            frontend_summary(path, project)
 
 
 def test_class_without_lines_fails(project: Path) -> None:
@@ -192,9 +194,10 @@ def test_class_without_lines_fails(project: Path) -> None:
         f'<class name="e" filename="{PYTHON_SOURCE}"><lines/></class>'
         f"</classes></package></packages></coverage>"
     )
+    path = python_report(project, document)
 
     with pytest.raises(ReportError, match="нет измеренных строк"):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 @pytest.mark.parametrize(
@@ -237,11 +240,9 @@ def test_absolute_paths_are_rejected(project: Path) -> None:
         python_summary(path, project)
 
 
-def test_path_escaping_the_root_is_rejected(
-    project: Path, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def test_path_escaping_the_root_is_rejected(project: Path, tmp_path: Path) -> None:
     """`..` за корень проекта ведёт к существующему файлу, но не к файлу проекта."""
-    outside = tmp_path_factory.mktemp("outside")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
     write(outside / "example.ts", "export const x = 1;\n")
     relative = Path("..") / outside.name / "example.ts"
     path = frontend_report(project, LCOV.format(filename=relative.as_posix()))
@@ -357,9 +358,10 @@ def test_summary_disagreeing_with_records_fails(project: Path) -> None:
     document = COBERTURA.format(filename=PYTHON_SOURCE).replace(
         'lines-covered="1"', 'lines-covered="2"'
     )
+    path = python_report(project, document)
 
     with pytest.raises(ReportError, match="не совпадает с записями"):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 def test_impossible_branch_counts_fail(project: Path) -> None:
@@ -367,9 +369,10 @@ def test_impossible_branch_counts_fail(project: Path) -> None:
     document = COBERTURA.format(filename=PYTHON_SOURCE).replace(
         'condition-coverage="50% (1/2)"', 'condition-coverage="50% (3/2)"'
     )
+    path = python_report(project, document)
 
     with pytest.raises(ReportError, match="Невозможное покрытие ветвей"):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 def test_malformed_condition_coverage_fails(project: Path) -> None:
@@ -377,9 +380,10 @@ def test_malformed_condition_coverage_fails(project: Path) -> None:
     document = COBERTURA.format(filename=PYTHON_SOURCE).replace(
         'condition-coverage="50% (1/2)"', 'condition-coverage="half"'
     )
+    path = python_report(project, document)
 
     with pytest.raises(ReportError, match="Некорректное условие покрытия"):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 def test_malformed_lcov_record_fails(project: Path) -> None:
@@ -429,25 +433,28 @@ def test_branch_on_unmeasured_line_fails(project: Path) -> None:
         "export const one = 1;\nexport const two = 2;\nexport const three = 3;\n",
     )
     document = LCOV.format(filename=FRONTEND_SOURCE).replace("BRDA:2,0,0,1", "BRDA:3,0,0,1")
+    path = frontend_report(project, document)
 
     with pytest.raises(ReportError, match="неизмеренной строке"):
-        frontend_summary(frontend_report(project, document), project)
+        frontend_summary(path, project)
 
 
 def test_invalid_lcov_counter_fails(project: Path) -> None:
     """Произвольная строка в счётчике попаданий не является измерением."""
     document = LCOV.format(filename=FRONTEND_SOURCE).replace("BRDA:2,0,1,0", "BRDA:2,0,1,many")
+    path = frontend_report(project, document)
 
     with pytest.raises(ReportError, match="Некорректное значение"):
-        frontend_summary(frontend_report(project, document), project)
+        frontend_summary(path, project)
 
 
 def test_lcov_summary_disagreeing_with_records_fails(project: Path) -> None:
     """Сводки LF/LH/BRF/BRH сверяются с подсчитанным по записям."""
     document = LCOV.format(filename=FRONTEND_SOURCE).replace("LH:1", "LH:2")
+    path = frontend_report(project, document)
 
     with pytest.raises(ReportError, match="не совпадает с записями"):
-        frontend_summary(frontend_report(project, document), project)
+        frontend_summary(path, project)
 
 
 def test_declaration_file_is_not_measured(project: Path) -> None:

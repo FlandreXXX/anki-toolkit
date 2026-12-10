@@ -213,7 +213,8 @@ def test_no_long_lived_sonar_secret_is_used(workflow: dict) -> None:
         if "SONAR_TOKEN" in line and not line.strip().startswith("#")
     ]
     assert len(assignments) == 1, assignments
-    assert "steps." in assignments[0] and "outputs." in assignments[0], assignments
+    assert "steps." in assignments[0], assignments
+    assert "outputs." in assignments[0], assignments
     assert "outputs.sonar-token" not in text.replace(assignments[0], ""), (
         "Временный токен не должен передаваться через выходы задания."
     )
