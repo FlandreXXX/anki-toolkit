@@ -1,0 +1,11 @@
+.anki-toolkit-pitch {
+  display: inline-block;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  vertical-align: middle;
+  --ring: currentColor;
+}
+
+.anki-toolkit-pitch .contour-row {
+  direction: ltr;
+}

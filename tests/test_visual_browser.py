@@ -15,8 +15,10 @@ pytest.importorskip("playwright")
 from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect, sync_playwright
 
+from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+from anki_toolkit.core.config import default_config
 from anki_toolkit.core.paths import resources_dir
-from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.storage import INDEX_NAME
 from tests.e2e import visual_browser
 from tests.e2e.visual_browser import URL, ChromiumSurface, Transport, provide_bundle, ready_frame
@@ -50,6 +52,145 @@ def visual_page(tmp_path: Path) -> Iterator[tuple[Page, Transport]]:
         page.wait_for_selector("[data-ready]")
         yield page, transport
         browser.close()
+
+
+def test_card_uses_the_configuration_contour_and_keeps_css_local(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    config_page, _ = visual_page
+    data = tmp_path / "card-dict"
+    DictionaryService(data).save_user_entry("眉毛", "まゆげ", (1,))
+    field = "まゆげ{眉毛}"
+    html = CardPitch().show(pending_field(field, field), default_config(), data)
+    sample = config_page.get_by_test_id("appearance-preview").locator(".contour").first
+    expect(sample.locator("path")).to_have_count(1)
+    glyph = sample.locator(".contour-glyph").first
+    font = glyph.evaluate("(node) => getComputedStyle(node).font")
+    color = glyph.evaluate("(node) => getComputedStyle(node).color")
+    card = config_page.context.new_page()
+    card.set_content(f'<main id="qa">{html}{html}<div id="unchanged">Обычный текст</div></main>')
+    expect(card.locator(".anki-toolkit-pitch").first).to_have_text("まゆげ")
+    expect(card.locator("svg")).to_have_count(0)
+    card.add_style_tag(
+        content=f"body {{ font: {font}; color: {color}; }} "
+        ".anki-toolkit-pitch:nth-child(2) { --atk-pitch-font-scale: 1.15; "
+        "--atk-pitch-stroke-width: 3.25px; --atk-pitch-padding: 7.5px; "
+        "--atk-pitch-high-color: rebeccapurple; --atk-pitch-corner-radius: 999px; } "
+    )
+    assets = resources_dir() / "card-pitch"
+    card.add_style_tag(path=assets / "card-pitch.css")
+    card.evaluate("""() => {
+        const measure = CanvasRenderingContext2D.prototype.measureText;
+        window.toolkitMeasureCalls = 0;
+        CanvasRenderingContext2D.prototype.measureText = function(text) {
+            window.toolkitMeasureCalls++;
+            return measure.call(this, text);
+        };
+        const Resize = ResizeObserver;
+        const tracked = window.toolkitObserved = new Map();
+        window.ResizeObserver = class extends Resize {
+            observe(node, options) {
+                if (!tracked.has(this)) tracked.set(this, new Set());
+                tracked.get(this).add(node);
+                super.observe(node, options);
+            }
+            unobserve(node) {
+                const nodes = tracked.get(this);
+                nodes?.delete(node);
+                if (!nodes?.size) tracked.delete(this);
+                super.unobserve(node);
+            }
+            disconnect() {
+                tracked.delete(this);
+                super.disconnect();
+            }
+        };
+    }""")
+    card.add_script_tag(path=assets / "card-pitch.js")
+    root = card.locator(".anki-toolkit-pitch")
+    first, second = root.first, root.nth(1)
+    expect(root.locator("path")).to_have_count(2)
+    expect(first.locator("path")).to_have_attribute("d", sample.locator("path").get_attribute("d"))
+    assert first.locator("linearGradient").get_attribute("id") != second.locator(
+        "linearGradient"
+    ).get_attribute("id")
+    expect(second.locator("path")).to_have_attribute("stroke-width", "3.25")
+    expect(second.locator("stop").first).to_have_attribute("stop-color", "rebeccapurple")
+    expect(card.locator("#unchanged")).to_have_text("Обычный текст")
+
+    sample.locator(".contour-frame").screenshot(path=tmp_path / "configuration-contour.png")
+    first.locator(".contour-frame").screenshot(path=tmp_path / "card-contour.png")
+    card.screenshot(path=tmp_path / "card-instances.png")
+
+    initial = card.evaluate("window.toolkitMeasureCalls")
+    original_path = first.locator("path").get_attribute("d")
+    first.evaluate("(node) => node.style.setProperty('--atk-pitch-high-color', '#090')")
+    expect(first.locator("stop").first).to_have_attribute("stop-color", "#090")
+    expect(first.locator("path")).to_have_attribute("d", original_path)
+    assert card.evaluate("window.toolkitMeasureCalls") == initial
+
+    seen = set()
+    for _ in range(100):
+        card.locator("#qa").evaluate("(root, html) => { root.innerHTML = html; }", html)
+        expect(root.locator("path")).to_have_count(1)
+        seen.add(first.locator("linearGradient").get_attribute("id"))
+    assert len(seen) == 100
+    assert card.evaluate("window.toolkitMeasureCalls") == initial
+    active = card.evaluate(
+        "Array.from(window.toolkitObserved.values(), nodes => [...nodes]).flat()"
+    )
+    assert active
+    assert card.evaluate(
+        "Array.from(window.toolkitObserved.values())"
+        ".every(nodes => [...nodes].every(n => n.isConnected))"
+    )
+    first.evaluate("(node) => node.style.fontSize = '92px'")
+    expect(first.locator("path")).not_to_have_attribute("d", original_path)
+    assert card.evaluate("window.toolkitMeasureCalls") > initial
+    first.evaluate("(node) => node.style.fontFamily = 'DelayedContour, sans-serif'")
+    card.wait_for_function(
+        "getComputedStyle(document.querySelector('.contour-glyph')).fontFamily.includes('DelayedContour')"
+    )
+    ready_frame(card)
+    before_font = card.evaluate("window.toolkitMeasureCalls")
+    card.evaluate("""async () => {
+        const font = new FontFace('DelayedContour', 'local("Arial"), local("Liberation Sans")');
+        document.fonts.add(font);
+        await font.load();
+        await document.fonts.ready;
+    }""")
+    card.wait_for_function("(count) => window.toolkitMeasureCalls > count", arg=before_font)
+    first.evaluate("(node) => node.style.setProperty('--atk-pitch-stroke-width', '0px')")
+    expect(first.locator("path")).to_have_count(0)
+    assert "".join(first.locator(".contour-glyph").all_text_contents()) == "まゆげ"
+
+
+def test_card_scrolls_long_reading_inside_its_container(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    config_page, _ = visual_page
+    data = tmp_path / "long"
+    reading = "キャットウーン" * 24
+    DictionaryService(data).save_user_entry("猫", reading, (0,))
+    field = f"{reading}{{猫}}"
+    renderer = CardPitch()
+    card = config_page.context.new_page()
+    card.set_content(
+        f'<main id="qa" style="width: 235px; font-size: 32px">'
+        f"{renderer.show(pending_field(field, field), default_config(), data)}</main>"
+    )
+    assets = resources_dir() / "card-pitch"
+    card.add_style_tag(path=assets / "card-pitch.css")
+    card.add_script_tag(path=assets / "card-pitch.js")
+    contour = card.locator(".anki-toolkit-pitch .contour")
+    expect(contour.locator("path")).to_have_count(1)
+    expect(contour).to_have_attribute("tabindex", "0")
+    assert contour.evaluate("(el) => el.scrollWidth > el.clientWidth")
+    assert card.locator("#qa").evaluate("(el) => el.scrollWidth === el.clientWidth")
+    assert "".join(contour.locator(".contour-glyph").all_text_contents()) == reading
+    contour.evaluate("(el) => { el.scrollLeft = el.scrollWidth; }")
+    expect(contour.locator(".contour-glyph").last).to_be_in_viewport()
+    card.screenshot(path=tmp_path / "card-long.png")
 
 
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:

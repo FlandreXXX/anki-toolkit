@@ -209,6 +209,27 @@ def _source(archive: _Archive, source_id: str | None) -> Source:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PitchSnapshot:
+    _db: sqlite3.Connection
+    generation: tuple[object, ...]
+    _has_sources: bool
+
+    def lookup(self, term: str, reading: str) -> LookupResult:
+        if not usable_text(term) or not usable_text(reading):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите непустое написание и чтение.")
+        if not self._has_sources:
+            return LookupResult("no_dictionary")
+        return storage.lookup(self._db, *storage.keys(term, reading))
+
+    def lookup_readings(self, term: str) -> ReadingLookup:
+        if not usable_text(term):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите непустое написание.")
+        if not self._has_sources:
+            return ReadingLookup("no_dictionary")
+        return storage.lookup_readings(self._db, term_key(term))
+
+
 class DictionaryService:
     """Локальный сервис, не открывающий хранилище и сеть при создании."""
 
@@ -485,6 +506,34 @@ class DictionaryService:
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
                 return storage.lookup_readings(db, term_key(term))
+
+    @contextmanager
+    def pitch_snapshot(self) -> Iterator[PitchSnapshot]:
+        """Связать поколение и все поиски запроса с одной читающей транзакцией."""
+        state = self._storage.file_state(storage.ARCHIVES_NAME)
+        with self._storage.connect() as db:
+            index = storage.index_name(db)
+            index_state = self._storage.file_state(index)
+            has_sources = db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone() is not None
+            if has_sources:
+                self._storage.attach(db, name=index)
+            with storage.transaction(db, index=index if has_sources else None):
+                sources = tuple(
+                    tuple(row)
+                    for row in db.execute(
+                        "SELECT id, token, priority, manifest FROM main.sources ORDER BY id"
+                    )
+                )
+                if has_sources:
+                    storage.check_markers(db)
+                if (
+                    bool(sources) != has_sources
+                    or storage.index_name(db) != index
+                    or state != self._storage.file_state(storage.ARCHIVES_NAME)
+                    or index_state != self._storage.file_state(index)
+                ):
+                    raise DictionaryError(ErrorKind.CONFLICT, "Состояние словарей изменилось.")
+                yield PitchSnapshot(db, (state, index, index_state, sources), has_sources)
 
     def user_entries_snapshot(
         self, cached: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None

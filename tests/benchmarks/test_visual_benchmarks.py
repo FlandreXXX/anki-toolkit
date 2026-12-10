@@ -12,8 +12,11 @@ pytest.importorskip("playwright")
 
 from playwright.sync_api import Page, sync_playwright
 
+from anki_toolkit.anki.card_pitch import CardPitch, pending_field
 from anki_toolkit.anki.ui_model import PAGE_SIZE, UiModel
+from anki_toolkit.core.config import default_config
 from anki_toolkit.core.paths import resources_dir
+from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.dictionaries.user import UserEntry
 from tests.e2e.visual_browser import (
     URL,
@@ -87,3 +90,51 @@ def test_compare_png(benchmark: BenchmarkFixture, browser_page: Page, tmp_path: 
     benchmark.extra_info.update(mode="read_compare_and_write_png")
     result = benchmark.pedantic(compare, args=(before, after, tmp_path / "diff"), rounds=12)
     assert float(str(result["changed_ratio"])) > 0
+
+
+@pytest.mark.parametrize("cold", [True, False], ids=["cold", "warm"])
+def test_prepare_card(benchmark: BenchmarkFixture, tmp_path: Path, cold: bool) -> None:
+    data = tmp_path / "dict"
+    DictionaryService(data).save_user_entry("眉毛", "まゆげ", (1,))
+    config = default_config()
+    field = "まゆげ{眉毛}"
+    template = pending_field(field, field)
+    renderer = CardPitch()
+    expected = renderer.show(template, config, data)
+    benchmark.extra_info.update(
+        mode="cold_analysis_and_html" if cold else "warm_snapshot_and_html",
+        morae=3,
+    )
+
+    def show() -> str:
+        if cold:
+            renderer.clear()
+        return renderer.show(template, config, data)
+
+    assert benchmark(show) == expected
+
+
+def test_visible_card(benchmark: BenchmarkFixture, browser_page: Page, tmp_path: Path) -> None:
+    data = tmp_path / "dict"
+    DictionaryService(data).save_user_entry("眉毛", "まゆげ", (1,))
+    field = "まゆげ{眉毛}"
+    html = CardPitch().show(pending_field(field, field), default_config(), data)
+    page = browser_page
+    page.set_content('<main id="qa" style="font: 30px sans-serif"></main>')
+    assets = resources_dir() / "card-pitch"
+    page.add_style_tag(path=assets / "card-pitch.css")
+    page.add_script_tag(path=assets / "card-pitch.js")
+    benchmark.extra_info.update(
+        mode="side_replacement_to_ready_frame",
+        bundle_sha256=sha(assets / "card-pitch.js"),
+    )
+
+    def show() -> str:
+        page.locator("#qa").evaluate("(root, html) => { root.innerHTML = html; }", html)
+        path = page.locator("#qa path")
+        path.wait_for()
+        ready_frame(page)
+        return path.get_attribute("d") or ""
+
+    expected = show()
+    assert expected and benchmark.pedantic(show, rounds=12) == expected

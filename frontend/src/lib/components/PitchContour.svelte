@@ -2,12 +2,12 @@
   import { onMount, untrack } from 'svelte';
   import {
     CORNER_CLEARANCE,
-    contourLayout,
     describeContour,
     type ContourStyle,
     type MoraBox,
     type Tone,
   } from '$lib/pitch/contour';
+  import { measureGlyph, measuredLayout, trackFonts } from '$lib/pitch/contour-cache';
 
   const gradientId = $props.id();
   const options = [
@@ -21,6 +21,8 @@
     following,
     style,
     size = 'normal',
+    inheritedSize = false,
+    fontMetrics,
     label,
     enabled = true,
     interactive = false,
@@ -33,6 +35,8 @@
     following: Tone | null;
     style: ContourStyle;
     size?: 'normal' | 'compact' | 'hero';
+    inheritedSize?: boolean;
+    fontMetrics?: string;
     label?: string;
     enabled?: boolean;
     interactive?: boolean;
@@ -41,8 +45,13 @@
     class?: string;
   } = $props();
 
-  const fontSize = $derived(({ compact: 18, normal: 30, hero: 44 })[size] * style.fontScale);
-  const visible = $derived(enabled && style.width > 0
+  const fontSize = $derived(inheritedSize
+    ? `${style.fontScale}em`
+    : `${({ compact: 18, normal: 30, hero: 44 })[size] * style.fontScale}px`);
+  const width = $derived(style.width);
+  const radius = $derived(style.radius);
+  const padding = $derived(style.padding);
+  const visible = $derived(enabled && width > 0
     && tones.length === morae.length && tones.every((tone) => tone === 'H' || tone === 'L'));
 
   let row = $state<HTMLElement>();
@@ -61,7 +70,6 @@
   function measure() {
     if (!row || !canvas) return;
     const glyphs = Array.from(row.querySelectorAll<HTMLElement>('.contour-glyph'));
-    if (!glyphs.length) return;
     if (glyphs.some((node, index) => node !== observed[index]) || glyphs.length !== observed.length) {
       observer?.disconnect();
       observer?.observe(row);
@@ -69,6 +77,10 @@
       observed = glyphs;
     }
     const rect = row.getBoundingClientRect();
+    if (!glyphs.length || !rect.width || !rect.height) {
+      measured = undefined;
+      return;
+    }
     const scale = row.currentCSSZoom ?? 1;
     const nextSpacing: number[] = [];
     const boxes: MoraBox[] = [];
@@ -80,7 +92,7 @@
       canvas.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
       canvas.letterSpacing = css.letterSpacing === 'normal' ? '0px' : css.letterSpacing;
       canvas.fontKerning = css.fontKerning as CanvasFontKerning;
-      const ink = canvas.measureText(morae[index]);
+      const ink = measureGlyph(canvas, morae[index], scale);
       const glyphRect = glyph.getBoundingClientRect();
       // Маркер нулевого размера стоит на базовой линии моры.
       const baseline = (glyph.lastElementChild!.getBoundingClientRect().top - rect.top) / scale;
@@ -99,7 +111,7 @@
       boxes.push({
         left: (cell.left - rect.left) / scale, right: (cell.right - rect.left) / scale, ink: bounds,
       });
-      const clearance = style.width / 2 + CORNER_CLEARANCE + 0.25;
+      const clearance = width / 2 + CORNER_CLEARANCE + 0.25;
       const before = index > 0 && tones[index - 1] !== tones[index];
       const next = index + 1 === morae.length ? following : tones[index + 1];
       const after = next !== null && next !== tones[index];
@@ -123,12 +135,15 @@
     element.lang = 'ja';
     canvas = element.getContext('2d');
     observer = new ResizeObserver(measure);
+    trackFonts();
     document.fonts.addEventListener('loadingdone', measure);
+    document.fonts.addEventListener('loadingerror', measure);
     window.addEventListener('resize', measure);
     measure();
     return () => {
       observer?.disconnect();
       document.fonts.removeEventListener('loadingdone', measure);
+      document.fonts.removeEventListener('loadingerror', measure);
       window.removeEventListener('resize', measure);
     };
   });
@@ -139,14 +154,15 @@
     void tones.join();
     void following;
     void fontSize;
+    void fontMetrics;
     void visible;
-    void style.width;
+    void width;
     void spacing;
     untrack(measure);
   });
 
   const layout = $derived(visible && measured
-    ? contourLayout(measured.boxes, measured, { morae, tones, following }, style)
+    ? measuredLayout(measured, { morae, tones, following }, { width, radius, padding })
     : null);
   const top = $derived(layout && measured ? measured.top - layout.inkInset : 0);
   const above = $derived(Math.ceil(Math.max(0, -top)));
@@ -179,8 +195,8 @@
         <defs>
           <linearGradient id={gradientId} gradientUnits="userSpaceOnUse"
             x1="0" y1={layout.gradient.from} x2="0" y2={layout.gradient.to}>
-            <stop offset="0" stop-color={layout.gradient.high} />
-            <stop offset="1" stop-color={layout.gradient.low} />
+            <stop offset="0" stop-color={style.highColor} />
+            <stop offset="1" stop-color={style.lowColor} />
           </linearGradient>
         </defs>
         <path
@@ -196,7 +212,7 @@
     <div
       class="contour-row"
       bind:this={row}
-      style:--reading-size={`${fontSize}px`}
+      style:--reading-size={fontSize}
       style:--controls-gap={`${below + 8}px`}
       style:--high-tone={style.highColor}
       style:--low-tone={style.lowColor}

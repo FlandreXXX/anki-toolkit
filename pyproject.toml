@@ -46,7 +46,7 @@ path = "src/anki_toolkit/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/anki_toolkit"]
-artifacts = ["src/anki_toolkit/resources/configuration/**"]
+artifacts = ["src/anki_toolkit/resources/configuration/**", "src/anki_toolkit/resources/card-pitch/**"]
 
 [tool.hatch.build.targets.sdist]
 # Только артефакты проекта: локальный агентский контекст и .serena в архив не попадают.
@@ -62,7 +62,7 @@ only-include = [
   "pyproject.toml",
   "uv.lock",
 ]
-artifacts = ["src/anki_toolkit/resources/configuration/**"]
+artifacts = ["src/anki_toolkit/resources/configuration/**", "src/anki_toolkit/resources/card-pitch/**"]
 
 [tool.ruff]
 line-length = 100
