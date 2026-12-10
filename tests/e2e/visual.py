@@ -509,6 +509,7 @@ def _card_batch(args: argparse.Namespace) -> None:
     from anki_toolkit.anki.card_pitch import CardPitch, pending_field
     from anki_toolkit.core.config import default_config
     from anki_toolkit.dictionaries import DictionaryService
+    from anki_toolkit.dictionaries.service import PitchSnapshot
 
     from .user_reference import load as users
     from .user_reference import main as load_words
@@ -520,6 +521,14 @@ def _card_batch(args: argparse.Namespace) -> None:
         _width_key,
         expected_card,
     )
+
+    class ObservedCard(CardPitch):
+        status: str | None = None
+
+        def analyze(self, field: str, path: Path, snapshot: PitchSnapshot):
+            result = super().analyze(field, path, snapshot)
+            self.status = result.status
+            return result
 
     inputs = _inputs(args.inputs)
     reference = _read(args.reference)
@@ -552,13 +561,14 @@ def _card_batch(args: argparse.Namespace) -> None:
             service.import_archive(inputs[name])
         if "words" in inputs:
             load_words(inputs["words"], data)
-        renderer = CardPitch()
+        renderer = ObservedCard()
         config = default_config()
         registry = []
         seconds = 0.0
         for guid, expected in entries.items():
             status, text, contours, pairs = expected_card(expected, raw, user)
             field = expected["value"]
+            renderer.status = None
             start = perf_counter()
             html = renderer.show(pending_field(field, field), config, data)
             seconds += perf_counter() - start
@@ -567,12 +577,13 @@ def _card_batch(args: argparse.Namespace) -> None:
                 for match in re.findall(r'data-atk-pitch="([^"]*)"', html)
             ]
             observed_text = unescape(re.sub(r"<[^>]*>", "", html))
-            if (observed_text, actual) != (text, contours):
+            observed_status = renderer.status or "empty_input"
+            if (observed_status, observed_text, actual) != (status, text, contours):
                 raise ValueError(f"Представление карточки расходится с эталоном у GUID {guid}.")
             registry.append(
                 {
                     "guid": guid,
-                    "category": status,
+                    "category": observed_status,
                     "mode": expected["mode"],
                     "pair_statuses": pairs,
                 }
