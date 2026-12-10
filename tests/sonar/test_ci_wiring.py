@@ -99,8 +99,8 @@ def test_scanning_job_does_not_run_tests_or_build(workflow: dict) -> None:
     for forbidden in ("pytest", "uv build", "pnpm", "uv sync", "install"):
         assert forbidden not in command, f"Задание сканирования исполняет {forbidden!r}."
 
-    # Оно выполняется после проверок и только на Linux.
-    assert workflow["jobs"]["sonar"]["needs"] == "checks"
+    # Оно выполняется после покрытия и только на Linux.
+    assert workflow["jobs"]["sonar"]["needs"] == "coverage"
     assert workflow["jobs"]["sonar"]["runs-on"] == "ubuntu-latest"
 
 
@@ -211,8 +211,8 @@ def test_activation_switch_and_trust_boundary_are_declared(workflow: dict) -> No
 
 def test_coverage_reports_are_transferred_within_the_same_run(workflow: dict) -> None:
     """Артефакт покрытия принадлежит этому запуску и этой ревизии."""
-    checks = steps(workflow["jobs"]["checks"])
-    upload = next(step for step in checks if "upload-artifact" in str(step.get("uses")))
+    coverage = steps(workflow["jobs"]["coverage"])
+    upload = next(step for step in coverage if "upload-artifact" in str(step.get("uses")))
     download = next(
         step
         for step in steps(workflow["jobs"]["sonar"])
@@ -232,22 +232,23 @@ def test_coverage_reports_are_transferred_within_the_same_run(workflow: dict) ->
 
 
 def test_coverage_reports_are_verified_in_the_required_job(workflow: dict) -> None:
-    """Наличие отчётов проверяется в обязательном задании, а не только на скане.
+    """Наличие отчётов проверяется в задании покрытия, а не только на скане.
 
     pytest-cov не роняет прогон при отсутствии данных: он печатает предупреждение,
     удаляет недописанный файл и завершается успешно. Если проверять это лишь в
     задании сканирования, при выключенном переключателе или для форка гарантия
     покрытия не проверяется вообще.
     """
-    checks = steps(workflow["jobs"]["checks"])
-    verify = next(step for step in checks if "Проверка отчётов о покрытии" in str(step.get("name")))
+    coverage = steps(workflow["jobs"]["coverage"])
+    verify = next(
+        step for step in coverage if "Проверка отчётов о покрытии" in str(step.get("name"))
+    )
 
-    assert verify["if"] == "runner.os == 'Linux'"
     assert "test -s coverage-reports/python-coverage.xml" in verify["run"]
     assert "test -s coverage-reports/frontend/lcov.info" in verify["run"]
 
     # Проверка стоит после создания обоих отчётов.
-    names = [str(step.get("name", "")) for step in checks]
+    names = [str(step.get("name", "")) for step in coverage]
     verified = names.index(str(verify["name"]))
     python_report = names.index("Тесты с покрытием (pytest)")
     frontend_report = names.index("Отчёт о покрытии интерфейса (c8)")
@@ -255,24 +256,24 @@ def test_coverage_reports_are_verified_in_the_required_job(workflow: dict) -> No
     assert frontend_report < verified
 
 
-def test_linux_test_run_produces_both_reports(workflow: dict) -> None:
+def test_coverage_run_produces_both_reports(workflow: dict) -> None:
     """Покрытие снимается существующим прогоном, а не отдельным набором тестов.
 
     Проверяется фактическая команда: покрытие Python по производственному пакету
     с ветвями, и LCOV по существующему Node-сценарию через c8.
     """
-    checks = steps(workflow["jobs"]["checks"])
-    coverage_step = next(step for step in checks if "покрытием" in str(step.get("name")))
-    command = coverage_step["run"]
+    coverage = steps(workflow["jobs"]["coverage"])
+    tests = next(step for step in coverage if "покрытием" in str(step.get("name")))
+    command = tests["run"]
 
     assert "--cov=anki_toolkit" in command, "Покрытие должно считаться по пакету, а не по тестам."
     assert "--cov-branch" in command
     assert "--cov-report=xml" in command
-    assert coverage_step["env"]["NODE_V8_COVERAGE"].startswith("${{ runner.temp }}")
+    assert tests["env"]["NODE_V8_COVERAGE"].startswith("${{ runner.temp }}")
 
     # LCOV создаётся отдельным шагом: иначе c8 записал бы в тот же каталог
     # собственное покрытие, и отчёт смешал бы данные двух процессов.
-    frontend = next(step for step in checks if "c8" in str(step.get("run", "")))
+    frontend = next(step for step in coverage if "c8" in str(step.get("run", "")))
     assert "--reporter=lcovonly" in frontend["run"]
     assert "--all" in frontend["run"], "Без --all непокрытые файлы исчезают из отчёта."
     assert "--src=frontend/src" in frontend["run"], (
@@ -281,10 +282,26 @@ def test_linux_test_run_produces_both_reports(workflow: dict) -> None:
     assert "env" not in frontend, "c8 не должен работать с включённым NODE_V8_COVERAGE."
     assert '--temp-directory="${{ runner.temp }}/v8-coverage"' in frontend["run"]
 
-    # Обычный шаг тестов на Linux не дублируется.
-    plain = [step for step in checks if str(step.get("name")) == "Тесты (pytest)"]
-    assert plain, "Не найдено задание проверок."
-    assert plain[0]["if"] == "runner.os != 'Linux'"
+
+def test_coverage_job_does_not_depend_on_optional_platforms(workflow: dict) -> None:
+    """Сканирование не зависит от macOS и других необязательных платформ.
+
+    Ruleset `Protect main` требует только ubuntu и windows. Ожидание macOS
+    однажды задержало анализ на сорок минут, поэтому покрытие вынесено в отдельное
+    Linux-задание, а сканирование зависит именно от него.
+    """
+    coverage = workflow["jobs"]["coverage"]
+
+    assert coverage["runs-on"] == "${{ matrix.os }}"
+    assert coverage["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
+    assert workflow["jobs"]["sonar"]["needs"] == "coverage"
+
+    # Матрица проверок сохраняет все три ОС: это её собственный контракт.
+    assert workflow["jobs"]["checks"]["strategy"]["matrix"]["os"] == [
+        "ubuntu-latest",
+        "windows-latest",
+        "macos-latest",
+    ]
 
 
 def test_reports_are_validated_before_scanning(workflow: dict) -> None:
