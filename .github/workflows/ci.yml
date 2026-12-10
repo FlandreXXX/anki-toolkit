@@ -66,7 +66,7 @@ jobs:
       - name: Установка Node.js для сборки окна Anki
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '24.24.0'
+          node-version: '26.14.0'
 
       # Версия pnpm объявлена только в frontend/package.json (packageManager).
       # Действие читает её оттуда и не принимает собственную версию, поэтому версия
