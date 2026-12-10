@@ -106,11 +106,40 @@ def test_sources_and_tests_do_not_overlap() -> None:
         assert (ROOT / surface).exists(), f"Область анализа отсутствует: {surface}"
 
 
+def within(relative: str, declared: list[str]) -> bool:
+    """Попадает ли файл в одну из перечисленных областей."""
+    return any(relative == item or relative.startswith(f"{item}/") for item in declared)
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    """Перевести шаблон Sonar (`**`, `*`, `?`) в регулярное выражение."""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**", index):
+            parts.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            parts.append("[^/]")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("".join(parts))
+
+
+def matches(relative: str, patterns: list[str]) -> bool:
+    """Попадает ли файл под один из шаблонов исключений."""
+    return any(_glob(pattern).fullmatch(relative) for pattern in patterns)
+
+
 def covered(relative: str) -> bool:
     """Попадает ли файл в одну из объявленных областей."""
     config = parse()
-    declared = paths(config["sonar.sources"]) + paths(config["sonar.tests"])
-    return any(relative == item or relative.startswith(f"{item}/") for item in declared)
+    return within(relative, paths(config["sonar.sources"]) + paths(config["sonar.tests"]))
 
 
 def test_product_and_test_surfaces_are_complete() -> None:
@@ -121,6 +150,9 @@ def test_product_and_test_surfaces_are_complete() -> None:
     той же поверхности не ломает проверку.
     """
     extensions = (".py", ".ts", ".js", ".tsx", ".jsx", ".svelte", ".html", ".yml", ".yaml")
+    config = parse()
+    product = paths(config["sonar.sources"])
+    surface_tests = paths(config["sonar.tests"])
     candidates = [
         item
         for pattern in ("src/anki_toolkit", "frontend/src", ".github/workflows")
@@ -133,22 +165,24 @@ def test_product_and_test_surfaces_are_complete() -> None:
         # Генерируемый вывод сборки исключается отдельно и проверяется ниже.
         if relative.startswith("src/anki_toolkit/resources/"):
             continue
-        assert covered(relative), f"Файл вне области анализа: {relative}"
+        assert within(relative, product), f"Файл вне области исходников: {relative}"
 
     # Сборочная конфигурация интерфейса: сознательно вне LCOV, но внутри анализа.
     for entry in ("frontend/index.html", "frontend/vite.config.ts"):
         assert (ROOT / entry).is_file(), f"Файл проекта отсутствует: {entry}"
-        assert covered(entry), f"Файл вне области анализа: {entry}"
+        assert within(entry, product), f"Файл вне области исходников: {entry}"
 
     # Тестовая поверхность не подменяется продуктовой: классификация проверяется
-    # независимо от объявления.
+    # независимо от объявления, поэтому перестановка `sonar.sources` и
+    # `sonar.tests` обязана ломать проверку.
     for relative in tracked("tests"):
         if not relative.endswith(extensions):
             continue
         assert not relative.startswith(("src/", "frontend/src/")), (
             f"Тестовый файл в продуктовой поверхности: {relative}"
         )
-        assert covered(relative), f"Тест вне области анализа: {relative}"
+        assert within(relative, surface_tests), f"Тест вне области тестов: {relative}"
+        assert not within(relative, product), f"Тест попал в область исходников: {relative}"
 
 
 def test_exclusions_are_limited_to_generated_and_local_material() -> None:
@@ -196,6 +230,19 @@ def test_exclusions_are_limited_to_generated_and_local_material() -> None:
     # Исключение из анализа не подменяется исключением из одной метрики.
     assert "sonar.coverage.exclusions" not in config
     assert "sonar.cpd.exclusions" not in config
+
+    # Исключения тестовой поверхности так же не могут задеть рукописные тесты:
+    # `**/*.py` проходил проверку наличия и убирал из анализа все тесты Python.
+    # Сравнение идёт по отслеживаемым файлам: исключаемое здесь генерируемое и
+    # локальное в Git отсутствует, поэтому под шаблон попадать не должно.
+    tracked_tests = [
+        item for item in tracked("tests") if item.endswith((".py", ".mjs", ".js", ".ts"))
+    ]
+    assert tracked_tests, "Git не вернул рукописных тестов: проверять нечего."
+    for relative in tracked_tests:
+        assert not matches(relative, excluded_tests), (
+            f"Написанный вручную тест исключён из анализа: {relative}"
+        )
 
 
 def test_coverage_report_paths_belong_to_the_configured_surface() -> None:

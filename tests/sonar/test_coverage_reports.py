@@ -465,3 +465,29 @@ def test_declaration_file_is_not_measured(project: Path) -> None:
     summary = frontend_summary(frontend_report(project, document), project)
 
     assert summary.files == 1
+
+
+@pytest.mark.parametrize("name", ["example.test.ts", "example-test.ts", "test.ts", "test-unit.ts"])
+def test_test_files_are_not_required_in_the_report(project: Path, name: str) -> None:
+    """Тестовые файлы c8 исключает по умолчанию, поэтому их нет в ожиданиях.
+
+    Шаблоны `**/*{.,-}test.{ext}` и `test{,-*}.{ext}` из `@istanbuljs/schema`
+    убирают эти имена из отчёта. Если ожидание строится только по расширению,
+    законный отчёт отвергается как неполный.
+    """
+    write(project / "frontend" / "src" / name, "export const testOnly = 1;\n")
+
+    summary = frontend_summary(
+        frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE)), project
+    )
+
+    assert summary.files == 1
+
+
+def test_omitted_production_file_still_fails_next_to_a_test_file(project: Path) -> None:
+    """Исключение тестов не отменяет полноту: пропуск продуктового файла — отказ."""
+    write(project / "frontend" / "src" / "example.test.ts", "export const testOnly = 1;\n")
+    write(project / "frontend" / "src" / "unused.ts", "export const unused = 2;\n")
+
+    with pytest.raises(ReportError, match=r"отсутствуют файлы проекта \(1\)"):
+        frontend_summary(frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE)), project)
