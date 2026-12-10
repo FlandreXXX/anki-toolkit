@@ -126,7 +126,9 @@ class JMdictArchive:
         self.compressed = stream.read(2) == b"\x1f\x8b"
         stream.seek(0)
         # Метаданные выпуска находятся перед корневым элементом.
-        with gzip.GzipFile(fileobj=stream) if self.compressed else nullcontext(stream) as document:
+        with (
+            gzip.GzipFile(fileobj=stream, mode="rb") if self.compressed else nullcontext(stream)
+        ) as document:
             try:
                 header = document.read(128 * 1024)
                 marker = re.search(rb"<!--(\s*JMdict created:.*?)-->", header, re.DOTALL)
@@ -157,7 +159,9 @@ class JMdictArchive:
         self.operation.report(Progress("validate", 0, unit="bytes"))
         try:
             with (
-                gzip.GzipFile(fileobj=self.stream) if self.compressed else nullcontext(self.stream)
+                gzip.GzipFile(fileobj=self.stream, mode="rb")
+                if self.compressed
+                else nullcontext(self.stream)
             ) as document:
                 while chunk := document.read(CHUNK):
                     size += len(chunk)

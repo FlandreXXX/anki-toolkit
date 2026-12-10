@@ -148,15 +148,17 @@ def test_huge_integer_is_invalid_json(tmp_path: Path) -> None:
 
 def test_deeply_nested_json_is_invalid_json(tmp_path: Path) -> None:
     """Чрезмерная вложенность даёт invalid_json, а не необработанный RecursionError."""
+    # Глубина с запасом выше предела декодера любой поддерживаемой версии: 3.15
+    # разбирает документ, который прежние версии отвергали по пределу рекурсии.
     path = tmp_path / "config.json"
-    path.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+    path.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
 
     with pytest.raises(ConfigFileError) as captured:
         load_config_file(path)
 
     assert captured.value.kind == "invalid_json"
     assert captured.value.parameter == str(path)
-    assert path.read_text(encoding="utf-8") == "[" * 20000 + "]" * 20000
+    assert path.read_text(encoding="utf-8") == "[" * 200000 + "]" * 200000
 
 
 @pytest.mark.parametrize(
