@@ -76,11 +76,13 @@ class _ArgumentParser(argparse.ArgumentParser):
         self._optionals.title = "ключи"
         self.add_argument("-h", "--help", action="help", help="показать эту справку и выйти")
 
-    def format_usage(self) -> str:
-        return super().format_usage().replace("usage: ", "использование: ", 1)
+    # Python 3.15 передаёт сюда готовый formatter: сигнатура принимает его
+    # прозрачно, чтобы переопределение оставалось совместимым с базовым методом.
+    def format_usage(self, *args: Any, **kwargs: Any) -> str:
+        return super().format_usage(*args, **kwargs).replace("usage: ", "использование: ", 1)
 
-    def format_help(self) -> str:
-        return super().format_help().replace("usage: ", "использование: ", 1)
+    def format_help(self, *args: Any, **kwargs: Any) -> str:
+        return super().format_help(*args, **kwargs).replace("usage: ", "использование: ", 1)
 
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)

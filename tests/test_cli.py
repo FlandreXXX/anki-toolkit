@@ -257,7 +257,9 @@ def test_deeply_nested_error_survives_json_mode(
 ) -> None:
     """Чрезмерная вложенность даёт документ ошибки, а не traceback."""
     path = tmp_path / "config.json"
-    path.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+    # Глубина с запасом выше предела декодера любой поддерживаемой версии: 3.15
+    # разбирает документ, который прежние версии отвергали по пределу рекурсии.
+    path.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
 
     code, document, err = run_json(capsys, ["config", "validate", "-c", str(path), "--json"])
 
