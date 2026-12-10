@@ -68,12 +68,18 @@ def test_sources_and_tests_do_not_overlap() -> None:
     sources = paths(config["sonar.sources"])
     tests = paths(config["sonar.tests"])
 
-    assert sources and tests
+    assert sources, "Не задана область исходников."
+    assert tests, "Не задана область тестов."
     for source in sources:
         for test in tests:
-            assert not (
-                source == test or source.startswith(f"{test}/") or test.startswith(f"{source}/")
-            ), f"Пересечение областей: {source!r} и {test!r}"
+            # Пересечение областей роняет анализ, а не остаётся спорной
+            # классификацией: сканер не индексирует файл дважды.
+            same = source == test
+            nested_source = source.startswith(f"{test}/")
+            nested_test = test.startswith(f"{source}/")
+            assert not (same or nested_source or nested_test), (
+                f"Пересечение областей: {source!r} и {test!r}"
+            )
 
     # Заявленные поверхности действительно существуют: опечатка в пути иначе
     # превратилась бы в молчаливо пустую область анализа.

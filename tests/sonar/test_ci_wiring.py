@@ -187,7 +187,9 @@ def test_scanning_waits_for_the_quality_gate(workflow: dict) -> None:
 
     assert "-Dsonar.qualitygate.wait=true" in args
     timeout = re.search(r"-Dsonar\.qualitygate\.timeout=(\d+)", args)
-    assert timeout and int(timeout.group(1)) <= 600
+    # Без ограничения времени прогон мог бы висеть на недоступном сервере.
+    assert timeout, "Не задан таймаут ожидания Quality Gate."
+    assert int(timeout.group(1)) <= 600
 
 
 def test_activation_switch_and_trust_boundary_are_declared(workflow: dict) -> None:
@@ -254,7 +256,8 @@ def test_linux_test_run_produces_both_reports(workflow: dict) -> None:
 
     # Обычный шаг тестов на Linux не дублируется.
     plain = [step for step in checks if str(step.get("name")) == "Тесты (pytest)"]
-    assert plain and plain[0]["if"] == "runner.os != 'Linux'"
+    assert plain, "Не найдено задание проверок."
+    assert plain[0]["if"] == "runner.os != 'Linux'"
 
 
 def test_reports_are_validated_before_scanning(workflow: dict) -> None:

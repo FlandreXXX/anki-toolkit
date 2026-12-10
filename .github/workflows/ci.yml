@@ -108,10 +108,15 @@ jobs:
         # ветвей Sonar видит только строки и завышает покрытие новых условий.
         # Переменная задана только этому шагу: c8 тоже написан на Node и иначе
         # записал бы в тот же каталог собственное покрытие.
+        # --locked запрещает досоздание окружения во время прогона, --no-build —
+        # сборку и исполнение setup-скриптов пакетов: окружение уже синхронизировано
+        # из uv.lock шагом выше, поэтому исполнять чужой код здесь не нужно.
         if: runner.os == 'Linux'
         env:
           NODE_V8_COVERAGE: ${{ runner.temp }}/v8-coverage
-        run: uv run --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
+        run: >-
+          uv run --locked --no-build --group visual pytest
+          --cov=anki_toolkit --cov-branch --cov-report=xml
 
       - name: Отчёт о покрытии интерфейса (c8)
         # --all обязателен: без него в отчёт попадают только исполненные файлы и

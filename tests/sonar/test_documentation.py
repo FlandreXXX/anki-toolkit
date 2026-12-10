@@ -72,7 +72,8 @@ def test_contributing_documents_the_coverage_commands(document: Path) -> None:
     assert "--cov-branch" in text
     assert "--cov-report=xml" in text
     assert "coverage-reports/python-coverage.xml" in text
-    assert "--all" in text and "c8" in text
+    assert "--all" in text
+    assert "c8" in text
     assert "coverage-reports/frontend/lcov.info" in text
     assert "tests/sonar/reports.py" in text
 
