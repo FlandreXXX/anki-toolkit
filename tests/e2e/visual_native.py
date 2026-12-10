@@ -286,8 +286,17 @@ _CONTOURS = """Array.from(document.querySelectorAll('#qa .anki-toolkit-pitch'), 
 })"""
 
 
-def _pitch_metrics(surface: QtSurface, count: int) -> list[dict[str, Any]]:
+def _pitch_metrics(
+    surface: QtSurface, count: int, *, side: str | None = None
+) -> list[dict[str, Any]]:
     surface.wait(f"document.querySelectorAll('#qa .contour-line path').length === {count}")
+    if side and count:
+        target = element(f"[data-toolkit-e2e={side}] .contour-line")
+        surface.evaluate(f"{target}.scrollIntoView({{block: 'center', behavior: 'instant'}})")
+        surface.wait(
+            f"(({target}).getBoundingClientRect().top < innerHeight"
+            f" && ({target}).getBoundingClientRect().bottom > 0)"
+        )
     surface.frame_ready()
     contours = surface.evaluate(_CONTOURS)
     assert len(contours) == count
@@ -370,11 +379,11 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
         layout.resize(*settings["viewport"])
         layout_surface = QtSurface(layout.preview_web)
         layout_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=front]'))")
-        result["layout_front"] = _pitch_metrics(layout_surface, expected)
+        result["layout_front"] = _pitch_metrics(layout_surface, expected, side="front")
         _screenshot(layout, reports / "pitch-layout-front.png", layout_surface)
         _qtest.mouseClick(layout.pform.preview_back, _qt.Qt.MouseButton.LeftButton)
         layout_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=back]'))")
-        result["layout_back"] = _pitch_metrics(layout_surface, expected * 2)
+        result["layout_back"] = _pitch_metrics(layout_surface, expected * 2, side="back")
         _screenshot(layout, reports / "pitch-layout-back.png", layout_surface)
     finally:
         layout.reject()
@@ -393,12 +402,12 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
         reviewer._showQuestion()
         review_surface = QtSurface(reviewer.web)
         review_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=front]'))")
-        result["reviewer_front"] = _pitch_metrics(review_surface, expected)
+        result["reviewer_front"] = _pitch_metrics(review_surface, expected, side="front")
         _screenshot(mw, reports / "pitch-reviewer-front.png", review_surface)
         cached = original.render_output()
         reviewer._showAnswer()
         review_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=back]'))")
-        result["reviewer_back"] = _pitch_metrics(review_surface, expected * 2)
+        result["reviewer_back"] = _pitch_metrics(review_surface, expected * 2, side="back")
         _screenshot(mw, reports / "pitch-reviewer-back.png", review_surface)
         assert original.render_output() is cached
 
@@ -503,7 +512,7 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
             requested = {"card_index": selected, "side": side}
             if pitch_field:
                 contours = _pitch_metrics(
-                    surface, settings["pitch_count"] * (2 if side == "back" else 1)
+                    surface, settings["pitch_count"] * (2 if side == "back" else 1), side=side
                 )
                 pitch = {
                     "pitch_field": pitch_field,
