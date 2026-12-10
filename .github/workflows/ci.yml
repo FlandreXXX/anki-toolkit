@@ -92,7 +92,50 @@ jobs:
         run: uv run --group visual pyright
 
       - name: Тесты (pytest)
+        # Linux снимает покрытие для SonarQube Cloud, остальные ОС — обычный прогон.
+        # Отдельное задание покрытия не создаётся: тот же сценарий уже исполняет
+        # продуктовый код, поэтому дополнительного прогона тестов не нужно.
+        if: runner.os != 'Linux'
         run: uv run --group visual pytest
+
+      - name: Тесты с покрытием (pytest)
+        # Покрытие снимается по производственному пакету: `--cov=anki_toolkit`
+        # исключает сами тесты из отчёта. NODE_V8_COVERAGE заставляет Node
+        # записывать покрытие каждого запуска, поэтому существующий сценарий
+        # геометрии (он вызывает настоящий contour.ts) попадёт в отчёт без
+        # нового набора тестов. Каталог вне репозитория: временные JSON не должны
+        # попадать в рабочую копию. --cov-branch важен для условий гейта: без
+        # ветвей Sonar видит только строки и завышает покрытие новых условий.
+        # Переменная задана только этому шагу: c8 тоже написан на Node и иначе
+        # записал бы в тот же каталог собственное покрытие.
+        if: runner.os == 'Linux'
+        env:
+          NODE_V8_COVERAGE: ${{ runner.temp }}/v8-coverage
+        run: uv run --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
+
+      - name: Отчёт о покрытии интерфейса (c8)
+        # --all обязателен: без него в отчёт попадают только исполненные файлы и
+        # покрытие выглядит лучше реального. --src задан от корня репозитория,
+        # поэтому пути в LCOV проект-относительные (`frontend/src/...`) и
+        # сопоставляются с файлами проекта в Sonar.
+        if: runner.os == 'Linux'
+        run: |
+          node frontend/node_modules/c8/bin/c8.js report --all --src=frontend/src \
+            --reporter=lcovonly --temp-directory="${{ runner.temp }}/v8-coverage" \
+            --report-dir=coverage-reports/frontend
+
+      # Отчёт о покрытии переносится в задание сканирования как артефакт этого же
+      # запуска. Имя содержит номер попытки: повторный прогон не должен подхватить
+      # данные предыдущего, а скачивание без указания run-id берёт только текущий
+      # запуск, поэтому артефакт чужого PR недоступен в принципе.
+      - name: Публикация отчётов о покрытии
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-reports-${{ github.run_attempt }}
+          path: coverage-reports/
+          if-no-files-found: error
+          retention-days: 7
 
       # Минимальная совместимость объявлена отдельно в requires-python и ботом не меняется,
       # поэтому при переходе линии разработки выше неё совместимость подтверждает прогон на
@@ -169,3 +212,102 @@ jobs:
       - name: Каталог и схемы из установленного колеса
         working-directory: ${{ runner.temp }}
         run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "import json,pathlib,subprocess,sys,zipfile; cli=[sys.executable,'-m','anki_toolkit','dictionary']; catalog=json.loads(subprocess.check_output(cli+['catalog','--json'],encoding='utf-8')); assert catalog['sources'][0]['id']=='kanjium'; p=pathlib.Path('проверка словаря.zip'); z=zipfile.ZipFile(p,'w'); z.writestr('index.json',json.dumps(dict(title='Проверка',format=3,revision='x'))); z.writestr('term_meta_bank_1.json',json.dumps([['語','pitch',dict(reading='ご',pitches=[dict(position=0)])]])); z.close(); result=json.loads(subprocess.check_output(cli+['verify','--archive',str(p),'--json'],encoding='utf-8')); assert result['archive']['statistics']['variants']==1"
+
+  # CI-based анализ SonarQube Cloud. Задание отделено от матрицы проверок, потому
+  # что ему нужен `id-token: write`: ни тесты, ни сборка не должны исполняться с
+  # правом получить токен, а OIDC живёт 30 минут, поэтому токен берётся шагом
+  # непосредственно перед сканированием. Сканирование одно на событие: Linux-only,
+  # после получения результатов тестов. Существующие имена обязательных заданий
+  # не меняются, поэтому обязательные контексты GitHub остаются прежними.
+  sonar:
+    name: Анализ SonarQube Cloud
+    # Зависимость от matrix-задания даёт запуск только после успешных проверок:
+    # отчёт без тестов описывал бы непроверенное состояние.
+    needs: checks
+    runs-on: ubuntu-latest
+    # Два условия запуска, и оба обязательны.
+    #
+    # 1. Переключатель активации. Пока Automatic Analysis включён на проекте,
+    #    запуск scanner валит сборку. Переменная репозитория — явный рубильник
+    #    владельца, видимый в настройках. При выключенном переключателе задания
+    #    нет вовсе, поэтому check-run Sonar отсутствует: это состояние «анализ не
+    #    выполнен», а не «успешно пропущен». Включать после отключения Automatic
+    #    Analysis для проекта, см. документацию для разработчика.
+    # 2. Доверенный источник. PR из форка не получает `id-token: write`, поэтому
+    #    Secretless analysis для него невозможен. Доверие определяется
+    #    репозиторием-источником, а не именем автора: ветви Renovate и Dependabot
+    #    приходят из этого же репозитория и остаются доверенными. Задание целиком
+    #    пропускается для форка, а не завершается «зелёным» без анализа: этот
+    #    контекст намеренно не является обязательным, обязательным становится
+    #    check-run приложения SonarQube Cloud.
+    if: >-
+      vars.SONAR_ANALYSIS_ENABLED == 'true' && (github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      # Только чтение репозитория для checkout и запрос OIDC-токена. Ничего больше:
+      # остальные разрешения здесь не нужны и не выдаются.
+      contents: read
+      id-token: write
+    steps:
+      # Полная история: сканеру нужна база сравнения для New Code и SCM blame.
+      - name: Извлечение репозитория
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Отчёт создан заданием проверок этого же запуска. Без run-id скачивание
+      # ограничено текущим запуском, поэтому данные другого PR или ревизии сюда
+      # попасть не могут. Ошибка скачивания роняет шаг: анализ без покрытия
+      # выдал бы ложный результат гейта.
+      - name: Загрузка отчётов о покрытии
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-reports-${{ github.run_attempt }}
+          path: coverage-reports
+
+      # Проверка до сканирования: отсутствующий, пустой или испорченный отчёт
+      # должен ронять шаг с причиной, а не превращаться в анализ без покрытия.
+      # Модуль использует только стандартную библиотеку, поэтому системного
+      # интерпретатора раннера достаточно: отдельного окружения не требуется.
+      - name: Проверка пригодности отчётов о покрытии
+        run: python3 -X utf8 tests/sonar/reports.py
+
+      # Временный токен запрашивается непосредственно перед сканированием: он живёт
+      # 30 минут, поэтому раннее получение истекло бы на долгом прогоне.
+      - name: Получение временного токена по OIDC
+        id: auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+        with:
+          # Токен остаётся выходом шага и передаётся только шагу сканирования.
+          # export-env: false не оставляет SONAR_TOKEN в окружении последующих шагов.
+          export-env: false
+
+      # Привязка к организации подтверждается на каждом прогоне: организация и
+      # project key заданы в sonar-project.properties, а не в workflow, но фактические
+      # значения из auth-action обязаны с ними совпасть. Расхождение означает другой
+      # binding и остановило бы анализ до отправки данных не в тот проект.
+      - name: Сверка привязки к организации
+        env:
+          ORGANIZATION: ${{ steps.auth.outputs.organization }}
+          PROJECT_KEY: ${{ steps.auth.outputs.project-key }}
+        run: |
+          set -eu
+          expected_organization=$(grep -m1 '^sonar\.organization=' sonar-project.properties | cut -d= -f2-)
+          expected_key=$(grep -m1 '^sonar\.projectKey=' sonar-project.properties | cut -d= -f2-)
+          test -n "$ORGANIZATION" && test -n "$PROJECT_KEY"
+          test "$ORGANIZATION" = "$expected_organization"
+          test "$PROJECT_KEY" = "$expected_key"
+
+      - name: Сканирование SonarQube Cloud
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          # Временный токен из предыдущего шага. Постоянного секрета нет.
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}
+        with:
+          # qualitygate.wait превращает неуспешный Quality Gate в отказ задания:
+          # без него успешная отправка отчёта выглядела бы как пройденный гейт.
+          # timeout ограничивает ожидание, чтобы прогон не висел.
+          args: >-
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300

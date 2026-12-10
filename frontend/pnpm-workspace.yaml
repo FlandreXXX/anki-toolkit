@@ -12,3 +12,14 @@ minimumReleaseAgeExclude:
   - svelte@5.60.2
   - "@lucide/svelte@1.87.0"
   - "@sveltejs/vite-plugin-svelte@7.3.3"
+
+# c8 (измерение покрытия существующего Node-сценария) приходит с test-exclude 8,
+# который объявляет устаревшие и уязвимые диапазоны glob и minimatch. Правка
+# ограничена путём test-exclude, поэтому остальные потребители этих пакетов
+# сохраняют собственные версии: `test-exclude` — единственная зависимость,
+# затронутая измерением покрытия. После выхода исправленных test-exclude/c8
+# правку следует снять.
+overrides:
+  test-exclude>glob: ^14.0.6
+  test-exclude>minimatch: ^11.0.8
+
