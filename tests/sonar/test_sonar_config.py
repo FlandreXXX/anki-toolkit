@@ -112,11 +112,19 @@ def within(relative: str, declared: list[str]) -> bool:
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
-    """Перевести шаблон Sonar (`**`, `*`, `?`) в регулярное выражение."""
+    """Перевести шаблон Sonar (`**`, `*`, `?`) в регулярное выражение.
+
+    `**/` означает ноль или более каталогов, поэтому слэш входит в необязательную
+    группу: иначе `tests/**/x.py` требовал бы два слэша и не совпадал бы с
+    `tests/x.py`, а исключение, которое Sonar применил бы, проверка бы пропустила.
+    """
     parts: list[str] = []
     index = 0
     while index < len(pattern):
-        if pattern.startswith("**", index):
+        if pattern.startswith("**/", index):
+            parts.append("(?:.*/)?")
+            index += 3
+        elif pattern.startswith("**", index):
             parts.append(".*")
             index += 2
         elif pattern[index] == "*":
@@ -134,6 +142,33 @@ def _glob(pattern: str) -> re.Pattern[str]:
 def matches(relative: str, patterns: list[str]) -> bool:
     """Попадает ли файл под один из шаблонов исключений."""
     return any(_glob(pattern).fullmatch(relative) for pattern in patterns)
+
+
+@pytest.mark.parametrize(
+    ("relative", "pattern", "expected"),
+    [
+        # `**/` означает ноль или более каталогов, а не два слэша подряд.
+        ("tests/x.py", "tests/**/x.py", True),
+        ("tests/a/b/x.py", "tests/**/x.py", True),
+        ("tests/other/y.py", "tests/**/x.py", False),
+        # `*` и `?` не переходят через границу каталога.
+        ("tests/a/x.py", "tests/*/x.py", True),
+        ("tests/a/b/x.py", "tests/*/x.py", False),
+        ("tests/ab.py", "tests/?.py", False),
+        # Хвостовой `**` покрывает и сам каталог, и вложенность.
+        ("tests/e2e/fixtures/word.json", "tests/e2e/fixtures/**", True),
+        ("tests/e2e/fixtures/a/word.json", "tests/e2e/fixtures/**", True),
+        # Шаблон по расширению обязан задевать тесты в любом каталоге.
+        ("tests/__init__.py", "**/*.py", True),
+    ],
+)
+def test_exclusion_glob_semantics(relative: str, pattern: str, expected: bool) -> None:
+    """Шаблоны исключений разбираются по правилам Sonar, а не по подобию.
+
+    Иначе проверка исключений пропускает шаблон, который Sonar применит: разница
+    между `**` и `**/` оставалась бы невидимой до первого такого исключения.
+    """
+    assert matches(relative, [pattern]) is expected
 
 
 def covered(relative: str) -> bool:
