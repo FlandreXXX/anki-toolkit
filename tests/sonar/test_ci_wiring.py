@@ -282,6 +282,12 @@ def test_coverage_run_produces_both_reports(workflow: dict) -> None:
     assert "env" not in frontend, "c8 не должен работать с включённым NODE_V8_COVERAGE."
     assert '--temp-directory="${{ runner.temp }}/v8-coverage"' in frontend["run"]
 
+    # Установка зависимостей не исполняет setup-скрипты пакетов: окружение уже
+    # закреплено в uv.lock, а исполнение чужого кода при установке — лишний риск.
+    sync = next(step for step in coverage if "uv sync" in str(step.get("run", "")))
+    assert "--locked" in sync["run"]
+    assert "--no-build" in sync["run"], "uv sync должен идти с --no-build."
+
 
 def test_coverage_job_does_not_depend_on_optional_platforms(workflow: dict) -> None:
     """Сканирование не зависит от macOS и других необязательных платформ.

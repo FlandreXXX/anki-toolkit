@@ -204,7 +204,10 @@ jobs:
           enable-cache: true
 
       - name: Синхронизация окружения из uv.lock
-        run: uv sync --locked --group visual
+        # --no-build не даёт uv исполнять setup-скрипты пакетов: зависимости
+        # закреплены в uv.lock, и исполнять их код при установке не нужно.
+        # Проект ставится в редактируемом режиме без сборки, этого достаточно тестам.
+        run: uv sync --locked --no-build --group visual
 
       - name: Установка Node.js для сборки окна Anki
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
