@@ -61,10 +61,10 @@ uv run --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
 
 Результат — `coverage-reports/python-coverage.xml` в формате Cobertura. Путь и параметры `branch` с `relative_files` объявлены в `[tool.coverage.run]` и `[tool.coverage.xml]` файла [pyproject.toml](../../pyproject.toml); относительные пути обязательны, иначе отчёт не сопоставится с файлами проекта на другой машине.
 
-TypeScript измеряется существующим сценарием геометрии: `tests/test_contour_geometry.py` исполняет настоящий `frontend/src/lib/pitch/contour.ts` в Node, поэтому отдельного набора тестов ради покрытия не нужно. Переменная `NODE_V8_COVERAGE` заставляет Node записывать покрытие каждого запуска, а `c8` превращает их в LCOV. Обе команды выполняются раздельно: `c8` тоже написан на Node и при включённой переменной записал бы в тот же каталог собственное покрытие.
+TypeScript измеряется существующим сценарием геометрии: `tests/test_contour_geometry.py` исполняет настоящий `frontend/src/lib/pitch/contour.ts` в Node, поэтому отдельного набора тестов ради покрытия не нужно. Переменная `NODE_V8_COVERAGE` заставляет Node записывать покрытие каждого запуска, а `c8` превращает их в LCOV. Обе команды выполняются раздельно: `c8` тоже написан на Node и при включённой переменной записал бы в тот же каталог собственное покрытие. CI снимает покрытие **всего** набора тестов с этой переменной; запуск одного сценария локально — сокращённый путь: форма отчёта та же, охват меньше.
 
 ```console
-NODE_V8_COVERAGE="$PWD/v8-coverage" uv run --group visual pytest tests/test_contour_geometry.py
+NODE_V8_COVERAGE="$PWD/v8-coverage" uv run --group visual pytest
 node frontend/node_modules/c8/bin/c8.js report --all --src=frontend/src --reporter=lcovonly --report-dir=coverage-reports/frontend --temp-directory="$PWD/v8-coverage"
 ```
 
@@ -87,7 +87,7 @@ uv run --no-project python -X utf8 tests/sonar/reports.py
 
 ## Анализ SonarQube Cloud
 
-Анализ выполняется в CI, а не автоматически. Канонические параметры — в `sonar-project.properties` в корне; там же организация, ключ проекта, области анализа, исключения и пути отчётов. Версия Python в `sonar.python.version` выводится из `requires-python` и `.python-version`; соответствие проверяет `tests/sonar/test_sonar_config.py`, поэтому при обновлении интерпретатора настройка не устаревает незаметно.
+Анализ рассчитан на запуск в CI, а не автоматически. Пока не изменены настройка проекта и переключатель активации ниже, не выполняется ни один из режимов. Канонические параметры — в `sonar-project.properties` в корне; там же организация, ключ проекта, области анализа, исключения и пути отчётов. Версия Python в `sonar.python.version` выводится из `requires-python` и `.python-version`; соответствие проверяет `tests/sonar/test_sonar_config.py`, поэтому при обновлении интерпретатора настройка не устаревает незаметно.
 
 Области анализа не пересекаются: `src/anki_toolkit`, `frontend/src`, `frontend/index.html`, `frontend/vite.config.ts` и `.github/workflows` — исходники, `tests` — тесты вместе с инфраструктурой стендов. Исключается только генерируемое и локальное: вывод сборки Vite и локальные фикстуры E2E. Написанный вручную код, включая UI-компоненты, остаётся в анализе.
 

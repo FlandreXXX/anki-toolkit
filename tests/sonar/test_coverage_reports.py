@@ -171,7 +171,7 @@ def test_xml_without_measured_lines_is_rejected(project: Path) -> None:
         f"</classes></package></packages></coverage>",
     )
 
-    with pytest.raises(ReportError, match=r"ни одного класса|нет измеренных строк"):
+    with pytest.raises(ReportError, match="нет измеренных строк"):
         python_summary(path, project)
 
 
@@ -220,6 +220,55 @@ def test_lcov_without_files_is_rejected(project: Path) -> None:
 
     with pytest.raises(ReportError, match="ни одного файла"):
         frontend_summary(path, project)
+
+
+def test_lcov_without_all_fails(project: Path) -> None:
+    """Отчёт, описывающий только исполненные файлы, обязан быть отвергнут.
+
+    Такой отчёт получается, если c8 запущен без `--all`: непокрытый код в него не
+    попадает, и покрытие выглядит лучше реального. Он проходит проверки измерений
+    (файл есть, строки есть, попадания есть), поэтому охват сверяется с фактическим
+    составом исходников.
+    """
+    # Два производственных файла, из которых отчёт описывает только один.
+    (project / "frontend" / "src").mkdir(parents=True)
+    (project / "frontend" / "src" / "used.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (project / "frontend" / "src" / "unused.ts").write_text(
+        "export const b = 2;\n", encoding="utf-8"
+    )
+    path = write(
+        project / FRONTEND_REPORT,
+        "TN:\nSF:frontend/src/used.ts\nDA:1,1\nBRDA:1,0,0,1\nend_of_record\n",
+    )
+
+    with pytest.raises(ReportError, match=r"отсутствуют файлы проекта \(1\)"):
+        frontend_summary(path, project)
+
+
+def test_lcov_with_every_analyzed_file_is_accepted(project: Path) -> None:
+    """Полный отчёт принимается, даже если часть файлов не покрыта.
+
+    Утвердительный контроль к предыдущей проверке: нулевое покрытие файла не
+    является дефектом отчёта, отсутствие файла — является.
+    """
+    (project / "frontend" / "src").mkdir(parents=True)
+    (project / "frontend" / "src" / "used.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (project / "frontend" / "src" / "unused.ts").write_text(
+        "export const b = 2;\n", encoding="utf-8"
+    )
+    # `.svelte` не анализируется ни анализатором, ни c8, поэтому не требуется.
+    (project / "frontend" / "src" / "Panel.svelte").write_text("<div/>\n", encoding="utf-8")
+    path = write(
+        project / FRONTEND_REPORT,
+        "TN:\n"
+        "SF:frontend/src/used.ts\nDA:1,1\nBRDA:1,0,0,1\nend_of_record\n"
+        "SF:frontend/src/unused.ts\nDA:1,0\nBRDA:1,0,0,0\nend_of_record\n",
+    )
+
+    summary = frontend_summary(path, project)
+
+    assert summary.files == 2
+    assert summary.covered == 1
 
 
 def test_malformed_lcov_record_is_rejected(project: Path) -> None:

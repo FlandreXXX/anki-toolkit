@@ -219,13 +219,40 @@ def test_coverage_reports_are_transferred_within_the_same_run(workflow: dict) ->
         if "download-artifact" in str(step.get("uses"))
     )
 
-    assert upload["with"]["name"] == "coverage-reports-${{ github.run_attempt }}"
+    # Имя привязано к запуску, а не к номеру попытки: повторный запуск только
+    # упавшего задания не перезапускает проверки, и артефакта с новым номером
+    # попытки просто не было бы.
+    assert upload["with"]["name"] == "coverage-reports-${{ github.run_id }}"
     assert upload["with"]["path"] == "coverage-reports/"
     # Отсутствие файлов роняет шаг, а не создаёт пустой артефакт.
     assert upload["with"]["if-no-files-found"] == "error"
-    assert download["with"]["name"] == "coverage-reports-${{ github.run_attempt }}"
+    assert download["with"]["name"] == "coverage-reports-${{ github.run_id }}"
     # Явный run-id не задаётся: скачивание ограничено текущим запуском.
     assert "run-id" not in download["with"]
+
+
+def test_coverage_reports_are_verified_in_the_required_job(workflow: dict) -> None:
+    """Наличие отчётов проверяется в обязательном задании, а не только на скане.
+
+    pytest-cov не роняет прогон при отсутствии данных: он печатает предупреждение,
+    удаляет недописанный файл и завершается успешно. Если проверять это лишь в
+    задании сканирования, при выключенном переключателе или для форка гарантия
+    покрытия не проверяется вообще.
+    """
+    checks = steps(workflow["jobs"]["checks"])
+    verify = next(step for step in checks if "Проверка отчётов о покрытии" in str(step.get("name")))
+
+    assert verify["if"] == "runner.os == 'Linux'"
+    assert "test -s coverage-reports/python-coverage.xml" in verify["run"]
+    assert "test -s coverage-reports/frontend/lcov.info" in verify["run"]
+
+    # Проверка стоит после создания обоих отчётов.
+    names = [str(step.get("name", "")) for step in checks]
+    verified = names.index(str(verify["name"]))
+    python_report = names.index("Тесты с покрытием (pytest)")
+    frontend_report = names.index("Отчёт о покрытии интерфейса (c8)")
+    assert python_report < verified
+    assert frontend_report < verified
 
 
 def test_linux_test_run_produces_both_reports(workflow: dict) -> None:

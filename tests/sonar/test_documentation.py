@@ -106,7 +106,7 @@ def test_contributing_documents_oidc_and_the_activation_switch(document: Path) -
     assert "OIDC" in text or "id-token" in text
     assert "SONAR_ANALYSIS_ENABLED" in text
     assert "Automatic Analysis" in text
-    assert "sonar.python.version" in text or "sonar.python.version" in text
+    assert "sonar.python.version" in text
 
 
 @pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])

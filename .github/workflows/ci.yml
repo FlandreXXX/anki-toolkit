@@ -129,15 +129,27 @@ jobs:
             --reporter=lcovonly --temp-directory="${{ runner.temp }}/v8-coverage" \
             --report-dir=coverage-reports/frontend
 
+      # pytest-cov не роняет прогон, если данных нет: он печатает предупреждение,
+      # удаляет недописанный файл и завершается успешно. Обнаруживать это на этапе
+      # сканирования поздно — оно может быть выключено переключателем или пропущено
+      # для форка, поэтому оба отчёта проверяются здесь, в обязательном задании.
+      - name: Проверка отчётов о покрытии
+        if: runner.os == 'Linux'
+        run: |
+          test -s coverage-reports/python-coverage.xml
+          test -s coverage-reports/frontend/lcov.info
+
       # Отчёт о покрытии переносится в задание сканирования как артефакт этого же
-      # запуска. Имя содержит номер попытки: повторный прогон не должен подхватить
-      # данные предыдущего, а скачивание без указания run-id берёт только текущий
-      # запуск, поэтому артефакт чужого PR недоступен в принципе.
+      # Принадлежность тому же запуску обеспечивает сам GitHub: артефакты привязаны
+      # к run_id, а скачивание без run-id ограничено текущим запуском, поэтому данные
+      # чужого PR недоступны. Имя содержит run_id, а не номер попытки: при повторном
+      # запуске только упавшего задания проверки не перезапускаются, и артефакт с
+      # номером попытки просто не существовал бы.
       - name: Публикация отчётов о покрытии
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-reports-${{ github.run_attempt }}
+          name: coverage-reports-${{ github.run_id }}
           path: coverage-reports/
           if-no-files-found: error
           retention-days: 7
@@ -268,7 +280,7 @@ jobs:
       - name: Загрузка отчётов о покрытии
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-reports-${{ github.run_attempt }}
+          name: coverage-reports-${{ github.run_id }}
           path: coverage-reports
 
       # Проверка до сканирования: отсутствующий, пустой или испорченный отчёт

@@ -73,10 +73,10 @@ uv run --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
 
 The result is `coverage-reports/python-coverage.xml` in Cobertura format. The path and the `branch`/`relative_files` settings are declared in `[tool.coverage.run]` and `[tool.coverage.xml]` of [pyproject.toml](pyproject.toml); relative paths are mandatory, otherwise the report cannot be matched to project files on another machine.
 
-TypeScript is measured by the existing geometry scenario: `tests/test_contour_geometry.py` executes the real `frontend/src/lib/pitch/contour.ts` in Node, so no separate test set is needed for coverage. `NODE_V8_COVERAGE` makes Node record coverage for every run, and `c8` turns those records into LCOV. The two commands run separately: `c8` is itself a Node program and would otherwise record its own coverage into the same directory.
+TypeScript is measured by the existing geometry scenario: `tests/test_contour_geometry.py` executes the real `frontend/src/lib/pitch/contour.ts` in Node, so no separate test set is needed for coverage. `NODE_V8_COVERAGE` makes Node record coverage for every run, and `c8` turns those records into LCOV. The two commands run separately: `c8` is itself a Node program and would otherwise record its own coverage into the same directory. CI records the coverage of the **whole** suite under that variable; running a single scenario locally is a shortcut that yields the same shape of report but covers less:
 
 ```console
-NODE_V8_COVERAGE="$PWD/v8-coverage" uv run --group visual pytest tests/test_contour_geometry.py
+NODE_V8_COVERAGE="$PWD/v8-coverage" uv run --group visual pytest
 node frontend/node_modules/c8/bin/c8.js report --all --src=frontend/src --reporter=lcovonly --report-dir=coverage-reports/frontend --temp-directory="$PWD/v8-coverage"
 ```
 
@@ -101,7 +101,7 @@ The check fails when a report is missing, empty, unparsable, contains absolute p
 
 ## SonarQube Cloud analysis
 
-Analysis runs in CI, not automatically. The canonical parameters live in `sonar-project.properties` at the repository root: organization, project key, analysis scope, exclusions and report paths. The Python version in `sonar.python.version` is derived from `requires-python` and `.python-version`; `tests/sonar/test_sonar_config.py` verifies the match, so the setting does not silently go stale when the interpreter is updated.
+Analysis is designed to run in CI, not automatically. It stays off until the project setting and the activation switch below are changed, so neither mode runs today. The canonical parameters live in `sonar-project.properties` at the repository root: organization, project key, analysis scope, exclusions and report paths. The Python version in `sonar.python.version` is derived from `requires-python` and `.python-version`; `tests/sonar/test_sonar_config.py` verifies the match, so the setting does not silently go stale when the interpreter is updated.
 
 Analysis scopes do not overlap: `src/anki_toolkit`, `frontend/src`, `frontend/index.html`, `frontend/vite.config.ts` and `.github/workflows` are sources, `tests` holds tests together with the stand infrastructure. Only generated and local material is excluded: the Vite build output and local E2E fixtures. Hand-written code, including UI components, stays in scope.
 

@@ -22,6 +22,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 PROPERTIES = ROOT / "sonar-project.properties"
 
+# Границы, которые поддерживает анализатор Python в SonarQube Cloud.
+# Верхняя граница подтверждена действующим анализом проекта: организация видит
+# код как совместимый с 3.10–3.15 по умолчанию, и именно этот диапазон анализатор
+# подставляет, когда sonar.python.version не задан. Нижняя граница 3.10 —
+# минимальная версия исходников, которую анализатор разбирает.
+SONAR_PYTHON_MIN = (3, 10)
+SONAR_PYTHON_MAX = (3, 15)
+
 
 def parse(path: Path = PROPERTIES) -> dict[str, str]:
     """Разобрать `sonar-project.properties` в отображение ключ → значение."""
@@ -179,6 +187,27 @@ def test_coverage_report_paths_match_the_sonar_properties() -> None:
     assert ignored.returncode == 0, "Отчёты о покрытии не исключены из Git."
 
 
+def test_report_path_is_declared_once_per_owner() -> None:
+    """Путь Python-отчёта совпадает у владельца настройки, Sonar и валидатора.
+
+    Значение задаётся в `[tool.coverage.xml]`, читается из
+    `sonar.python.coverage.reportPaths` и ожидается валидатором. Совпадение
+    проверяется явно: расхождение иначе всплыло бы только на упавшем шаге CI.
+    """
+    import tomllib
+
+    from tests.sonar.reports import FRONTEND_REPORT, PYTHON_REPORT
+
+    config = parse()
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    producer = pyproject["tool"]["coverage"]["xml"]["output"]
+
+    assert config["sonar.python.coverage.reportPaths"] == producer
+    assert producer == PYTHON_REPORT.as_posix()
+    # LCOV создаёт c8 из аргумента в workflow, поэтому путь сверяется с валидатором.
+    assert config["sonar.javascript.lcov.reportPaths"] == FRONTEND_REPORT.as_posix()
+
+
 def test_python_version_follows_the_supported_range() -> None:
     """Версия Python в конфигурации выводится из контракта поддержки проекта.
 
@@ -205,6 +234,29 @@ def test_python_version_follows_the_supported_range() -> None:
     assert config["sonar.python.version"] == expected, (
         "sonar.python.version не соответствует requires-python и .python-version."
     )
+
+    # Версии обязаны укладываться в диапазон, который анализатор SonarQube Cloud
+    # реально поддерживает. Без этой проверки конфигурация с неподдерживаемой
+    # версией прошла бы локально и упала бы только на сканировании.
+    configured = _lines(config["sonar.python.version"])
+    unsupported = [item for item in configured if item > SONAR_PYTHON_MAX]
+    assert not unsupported, (
+        f"Анализатор не поддерживает: {unsupported}; максимум {SONAR_PYTHON_MAX}."
+    )
+    assert configured[0] >= SONAR_PYTHON_MIN, (
+        f"Анализатор не поддерживает версии ниже {SONAR_PYTHON_MIN}."
+    )
+
+
+def _lines(value: str) -> list[tuple[int, int]]:
+    """Разобрать список версий анализатора в упорядоченный набор линий."""
+    result: list[tuple[int, int]] = []
+    for item in paths(value):
+        major, _, minor = item.partition(".")
+        assert major.isdigit() and minor.isdigit(), f"Ожидался формат X.Y: {item!r}"
+        result.append((int(major), int(minor)))
+    assert result, "Пустой список версий Python."
+    return result
 
 
 def _interval(start: tuple[int, int], end: tuple[int, int]) -> list[tuple[int, int]]:

@@ -125,8 +125,10 @@ def frontend_summary(path: Path = FRONTEND_REPORT, root: Path | None = None) -> 
 
     c8 без `--all` описывает только исполненные файлы, поэтому непокрытый
     производственный код исчезает из отчёта и покрытие выглядит лучше реального.
-    Наличие записей с нулевыми попаданиями — признак того, что `--all` применён и
-    отчёт охватывает файлы целиком.
+    Отчёт такого вида проходит любые проверки измерений: файлов больше нуля, строки
+    и ветви есть, попадания есть. Поэтому охват проверяется сравнением с фактическим
+    составом исходников: производственный TypeScript/JavaScript, который сканер
+    анализирует, обязан присутствовать в отчёте, даже с нулевым покрытием.
     """
     path = _require(path)
     root = root or Path.cwd()
@@ -161,9 +163,12 @@ def frontend_summary(path: Path = FRONTEND_REPORT, root: Path | None = None) -> 
             if len(fields) < 4:
                 raise ReportError(f"Некорректная запись BRDA: {record}")
             branches += 1
-            # Ветвь без попаданий помечается прочерком, а не нулём.
+            # Ветвь без попаданий помечается нулём или прочерком.
             if fields[3] not in {"-", "0"}:
                 covered_branches += 1
+        elif record == "end_of_record":
+            # Записи после закрытия файла не должны приписываться предыдущему.
+            current = None
 
     if not files:
         raise ReportError("В LCOV нет ни одного файла: измерять нечего.")
@@ -173,7 +178,44 @@ def frontend_summary(path: Path = FRONTEND_REPORT, root: Path | None = None) -> 
         raise ReportError("В LCOV нет ветвей: условия Quality Gate считались бы только по строкам.")
     if not executed:
         raise ReportError("Все строки LCOV с нулевыми попаданиями: сценарий не исполнял код.")
+
+    missing = _analyzed_but_absent(files, root)
+    if missing:
+        sample = ", ".join(sorted(missing)[:5])
+        raise ReportError(
+            f"В LCOV отсутствуют файлы проекта ({len(missing)}), покрытие завышено: {sample}. "
+            "Нужен запуск c8 с --all по всему frontend/src."
+        )
     return Summary(len(files), lines, covered, branches, covered_branches)
+
+
+# Расширения, которые разбирает анализатор JavaScript/TypeScript в SonarQube Cloud.
+# c8 покрывает то же семейство; `.svelte` не входит ни в один из списков.
+_COVERED_SUFFIXES = frozenset({".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts"})
+# Каталог производственного кода интерфейса: единственная поверхность, которую
+# измеряет существующий Node-сценарий.
+_FRONTEND_SOURCE = Path("frontend") / "src"
+
+
+def _analyzed_but_absent(recorded: set[str], root: Path) -> set[str]:
+    """Файлы производственного кода, отсутствующие в отчёте.
+
+    Сравнение идёт по фактическому дереву, а не по списку в конфигурации: иначе
+    добавленный файл молча выпадал бы из покрытия. Пути приводятся к одному виду,
+    потому что LCOV пишется с разделителями той ОС, где снималось покрытие.
+    """
+    normalized = {item.replace("\\", "/") for item in recorded}
+    missing: set[str] = set()
+    source = root / _FRONTEND_SOURCE
+    if not source.is_dir():
+        return missing
+    for candidate in source.rglob("*"):
+        if not candidate.is_file() or candidate.suffix not in _COVERED_SUFFIXES:
+            continue
+        relative = candidate.relative_to(root).as_posix()
+        if relative not in normalized:
+            missing.add(relative)
+    return missing
 
 
 def verify(root: Path | None = None) -> tuple[Summary, Summary]:
