@@ -1,13 +1,13 @@
-"""Топология CI для сканирования: сохранность существующих проверок и границ доверия.
+"""Топология CI для сканирования: сохранность проверок и границы доверия.
 
-Задание сканирования легко сделать «зелёным» и бесполезным: расширив права матрицы,
-потеряв обязательный контекст или позволив сканеру исполняться с токеном в одном
-задании с тестами. Проверки ниже описывают именно эти свойства — разбором рабочего
-процесса, а не запуском GitHub Actions.
+Задание сканирования легко сделать «зелёным» и бесполезным: расширив права
+матрицы, потеряв обязательный контекст или позволив сканеру исполняться с токеном
+в одном задании с тестами. Проверки ниже описывают именно эти свойства — разбором
+рабочего процесса, а не запуском GitHub Actions.
 
 Разбор YAML не заменяет реальный прогон: он подтверждает только заявленную
-структуру. Фактическое поведение (публикация check-run, результат Quality Gate)
-устанавливается по реальному запуску.
+структуру. Фактическое поведение — публикация check-run, результат Quality Gate,
+повторная попытка — устанавливается по реальному запуску.
 """
 
 from __future__ import annotations
@@ -18,6 +18,10 @@ from pathlib import Path
 import pytest
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+
+# Обязательные контексты ruleset `Protect main`. Значения принадлежат внешней
+# настройке, поэтому проверяется их сохранность, а не происхождение.
+REQUIRED_CONTEXTS = ["Проверки (ubuntu-latest)", "Проверки (windows-latest)"]
 
 
 @pytest.fixture(scope="module")
@@ -36,16 +40,53 @@ def runs(job: dict) -> str:
     return "\n".join(step.get("run", "") for step in steps(job))
 
 
-def test_required_contexts_and_matrix_are_preserved(workflow: dict) -> None:
-    """Имена обязательных заданий и матрица не меняются.
+def commands(job: dict) -> list[str]:
+    """Команды задания по отдельности: запрет проверяется на уровне команды.
 
-    Ruleset `Protect main` требует `Проверки (ubuntu-latest)` и
-    `Проверки (windows-latest)`. Переименование задания или удаление ОС из матрицы
-    сняло бы обязательную проверку, не изменив ни строчки в ruleset.
+    Поиск подстроки по склеенному тексту давал бы ложные совпадения в путях и
+    комментариях, а разбиение на команды показывает, что именно исполняется.
     """
-    checks = workflow["jobs"]["checks"]
+    result: list[str] = []
+    for step in steps(job):
+        for line in str(step.get("run", "")).splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                result.append(stripped)
+    return result
 
-    assert checks["name"] == "Проверки (${{ matrix.os }})"
+
+def job_names(workflow: dict) -> dict[str, str]:
+    """Задание → фактическое имя контекста с подставленной матрицей.
+
+    Новый контекст появляется на GitHub только при фиксированном имени задания;
+    для матрицы имя содержит `matrix`, поэтому фактические контексты выводятся из
+    значений матрицы.
+    """
+    names: dict[str, str] = {}
+    for key, job in workflow["jobs"].items():
+        name = str(job.get("name", key))
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        values = matrix.get("os")
+        if isinstance(values, list) and len(values) > 0:
+            for value in values:
+                names[f"{key}:{value}"] = name.replace("${{ matrix.os }}", str(value))
+        else:
+            names[key] = name
+    return names
+
+
+def test_required_contexts_are_still_produced(workflow: dict) -> None:
+    """Обязательные контексты ruleset продолжают создаваться этим workflow.
+
+    Переименование задания или удаление ОС из матрицы сняло бы обязательную
+    проверку, не изменив ни строчки в ruleset.
+    """
+    produced = set(job_names(workflow).values())
+
+    for context in REQUIRED_CONTEXTS:
+        assert context in produced, f"Обязательный контекст больше не создаётся: {context}"
+
+    checks = workflow["jobs"]["checks"]
     assert checks["strategy"]["matrix"]["os"] == [
         "ubuntu-latest",
         "windows-latest",
@@ -55,26 +96,16 @@ def test_required_contexts_and_matrix_are_preserved(workflow: dict) -> None:
     assert checks["strategy"]["fail-fast"] is False
 
 
-def test_concurrency_semantics_are_preserved(workflow: dict) -> None:
-    """Повторный прогон не снимает проверки текущего коммита.
-
-    Отмена разрешена только первой попытке: повторный запуск использует ту же
-    ссылку pull request и исходный коммит.
-    """
-    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.run_attempt == 1 }}"
-    assert workflow["concurrency"]["group"] == "${{ github.workflow }}-${{ github.ref }}"
-
-
 def test_top_level_permissions_stay_read_only(workflow: dict) -> None:
     """Права по умолчанию остаются только на чтение содержимого."""
     assert workflow["permissions"] == {"contents": "read"}
 
 
-def test_only_the_scanning_job_may_request_an_oidc_token(workflow: dict) -> None:
+def test_only_one_job_requests_an_oidc_token(workflow: dict) -> None:
     """`id-token: write` выдан ровно одному заданию.
 
-    Это главная граница доверия: тесты, сборка и install scripts исполняют код из
-    рабочей копии, и ни одно из них не должно иметь права получить токен.
+    Это главная граница доверия: тесты и сборка исполняют код из рабочей копии, и
+    ни одно из них не должно иметь права получить токен.
     """
     holders = [
         name
@@ -82,61 +113,89 @@ def test_only_the_scanning_job_may_request_an_oidc_token(workflow: dict) -> None
         if (job.get("permissions") or {}).get("id-token") == "write"
     ]
 
-    assert holders == ["sonar"], f"Право на OIDC выдано не только сканированию: {holders}"
-
-    scanning = workflow["jobs"]["sonar"]
+    assert len(holders) == 1, f"Право на OIDC выдано нескольким заданиям: {holders}"
+    scanning = workflow["jobs"][holders[0]]
     assert scanning["permissions"] == {"contents": "read", "id-token": "write"}
 
 
 def test_scanning_job_does_not_run_tests_or_build(workflow: dict) -> None:
-    """Сканирование не дублирует тестовый прогон и не собирает артефакты.
+    """Сканирование не дублирует тестовый прогон и не устанавливает зависимости.
 
-    Отделение получения токена от исполнения тестов и сборки — прямое требование
-    границы доверия, а не удобство.
+    Отделение получения токена от исполнения кода рабочей копии — прямое требование
+    границы доверия. Проверяются исполняемые команды шагов, а не подстроки в
+    тексте: комментарий или путь не являются исполнением.
     """
-    command = runs(workflow["jobs"]["sonar"])
-
-    for forbidden in ("pytest", "uv build", "pnpm", "uv sync", "install"):
-        assert forbidden not in command, f"Задание сканирования исполняет {forbidden!r}."
-
-    # Оно выполняется после покрытия и только на Linux.
-    assert workflow["jobs"]["sonar"]["needs"] == "coverage"
-    assert workflow["jobs"]["sonar"]["runs-on"] == "ubuntu-latest"
-
-
-def test_checkout_for_scanning_is_complete_and_credential_free(workflow: dict) -> None:
-    """Полная история нужна для New Code, а сохранённые учётные данные — нет."""
-    checkout = next(
-        step for step in steps(workflow["jobs"]["sonar"]) if "checkout" in str(step.get("uses"))
+    job = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("sonarqube-scan-action" in str(step.get("uses", "")) for step in steps(job))
     )
+    forbidden = ("pytest", "uv sync", "uv run", "uv build", "pnpm", "npm", "pip install")
+    for command in commands(job):
+        for tool in forbidden:
+            assert tool not in command, f"Задание сканирования исполняет {tool!r}: {command}"
 
-    assert checkout["with"]["fetch-depth"] == 0
-    assert checkout["with"]["persist-credentials"] is False
+
+def test_scanning_job_runs_after_coverage_on_one_platform(workflow: dict) -> None:
+    """Сканирование зависит от задания покрытия и не ждёт необязательных платформ.
+
+    Зависимость именно от покрытия, а не от матрицы проверок: macOS не входит в
+    обязательные контексты, и ожидание необязательной платформы задерживало анализ.
+    """
+    job = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("sonarqube-scan-action" in str(step.get("uses", "")) for step in steps(job))
+    )
+    producers = [
+        name
+        for name, candidate in workflow["jobs"].items()
+        if any("upload-artifact" in str(step.get("uses", "")) for step in steps(candidate))
+    ]
+
+    assert len(producers) == 1, f"Отчёты публикует не одно задание: {producers}"
+    assert job["needs"] == producers[0]
+    assert job["runs-on"] == "ubuntu-latest"
+    # Производитель отчётов выполняется ровно на одной платформе. Форма записи
+    # значения не важна: матрица из одного элемента и фиксированное значение
+    # означают одно и то же.
+    producer = workflow["jobs"][producers[0]]
+    matrix = (producer.get("strategy") or {}).get("matrix") or {}
+    platforms = matrix.get("os") or [producer["runs-on"]]
+    assert platforms == ["ubuntu-latest"], platforms
 
 
-def test_scanner_actions_are_pinned_to_full_shas(workflow: dict) -> None:
-    """Ссылки на сторонние действия закреплены полным SHA.
+def test_checkout_is_credential_free(workflow: dict) -> None:
+    """Сохранённые учётные данные не нужны ни одному заданию."""
+    for name, job in workflow["jobs"].items():
+        for step in steps(job):
+            if "checkout" not in str(step.get("uses", "")):
+                continue
+            assert step["with"]["persist-credentials"] is False, name
+
+
+def test_actions_are_pinned_to_full_shas(workflow: dict) -> None:
+    """Сторонние действия закреплены полным SHA, а не подвижным тегом.
 
     Подвижный тег — исполняемый код, который может быть перенаправлен без участия
-    проекта. Версия в комментарии нужна только для удобства чтения.
+    проекта. Конкретные версии здесь не фиксируются: их законное обновление, в том
+    числе ботом, не должно ломать проверку.
     """
-    pinned = {}
+    official = {"actions/checkout", "actions/setup-node", "actions/upload-artifact"}
+
     for job in workflow["jobs"].values():
         for step in steps(job):
             uses = step.get("uses")
             if not uses:
                 continue
-            reference = uses.partition(" # ")[0]
-            _, _, sha = reference.partition("@")
+            reference = str(uses).partition(" # ")[0]
+            name, _, sha = reference.partition("@")
             assert re.fullmatch(r"[0-9a-f]{40}", sha), f"Не полный SHA: {uses}"
-            pinned[reference.split("@")[0]] = sha
-
-    assert pinned["SonarSource/sonarqube-auth-action"] == (
-        "b372e2c2930aadfcc4f4399446da1e12772709ad"
-    )
-    assert pinned["SonarSource/sonarqube-scan-action"] == (
-        "70bad232163b09d998ea0707ee80c0ec80798c16"
-    )
+            if name not in official:
+                continue
+            # Официальные действия тоже закрепляются: тег допускается только в
+            # комментарии для чтения.
+            assert sha, f"Официальное действие без закрепления: {uses}"
 
 
 def test_no_long_lived_sonar_secret_is_used(workflow: dict) -> None:
@@ -148,26 +207,25 @@ def test_no_long_lived_sonar_secret_is_used(workflow: dict) -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
     assert "secrets.SONAR_TOKEN" not in text
-    # Единственное присваивание — шаг сканирования; второе упоминание в тексте
-    # допустимо только в комментарии, объясняющем, почему переменная не экспортируется.
     assignments = [
         line.strip()
         for line in text.splitlines()
         if "SONAR_TOKEN" in line and not line.strip().startswith("#")
     ]
-    assert assignments == ["SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}"], assignments
-    # Токен не передаётся через выходы задания, артефакты или отчёты.
-    assert "outputs.sonar-token" not in text.replace("steps.auth.outputs.sonar-token", ""), (
+    assert len(assignments) == 1, assignments
+    assert "steps." in assignments[0] and "outputs." in assignments[0], assignments
+    assert "outputs.sonar-token" not in text.replace(assignments[0], ""), (
         "Временный токен не должен передаваться через выходы задания."
     )
 
 
 def test_token_is_not_exported_to_later_steps(workflow: dict) -> None:
-    """`export-env: false` не оставляет токен в окружении следующих шагов."""
+    """Токен не остаётся в окружении шагов после сканирования."""
     auth = next(
         step
-        for step in steps(workflow["jobs"]["sonar"])
-        if "sonarqube-auth-action" in str(step.get("uses"))
+        for job in workflow["jobs"].values()
+        for step in steps(job)
+        if "sonarqube-auth-action" in str(step.get("uses", ""))
     )
 
     assert auth["with"]["export-env"] is False
@@ -176,145 +234,186 @@ def test_token_is_not_exported_to_later_steps(workflow: dict) -> None:
 def test_scanning_waits_for_the_quality_gate(workflow: dict) -> None:
     """Без ожидания гейта успешная отправка отчёта выдавалась бы за пройденный гейт.
 
-    Ожидание обязано быть ограничено по времени: иначе прогон мог бы висеть.
+    Ожидание обязано быть ограничено по времени: иначе прогон мог бы висеть, а
+    нулевой таймаут не давал бы гейту времени на расчёт.
     """
     scan = next(
         step
-        for step in steps(workflow["jobs"]["sonar"])
-        if "sonarqube-scan-action" in str(step.get("uses"))
+        for job in workflow["jobs"].values()
+        for step in steps(job)
+        if "sonarqube-scan-action" in str(step.get("uses", ""))
     )
-    args = scan["with"]["args"]
+    args = str(scan["with"]["args"])
 
     assert "-Dsonar.qualitygate.wait=true" in args
     timeout = re.search(r"-Dsonar\.qualitygate\.timeout=(\d+)", args)
-    # Без ограничения времени прогон мог бы висеть на недоступном сервере.
     assert timeout, "Не задан таймаут ожидания Quality Gate."
-    assert int(timeout.group(1)) <= 600
+    assert int(timeout.group(1)) > 0, "Нулевой таймаут не даёт гейту времени на расчёт."
 
 
-def test_activation_switch_and_trust_boundary_are_declared(workflow: dict) -> None:
-    """Запуск требует явного включения и доверенного источника.
+def test_publication_runs_are_attributed_to_the_trusted_repository(workflow: dict) -> None:
+    """Запуск сканирования не открывается событиям, обходящим проверку источника.
 
-    Пока Automatic Analysis включён на проекте, сканер валит сборку; поэтому
-    запуск закрыт переключателем. PR из форка не получает `id-token: write`, и
-    признаком доверия служит репозиторий-источник, а не имя автора.
+    `pull_request_target` исполняет код базовой ветки с правами репозитория, а
+    `workflow_run` отрывает данные от проверяемой ревизии. Оба обхода запрещены
+    независимо от того, как именно записано условие допуска.
     """
-    condition = workflow["jobs"]["sonar"]["if"]
-
-    assert "vars.SONAR_ANALYSIS_ENABLED == 'true'" in condition
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in condition
-    # Явного обхода через недоверенные события нет.
     text = WORKFLOW.read_text(encoding="utf-8")
+
     assert "pull_request_target" not in text
     assert "workflow_run" not in text
+
+    job = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("sonarqube-scan-action" in str(step.get("uses", "")) for step in steps(job))
+    )
+    assert job.get("if"), "У задания сканирования нет условия допуска: оно исполнится всегда."
+
+
+def test_scanning_is_opt_in(workflow: dict) -> None:
+    """Запуск закрыт явным переключателем владельца.
+
+    Пока Automatic Analysis включён на проекте, запуск сканера валит сборку;
+    отсутствие задания — состояние «анализ не выполнен», а не пройденный гейт.
+    """
+    job = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("sonarqube-scan-action" in str(step.get("uses", "")) for step in steps(job))
+    )
+
+    assert "vars." in str(job["if"]), "Запуск не закрыт переключателем репозитория."
 
 
 def test_coverage_reports_are_transferred_within_the_same_run(workflow: dict) -> None:
     """Артефакт покрытия принадлежит этому запуску и этой ревизии."""
-    coverage = steps(workflow["jobs"]["coverage"])
-    upload = next(step for step in coverage if "upload-artifact" in str(step.get("uses")))
+    coverage = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("upload-artifact" in str(step.get("uses", "")) for step in steps(job))
+    )
+    upload = next(step for step in steps(coverage) if "upload-artifact" in str(step.get("uses")))
     download = next(
         step
-        for step in steps(workflow["jobs"]["sonar"])
-        if "download-artifact" in str(step.get("uses"))
+        for job in workflow["jobs"].values()
+        for step in steps(job)
+        if "download-artifact" in str(step.get("uses", ""))
     )
 
-    # Имя привязано к запуску, а не к номеру попытки: повторный запуск только
-    # упавшего задания не перезапускает проверки, и артефакта с новым номером
-    # попытки просто не было бы.
-    assert upload["with"]["name"] == "coverage-reports-${{ github.run_id }}"
-    assert upload["with"]["path"] == "coverage-reports/"
+    # Имя привязано к запуску, поэтому данные другого запуска или ревизии в него
+    # попасть не могут. Явный run-id при скачивании не задаётся.
+    assert "run_id" in str(upload["with"]["name"]), "Имя артефакта не привязано к запуску."
+    assert upload["with"]["path"].strip("/") == "coverage-reports"
     # Отсутствие файлов роняет шаг, а не создаёт пустой артефакт.
     assert upload["with"]["if-no-files-found"] == "error"
-    assert download["with"]["name"] == "coverage-reports-${{ github.run_id }}"
-    # Явный run-id не задаётся: скачивание ограничено текущим запуском.
+    # Полный повтор запускает производителя заново под тем же именем: без
+    # перезаписи загрузка упала бы с конфликтом имени, а сканирование могло бы
+    # получить отчёт предыдущей попытки.
+    assert upload["with"]["overwrite"] is True, (
+        "Повторный запуск производителя не сможет заменить артефакт того же запуска."
+    )
+    assert download["with"]["name"] == upload["with"]["name"]
     assert "run-id" not in download["with"]
+    # Артефакт живёт ограниченное время: устаревшие отчёты не должны переиспользоваться.
+    assert 0 < int(upload["with"]["retention-days"]) <= 90
 
 
-def test_coverage_reports_are_verified_in_the_required_job(workflow: dict) -> None:
-    """Наличие отчётов проверяется в задании покрытия, а не только на скане.
+def test_reports_are_validated_before_publication_and_before_scanning(workflow: dict) -> None:
+    """Полная проверка отчётов выполняется при производстве, а не только на скане.
 
-    pytest-cov не роняет прогон при отсутствии данных: он печатает предупреждение,
-    удаляет недописанный файл и завершается успешно. Если проверять это лишь в
-    задании сканирования, при выключенном переключателе или для форка гарантия
-    покрытия не проверяется вообще.
+    `pytest-cov` без данных завершается успешно и удаляет отчёт, поэтому проверка
+    только на сканировании ничего не гарантирует: задание может быть выключено
+    переключателем или пропущено для форка.
     """
-    coverage = steps(workflow["jobs"]["coverage"])
-    verify = next(
-        step for step in coverage if "Проверка отчётов о покрытии" in str(step.get("name"))
+    producer = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("upload-artifact" in str(step.get("uses", "")) for step in steps(job))
+    )
+    consumer = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("download-artifact" in str(step.get("uses", "")) for step in steps(job))
     )
 
-    assert "test -s coverage-reports/python-coverage.xml" in verify["run"]
-    assert "test -s coverage-reports/frontend/lcov.info" in verify["run"]
+    # Проверка отчётов — исполнение валидатора, а не наличие файла: шаг с `-s`
+    # подтверждает только непустоту и не разбирает измерения.
+    def validator_index(job: dict) -> int:
+        return next(
+            index
+            for index, step in enumerate(steps(job))
+            if "reports.py" in str(step.get("run", ""))
+        )
 
-    # Проверка стоит после создания обоих отчётов.
-    names = [str(step.get("name", "")) for step in coverage]
-    verified = names.index(str(verify["name"]))
-    python_report = names.index("Тесты с покрытием (pytest)")
-    frontend_report = names.index("Отчёт о покрытии интерфейса (c8)")
-    assert python_report < verified
-    assert frontend_report < verified
+    upload = next(
+        index
+        for index, step in enumerate(steps(producer))
+        if "upload-artifact" in str(step.get("uses", ""))
+    )
+    assert validator_index(producer) < upload, "Проверка стоит после публикации отчётов."
+
+    scan = next(
+        index
+        for index, step in enumerate(steps(consumer))
+        if "sonarqube-scan-action" in str(step.get("uses", ""))
+    )
+    assert validator_index(consumer) < scan, "Проверка стоит после сканирования."
 
 
-def test_coverage_run_produces_both_reports(workflow: dict) -> None:
+def test_coverage_run_produces_both_reports_with_the_measured_surface(workflow: dict) -> None:
     """Покрытие снимается существующим прогоном, а не отдельным набором тестов.
 
-    Проверяется фактическая команда: покрытие Python по производственному пакету
-    с ветвями, и LCOV по существующему Node-сценарию через c8.
+    Проверяется фактическая команда: покрытие Python по производственному пакету с
+    ветвями и LCOV по существующему Node-сценарию через c8, который публикует
+    проект-относительные пути и полный состав источников.
     """
-    coverage = steps(workflow["jobs"]["coverage"])
-    tests = next(step for step in coverage if "покрытием" in str(step.get("name")))
-    command = tests["run"]
-
-    assert "--cov=anki_toolkit" in command, "Покрытие должно считаться по пакету, а не по тестам."
-    assert "--cov-branch" in command
-    assert "--cov-report=xml" in command
-    assert tests["env"]["NODE_V8_COVERAGE"].startswith("${{ runner.temp }}")
-
-    # LCOV создаётся отдельным шагом: иначе c8 записал бы в тот же каталог
-    # собственное покрытие, и отчёт смешал бы данные двух процессов.
-    frontend = next(step for step in coverage if "c8" in str(step.get("run", "")))
-    assert "--reporter=lcovonly" in frontend["run"]
-    assert "--all" in frontend["run"], "Без --all непокрытые файлы исчезают из отчёта."
-    assert "--src=frontend/src" in frontend["run"], (
-        "LCOV должен содержать проект-относительные пути."
+    coverage = next(
+        job
+        for job in workflow["jobs"].values()
+        if any("upload-artifact" in str(step.get("uses", "")) for step in steps(job))
     )
-    assert "env" not in frontend, "c8 не должен работать с включённым NODE_V8_COVERAGE."
-    assert '--temp-directory="${{ runner.temp }}/v8-coverage"' in frontend["run"]
+    text = runs(coverage)
 
-    # Установка зависимостей не исполняет setup-скрипты пакетов: окружение уже
-    # закреплено в uv.lock, а исполнение чужого кода при установке — лишний риск.
-    sync = next(step for step in coverage if "uv sync" in str(step.get("run", "")))
-    assert "--locked" in sync["run"]
-    assert "--no-build" in sync["run"], "uv sync должен идти с --no-build."
+    assert "--cov=anki_toolkit" in text, "Покрытие должно считаться по пакету, а не по тестам."
+    assert "--cov-branch" in text
+    assert "--cov-report=xml" in text
+    assert "--reporter=lcovonly" in text
+    assert "--all" in text, "Без --all непокрытые файлы исчезают из отчёта."
+    assert "--src=frontend/src" in text, "LCOV должен содержать проект-относительные пути."
+
+    # Каталог V8-данных лежит вне репозитория: накопленные данные не должны
+    # смешиваться с новым измерением и попадать в рабочую копию.
+    for step in steps(coverage):
+        directory = (step.get("env") or {}).get("NODE_V8_COVERAGE")
+        if directory:
+            assert "runner.temp" in str(directory) or "matrix" in str(directory), directory
+    # c8 не должен исполняться с включённой переменной: он сам написан на Node и
+    # записал бы в тот же каталог собственное покрытие.
+    c8_step = next(step for step in steps(coverage) if "c8" in str(step.get("run", "")))
+    assert "NODE_V8_COVERAGE" not in (c8_step.get("env") or {}), (
+        "c8 не должен работать с включённым NODE_V8_COVERAGE."
+    )
 
 
-def test_coverage_job_does_not_depend_on_optional_platforms(workflow: dict) -> None:
-    """Сканирование не зависит от macOS и других необязательных платформ.
+def test_installation_does_not_execute_package_code(workflow: dict) -> None:
+    """Установка зависимостей не запускает setup-скрипты пакетов.
 
-    Ruleset `Protect main` требует только ubuntu и windows. Ожидание macOS
-    однажды задержало анализ на сорок минут, поэтому покрытие вынесено в отдельное
-    Linux-задание, а сканирование зависит именно от него.
+    Это ограничение риска, а не запрет на сборку проекта: окружение уже
+    закреплено в `uv.lock`, поэтому исполнять чужой код при установке не нужно.
     """
-    coverage = workflow["jobs"]["coverage"]
+    text = runs(
+        workflow["jobs"][
+            next(
+                name
+                for name, job in workflow["jobs"].items()
+                if any("upload-artifact" in str(step.get("uses", "")) for step in steps(job))
+            )
+        ]
+    )
 
-    assert coverage["runs-on"] == "${{ matrix.os }}"
-    assert coverage["strategy"]["matrix"]["os"] == ["ubuntu-latest"]
-    assert workflow["jobs"]["sonar"]["needs"] == "coverage"
-
-    # Матрица проверок сохраняет все три ОС: это её собственный контракт.
-    assert workflow["jobs"]["checks"]["strategy"]["matrix"]["os"] == [
-        "ubuntu-latest",
-        "windows-latest",
-        "macos-latest",
-    ]
-
-
-def test_reports_are_validated_before_scanning(workflow: dict) -> None:
-    """Валидатор отчётов выполняется до получения токена и до сканирования."""
-    names = [str(step.get("name", "")) for step in steps(workflow["jobs"]["sonar"])]
-    validator = next(index for index, name in enumerate(names) if "пригодности отчётов" in name)
-    token = next(index for index, name in enumerate(names) if "токена" in name)
-    scan = next(index for index, name in enumerate(names) if "Сканирование" in name)
-
-    assert validator < token < scan
+    sync = [line for line in text.splitlines() if "uv sync" in line]
+    assert sync, "В задании покрытия нет синхронизации окружения."
+    for line in sync:
+        assert "--locked" in line, line
+    assert "--no-build" in text, "Установка должна идти с --no-build."

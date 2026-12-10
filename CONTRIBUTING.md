@@ -63,7 +63,7 @@ For changes to linguistic logic, dictionaries, or migrations, refer to the [anal
 
 ## Test coverage
 
-Coverage is collected on demand only, so ordinary checks do not pay for instrumentation and benchmarks are not distorted. Both reports are produced from a clean state and written to `coverage-reports/`, which is ignored by Git.
+Coverage is collected on demand only, so ordinary checks do not pay for instrumentation and benchmarks are not distorted. Both reports are produced from fresh data of one run and written to `coverage-reports/`, which is ignored by Git. Data accumulated by a previous run is not reused: a report assembled from mixed runs describes a state that is not being analyzed.
 
 Python is measured on the production package, so the tests themselves are not reported; both lines and branches are required:
 
@@ -73,14 +73,20 @@ uv run --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
 
 The result is `coverage-reports/python-coverage.xml` in Cobertura format. The path and the `branch`/`relative_files` settings are declared in `[tool.coverage.run]` and `[tool.coverage.xml]` of [pyproject.toml](pyproject.toml); relative paths are mandatory, otherwise the report cannot be matched to project files on another machine.
 
-TypeScript is measured by the existing geometry scenario: `tests/test_contour_geometry.py` executes the real `frontend/src/lib/pitch/contour.ts` in Node, so no separate test set is needed for coverage. `NODE_V8_COVERAGE` makes Node record coverage for every run, and `c8` turns those records into LCOV. The two commands run separately: `c8` is itself a Node program and would otherwise record its own coverage into the same directory. CI records the coverage of the **whole** suite under that variable; running a single scenario locally is a shortcut that yields the same shape of report but covers less:
+TypeScript is measured by the existing geometry scenario: `tests/test_contour_geometry.py` executes the real `frontend/src/lib/pitch/contour.ts` in Node, so no separate test set is needed for coverage. `NODE_V8_COVERAGE` makes Node record coverage for every run, and `c8` turns those records into LCOV. The two commands run separately: `c8` is itself a Node program and would otherwise record its own coverage into the same directory. CI records the coverage of the **whole** suite under that variable; running a single scenario locally is a shortcut that yields the same shape of report but covers less.
+
+The V8 directory must be new and must live outside the repository. The POSIX example below uses a temporary directory that is created again on every call:
 
 ```console
-NODE_V8_COVERAGE="$PWD/v8-coverage" uv run --group visual pytest
-node frontend/node_modules/c8/bin/c8.js report --all --src=frontend/src --reporter=lcovonly --report-dir=coverage-reports/frontend --temp-directory="$PWD/v8-coverage"
+v8=$(mktemp -d) && NODE_V8_COVERAGE="$v8" uv run --group visual pytest
+frontend/node_modules/.bin/c8 report --all --src=frontend/src --reporter=lcovonly \
+  --temp-directory="$v8" --report-dir=coverage-reports/frontend
+rm -rf "$v8"
 ```
 
-The result is `coverage-reports/frontend/lcov.info`. The `--all` flag is mandatory: without it only executed files are reported and coverage looks better than it is. Keep the `NODE_V8_COVERAGE` directory outside the repository.
+The command is invoked from the repository root: `--src` and `--report-dir` are resolved against the working directory, so the paths in LCOV stay project-relative. In PowerShell the same steps use a `%TEMP%` directory and c8 runs as `frontend/node_modules/.bin/c8`.
+
+The result is `coverage-reports/frontend/lcov.info`. The `--all` flag is mandatory: without it only executed files are reported and coverage looks better than it is.
 
 Before using either report, check that it is usable:
 
@@ -88,7 +94,7 @@ Before using either report, check that it is usable:
 uv run --no-project python -X utf8 tests/sonar/reports.py
 ```
 
-The check fails when a report is missing, empty, unparsable, contains absolute paths, references files that do not exist, or has no measured lines or branches.
+The check parses both reports completely and fails when a report is missing, empty, unparsable, contains absolute paths, references files outside the measured surface or files that do not exist, contains invalid numeric fields, duplicate records, branches on unmeasured lines, unterminated LCOV records, or does not describe the whole measured surface. A legitimate zero coverage of a single file and the absence of branches in a single file are not treated as a failure.
 
 ### What coverage includes and what it does not
 
@@ -101,25 +107,26 @@ The check fails when a report is missing, empty, unparsable, contains absolute p
 
 ## SonarQube Cloud analysis
 
-Analysis is designed to run in CI, not automatically. It stays off until the project setting and the activation switch below are changed, so neither mode runs today. The canonical parameters live in `sonar-project.properties` at the repository root: organization, project key, analysis scope, exclusions and report paths. The Python version in `sonar.python.version` is derived from `requires-python` and `.python-version`; `tests/sonar/test_sonar_config.py` verifies the match, so the setting does not silently go stale when the interpreter is updated.
+Analysis runs in CI, not automatically. The canonical parameters live in `sonar-project.properties` at the repository root: organization, project key, analysis scope, exclusions and report paths. The Python version in `sonar.python.version` is a declared value, and `tests/sonar/test_sonar_config.py` verifies that it matches `requires-python` and `.python-version`, so the setting does not silently go stale when the interpreter is updated.
 
 Analysis scopes do not overlap: `src/anki_toolkit`, `frontend/src`, `frontend/index.html`, `frontend/vite.config.ts` and `.github/workflows` are sources, `tests` holds tests together with the stand infrastructure. Only generated and local material is excluded: the Vite build output and local E2E fixtures. Hand-written code, including UI components, stays in scope.
 
-Authentication is OIDC without a long-lived secret. The `sonar` job receives `id-token: write` for the scan only, requests a temporary token immediately before it, and passes that token to a single step. There is no permanent `SONAR_TOKEN` in repository secrets, and there must not be one. Coverage reports are transferred from the same run as an artifact, so data from another revision is unreachable.
+Authentication is OIDC without a long-lived secret. The `sonar` job receives the `id-token: write` permission (it applies to the whole job, which is why the job runs neither tests nor dependency installation), requests a temporary token immediately before the scan, and passes that token to a single step. There is no permanent `SONAR_TOKEN` in repository secrets, and there must not be one. Coverage reports are transferred from the same run as an artifact, so data from another revision is unreachable.
 
-Analysis is enabled explicitly: the job runs only when the repository variable `SONAR_ANALYSIS_ENABLED=true`. While Automatic Analysis is enabled on the project the scanner must not run because it fails the build, so automatic analysis is disabled for the project first and only then is the variable set. With the switch off there is no job and no Sonar check run: that is the state "analysis did not run", not a passed gate.
+Analysis is enabled explicitly: the job runs only when the repository variable `SONAR_ANALYSIS_ENABLED=true`. Automatic Analysis is disabled for the project; without that, running the scanner alongside it would fail the build. With the switch off there is no job and no Sonar check run: that is the state "analysis did not run", not a passed gate. A missing or skipped analysis is not a successful Quality Gate.
 
-A pull request from a fork does not receive `id-token: write`, so it cannot be analyzed in this repository. The trust signal is the source repository, not the author name: Renovate and Dependabot branches come from this repository and are analyzed. For a fork the safe path is to move the reviewed revision into a trusted branch and open a pull request from it.
+A pull request from a fork does not receive `id-token: write`, so it cannot be analyzed in this repository. The trust signal is the source repository, not the author name: Renovate branches come from this repository and are analyzed. For a fork the safe path is to move the reviewed revision into a trusted branch and open a pull request from it.
 
-Switching and rollback:
+Operation and rollback:
 
 1. Confirm that the checks and coverage pass in an ordinary run.
-2. Disable Automatic Analysis for the project and **only then** set `SONAR_ANALYSIS_ENABLED=true`.
-3. To roll back, remove the variable or set it back to `false`: scanning stops, and the existing GitHub checks keep working. Automatic Analysis is restored after that, not simultaneously.
+2. Confirm that Automatic Analysis is disabled for the project, and **only then** set `SONAR_ANALYSIS_ENABLED=true`.
+3. For emergency shutdown, remove the variable or set it back to `false`: scanning stops, and the existing GitHub checks keep working.
+4. Account for the required context: `SonarCloud Code Analysis` is part of the `Protect main` ruleset. While it is there, a missing result blocks the merge, so turning the switch off is an emergency measure rather than a way around the gate. Restoring the merge is a separate owner decision about the set of required checks.
 
 Typical causes of empty coverage: the report was written to the wrong path, coverage was collected without `--cov=anki_toolkit` and included the tests, `relative_files` was disabled so absolute paths appear in the XML, `--all` was omitted for LCOV, or the coverage step failed and left an empty file. All of these are caught by `tests/sonar/reports.py`.
 
-The analysis result is published by the SonarQube Cloud app as a separate check on the commit; that check, not the success of the scanning step, reflects the Quality Gate. It becomes a required check only after the positive and negative scenarios are confirmed and the owner decides separately.
+The analysis result is published by the SonarQube Cloud app as a separate check on the commit; that check, not the success of the scanning step, reflects the Quality Gate. In the `Protect main` ruleset this context is already required together with `Проверки (ubuntu-latest)` and `Проверки (windows-latest)`.
 
 <a name="сборка-дистрибутивов"></a>
 
