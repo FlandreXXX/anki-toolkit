@@ -78,6 +78,18 @@ def test_contributing_documents_the_coverage_commands(document: Path) -> None:
     assert "tests/sonar/reports.py" in text
 
 
+def mentions(text: str, *alternatives: str) -> None:
+    """Утверждать, что документ содержит хотя бы один из вариантов формулировки.
+
+    Русский первоисточник и английский перевод называют одно и то же разными
+    словами, поэтому проверка идёт по набору допустимых формулировок, а не по
+    одной строке. Хелпер заменяет составные утверждения внутри тестов: иначе
+    отказ не говорил бы, какая именно формулировка отсутствует.
+    """
+    found = [item for item in alternatives if item in text]
+    assert found, f"Нет ни одной из формулировок: {alternatives}"
+
+
 @pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])
 def test_contributing_states_the_real_svelte_limitation(document: Path) -> None:
     """Ограничение Svelte названо прямо, а не обойдено формулировкой.
@@ -88,10 +100,10 @@ def test_contributing_states_the_real_svelte_limitation(document: Path) -> None:
     text = document.read_text(encoding="utf-8").lower()
 
     assert ".svelte" in text
-    assert "не измеряется" in text or "not measured" in text
-    assert "не анализируется" in text or "not analyzed" in text or "does not parse" in text
+    mentions(text, "не измеряется", "not measured")
+    mentions(text, "не анализируется", "not analyzed", "does not parse")
     # 80 % относятся к новому коду, а не ко всему проекту.
-    assert "новом коде" in text or "new code" in text
+    mentions(text, "новом коде", "new code")
 
 
 @pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])
@@ -103,23 +115,23 @@ def test_contributing_documents_oidc_and_the_activation_switch(document: Path) -
     text = document.read_text(encoding="utf-8")
 
     assert "sonar-project.properties" in text
-    assert "OIDC" in text or "id-token" in text
     assert "SONAR_ANALYSIS_ENABLED" in text
     assert "Automatic Analysis" in text
     assert "sonar.python.version" in text
+    mentions(text, "OIDC", "id-token")
 
 
 @pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])
 def test_contributing_documents_the_fork_path(document: Path) -> None:
     """Сценарий внешнего PR описан как ограничение с безопасным путём.
 
-    Assertion that a fork simply "passes" would be false: the PR receives no OIDC
-    token, so no analysis happens.
+    Утверждение, что форк просто «проходит», было бы ложным: PR не получает
+    OIDC-токен, поэтому анализ не выполняется.
     """
     text = document.read_text(encoding="utf-8")
 
-    assert "форк" in text or "fork" in text
-    assert "id-token" in text or "OIDC" in text
+    mentions(text, "форк", "fork")
+    mentions(text, "id-token", "OIDC")
 
 
 def test_russian_source_is_complete_and_english_matches_its_structure() -> None:
@@ -151,8 +163,9 @@ def test_verification_context_owns_the_new_evidence() -> None:
     assert "test_coverage_reports.py" in text
     assert "test_ci_wiring.py" in text
     assert "sonar-project.properties" in text
-    # Заявление о том, что задание сканирования уже обязательно, недопустимо.
-    assert "не является обязательным" in text or "not a branch-protection requirement" in text
+    # Заявление о том, что задание сканирования уже обязательно, недопустимо:
+    # контекст обязан прямо говорить, что обязательность не подтверждена.
+    mentions(text, "не является обязательным", "not a branch-protection requirement")
 
 
 def test_documented_links_resolve() -> None:

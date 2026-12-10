@@ -253,7 +253,8 @@ def _lines(value: str) -> list[tuple[int, int]]:
     result: list[tuple[int, int]] = []
     for item in paths(value):
         major, _, minor = item.partition(".")
-        assert major.isdigit() and minor.isdigit(), f"Ожидался формат X.Y: {item!r}"
+        assert major.isdigit(), f"Ожидался формат X.Y в major-части: {item!r}"
+        assert minor.isdigit(), f"Ожидался формат X.Y в minor-части: {item!r}"
         result.append((int(major), int(minor)))
     assert result, "Пустой список версий Python."
     return result
