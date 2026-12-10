@@ -73,12 +73,14 @@ def test_sources_and_tests_do_not_overlap() -> None:
     for source in sources:
         for test in tests:
             # Пересечение областей роняет анализ, а не остаётся спорной
-            # классификацией: сканер не индексирует файл дважды.
-            same = source == test
-            nested_source = source.startswith(f"{test}/")
-            nested_test = test.startswith(f"{source}/")
-            assert not (same or nested_source or nested_test), (
-                f"Пересечение областей: {source!r} и {test!r}"
+            # классификацией: сканер не индексирует файл дважды. Проверки
+            # разделены, чтобы отказ называл конкретный вид пересечения.
+            assert source != test, f"Область совпадает сама с собой: {source!r}"
+            assert not source.startswith(f"{test}/"), (
+                f"Исходники вложены в тесты: {source!r} внутри {test!r}"
+            )
+            assert not test.startswith(f"{source}/"), (
+                f"Тесты вложены в исходники: {test!r} внутри {source!r}"
             )
 
     # Заявленные поверхности действительно существуют: опечатка в пути иначе
