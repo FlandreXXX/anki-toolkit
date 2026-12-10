@@ -51,7 +51,8 @@ def test_cached_template_refreshes_after_writes_without_mixing_scripts(
     changed = default_config().to_mapping()
     changed["display"]["high_tone_color"] = "#000000"
     second = renderer.show(template, Config.from_mapping(changed), data)
-    assert _payloads(second)[0]["style"]["highColor"] == "#000000" and calls == [QUERY]
+    assert _payloads(second)[0]["style"]["highColor"] == "#000000"
+    assert calls == [QUERY]
     katakana = _payloads(_show(renderer, "モンク{文句}", data))[0]
     assert katakana["morae"] == ["モ", "ン", "ク"]
 

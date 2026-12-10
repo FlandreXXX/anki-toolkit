@@ -137,4 +137,5 @@ def test_visible_card(benchmark: BenchmarkFixture, browser_page: Page, tmp_path:
         return path.get_attribute("d") or ""
 
     expected = show()
-    assert expected and benchmark.pedantic(show, rounds=12) == expected
+    assert expected
+    assert benchmark.pedantic(show, rounds=12) == expected
