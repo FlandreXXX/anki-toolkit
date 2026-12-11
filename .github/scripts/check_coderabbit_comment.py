@@ -4,8 +4,8 @@
 Локальный режим `--comment-file` проверяет точное содержимое отчёта в UTF-8 без
 токена; `--previous-file` сверяет сохранность ранее опубликованных строк. Режим
 без `--comment-file` читает актуальное описание PR и комментарии обсуждения
-через GitHub API. Отсутствие отчёта допустимо; при его наличии формат и история
-обязательны.
+через GitHub API. Отсутствие отчёта допустимо; API проверяет текущий формат. Историю
+сравнивает локальный режим с явно переданным предыдущим снимком.
 
 Коды возврата: 0 — документ валиден, 1 — нарушение контракта,
 2 — проверка не выполнена.
@@ -14,6 +14,7 @@
 """
 
 import argparse
+import html
 import http.client
 import json
 import os
@@ -85,7 +86,7 @@ def positive_id(value):
 
 def displayed(text):
     """Отображаемый текст ячейки: без HTML-разметки."""
-    return MARKUP.sub("", text).strip()
+    return html.unescape(MARKUP.sub("", text)).strip()
 
 
 def iteration_number(digits):
@@ -258,15 +259,13 @@ def _row_key(line: Line) -> tuple[tuple[str, ...], tuple[str, ...]]:
 def validate_history(previous, current):
     """Сохранить ранее опубликованные строки при обновлении отчёта."""
     previous = normalize(previous)
-    if MARKER not in previous:
-        return []
     if marker_errors(previous):
         return ["предыдущий отчёт не содержит видимого маркера отдельной строкой"]
     old_rows, problems = report_table(parse(previous))
-    if old_rows is None:
+    if old_rows is None or problems:
         return ["предыдущий отчёт не содержит корректной таблицы: " + problems[0]]
     new_rows, problems = report_table(parse(normalize(current)))
-    if new_rows is None:
+    if new_rows is None or problems:
         return ["новый отчёт не содержит корректной таблицы: " + problems[0]]
     if len(new_rows) < len(old_rows):
         return ["предыдущие строки отчёта удалены"]
@@ -307,6 +306,20 @@ def validate_comment_file(comment_path, previous_path):
     return problems
 
 
+def rate_limit_delay(headers):
+    """Не ждать дольше минуты за попытку и не повторять запрос до снятия лимита."""
+    seconds = headers.get("Retry-After")
+    if seconds is not None and re.fullmatch(r"[0-9]{1,3}", seconds):
+        delay = int(seconds)
+    elif headers.get("X-RateLimit-Remaining") == "0" and re.fullmatch(
+        r"[0-9]{1,12}", headers.get("X-RateLimit-Reset", "")
+    ):
+        delay = max(0, int(headers["X-RateLimit-Reset"]) - int(time.time()))
+    else:
+        return None
+    return delay if delay <= 60 else None
+
+
 def get_json(path, token):
     request = urllib.request.Request(
         API + path,
@@ -319,6 +332,7 @@ def get_json(path, token):
     )
     opener = urllib.request.build_opener(NoRedirect)
     for attempt in range(3):
+        delay = 0.1 * (attempt + 1)
         try:
             with opener.open(request, timeout=30) as response:
                 if 500 <= response.status <= 599:
@@ -328,8 +342,13 @@ def get_json(path, token):
                 else:
                     return json.load(response), response.headers.get("Link")
         except urllib.error.HTTPError as exc:
-            retry = 500 <= exc.code <= 599
             exc.close()
+            retry = 500 <= exc.code <= 599
+            if exc.code in (403, 429):
+                wait = rate_limit_delay(exc.headers)
+                if wait is not None:
+                    delay = wait
+                    retry = True
             if not retry:
                 raise CheckError("GitHub API вернул неожиданный HTTP-статус") from None
         except (OSError, urllib.error.URLError, http.client.HTTPException):
@@ -337,7 +356,7 @@ def get_json(path, token):
         except (ValueError, UnicodeError):
             raise CheckError("Некорректный JSON GitHub API") from None
         if retry and attempt < 2:
-            time.sleep(0.1 * (attempt + 1))
+            time.sleep(delay)
             continue
         # Исключения могут содержать URL, тело ответа или токен.
         raise CheckError("Не удалось получить ответ GitHub API после повторов") from None
@@ -409,7 +428,17 @@ def list_comments(repository, number, token):
 
 def validate_comments(comments, author_id):
     """Отчёт: отсутствие допустимо; найденный — единственный, авторский и валидный."""
-    marked = [comment for comment in comments if MARKER in comment["body"]]
+    marked = []
+    for comment in comments:
+        body = comment["body"]
+        if MARKER in body or (
+            TABLE_COLUMNS[0] in body
+            and any(
+                line.kind == TABLE_HEADER and line.cells == TABLE_COLUMNS and not line.context
+                for line in parse(normalize(body))
+            )
+        ):
+            marked.append(comment)
     if len(marked) > 1:
         return ["Найдено несколько служебных комментариев CodeRabbit"]
     if not marked:
@@ -506,6 +535,8 @@ def run(env):
         raise CheckError("Некорректный PR при повторном чтении") from exc
     if not positive_id(after[0]) or not positive_id(after[1]) or after != before:
         raise CheckError("PR изменился во время проверки: запустите её повторно")
+    if comments != list_comments(repository, number, token):
+        raise CheckError("Комментарии изменились во время проверки: запустите её повторно")
     return problems
 
 

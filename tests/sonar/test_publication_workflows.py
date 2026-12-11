@@ -141,7 +141,11 @@ def assert_trusted(workflow: dict) -> None:
     assert job["name"] == "Доверенная структура PR"
     assert job["runs-on"] == "ubuntu-latest"
     assert effective_permissions(workflow, job) == READ_ONLY
-    assert_shape(workflow, job)
+    assert (
+        job.get("if")
+        == "github.event.pull_request.base.ref == github.event.repository.default_branch"
+    )
+    assert_shape(workflow, {key: value for key, value in job.items() if key != "if"})
     assert actions(job) == [CHECKOUT, ""]
     checkout = checkout_step(job)
     # Точный набор параметров: лишний path изменил бы расположение репозитория.
@@ -157,7 +161,11 @@ def test_candidate_workflow_checks_published_objects_with_pr_code() -> None:
 
 
 def test_trusted_workflow_uses_only_the_exact_base_sha() -> None:
-    assert_trusted(load(TRUSTED))
+    workflow = load(TRUSTED)
+    assert_trusted(workflow)
+    del only_job(workflow)["if"]
+    with pytest.raises(AssertionError):
+        assert_trusted(workflow)
 
 
 def test_semantics_do_not_depend_on_key_order_or_sequence_style() -> None:

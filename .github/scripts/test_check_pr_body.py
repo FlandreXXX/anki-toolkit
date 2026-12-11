@@ -596,6 +596,8 @@ class PrBodyContractTests(unittest.TestCase):
         self.assertTrue(any("Вывод" in error for error in validate(body_with(duplicated))))
 
     def test_measured_scenarios_are_independent(self):
+        mixed = MEASURED.replace("###", "- Сценарий: первый\n\n###")
+        self.assertTrue(any("Регрессии" in p for p in validate(body_with(mixed))))
         secondary = "\n### `stats.cold` · профиль `cold`\n- Сценарий: `stats.cold`"
         problems = validate(body_with(MEASURED + secondary))
         self.assertTrue(any("stats.cold" in p and "Регрессии" in p for p in problems), problems)
@@ -628,7 +630,14 @@ class PrBodyContractTests(unittest.TestCase):
                 self.assertEqual(validate(body_with(performance)), [])
 
     def test_implicit_reference_pairs(self):
-        invalid = ("#123", "owner/repo#123", "См. #123.", "См. owner/repo#123.")
+        invalid = (
+            "`#123``",
+            "``#123`",
+            "#123",
+            "owner/repo#123",
+            "См. #123.",
+            "См. owner/repo#123.",
+        )
         for text in invalid:
             with self.subTest(text=text):
                 body = replace_section(valid_body(), "Реализация", text)
@@ -637,6 +646,7 @@ class PrBodyContractTests(unittest.TestCase):
             "№123",
             r"\#123",
             "`#123`",
+            "``код ` #123``",
             "[PR №15](https://github.com/FlandreXXX/anki-toolkit/pull/15)",
             "[#123](https://github.com/FlandreXXX/anki-toolkit/issues/123)",
             "https://example.com/path#123",
@@ -945,6 +955,7 @@ atexit.register(record)
                 "https://api.github.com/repos/owner/repo/pulls/17",
                 "https://api.github.com/repos/owner/repo/issues/17/comments?per_page=100&page=1",
                 "https://api.github.com/repos/owner/repo/pulls/17",
+                "https://api.github.com/repos/owner/repo/issues/17/comments?per_page=100&page=1",
             ],
         )
 

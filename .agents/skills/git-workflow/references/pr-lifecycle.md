@@ -474,7 +474,8 @@ owned by the active ruleset and are read from it, not from this summary.
   `edited`, `synchronize`, `reopened` and `ready_for_review`. It is a candidate check and
   not independent evidence: the candidate can change the validator.
 - `Доверенная структура PR` (`.github/workflows/pr-body-trusted.yml`,
-  `pull_request_target`) checks the same published objects with only the exact base SHA.
+  `pull_request_target`) checks the same published objects with only the exact base SHA
+  for PRs targeting the default branch. For other targets only the candidate check applies.
   It does not fetch or execute head code, head artefacts, imports or caches; its token is
   read-only and is not persisted. A validator changed in the PR affects this check only
   after merge.

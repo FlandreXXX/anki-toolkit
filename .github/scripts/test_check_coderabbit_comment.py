@@ -395,13 +395,28 @@ class ReportFormatTests(unittest.TestCase):
         self.assertEqual(check.validate_comment(long), [])
 
     def test_previous_format_must_be_valid(self):
-        previous = "нет отчёта"
-        self.assertEqual(check.validate_history(previous, report(CR_ROW)), [])
+        for previous in ("нет отчёта", MARKED.replace(CR_MARKER, ""), MARKED + "\n\n" + CR_ROW):
+            self.assertTrue(check.validate_history(previous, MARKED), previous)
         broken = CR_MARKER + "\n\nнет таблицы"
         self.assertTrue(check.validate_history(broken, report(CR_ROW)))
 
 
 class CommentIdentityTests(unittest.TestCase):
+    def test_missing_marker(self):
+        for marker in ("", "<!-- coderabbit-dispositio -->"):
+            self.assertTrue(
+                check.validate_comments([comment(1, body=MARKED.replace(CR_MARKER, marker))], 1)
+            )
+        self.assertEqual(check.validate_comments([comment(1, body="> " + CR_HEADER)], 1), [])
+
+    def test_blank_cells(self):
+        for value in ("&nbsp;", "&#160;", "<b>&#xA0;</b>"):
+            self.assertTrue(
+                check.validate_comment(
+                    report(f"| 1 · `01234567` | major | a.py | {value} | confirmed | y |")
+                )
+            )
+
     def test_duplicate_and_author_id_not_login(self):
         self.assertTrue(check.validate_comments([comment(1), comment(2)], 1))
         self.assertTrue(check.validate_comments([comment(1, author=2)], 1))
@@ -645,6 +660,22 @@ class RequestTests(unittest.TestCase):
 
     @patch.object(check.time, "sleep")
     @patch("urllib.request.build_opener")
+    def test_rate_limit_with_delay(self, opener, sleep):
+        with patch.object(check.time, "time", return_value=100):
+            headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "115"}
+            self.assertEqual(check.rate_limit_delay(headers), 15)
+        for invalid in ("61", "-1", "9" * 5000):
+            self.assertIsNone(check.rate_limit_delay({"Retry-After": invalid}))
+        for code in (403, 429):
+            error = self.http_error(code)
+            error.headers["Retry-After"] = "2"
+            opener.return_value.open.side_effect = [error, self.Response(b"{}")]
+            self.assertEqual(check.get_json("/test", "secret"), ({}, None))
+            sleep.assert_called_once_with(2)
+            sleep.reset_mock()
+
+    @patch.object(check.time, "sleep")
+    @patch("urllib.request.build_opener")
     def test_http_4xx_and_redirect_fail_without_retry(self, opener, sleep):
         for code in (302, 400, 403, 404, 429):
             with self.subTest(code=code):
@@ -709,7 +740,12 @@ class PublishedPrTests(unittest.TestCase):
         }
 
     def execute(self, actual, comments=None):
-        responses = [(actual, None), (comments or [], None), (copy.deepcopy(actual), None)]
+        responses = [
+            (actual, None),
+            (comments or [], None),
+            (copy.deepcopy(actual), None),
+            (comments or [], None),
+        ]
         with patch.object(check, "get_json", side_effect=responses):
             return check.run(self.env)
 
@@ -774,6 +810,15 @@ class PublishedPrTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
         self.assertNotIn("secret", stderr.getvalue())
         self.assertIn("Не удалось проверить публикацию", stderr.getvalue())
+
+    def test_changed_comments_are_rejected(self):
+        for updated in ([], [comment(1, body="изменено")]):
+            responses = [(pr(), None), ([comment(1)], None), (pr(), None), (updated, None)]
+            with (
+                patch.object(check, "get_json", side_effect=responses),
+                self.assertRaises(check.CheckError),
+            ):
+                check.run(self.env)
 
     def test_pr_changes_during_pagination_are_rejected(self):
         changed = pr()

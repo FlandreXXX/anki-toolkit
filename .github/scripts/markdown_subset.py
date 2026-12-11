@@ -777,8 +777,10 @@ def fields(lines: tuple[Line, ...] | list[Line]) -> dict[str, list[str]]:
 def scenario_blocks(lines: tuple[Line, ...] | list[Line]) -> list[tuple[str, list[Line]]]:
     """Блоки `### …` отдельных сценариев производительности по порядку."""
     blocks: list[tuple[str, list[Line]]] = []
-    for line in lines:
+    for index, line in enumerate(lines):
         if line.kind == HEADING and line.level == 3 and not line.context:
+            if not blocks and "Сценарий" in fields(lines[:index]):
+                blocks.append(("", list(lines[:index])))
             blocks.append((line.name, []))
         elif blocks:
             blocks[-1][1].append(line)
