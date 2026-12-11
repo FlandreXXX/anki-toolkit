@@ -20,6 +20,12 @@ build/
 .coverage
 htmlcov/
 
+# Отчёты о покрытии и рабочий каталог сканера: собираются заново на каждый прогон
+# и не являются исходниками. Общий каталог один для Python и frontend, см.
+# sonar-project.properties.
+/coverage-reports/
+/.scannerwork/
+
 # Артефакты macOS: служебный индекс Finder и метаданные файлов.
 .DS_Store
 ._*

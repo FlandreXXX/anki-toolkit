@@ -1,0 +1,37 @@
+name: Доверенный контракт описания PR
+# Доверенный рабочий процесс исполняет только валидатор из точного base SHA: код,
+# артефакты, импорты и кэши head PR не скачиваются и не исполняются. API-данные
+# обрабатываются как данные. Токен только читает и не сохраняется в рабочей копии.
+# До слияния этого файла с base первый доверенный запуск на PR не доказуем; порядок
+# активации описан в .agents/skills/git-workflow/references/pr-lifecycle.md, § 11.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-body-trusted-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-body-trusted:
+    name: Доверенная структура PR
+    if: github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Получить доверенный валидатор из base
+        # Точный base SHA, head PR не скачивается. S7631 — ложное срабатывание
+        # на сам шаг получения репозитория в pull_request_target.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 NOSONAR(S7631)
+        with:
+          ref: ${{ github.event.pull_request.base.sha }} # NOSONAR(S7631)
+          persist-credentials: false
+      - name: Проверить опубликованные описание и комментарий валидатором base
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check_coderabbit_comment.py

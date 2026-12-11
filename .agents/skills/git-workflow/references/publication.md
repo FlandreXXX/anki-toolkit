@@ -154,6 +154,10 @@ the default branch.
 1. Perform the applicable checks from their actual owners (`AGENTS.md`,
    the documentation of the affected area, the repository CI). The skill does not substitute the set
    of checks and does not decide which checks are needed.
+   Before publishing a PR description or a CodeRabbit report, the exact payload must pass
+   its local validator per [`pr-body.md`](pr-body.md), § 7 and
+   [`../../coderabbit-review/references/review-report.md`](../../coderabbit-review/references/review-report.md), § 6;
+   an unavailable validation blocks publication.
 2. Review the final diff as a whole, not only the list of files.
 3. Establish the state of the index **before** adding:
 
@@ -376,6 +380,14 @@ the commit is created in the working branch of the current task
 the push is performed to the established actual write location and the target reference
 the actual SHA of the remote branch equals the expected local HEAD
 ```
+
+The published description and the optional report are not part of this predicate: for a
+new branch the PR does not exist yet, so requiring their published state here would
+make the sequence circular. Their mandatory validation is not removed — it stays with
+its owners and is performed when the object itself is published or updated:
+[`pr-body.md`](pr-body.md), § 7 for the description and
+[`../../coderabbit-review/references/review-report.md`](../../coderabbit-review/references/review-report.md),
+§ 6 for the report.
 
 Only after this, move to the PR lifecycle
 ([`pr-lifecycle.md`](pr-lifecycle.md)) and to handing the result over to the user.

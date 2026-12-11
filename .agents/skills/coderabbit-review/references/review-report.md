@@ -57,7 +57,7 @@ on its own per § 6.
 
 ## 2. Cells
 
-- **Итерация / reviewed HEAD** — a positive iteration number, `·` and the first
+- **Итерация / reviewed HEAD** — a positive iteration number, `·` and exactly the first
   eight lowercase hexadecimal characters of the established SHA in inline code.
   The numbers follow in sequence (1…N without gaps). The rows of one iteration follow
   in a row and contain one abbreviation. The full SHA is used when checking the review and
@@ -147,17 +147,18 @@ fix.
 
    Publish the rows only after the remote SHA of the iteration commit is confirmed.
 
-   Then apply the self-check (§ 6) and re-read the comment immediately before
-   writing. The form check confirms only the form, not the completion of the review,
-   the trustworthiness of the assessment or the correspondence of the SHA to the fix. On unknown
-   changes, stop.
+   Then apply the executable form check (§ 6) over the exact prepared payload and re-read
+   the comment immediately before writing. The form check confirms only the form, not the
+   completion of the review, the trustworthiness of the assessment or the correspondence
+   of the SHA to the fix. On unknown changes, stop.
 4. Write with the standard `gh api` or an available GitHub tool, passing the body as
    **data from a file**: for `gh api` use `--input` with a JSON file, because
    `-f body=@file` substitutes the string `@file` literally instead of reading the file. The command
    addresses the verified host and repository from § 1 of `pr-lifecycle.md`.
 5. After writing, read the comment by ID and the whole output again: compare
    the contents, the uniqueness, the author, the membership of the PR, the head/base and the state
-   of the PR; check the text that was read with the same self-check (§ 6). Compare the new rows with those
+   of the PR; save the re-read payload and run the same executable check (§ 6) over it.
+   Compare the new rows with those
    prepared and substantively checked before writing, including the decisions,
    the file names and the fix descriptions. The old rows are unchanged, the new ones are added
    exactly once.
@@ -193,23 +194,34 @@ duplicate this contract but refer to it.
 
 ## 6. Checking the report
 
-There is no separate validator for the comment: no program, no network mode with a token,
-no preparation of event snapshots. The report is checked by the agent through its own full
-re-reading before publication and after it.
+The form and history are checked by the executable local validator
+`.github/scripts/check_coderabbit_comment.py`. It reads the exact UTF-8 payload without a
+token:
+
+```bash
+python3 .github/scripts/check_coderabbit_comment.py \
+  --comment-file <prepared-comment.md> \
+  --previous-file <published-comment-before-update.md>
+```
+
+Exit codes: `0` — valid, `1` — contract violation, `2` — validation not performed.
+`--previous-file` is the exact snapshot of the previously published comment; without it
+the history is not compared, and a normal update is append-only. Use `--previous-file`
+whenever an existing report is updated. If the validation cannot be performed,
+publication is blocked; a manual read does not replace the validator.
 
 Order:
 
-1. Re-read the prepared text of the report in full.
-2. Check § 1–4: a single visible marker, one visible table with six
-   columns, six non-empty cells in every row, escaping of internal `|`,
-   sequential numbering of iterations, the integrity of the previous rows.
+1. Re-read the prepared text of the report in full and proofread it.
+2. Run the validator over the exact prepared payload, with the previous published
+   snapshot when updating. Require exit code `0`; an edit after the run invalidates it.
 3. Compare the content with the proven run and the decisions: the number of findings,
-   the completeness of the rows, the correspondence of the abbreviations to the full SHAs from `coderabbit/`, the absence of
-   rejected findings passed off as fixes.
+   the completeness of the rows, the correspondence of the abbreviations to the full SHAs
+   from `coderabbit/`, the absence of rejected findings passed off as fixes.
 4. Check that no secrets, raw prompts or logs got into the report.
-5. After publication re-read the actual comment by ID and the whole output again and
-   repeat the check; compare the preservation of the history and the exact correspondence to the expected
-   text.
+5. Publish, then re-read the actual comment by ID and the whole output again, save the
+   re-read payload and run the validator over it. Compare the preservation of the
+   history and the exact correspondence to the expected text.
 
 The form check does not prove the freshness or completion of the review, the correctness of the
 fixes and the existence of the commits: those are separate evidence, which
