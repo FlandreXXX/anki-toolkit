@@ -6,7 +6,7 @@
 
 [English documentation](docs/i18n/en/README.md) · [Architecture (Russian)](docs/architecture.md)
 
-The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/bb149887e302088dc0c2f847c0be680bc8829968/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The coverage and SonarQube Cloud sections were checked against this revision. Later changes may appear first in the Russian guide.
+The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/2bf3d81fac569b596a6369384806f0623df2bb7e/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The coverage and SonarQube Cloud sections were checked against this revision. Later changes may appear first in the Russian guide.
 
 Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interface running inside Anki Desktop. Most checks use synthetic data, so you can start contributing without installing Anki or using a personal deck.
 
@@ -91,7 +91,7 @@ Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproje
     --cov=anki_toolkit --cov-branch --cov-report=xml
   frontend/node_modules/.bin/c8 report --all --src=frontend/src --reporter=lcovonly \
     --temp-directory="$v8" --report-dir=coverage-reports/frontend
-  uv run --no-sync python -X utf8 tests/sonar/reports.py
+  uv run --no-sync python -X utf8 -m tests.sonar.producer
   complete=1
 )
 ```
@@ -123,7 +123,7 @@ Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproje
             "--temp-directory=$($v8.FullName)" --report-dir=coverage-reports/frontend
         if ($LASTEXITCODE -ne 0) { throw 'Ошибка c8' }
 
-        uv run --no-sync python -X utf8 tests/sonar/reports.py
+        uv run --no-sync python -X utf8 -m tests.sonar.producer
         if ($LASTEXITCODE -ne 0) { throw 'Отчёты о покрытии непригодны' }
         $complete = $true
     } finally {
@@ -138,7 +138,7 @@ Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproje
 }
 ```
 
-Each report must contain executed lines and branch measurements. Validation imposes no percentage threshold. Cobertura accepts uncovered files, empty files, and files without branches. In the current c8 run even an empty file gets a synthetic line and branch with zero hits. Validation checks both reports against the measured sources.
+Each report must contain executed lines and branch measurements. Validation imposes no percentage threshold. Cobertura accepts zero hits and files without branches. Before upload, Coverage.py checks records without line data. Empty files, comments, and excluded code can have no reportable statements. In the current c8 run even an empty file gets a synthetic line and branch with zero hits. Validation checks both reports against the measured sources.
 
 ### What coverage includes and what it does not
 
