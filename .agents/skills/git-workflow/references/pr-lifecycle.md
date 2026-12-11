@@ -196,6 +196,11 @@ always re-read the published description back. If the check cannot be performed,
 honestly name it an obstacle and do not declare the PR compliant with the
 contract.
 
+The form check is executable: run the exact `.github/scripts/check_pr_body.py` sources from
+the repository over the exact payload. Without a checkout, run those sources in an
+available isolated environment. If the validator cannot be executed, publication is
+blocked; a manual read does not replace it.
+
 ## 3. Order of publishing the description
 
 For every substantive manual PR, follow one order both for a new and for an
@@ -203,11 +208,14 @@ existing PR:
 
 1. Establish the repository, base, head and the presence of a PR; do not create a second one.
 2. Prepare the local description. For an existing PR, first restore it under § 2.
-3. Re-read the full file and check it against [`pr-body.md`](pr-body.md), § 7 —
-   structure, content, correspondence with the actual state and length.
-
-4. Create the missing PR or update the existing one (§ 4).
-5. Read the PR back (§ 5) and compare its full description with the local file.
+3. Re-read the full file, proofread it against the task, the final diff and the evidence,
+   and check it against [`pr-body.md`](pr-body.md), § 7 — structure, content,
+   correspondence with the actual state and length.
+4. Run `python3 .github/scripts/check_pr_body.py --body-file <path>` over the exact
+   payload and require exit code `0`. An edit after this run invalidates the result.
+5. Create the missing PR or update the existing one (§ 4).
+6. Read the PR back (§ 5), compare its full description with the local file and run the
+   validator again over the published payload.
 
 ## 4. Creation and editing
 
@@ -228,6 +236,12 @@ indicate the fork.
 The `gh` interface depends on the version: check the flags and the ways to pass the description against the
 output of `gh pr create --help` / `gh pr edit --help` of the actually installed version, and
 not from memory. Do not rely on interactive prompts: the description is passed as a file.
+
+A successful local validator run over the exact payload, after the substantive
+proofreading, is a precondition of creating or editing the description. An edit after the
+run invalidates it; run the validator again before writing. Editing the validator in the
+PR requires validating the candidate and, when the trusted workflow is already deployed,
+the applicable base contract.
 
 When working through the local `gh`, the description is published only as a file. The built-in
 `--body`, `--body-file -` with stdin and a heredoc directly in the provider call are
@@ -255,6 +269,10 @@ Compare the published description with the local file taking into account the pe
 of line endings (CRLF/CR → LF, the trailing newline). Any other discrepancies
 mean that the PR does not correspond to the local source, and they must be eliminated,
 not ignored.
+
+Write the re-read published body to a temporary file and run the same validator over it.
+Exit code `0` is required; a non-zero code means the publication is not complete. Do not
+reuse the pre-publication result for a changed payload.
 
 Separately check that the published head is exactly the expected HEAD of the current
 working task, and not an outdated state.
@@ -313,6 +331,9 @@ Before merge, check anew:
   version of `gh` in `gh pr view --help`);
 - the currency of the mandatory checks and the review relative to the **current** HEAD:
   after any change of HEAD, previous evidence is considered outdated;
+- the applicable completion checks of § 11: the current HEAD, the individual jobs and
+  check runs and the actual SonarCloud Quality Gate, not a general conclusion; a missing
+  required context, a skipped or cancelled job and an error are not success;
 - that the merge does not bypass the checks: `--admin` and any mechanisms of forced
   merging are forbidden; auto-merge requires the same separate permission, and a pending
   auto-merge is **not** considered a completed merge.
@@ -430,6 +451,8 @@ Limitations:
 the commit is published and the remote SHA is confirmed
 the PR exists in a single copy for the current working branch
 the PR was re-read after the last change and corresponds to the local description file
+the published body passed the local validator over the exact published payload
+the applicable checks for the current HEAD are successful per § 11
 the Draft/Ready state corresponds to the expected one
 merge is not performed until there is a separate current explicit command
 ```
@@ -438,20 +461,76 @@ Until a separate permission for merge and for Ready, the final result of an ordi
 a verified Draft PR. The result is passed to the user for review; Ready and merge
 remain with the user.
 
-## 11. The role of CI
+## 11. Publication checks and completion of CI
 
-There is no special check of the form of the PR description in this repository: neither a separate
-workflow nor its own status. The form, content and length of the description are
-checked by the agent against [`pr-body.md`](pr-body.md), § 7, before publication and after it.
+This section owns the CI predicate of an ordinary task with publication. The exact
+commands, jobs and contexts are owned by the workflow files; the mandatory contexts are
+owned by the active ruleset and are read from it, not from this summary.
 
-The usual repository checks (linters, tests, the build, any CI jobs that
-actually exist) are not cancelled by this decision. Read their state honestly:
+### 11.1 Publication workflows
 
-- the states of checks relate to a **specific HEAD**; after a change of HEAD or of
-  the description, a previous success is not carried over to the new revision;
-- the absence of a CI job is not a "pending run": name the state as it is
-  (`not run`, `absent`);
-- check the actual settings of branch protection and the mandatory contexts before
-  conclusions about them and do not weaken the existing rules;
-- introducing a new mandatory check is a separate agreed action, not
-  a side effect of a documentation edit.
+- `Структура PR` (`.github/workflows/pr-body.yml`, `pull_request`) checks the published
+  body and the optional cumulative report with the **candidate** code on `opened`,
+  `edited`, `synchronize`, `reopened` and `ready_for_review`. It is a candidate check and
+  not independent evidence: the candidate can change the validator.
+- `Доверенная структура PR` (`.github/workflows/pr-body-trusted.yml`,
+  `pull_request_target`) checks the same published objects with only the exact base SHA.
+  It does not fetch or execute head code, head artefacts, imports or caches; its token is
+  read-only and is not persisted. A validator changed in the PR affects this check only
+  after merge.
+- The linter regressions in `.github/scripts/test_*.py` run in the `checks` job on Linux;
+  they do not depend on macOS or on the product E2E.
+- There is no `issue_comment` workflow. Changing only a comment does not guarantee a new
+  CI run, so a report is validated before and after writing by the local validator
+  ([`review-report.md`](../../coderabbit-review/references/review-report.md), § 5–6).
+
+### 11.2 Bootstrap of the trusted workflow
+
+Until the trusted workflow is merged into the base, GitHub does not take it from the PR:
+the first PR can run only the candidate check. This is a deployment boundary, not a
+successful trusted run. The order is: validate the candidate and the trusted boundary by
+regressions, merge the workflow, then confirm the trusted check on a subsequent PR. Do not
+change the ruleset as part of this bootstrap. When the trusted workflow is deployed,
+future contract changes must satisfy both the active base and the candidate; an
+incompatibility is resolved explicitly, not by disabling the trusted check.
+
+### 11.3 Completion predicate
+
+For an ordinary task with publication, completion requires a confirmed current HEAD and
+successful **applicable** CI checks:
+
+- a confirmed remote HEAD matching the local HEAD and the PR head;
+- on the current configuration: `Проверки (ubuntu-latest)`, `Проверки (windows-latest)`,
+  `Покрытие`, `Анализ SonarQube Cloud`, the actual SonarCloud Quality Gate check run and
+  the applicable publication checks (`Структура PR`; `Доверенная структура PR` after
+  bootstrap);
+- the individual jobs and check runs and the active ruleset are checked, not a general
+  conclusion; a missing mandatory context, a skipped or cancelled check and an error are
+  not success.
+
+**macOS is excluded from waiting and from the blocking predicate by default.** It is not a
+required context in the active ruleset and its runner availability is unstable. Do not
+wait for queued/in-progress macOS and do not re-run it to obtain a general green status;
+do not delete the job and do not change protection settings. Report an already known
+result honestly. A confirmed defect of the changed code visible in the available macOS
+logs is not ignored. A separate owner instruction for a specific task may include macOS
+in its acceptance.
+
+After every new HEAD, previous results are stale. Keep the current summary in `## CI`.
+After the final body edit, wait for the applicable checks triggered by the edit, but do
+not rewrite the body for a new run ID of an identical successful run. If the HEAD and the
+significant facts did not change, finish by re-reading and the actual statuses, without
+an edit → run → edit loop.
+
+### 11.4 Red applicable CI
+
+Establish the cause, fix a defect within the PR scope, publish a new HEAD and repeat the
+waiting. Diagnostics and the choice of tests stay with `systematic-debugging` and
+`testing`. An external blocker permits a limited justified retry; an unresolvable error or
+a problem outside the scope is not a successful completion and is reported as an unmet
+criterion, not as success.
+
+The usual repository checks are not weakened or replaced by this policy. Check the actual
+settings of branch protection and the mandatory contexts before conclusions about them
+and do not weaken the existing rules. Introducing a new **required** context is a
+separate agreed action; the publication workflows are added without changing the ruleset.

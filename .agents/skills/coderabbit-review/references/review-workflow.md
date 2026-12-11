@@ -14,6 +14,12 @@ the PR description — [`pr-body.md`](../../git-workflow/references/pr-body.md).
 history and publication of the cumulative report — the single owner
 [`review-report.md`](review-report.md).
 
+The CI predicate is shared: the publication checks, the explicit wait for the applicable
+jobs and check runs, the macOS exclusion and the trusted-workflow bootstrap are owned by
+[`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 11. This file does
+not create a second CI policy; the CodeRabbit iteration keeps its own completion
+conditions on top of it.
+
 The rare branches (§ 7) are read only on the corresponding event.
 
 Place the local evidence and the PR description source according to the contract
@@ -323,9 +329,10 @@ Checking the report is a separate step of § 5.1.
 
 ### 5.1 Checking the report
 
-The text of the prepared report and its published state are checked by the agent
-through its own full re-reading; the order and composition of the check are set by
-[`review-report.md`](review-report.md), § 6. There is no separate validator of the comment.
+The prepared report and its published state are checked by the executable local validator
+over the exact payload, with the previous published snapshot when updating; the order and
+composition of the check are set by [`review-report.md`](review-report.md), § 6. A manual
+re-reading is mandatory but does not replace the validator.
 
 The form check does not prove that the review happened, that the findings are given in full and that
 the commits exist, and does not by itself confirm the preservation of the previous rows:
@@ -358,6 +365,10 @@ are added to the preserved history, published in the single comment of the PR au
 and re-read. The HEAD verified in the iteration and the fix commit are not mixed;
 `false positive`, `stale`, `duplicate` and `out of scope` are not passed off as a
 fix. For zero findings — one `clean` row.
+
+After each new HEAD wait for the applicable CI checks per
+[`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 11 before closing
+the iteration; macOS is not waited for by default.
 
 Before filling in "Исправление" publish the iteration commit and confirm the exact
 remote SHA. Before writing the comment apply the substantive check from

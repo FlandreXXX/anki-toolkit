@@ -37,9 +37,11 @@ The skill does not own:
 Do not create a second owner of this procedure in `AGENTS.md` or in another skill.
 The skill does not create its own wrapper over `git`/`gh`, its own CLI, a state
 machine, a persisted publication log or a separate state store.
-The form of the PR description is checked substantively against
-[`references/pr-body.md`](references/pr-body.md); there is no separate validator and no
-special form check in CI.
+The form of the PR description and of the CodeRabbit report is checked by the executable
+local validators in `.github/scripts/`; the meaning, the reliability of the facts and the
+quality of the content are checked substantively against
+[`references/pr-body.md`](references/pr-body.md). The same validators run in the
+candidate and trusted publication workflows.
 The format, history and publication of the CodeRabbit cumulative report belong to
 [`../coderabbit-review/references/review-report.md`](../coderabbit-review/references/review-report.md):
 it is a separate PR comment, not part of the description.
@@ -201,6 +203,16 @@ section "Git and publication".
   as a verified full value through the API with a mandatory re-read.
 - Do not weaken the applicable repository checks and do not invent fictitious checks
   for the sake of a green result. Bypassing checks is forbidden.
+- Any creation or update of the PR description or of the cumulative CodeRabbit comment
+  requires a successful local validator run over the exact payload after the substantive
+  proofreading. An edit after the run invalidates it; after writing, re-read, compare and
+  validate the published payload again. If validation cannot be performed, publication is
+  blocked.
+- An ordinary task with publication completes only with a confirmed current HEAD and
+  successful applicable CI checks; the predicate, the macOS exclusion and the bootstrap of
+  the trusted workflow are owned by
+  [`references/pr-lifecycle.md`](references/pr-lifecycle.md), § 11. A green general
+  conclusion, a skipped or cancelled job and a missing required context are not success.
 - Do not treat a successful check run as proof for another revision of the description
   or another HEAD.
 - Do not extend the responsibility scope of the skill with "for the future" infrastructure.
@@ -211,9 +223,9 @@ section "Git and publication".
   the commit, push, an exact check of the remote state, the protocol for an
   unknown result of a network operation and the forbidden publication operations.
 - [`references/pr-body.md`](references/pr-body.md) — the substantive structure
-  of the PR description, the five mandatory sections, the non-emptiness rules, the 10 000
-  Unicode code point limit and the independent check of the description without a separate
-  validator.
+  of the PR description, the eight mandatory sections, the performance scheme, the
+  editorial contract, the 10 000 Unicode code point limit and the mandatory executable
+  validation before and after publication.
 - [`references/pr-lifecycle.md`](references/pr-lifecycle.md) — task artefacts,
   PR identification, the description source, publication and re-reading, Ready, merge,
   conflicts with the base, cleanup and the role of CI.

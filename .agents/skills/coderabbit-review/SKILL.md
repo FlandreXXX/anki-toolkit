@@ -88,9 +88,11 @@ published HEAD (commit + push, confirmed remote SHA)
 → fixes of the confirmed ones and the applicable checks
 → a separate commit (or an empty marker commit)
 → publication per `git-workflow` and verification of the exact remote SHA
-→ cumulative report per `references/review-report.md`
+→ cumulative report per `references/review-report.md`, validated over the exact payload
+  before and after writing
 → re-reading the published comment and the current PR
-→ a clean tree and the local HEAD matching the remote one
+→ a clean tree, the local HEAD matching the remote one and the applicable CI checks
+  successful for it per `git-workflow/references/pr-lifecycle.md`, § 11
 ```
 
 The counter increases exactly once and only on six confirmed conditions:
@@ -139,6 +141,9 @@ A clean run is not an early completion: the cycle continues until
 - The version-dependent CLI mechanics are not pinned as a permanent contract:
   the actual interface of the installed version is established at the start of the cycle.
 - `.coderabbit.yaml` is not changed as a side effect of the review.
+- The report is published only after a successful validator run over the exact payload and
+  the exact previous snapshot; a manual read does not replace it. After writing, the
+  re-read payload is validated again.
 - The skill does not become a second copy of the repository's set of checks and does not replace its
   owners.
 
