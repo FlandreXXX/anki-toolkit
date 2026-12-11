@@ -46,10 +46,12 @@ _FRONTEND_SUFFIXES = frozenset({".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx"})
 # Каталоги и файлы, которые c8 исключает собственными настройками по умолчанию:
 # собственные тесты и объявления типов не измеряются, поэтому их отсутствие в
 # отчёте — норма, а не пропуск. Шаблоны повторяют `@istanbuljs/schema`:
-# `test{,-*}.{ext}` и `**/*{.,-}test.{ext}`, поэтому `example.test.ts` и
-# `example-test.ts` тоже исключены, как и `test.ts` с `test-unit.ts`.
+# `test{,-*}.{ext}` и `**/*{.,-}test.{ext}` — это две независимые формы имени,
+# и объединять их в одну нельзя. Совмещённый шаблон убирал из ожиданий
+# `ab-test-result.ts`, который c8 измеряет, и проверка полноты принимала
+# неполный отчёт.
 _FRONTEND_TEST_DIRS = frozenset({"test", "tests", "__tests__"})
-_FRONTEND_TEST_FILE = re.compile(r"(?:.*[.-])?test(?:-.+)?\.(?:js|cjs|mjs|ts|tsx|jsx)")
+_FRONTEND_TEST_FILE = re.compile(r"(?:test(?:-.+)?|.*[.-]test)\.(?:js|cjs|mjs|ts|tsx|jsx)")
 
 _COUNT = re.compile(r"\d+")
 _CONDITION = re.compile(r"(\d+)%\s*\((\d+)/(\d+)\)")

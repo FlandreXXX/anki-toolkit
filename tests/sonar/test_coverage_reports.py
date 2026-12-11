@@ -484,6 +484,18 @@ def test_test_files_are_not_required_in_the_report(project: Path, name: str) -> 
     assert summary.files == 1
 
 
+def test_name_containing_test_is_still_required(project: Path) -> None:
+    """Имя с `test` внутри, но не по шаблону c8, остаётся продуктовым файлом.
+
+    `ab-test-result.ts` не подходит ни под `test{,-*}`, ни под `**/*{.,-}test`:
+    c8 его измеряет, поэтому пропуск такого файла обязан ломать проверку полноты.
+    """
+    write(project / "frontend" / "src" / "ab-test-result.ts", "export const ab = 1;\n")
+
+    with pytest.raises(ReportError, match=r"отсутствуют файлы проекта \(1\)"):
+        frontend_summary(frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE)), project)
+
+
 def test_empty_source_file_is_accepted(project: Path) -> None:
     """Пустой файл получает у c8 синтетическую первую строку — это не дефект.
 

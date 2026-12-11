@@ -140,8 +140,10 @@ def test_documented_report_paths_exist_in_configuration(document: Path) -> None:
     for match in re.findall(r"coverage-reports/[A-Za-z0-9_./-]+", text):
         # Документ может называть как сам файл отчёта, так и каталог, куда его
         # пишет инструмент; выдуманный путь не совпадёт ни с объявленным файлом,
-        # ни с его каталогом.
-        assert any(item == match or item.startswith(f"{match}/") for item in declared), (
+        # ни с его каталогом. Хвостовой слэш снимается: каталог, названный с ним,
+        # дал бы двойной слэш в префиксе и ложный отказ на верной ссылке.
+        base = match.rstrip("/")
+        assert any(item == base or item.startswith(f"{base}/") for item in declared), (
             f"Путь отчёта не объявлен в конфигурации: {match}"
         )
 
