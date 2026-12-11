@@ -129,7 +129,7 @@ def section_has_content(section: Section) -> bool:
     return False
 
 
-def _single_field(found: dict[str, list[str]], name: str, where: str = "") -> str | None:
+def _single_field(found: dict[str, list[str]], name: str) -> str | None:
     """Ровно одна строка поля: дубли и противоречия недопустимы."""
     values = found.get(name, [])
     return values[0] if len(values) == 1 else None

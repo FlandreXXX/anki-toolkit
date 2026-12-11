@@ -280,6 +280,75 @@ class ReportFormatTests(unittest.TestCase):
                         any("заголовок" in e for e in check.validate_comment(body)), body
                     )
 
+    def test_report_after_an_unterminated_list_fence_is_visible(self):
+        # Ограждение в пункте списка завершается при выходе из контейнера, поэтому
+        # верхнеуровневые маркер и таблица снова видимы.
+        body = "\n".join(
+            (
+                "- пункт",
+                "  ```md",
+                "  <!-- скрытый пример -->",
+                "",
+                CR_MARKER,
+                CR_HEADER,
+                CR_DELIMITER,
+                CR_ROW,
+            )
+        )
+        self.assertEqual(check.validate_comment(body), [])
+
+    def test_unterminated_quote_fence_does_not_hide_the_table(self):
+        body = "\n".join(
+            (
+                CR_MARKER,
+                "> ```md",
+                "> " + CR_HEADER,
+                "",
+                CR_HEADER,
+                CR_DELIMITER,
+                CR_ROW,
+            )
+        )
+        self.assertEqual(check.validate_comment(body), [])
+
+    def test_html_after_list_marker_hides_the_table_until_it_ends(self):
+        visible = "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW))
+        hidden = "\n".join(
+            (
+                CR_MARKER,
+                "- <script>",
+                "  " + CR_HEADER,
+                "  " + CR_DELIMITER,
+                "  " + CR_ROW,
+                "  </script>",
+            )
+        )
+        self.assertTrue(any("заголовок" in e for e in check.validate_comment(hidden)))
+        self.assertEqual(check.validate_comment(hidden + "\n\n" + visible), [])
+
+    def test_unterminated_list_html_ends_with_the_container(self):
+        visible = "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW))
+        body = "\n".join(
+            (
+                CR_MARKER,
+                "- <script>",
+                "  " + CR_HEADER,
+                "  " + CR_DELIMITER,
+                "  " + CR_ROW,
+                "",
+                visible,
+            )
+        )
+        self.assertEqual(check.validate_comment(body), [])
+
+    def test_quote_does_not_supply_marker_or_table(self):
+        for body in (
+            "> " + CR_MARKER + "\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
+            CR_MARKER + "\n" + "\n".join("> " + line for line in (CR_HEADER, CR_DELIMITER, CR_ROW)),
+        ):
+            with self.subTest(body=body[:40]):
+                self.assertTrue(check.validate_comment(body))
+
     def test_history_is_append_only(self):
         first = report(
             "| 1 · `01234567` | major | `a.py` | исходный эффект | confirmed | "

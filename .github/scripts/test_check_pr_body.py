@@ -277,6 +277,129 @@ class PrBodyContractTests(unittest.TestCase):
         self.assertFalse(any("Отсутствует обязательный заголовок" in e for e in errors), errors)
         self.assertEqual(errors, [])
 
+    def test_quote_comment_on_first_line_does_not_hide_the_document(self):
+        # Незакрытый комментарий принадлежит цитате: пустая строка завершает и её,
+        # поэтому следующие верхнеуровневые разделы остаются видимыми.
+        self.assertEqual(validate("> <!--\n\n" + valid_body()), [])
+        hidden = "<!--\n\n" + valid_body()
+        self.assertTrue(any("Цель" in error for error in validate(hidden)))
+
+    def test_unterminated_list_fence_does_not_capture_outer_structure(self):
+        # Вложенное ограждение завершается вместе с пунктом списка, а внешний
+        # заголовок обрабатывается в действительном контексте.
+        unfenced = '- Пример:\n\n  ```python\n  print("example")'
+        self.assertEqual(validate(replace_section(valid_body(), "Реализация", unfenced)), [])
+        fake_heading = "- Пример:\n\n  ```md\n  ## Цель\n  Подделка."
+        self.assertEqual(validate(replace_section(valid_body(), "Реализация", fake_heading)), [])
+
+    def test_html_after_list_marker_does_not_supply_performance_fields(self):
+        for content in (
+            "- <script>\n  Статус: не применимо\n  Причина: изменена документация.\n  </script>",
+            "- пункт\n  <div>\n  Статус: не применимо\n  Причина: изменена документация.\n  </div>",
+            "- <br>\n  Статус: не применимо\n  Причина: изменена документация.",
+            "- <span>\n  Статус: не применимо\n  Причина: изменена документация.",
+        ):
+            with self.subTest(content=content):
+                errors = validate(body_with(content + "\n\nФактическое описание."))
+                self.assertTrue(any("Статус" in error for error in errors), errors)
+        visible = body_with("- <script>\n  Статус: не применимо\n  </script>\n" + NOT_APPLICABLE)
+        self.assertEqual(validate(visible), [])
+
+    def test_list_marker_spacing_sets_the_container_content_start(self):
+        # 1–4 пробела после маркера задают содержимое пункта, пять и более —
+        # отступный код, который полей не поставляет.
+        for content in (
+            "-     Статус: не применимо\n      Причина: изменена документация.",
+            "-     <script>\n      скрыто",
+        ):
+            with self.subTest(content=content):
+                errors = validate(body_with(content))
+                self.assertTrue(any("Производительность" in e for e in errors), errors)
+        accepted = "-    Статус: не применимо\n     Причина: изменена документация."
+        self.assertEqual(validate(body_with(accepted)), [])
+
+    def test_hidden_html_after_list_marker_does_not_supply_structure(self):
+        content = (
+            "- пункт\n\n  <div>\n  ## Цель\n  | поле | значение |\n  | --- | --- |\n\n"
+            "Фактическая реализация."
+        )
+        self.assertEqual(validate(replace_section(valid_body(), "Реализация", content)), [])
+
+    def test_unterminated_nested_block_ends_with_its_container(self):
+        # Выход из пункта завершает HTML-блок или комментарий без терминатора,
+        # поэтому внешний заголовок снова виден.
+        for content in (
+            "- <script>\n  скрыто\n\n## Проверки\nПодделка.",
+            "- <!--\n  скрыто\n\n## Проверки\nПодделка.",
+        ):
+            with self.subTest(content=content[:20]):
+                errors = validate(replace_section(valid_body(), "Реализация", content))
+                self.assertTrue(any("повторяется" in e and "Проверки" in e for e in errors), errors)
+
+    def test_quote_with_only_hidden_comment_is_empty(self):
+        for content in (
+            ">\n> <!-- Скрытый комментарий -->",
+            ">\n> <!--\n> Скрытый комментарий\n> -->",
+            "> <!-- Скрытый комментарий -->",
+        ):
+            with self.subTest(content=content):
+                errors = validate(replace_section(valid_body(), "Цель", content))
+                self.assertTrue(any("Пустой обязательный раздел" in e for e in errors), errors)
+
+    def test_quote_text_is_content_but_not_structure(self):
+        self.assertEqual(
+            validate(replace_section(valid_body(), "Цель", "> Видимый <!-- скрыто --> текст.")),
+            [],
+        )
+        hidden_fields = body_with("> Статус: не применимо\n> Причина: текст причины.")
+        self.assertTrue(any("Производительность" in e for e in validate(hidden_fields)))
+        hidden_heading = valid_body().replace("## Цель", "> ## Цель", 1)
+        errors = validate(hidden_heading)
+        self.assertTrue(any("Отсутствует обязательный заголовок: ## Цель" in e for e in errors))
+
+    def test_nested_containers_do_not_leak_into_the_outer_document(self):
+        for content in (
+            "- Внешний пункт\n  - Внутренний пункт\n\n    ```text\n    код\n\n"
+            "  Продолжение внешнего пункта\n\nФактическая реализация.",
+            "- Внешний пункт\n  - Внутренний пункт\n\n    <div>\n    скрыто\n\n"
+            "  Продолжение внешнего пункта\n\nФактическая реализация.",
+        ):
+            with self.subTest(content=content[:40]):
+                self.assertEqual(validate(replace_section(valid_body(), "Реализация", content)), [])
+
+    def test_prose_after_a_nested_block_is_outside_the_container(self):
+        for content in (
+            "- Пункт\n\n  ```text\n  код\n  ```\n\nПервая строка\nвторая строка.",
+            "> ```text\n> код\n> ```\n\nПервая строка\nвторая строка.",
+        ):
+            with self.subTest(content=content[:40]):
+                errors = validate(replace_section(valid_body(), "Реализация", content))
+                self.assertTrue(any("переносом" in error for error in errors), errors)
+
+    def test_fenced_heading_inside_a_quote_is_not_structure(self):
+        content = "> ```md\n> ## Цель\n> ```\n\nФактическая реализация."
+        self.assertEqual(validate(replace_section(valid_body(), "Реализация", content)), [])
+
+    def test_quote_laziness_applies_only_to_paragraph_continuation(self):
+        # Абзац вложенного в цитату пункта продолжается лениво, поэтому поля из
+        # цитаты не извлекаются.
+        hidden = body_with("> - пункт\nСтатус: не применимо\nПричина: причина.")
+        self.assertTrue(any("Производительность" in e for e in validate(hidden)))
+        nested = "> 1. > Текст\nленивое продолжение"
+        self.assertEqual(validate(replace_section(valid_body(), "Реализация", nested)), [])
+        # После цитаты с заголовком ленивого продолжения нет: строки вне цитаты
+        # видны и поставляют настоящие поля.
+        after_heading = body_with("> # Заголовок\nСтатус: не применимо\nПричина: причина.")
+        self.assertEqual(validate(after_heading), [])
+        after_fence = body_with(
+            "> Текст\n> ```\n> код\n> ```\nСтатус: не применимо\nПричина: причина."
+        )
+        self.assertEqual(validate(after_fence), [])
+        after_html = body_with("> Текст\n> <![CDATA[x]]>\nСтатус: не применимо\nПричина: причина.")
+        self.assertEqual(validate(after_html), [])
+        after_setext = body_with("> Заголовок\n> ===\nСтатус: не применимо\nПричина: причина.")
+        self.assertEqual(validate(after_setext), [])
+
     def test_performance_three_statuses(self):
         for performance in (NOT_APPLICABLE, MEASURED, NOT_MEASURED):
             with self.subTest(performance=performance[:20]):
