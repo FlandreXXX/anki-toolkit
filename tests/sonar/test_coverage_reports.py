@@ -504,6 +504,23 @@ def test_empty_source_file_is_accepted(project: Path) -> None:
     assert (summary.files, summary.lines, summary.covered) == (2, 2, 1)
 
 
+def test_extensions_c8_does_not_measure_are_not_required(project: Path) -> None:
+    """`.cts` и `.mts` не входят в расширения c8 и не требуются в отчёте.
+
+    Список расширений c8 берёт из `@istanbuljs/schema`; этих двух в нём нет.
+    Требование измерять их отвергало бы полный отчёт как неполный на файле,
+    которого закреплённый инструмент не измеряет.
+    """
+    for name in ("example.mts", "example.cts"):
+        write(project / "frontend" / "src" / name, "export const value = 1;\n")
+
+    summary = frontend_summary(
+        frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE)), project
+    )
+
+    assert summary.files == 1
+
+
 def test_omitted_production_file_still_fails_next_to_a_test_file(project: Path) -> None:
     """Исключение тестов не отменяет полноту: пропуск продуктового файла — отказ."""
     write(project / "frontend" / "src" / "example.test.ts", "export const testOnly = 1;\n")
