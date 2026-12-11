@@ -2,7 +2,7 @@ name: Контракт описания PR
 # Кандидатная проверка исполняет валидатор из PR и не является независимым
 # доказательством: она подтверждает, что кандидатный код и текущая публикация
 # согласованы. Независимую проверку валидатором из base выполняет
-# pr-body-trusted.yml после развёртывания доверенного workflow в base.
+# pr-body-trusted.yml после развёртывания доверенного рабочего процесса в base.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
@@ -25,8 +25,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # Событие задаёт HEAD, а API возвращает актуальные опубликованные body и
-      # Conversation comments. Расхождение с событием — отказ, а не success.
+      # Событие задаёт HEAD, а API возвращает актуальное опубликованное описание
+      # и комментарии обсуждения. Расхождение с событием — отказ, а не успех.
       - name: Проверить опубликованные описание и комментарий PR
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}

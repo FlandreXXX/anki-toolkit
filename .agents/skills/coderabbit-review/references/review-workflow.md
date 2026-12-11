@@ -395,10 +395,16 @@ fact that a new commit appeared:
 
 ### Counter and numbering
 
-The counter of completed iterations increases **once** and only when
-all six conditions are confirmed: the commit, the remote SHA, a clean tree, the exact
-comment, the preserved history, a current PR. The next iteration checks
-the new published revision.
+The counter of completed iterations increases **once** and only when the whole sequence
+is confirmed: the commit, the remote SHA, a clean tree, the exact comment, the preserved
+history, a current PR and the applicable CI checks per
+[`../../git-workflow/references/pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md),
+§ 11 for the current HEAD **and the last relevant description edit**. A check result
+observed before an edit does not prove the result after it: the edit starts new runs, and
+a pending or unsuccessful applicable check leaves the iteration incomplete instead of
+increasing the counter. The jobs and contexts are not listed here: § 11 owns that
+predicate, the macOS exclusion and the bootstrap of the trusted workflow. The next
+iteration checks the new published revision.
 
 When continuing a started cycle use the next number from the confirmed history of
 the report, and the number specified by the user refers to the new iterations. The fix commit of

@@ -1,8 +1,8 @@
 name: Доверенный контракт описания PR
-# Доверенный workflow исполняет только валидатор из точного base SHA: код,
+# Доверенный рабочий процесс исполняет только валидатор из точного base SHA: код,
 # артефакты, импорты и кэши head PR не скачиваются и не исполняются. API-данные
 # обрабатываются как данные. Токен только читает и не сохраняется в рабочей копии.
-# До merge этого файла в base первый доверенный запуск на PR не доказуем; порядок
+# До слияния этого файла с base первый доверенный запуск на PR не доказуем; порядок
 # активации описан в .agents/skills/git-workflow/references/pr-lifecycle.md, § 11.
 on:
   pull_request_target:
@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Получить доверенный валидатор из base
         # Точный base SHA, head PR не скачивается. S7631 — ложное срабатывание
-        # на сам checkout в pull_request_target.
+        # на сам шаг получения репозитория в pull_request_target.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 NOSONAR(S7631)
         with:
           ref: ${{ github.event.pull_request.base.sha }} # NOSONAR(S7631)

@@ -379,8 +379,15 @@ the staged diff corresponds to the task
 the commit is created in the working branch of the current task
 the push is performed to the established actual write location and the target reference
 the actual SHA of the remote branch equals the expected local HEAD
-the published description and the optional report passed their validators
 ```
+
+The published description and the optional report are not part of this predicate: for a
+new branch the PR does not exist yet, so requiring their published state here would
+make the sequence circular. Their mandatory validation is not removed — it stays with
+its owners and is performed when the object itself is published or updated:
+[`pr-body.md`](pr-body.md), § 7 for the description and
+[`../../coderabbit-review/references/review-report.md`](../../coderabbit-review/references/review-report.md),
+§ 6 for the report.
 
 Only after this, move to the PR lifecycle
 ([`pr-lifecycle.md`](pr-lifecycle.md)) and to handing the result over to the user.

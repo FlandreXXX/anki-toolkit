@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Проверка опубликованных PR body и накопительного отчёта CodeRabbit.
+"""Проверка опубликованного описания PR и накопительного отчёта CodeRabbit.
 
-Локальный режим `--comment-file` проверяет точный UTF-8 payload без токена;
-`--previous-file` сверяет сохранность ранее опубликованных строк. Режим без
-`--comment-file` читает актуальные body и Conversation comments через GitHub API.
-Отсутствие отчёта допустимо; при его наличии формат и история обязательны.
+Локальный режим `--comment-file` проверяет точное содержимое отчёта в UTF-8 без
+токена; `--previous-file` сверяет сохранность ранее опубликованных строк. Режим
+без `--comment-file` читает актуальное описание PR и комментарии обсуждения
+через GitHub API. Отсутствие отчёта допустимо; при его наличии формат и история
+обязательны.
 
 Коды возврата: 0 — документ валиден, 1 — нарушение контракта,
 2 — проверка не выполнена.
@@ -25,10 +26,27 @@ import urllib.request
 from pathlib import Path
 
 from check_pr_body import is_automation_pr, validate
-from markdown_subset import DELIMITER_CELL, normalize, table_row, visible_lines
+from markdown_subset import (
+    DELIMITER_CELL,
+    TABLE_DELIMITER,
+    TABLE_HEADER,
+    TABLE_ROW,
+    Line,
+    normalize,
+    parse,
+    table_cells,
+    visible_lines,
+)
 
 MARKER = "<!-- coderabbit-disposition -->"
-TABLE_HEADER = ("Итерация / reviewed HEAD", "Уровень", "Файл", "Влияние", "Решение", "Исправление")
+TABLE_COLUMNS = (
+    "Итерация / reviewed HEAD",
+    "Уровень",
+    "Файл",
+    "Влияние",
+    "Решение",
+    "Исправление",
+)
 LEVELS = {"critical", "major", "minor", "trivial", "info", "none"}
 DECISIONS = {
     "confirmed",
@@ -63,45 +81,57 @@ def positive_id(value):
 
 
 def report_table(text):
-    """Строки единственной видимой таблицы отчёта или список ошибок."""
-    lines = visible_lines(text)
-    headers = [number for number, line in enumerate(lines) if table_row(line) == list(TABLE_HEADER)]
+    """Строки единственной видимой таблицы отчёта или список ошибок.
+
+    Границы ячеек берутся из исходной строки: по GFM они находятся до обработки
+    встроенной разметки, поэтому HTML-комментарий не меняет их количество и не
+    создаёт канонический заголовок.
+    """
+    lines = parse(text)
+    headers = [
+        number
+        for number, line in enumerate(lines)
+        if line.kind == TABLE_HEADER and line.cells == TABLE_COLUMNS
+    ]
     if not headers:
         return None, ["отсутствует заголовок накопительной таблицы"]
     if len(headers) > 1:
         return None, ["заголовок накопительной таблицы повторяется: нужна одна таблица"]
     start = headers[0]
-    delimiter = table_row(lines[start + 1]) if start + 1 < len(lines) else None
+    delimiter = lines[start + 1] if start + 1 < len(lines) else None
     if (
         delimiter is None
-        or len(delimiter) != len(TABLE_HEADER)
-        or not all(DELIMITER_CELL.match(cell) for cell in delimiter)
+        or delimiter.kind != TABLE_DELIMITER
+        or len(delimiter.cells) != len(TABLE_COLUMNS)
+        or not all(DELIMITER_CELL.match(cell) for cell in delimiter.cells)
     ):
         return None, [
             "за заголовком таблицы нет строки-разделителя "
-            f"из {len(TABLE_HEADER)} столбцов: GitHub не соберёт таблицу"
+            f"из {len(TABLE_COLUMNS)} столбцов: GitHub не соберёт таблицу"
         ]
     rows = []
     end = len(lines)
     for offset in range(start + 2, len(lines)):
-        row = table_row(lines[offset])
-        if row is None:
+        line = lines[offset]
+        if line.kind != TABLE_ROW:
             end = offset
             break
-        rows.append(row)
+        rows.append(line)
     if not rows:
         return None, ["в таблице отсутствует строка завершённой итерации"]
     # После разрыва отклоняем вероятные продолжения таблицы, включая строки
     # без внешних «|» и повреждённый reviewed HEAD.
     errors = []
     for line in lines[end:]:
-        row = table_row(line)
-        if row and (
-            line.lstrip().startswith("|")
-            or len(row) == len(TABLE_HEADER)
-            or re.match(r"^[1-9]\d*\s*·", row[0])
+        if not line.visible:
+            continue
+        cells = table_cells(line.source) or ()
+        if cells and (
+            line.source.lstrip().startswith("|")
+            or len(cells) == len(TABLE_COLUMNS)
+            or re.match(r"^[1-9]\d*\s*·", cells[0])
         ):
-            errors.append(f"строка оторвана от накопительной таблицы: {line.strip()}")
+            errors.append(f"строка оторвана от накопительной таблицы: {line.text}")
     return rows, errors
 
 
@@ -113,13 +143,14 @@ def row_errors(rows):
     last_number = 0
     last_sha = ""
     for index, row in enumerate(rows, 1):
-        if len(row) != len(TABLE_HEADER):
-            errors.append(f"строка {index}: {len(row)} столбцов вместо {len(TABLE_HEADER)}")
+        cells, visible = row.cells, row.masked_cells
+        if len(cells) != len(TABLE_COLUMNS):
+            errors.append(f"строка {index}: {len(cells)} столбцов вместо {len(TABLE_COLUMNS)}")
             continue
-        if not all(row):
+        if not all(visible):
             errors.append(f"строка {index}: есть пустые ячейки")
             continue
-        match = ITERATION.match(row[0])
+        match = ITERATION.match(cells[0])
         if not match:
             errors.append(f"строка {index}: первая ячейка должна быть «N · `8-значный SHA`»")
             continue
@@ -134,7 +165,7 @@ def row_errors(rows):
         elif sha != last_sha:
             errors.append(f"строка {index}: строки одной итерации ссылаются на разные SHA")
         group_sizes[number] = group_sizes.get(number, 0) + 1
-        level, filename, effect, decision, fix = row[1], row[2], row[3], row[4], row[5]
+        level, filename, effect, decision, fix = visible[1:]
         if decision == "clean":
             if (level, filename, fix) != ("—", "—", "—") or effect != "0 замечаний":
                 errors.append(
@@ -147,14 +178,11 @@ def row_errors(rows):
             errors.append(f"строка {index}: недопустимое решение «{decision}»")
         if level not in LEVELS:
             errors.append(f"строка {index}: недопустимый уровень «{level}»")
-        if not filename or filename == "—":
+        name = filename.strip("`").strip()
+        if not name or name == "—":
             errors.append(f"строка {index}: в «Файл» нужно имя файла")
-        else:
-            name = filename.strip("`").strip()
-            if "/" in name or re.search(r"\\(?!\|)", name):
-                errors.append(f"строка {index}: в «Файл» указывается имя без каталогов")
-        if not fix:
-            errors.append(f"строка {index}: в «Исправление» нужно описание или причина отказа")
+        elif "/" in name or re.search(r"\\(?!\|)", name):
+            errors.append(f"строка {index}: в «Файл» указывается имя без каталогов")
     for number, index in clean_rows.items():
         if group_sizes.get(number, 0) > 1:
             errors.append(
@@ -173,12 +201,12 @@ def marker_errors(text):
     marker_line = lines.index(MARKER)
     visible = visible_lines(text.replace(MARKER, SENTINEL))
     if visible[marker_line].strip() != SENTINEL:
-        return ["маркер скрыт внутри комментария, кода, цитаты или raw HTML"]
+        return ["маркер скрыт внутри комментария, кода, цитаты или HTML-блока"]
     return []
 
 
 def validate_comment(text):
-    """Проверить один payload отчёта без сравнения с историей."""
+    """Проверить один документ отчёта без сравнения с историей."""
     text = normalize(text)
     errors = marker_errors(text)
     if errors:
@@ -187,6 +215,10 @@ def validate_comment(text):
     if rows is None:
         return problems
     return problems + row_errors(rows)
+
+
+def _row_key(line: Line) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return line.cells, line.masked_cells
 
 
 def validate_history(previous, current):
@@ -205,7 +237,7 @@ def validate_history(previous, current):
     if len(new_rows) < len(old_rows):
         return ["предыдущие строки отчёта удалены"]
     for index, row in enumerate(old_rows, 1):
-        if new_rows[index - 1] != row:
+        if _row_key(new_rows[index - 1]) != _row_key(row):
             return [f"строка {index} ранее опубликованного отчёта изменена"]
     if len(new_rows) > len(old_rows):
         last_old = _iteration_number(old_rows[-1])
@@ -218,13 +250,13 @@ def validate_history(previous, current):
     return []
 
 
-def _iteration_number(row):
-    match = ITERATION.match(row[0])
+def _iteration_number(row: Line) -> int:
+    match = ITERATION.match(row.cells[0])
     return int(match.group(1)) if match else 0
 
 
 def validate_comment_file(comment_path, previous_path):
-    """Прочитать локальные payload и вернуть нарушения или исключение ввода."""
+    """Прочитать локальные файлы и вернуть нарушения или исключение ввода."""
     if not comment_path.is_file():
         raise CheckError(f"Файл комментария не найден: {comment_path}")
     comment = comment_path.read_text(encoding="utf-8")
@@ -287,8 +319,8 @@ def next_page(link, path, current):
         relations[match.group(2)] = match.group(1)
     if "next" not in relations:
         return None
-    url = urllib.parse.urlsplit(relations["next"])
     try:
+        url = urllib.parse.urlsplit(relations["next"])
         params = urllib.parse.parse_qs(url.query, strict_parsing=True)
     except ValueError as exc:
         raise CheckError("Некорректная ссылка следующей страницы") from exc
@@ -410,12 +442,12 @@ def run(env):
         raise CheckError("Некорректные поля PR из GitHub API")
     if sha != event_sha:
         raise CheckError("HEAD PR изменился после события: требуется новая проверка")
-    # API возвращает актуальное опубликованное body, а не stale event body.
+    # API возвращает актуальное опубликованное описание, а не устаревшее из события.
     problems = [] if is_automation_pr({"pull_request": pr}) else validate(body or "")
     comments = list_comments(repository, number, token)
     problems.extend(validate_comments(comments, author_id))
     # PR мог измениться во время постраничного чтения комментариев; не выдавать
-    # результат на основе смешанных версий опубликованных метаданных и body.
+    # результат на основе смешанных версий опубликованных метаданных и описания.
     current, _ = get_json(f"/repos/{repository}/pulls/{number}", token)
     try:
         before = (
@@ -442,13 +474,13 @@ def run(env):
 
 
 def safe_message(message):
-    # Не позволять данным из PR сформировать команду workflow или управляющие строки.
+    # Не позволять данным из PR сформировать команду рабочего процесса или управляющие строки.
     return "".join(c if ord(c) >= 32 and ord(c) != 127 else " " for c in str(message))
 
 
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--comment-file", type=Path, help="точный payload комментария")
+    parser.add_argument("--comment-file", type=Path, help="точное содержимое отчёта")
     parser.add_argument(
         "--previous-file",
         type=Path,

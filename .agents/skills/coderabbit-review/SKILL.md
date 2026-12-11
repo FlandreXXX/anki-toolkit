@@ -95,9 +95,16 @@ published HEAD (commit + push, confirmed remote SHA)
   successful for it per `git-workflow/references/pr-lifecycle.md`, § 11
 ```
 
-The counter increases exactly once and only on six confirmed conditions:
-the commit, the remote SHA, a clean tree, the exact comment, the preserved history and
-a current PR. The next iteration checks the new published revision.
+The counter increases exactly once and only when the whole sequence is confirmed:
+the commit, the remote SHA, a clean tree, the exact comment, the preserved history,
+a current PR and the applicable CI checks for the current HEAD and the last relevant
+description edit per
+[`references/pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 11.
+A pending or unsuccessful applicable check leaves the iteration incomplete, and a
+check result observed before a description edit does not prove the result after it.
+The jobs and contexts are not listed here: § 11 owns that predicate, the macOS exclusion
+and the bootstrap of the trusted workflow. The next iteration checks the new published
+revision.
 
 The following do not count as an iteration: rate limiting, an authorisation, network or provider error,
 a corrupted or incomplete result, any failure before the result is actually received,

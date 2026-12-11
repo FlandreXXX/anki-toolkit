@@ -13,16 +13,19 @@ from typing import ClassVar
 from unittest.mock import patch
 
 import check_coderabbit_comment as check
-from test_check_pr_body import CR_DELIMITER, CR_HEADER, CR_ROW, valid_body
+from publication_fixtures import (
+    CR_DELIMITER,
+    CR_HEADER,
+    CR_MARKER,
+    CR_ROW,
+    report,
+    valid_body,
+)
 
 SHA = "a" * 40
 REPO = "example/project"
 NUMBER = 7
-MARKED = "\n".join((check.MARKER, CR_HEADER, CR_DELIMITER, CR_ROW))
-
-
-def report(*rows):
-    return "\n".join((check.MARKER, CR_HEADER, CR_DELIMITER, *rows))
+MARKED = report(CR_ROW)
 
 
 def comment(identifier, author=1, body=MARKED):
@@ -41,7 +44,7 @@ def pr():
 def event():
     return {
         "repository": {"full_name": REPO},
-        "pull_request": {"number": NUMBER, "head": {"sha": SHA}, "body": "устаревшее body"},
+        "pull_request": {"number": NUMBER, "head": {"sha": SHA}, "body": "устаревшее описание"},
     }
 
 
@@ -81,23 +84,45 @@ class ReportFormatTests(unittest.TestCase):
         self.assertTrue(any("clean" in e for e in check.validate_comment(report(*rows))))
 
     def test_marker_must_be_unique_own_line_and_visible(self):
+        visible = "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW))
         for body in (
-            report(CR_ROW) + "\n\n" + check.MARKER,
+            report(CR_ROW) + "\n\n" + CR_MARKER,
             "```\n" + report(CR_ROW) + "\n```",
-            "<!--\n" + check.MARKER + "\n-->\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
-            "> " + check.MARKER + "\n" + CR_HEADER + "\n" + CR_DELIMITER + "\n" + CR_ROW,
-            "    " + check.MARKER + "\n" + CR_HEADER + "\n" + CR_DELIMITER + "\n" + CR_ROW,
-            "<div>\n"
-            + check.MARKER
-            + "\n</div>\n"
-            + CR_HEADER
-            + "\n"
-            + CR_DELIMITER
-            + "\n"
-            + CR_ROW,
+            "<!--\n" + CR_MARKER + "\n-->\n" + visible,
+            "> " + CR_MARKER + "\n" + visible,
+            "    " + CR_MARKER + "\n" + visible,
+            "<div>\n" + CR_MARKER + "\n</div>\n" + visible,
         ):
             with self.subTest(body=body[:40]):
                 self.assertTrue(check.validate_comment(body), body)
+
+    def test_hidden_constructs_do_not_supply_the_table(self):
+        visible = "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW))
+        for body in (
+            CR_MARKER + "\n<script>\n\n" + visible + "\n</script>",
+            CR_MARKER + "\n<pre>\n\n" + visible + "\n</pre>",
+            CR_MARKER + "\n<style>\n\n" + visible + "\n</style>",
+            CR_MARKER + "\n<textarea>\n\n" + visible + "\n</textarea>",
+            CR_MARKER + "\n<?php\n\n" + visible + "\n?>",
+            CR_MARKER + "\n<!DOCTYPE\n\n" + visible + "\n>",
+            CR_MARKER + "\n<![CDATA[\n\n" + visible + "\n]]>",
+            CR_MARKER + "\n<!--\n\n" + visible + "\n-->",
+            CR_MARKER + "\n<div>\n" + visible + "\n</div>",
+        ):
+            with self.subTest(body=body[:40]):
+                self.assertTrue(check.validate_comment(body), body)
+
+    def test_visible_table_after_real_html_end_is_accepted(self):
+        for body in (
+            CR_MARKER
+            + "\n<script>\nlet x = 1;\n</script>\n\n"
+            + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
+            CR_MARKER + "\n<pre>\nкод\n</pre>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
+            CR_MARKER + "\n<?php echo 1;\n?>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
+            CR_MARKER + "\n<![CDATA[данные]]>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
+        ):
+            with self.subTest(body=body[:40]):
+                self.assertEqual(check.validate_comment(body), [])
 
     def test_donor_format_is_rejected(self):
         donor_header = (
@@ -105,7 +130,7 @@ class ReportFormatTests(unittest.TestCase):
         )
         old = "\n".join(
             (
-                check.MARKER,
+                CR_MARKER,
                 donor_header,
                 CR_DELIMITER,
                 "| 1 · `0123456` | major | `a.py` | эффект | confirmed | fix |",
@@ -140,27 +165,108 @@ class ReportFormatTests(unittest.TestCase):
             ("| 1 · `01234567` | major | `src/a.py` | x | confirmed | y |", "каталогов"),
             ("| 1 · `01234567` | major | | x | confirmed | y |", "пустые"),
             ("| 1 · `01234567` | major | `a.py` | x | confirmed |", "столбцов"),
+            ("| 1 · `01234567` | major | ` ` | x | confirmed | y |", "Файл"),
         ):
             with self.subTest(row=row):
                 errors = check.validate_comment(report(row))
                 self.assertTrue(any(phrase in error for error in errors), errors)
 
     def test_escaped_pipe_is_one_cell(self):
-        row = r"| 1 · `01234567` | minor | `a\|b.py` | разметка | false positive | — |"
-        self.assertEqual(check.validate_comment(report(row)), [])
+        for row in (
+            r"| 1 · `01234567` | minor | `a\|b.py` | разметка | false positive | — |",
+            r"| 1 · `01234567` | minor | `a.py` | `x\|y` | false positive | — |",
+            # Действующий контракт учитывает непосредственно предшествующую «\».
+            r"| 1 · `01234567` | minor | `a.py` | текст a\\|b | false positive | — |",
+            r"| 1 · `01234567` | minor | `a.py` | разметка | false positive | — \|",
+        ):
+            with self.subTest(row=row):
+                self.assertEqual(check.validate_comment(report(row)), [], row)
+
+    def test_outer_pipe_counts_as_a_cell_boundary(self):
+        for row, columns in (
+            ("|| 1 · `01234567` | — | — | 0 замечаний | clean | — ||", 8),
+            ("|| 1 · `01234567` | — | — | 0 замечаний | clean | — |", 7),
+            ("| 1 · `01234567` | — | — | 0 замечаний | clean | — ||", 7),
+        ):
+            with self.subTest(row=row):
+                errors = check.validate_comment(report(row))
+                self.assertTrue(any(f"{columns} столбцов" in error for error in errors), errors)
+
+    def test_tables_without_outer_pipes_are_accepted(self):
+        bare = [line.strip().strip("|").strip() for line in (CR_HEADER, CR_DELIMITER, CR_ROW)]
+        self.assertEqual(check.validate_comment("\n".join((CR_MARKER, *bare))), [])
+        aligned = "|:---|:---:|---:|---|---|---|"
+        with_alignment = "\n".join((CR_MARKER, CR_HEADER, aligned, CR_ROW))
+        self.assertEqual(check.validate_comment(with_alignment), [])
+
+    def test_comment_does_not_change_cell_structure(self):
+        hidden_bar = report(
+            "| 1 · `01234567` | major | `a.py` | Ошибка <!-- | --> | confirmed | Исправлено |"
+        )
+        self.assertTrue(any("7 столбцов" in e for e in check.validate_comment(hidden_bar)))
+        header = "\n".join(
+            (
+                CR_MARKER,
+                "| Итерация / reviewed HEAD | <!-- x --> Уровень | Файл | Влияние | "
+                "Решение | Исправление |",
+                CR_DELIMITER,
+                CR_ROW,
+            )
+        )
+        self.assertTrue(any("заголовок" in e for e in check.validate_comment(header)))
+        empty_cell = report(
+            "| 1 · `01234567` | major | <!-- --> | эффект | confirmed | исправлено |"
+        )
+        self.assertTrue(any("пустые" in e for e in check.validate_comment(empty_cell)))
 
     def test_table_must_be_contiguous_and_unique(self):
         for body in (
-            "\n".join((check.MARKER, CR_HEADER, CR_DELIMITER)),
-            "\n".join((check.MARKER, CR_HEADER, CR_ROW)),
-            "\n".join((check.MARKER, CR_HEADER, CR_DELIMITER, CR_ROW, "", CR_ROW)),
+            "\n".join((CR_MARKER, CR_HEADER, CR_DELIMITER)),
+            "\n".join((CR_MARKER, CR_HEADER, CR_ROW)),
+            "\n".join((CR_MARKER, CR_HEADER, CR_DELIMITER, CR_ROW, "", CR_ROW)),
             "\n".join(
-                (check.MARKER, CR_HEADER, CR_DELIMITER, CR_ROW, CR_HEADER, CR_DELIMITER, CR_ROW)
+                (CR_MARKER, CR_HEADER, CR_DELIMITER, CR_ROW, CR_HEADER, CR_DELIMITER, CR_ROW)
             ),
-            "\n".join((check.MARKER, "    " + CR_HEADER, "    " + CR_DELIMITER, "    " + CR_ROW)),
+            "\n".join((CR_MARKER, "    " + CR_HEADER, "    " + CR_DELIMITER, "    " + CR_ROW)),
         ):
             with self.subTest(body=body[:40]):
                 self.assertTrue(check.validate_comment(body))
+
+    def test_rows_detached_from_the_table_are_rejected(self):
+        for row in (
+            "2 · `abcdef12` | minor | path | effect | confirmed | fix",
+            "2 · `bad` | minor | path | effect | confirmed | fix",
+            "2 · `bad` | обрыв",
+            "| 2 · `abcdef12` | minor | `b.py` | effect | confirmed | fix |",
+        ):
+            with self.subTest(row=row):
+                body = report(CR_ROW) + "\n\n" + row
+                self.assertTrue(any("оторвана" in e for e in check.validate_comment(body)))
+
+    def test_prose_after_the_table_is_not_a_row(self):
+        for prose in ("Итог: см. `a|b`", "Команда: a | b", "Готово, блокирующих нет."):
+            with self.subTest(prose=prose):
+                body = report(CR_ROW) + "\n\n" + prose
+                self.assertEqual(check.validate_comment(body), [], prose)
+
+    def test_nested_list_fences_do_not_supply_the_table(self):
+        for marker in ("```", "~~~", "~~~~"):
+            for indent in ("    ", "     ", "\t"):
+                with self.subTest(marker=marker, indent=indent):
+                    rows = "\n".join(indent + line for line in (CR_HEADER, CR_DELIMITER, CR_ROW))
+                    body = "\n".join(
+                        (
+                            CR_MARKER,
+                            "- нет таблицы",
+                            f"{indent}{marker}md",
+                            f"{indent}<!-- `пример`",
+                            rows,
+                            f"{indent}{marker}",
+                        )
+                    )
+                    self.assertTrue(
+                        any("заголовок" in e for e in check.validate_comment(body)), body
+                    )
 
     def test_history_is_append_only(self):
         first = report(
@@ -188,7 +294,7 @@ class ReportFormatTests(unittest.TestCase):
     def test_previous_format_must_be_valid(self):
         previous = "нет отчёта"
         self.assertEqual(check.validate_history(previous, report(CR_ROW)), [])
-        broken = check.MARKER + "\n\nнет таблицы"
+        broken = CR_MARKER + "\n\nнет таблицы"
         self.assertTrue(check.validate_history(broken, report(CR_ROW)))
 
 
@@ -296,6 +402,25 @@ class PaginationTests(unittest.TestCase):
         get.side_effect = check.CheckError("Ошибка API")
         with self.assertRaises(check.CheckError):
             check.list_comments(REPO, NUMBER, "token")
+
+    @patch.object(check, "get_json")
+    def test_broken_next_link_is_not_requested(self, get):
+        get.return_value = (
+            [comment(1)],
+            '<https://[broken/issues/7/comments?per_page=100&page=2>; rel="next"',
+        )
+        with self.assertRaises(check.CheckError):
+            check.list_comments(REPO, NUMBER, "token")
+        self.assertEqual(get.call_count, 1)
+        for params in (
+            '<https://api.github.com/repos/example/project/issues/7/comments?page=2>; rel="next"',
+            "<https://api.github.com/repos/example/project/issues/7/comments"
+            '?per_page=100&page=2&extra=1>; rel="next"',
+            "<https://api.github.com/repos/example/project/issues/7/comments"
+            '?per_page=100&page=2&page=3>; rel="next"',
+        ):
+            with self.subTest(params=params), self.assertRaises(check.CheckError):
+                check.next_page(params, f"/repos/{REPO}/issues/{NUMBER}/comments", current=1)
 
 
 class RequestTests(unittest.TestCase):
@@ -507,6 +632,8 @@ class PublishedPrTests(unittest.TestCase):
             lambda p: p.update(number=8),
             lambda p: p.update(body=[]),
             lambda p: p.update(user=None),
+            lambda p: p.update(head={"ref": 5, "sha": SHA}),
+            lambda p: p["user"].update(login=5),
         ):
             actual = pr()
             mutate(actual)
