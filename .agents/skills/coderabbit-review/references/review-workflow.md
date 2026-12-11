@@ -323,15 +323,7 @@ Checking the report is a separate step of § 5.1.
 
 ### 5.1 Checking the report
 
-The text of the prepared report and its published state are checked by the agent
-through its own full re-reading; the order and composition of the check are set by
-[`review-report.md`](review-report.md), § 6. There is no separate validator of the comment.
-
-The form check does not prove that the review happened, that the findings are given in full and that
-the commits exist, and does not by itself confirm the preservation of the previous rows:
-the previous published text is taken from the comment and compared with the local
-copy per `review-report.md`, § 5; that is a separate publication step, not a property of
-the form check.
+Follow [review-report.md](review-report.md), § 5–6, for the actual pre/post-publication structural validator, full re-reading, history comparison and substantive evidence. The format does not prove review completion, correctness of findings or the existence of commits.
 
 ## 6. Completion of an iteration
 
@@ -366,7 +358,7 @@ edit, and for `clean` confirm the completed stream without findings and the publ
 marker commit.
 
 If the facts of the PR description changed, bring it up to date per `pr-lifecycle.md` and
-`pr-body.md`. In any case re-read the PR to confirm its state.
+`pr-body.md`. In any case re-read the PR to confirm its state. Complete the applicable CI loop for the new published HEAD, including in-scope fixes and revalidation of the final description, under [PR lifecycle](../../git-workflow/references/pr-lifecycle.md#11-the-role-of-ci) before counting the iteration.
 
 The subject of the description edit is the facts about the verified revision and its checks, not the
 fact that a new commit appeared:
@@ -384,9 +376,7 @@ fact that a new commit appeared:
 
 ### Counter and numbering
 
-The counter of completed iterations increases **once** and only when
-all six conditions are confirmed: the commit, the remote SHA, a clean tree, the exact
-comment, the preserved history, a current PR. The next iteration checks
+The counter of completed iterations increases **once** and only when the completion conditions in [SKILL.md](../SKILL.md), including applicable CI success, are confirmed. The next iteration checks
 the new published revision.
 
 When continuing a started cycle use the next number from the confirmed history of
@@ -423,8 +413,7 @@ interruption do not mix them:
   necessity, not "just in case".
 
 Do not blindly repeat a commit, a create/update or a review. The loss of findings and fictitious
-completion are forbidden. The iteration is not complete until all six conditions are
-confirmed.
+completion are forbidden. The iteration is not complete until all completion conditions in [SKILL.md](../SKILL.md) are confirmed.
 
 ## 7. Rare branches
 

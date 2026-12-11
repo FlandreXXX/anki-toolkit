@@ -52,8 +52,7 @@ Format rules:
   the report and brings it to an unambiguous form.
 
 These rules are needed for correct rendering and for preserving the accumulated contract;
-they do not describe the internals of any particular parser. They are checked by the agent
-on its own per § 6.
+they do not describe the internals of any particular parser. They are enforced by the structural linter and substantive re-reading per § 6.
 
 ## 2. Cells
 
@@ -147,8 +146,7 @@ fix.
 
    Publish the rows only after the remote SHA of the iteration commit is confirmed.
 
-   Then apply the self-check (§ 6) and re-read the comment immediately before
-   writing. The form check confirms only the form, not the completion of the review,
+   Then execute the structural linter with the previous published full comment on updates (§ 6) and re-read the comment immediately before writing. The form check confirms only the form, not the completion of the review,
    the trustworthiness of the assessment or the correspondence of the SHA to the fix. On unknown
    changes, stop.
 4. Write with the standard `gh api` or an available GitHub tool, passing the body as
@@ -157,7 +155,7 @@ fix.
    addresses the verified host and repository from § 1 of `pr-lifecycle.md`.
 5. After writing, read the comment by ID and the whole output again: compare
    the contents, the uniqueness, the author, the membership of the PR, the head/base and the state
-   of the PR; check the text that was read with the same self-check (§ 6). Compare the new rows with those
+   of the PR; check the text that was read with the same linter and previous snapshot (§ 6). Compare the new rows with those
    prepared and substantively checked before writing, including the decisions,
    the file names and the fix descriptions. The old rows are unchanged, the new ones are added
    exactly once.
@@ -193,24 +191,15 @@ duplicate this contract but refer to it.
 
 ## 6. Checking the report
 
-There is no separate validator for the comment: no program, no network mode with a token,
-no preparation of event snapshots. The report is checked by the agent through its own full
-re-reading before publication and after it.
+Run the standard-library validator on the exact full prepared text before every create/update:
 
-Order:
+```bash
+python .github/scripts/check_coderabbit_comment.py --comment-file <path>
+python .github/scripts/check_coderabbit_comment.py --comment-file <path> --previous-file <published-full-comment>
+```
 
-1. Re-read the prepared text of the report in full.
-2. Check § 1–4: a single visible marker, one visible table with six
-   columns, six non-empty cells in every row, escaping of internal `|`,
-   sequential numbering of iterations, the integrity of the previous rows.
-3. Compare the content with the proven run and the decisions: the number of findings,
-   the completeness of the rows, the correspondence of the abbreviations to the full SHAs from `coderabbit/`, the absence of
-   rejected findings passed off as fixes.
-4. Check that no secrets, raw prompts or logs got into the report.
-5. After publication re-read the actual comment by ID and the whole output again and
-   repeat the check; compare the preservation of the history and the exact correspondence to the expected
-   text.
+Use the second command on ordinary updates; the previous file is the freshly read, complete published comment, not a reconstruction. Historical rows must remain identical and new iterations append after the previous ones. An explicitly authorised correction is a separate substantive decision, not a general bypass; record the exact correction and verify the resulting complete structure/history against that authorisation. On any nonzero exit or unavailable execution, stop publication, fix the problem and rerun. In GitHub MCP/API mode use temporary files and actual validators from the exact candidate revision and the applicable trusted base version.
 
-The form check does not prove the freshness or completion of the review, the correctness of the
-fixes and the existence of the commits: those are separate evidence, which
-are checked per § 5.
+Re-read the full text and check the run evidence, decisions, findings count, full SHA correspondence and actual fixes (§ 5); ensure no secrets, raw prompts or logs are included. After writing, re-read by ID and the full paginated conversation and run the same applicable validator on the actual published text against the previous snapshot, comparing the prepared result and preserved history. On a mismatch stop and reconcile before writing again.
+
+The network mode validates published metadata and format, not the truth of findings, the real review SHA or the completion of a requested review. Absence of the report is allowed when no review was run, but does not prove completion. Conversation edits alone need not trigger a fresh CI check, so the local pre/post checks are mandatory independently of CI.

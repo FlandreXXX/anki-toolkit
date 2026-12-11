@@ -203,8 +203,7 @@ existing PR:
 
 1. Establish the repository, base, head and the presence of a PR; do not create a second one.
 2. Prepare the local description. For an existing PR, first restore it under § 2.
-3. Re-read the full file and check it against [`pr-body.md`](pr-body.md), § 7 —
-   structure, content, correspondence with the actual state and length.
+3. Re-read the full file and perform the actual structural linter and substantive checks in [`pr-body.md`](pr-body.md), § 7. Use the exact candidate revision and, when deployed, the trusted base validator; in MCP/API mode materialise their actual bytes and the complete intended text in temporary files and execute them. Do not publish on a nonzero exit or if execution is unavailable.
 
 4. Create the missing PR or update the existing one (§ 4).
 5. Read the PR back (§ 5) and compare its full description with the local file.
@@ -254,7 +253,7 @@ full description
 Compare the published description with the local file taking into account the permissible normalisation
 of line endings (CRLF/CR → LF, the trailing newline). Any other discrepancies
 mean that the PR does not correspond to the local source, and they must be eliminated,
-not ignored.
+not ignored. Run the same applicable validators on the re-read published body. On a divergence reconcile the actual state and repeat the check before any new write.
 
 Separately check that the published head is exactly the expected HEAD of the current
 working task, and not an outdated state.
@@ -431,27 +430,35 @@ the commit is published and the remote SHA is confirmed
 the PR exists in a single copy for the current working branch
 the PR was re-read after the last change and corresponds to the local description file
 the Draft/Ready state corresponds to the expected one
+all applicable CI checks for the final state are successful (§ 11)
 merge is not performed until there is a separate current explicit command
 ```
 
 Until a separate permission for merge and for Ready, the final result of an ordinary task is
-a verified Draft PR. The result is passed to the user for review; Ready and merge
+a verified Draft PR with completed applicable CI. If a mandatory check cannot be verified or an in-scope failure cannot be fixed within the available powers, preserve the Draft and report incomplete delivery and the concrete blocker. Ready and merge
 remain with the user.
 
 ## 11. The role of CI
 
-There is no special check of the form of the PR description in this repository: neither a separate
-workflow nor its own status. The form, content and length of the description are
-checked by the agent against [`pr-body.md`](pr-body.md), § 7, before publication and after it.
+This section owns completion of CI for an ordinary publishable task and every CodeRabbit iteration that publishes a new HEAD. A confirmed remote SHA and a Draft PR are necessary, not sufficient.
 
-The usual repository checks (linters, tests, the build, any CI jobs that
-actually exist) are not cancelled by this decision. Read their state honestly:
+### Establish the applicable checks
 
-- the states of checks relate to a **specific HEAD**; after a change of HEAD or of
-  the description, a previous success is not carried over to the new revision;
-- the absence of a CI job is not a "pending run": name the state as it is
-  (`not run`, `absent`);
-- check the actual settings of branch protection and the mandatory contexts before
-  conclusions about them and do not weaken the existing rules;
-- introducing a new mandatory check is a separate agreed action, not
-  a side effect of a documentation edit.
+- Re-read the actual PR metadata, current head/base, branch ruleset and CI configuration. Use the [verification map](../../../../.codex/context/07-VERIFICATION.md) to locate jobs and expected check contexts. Verify both Actions workflow runs/jobs and Checks API check runs or commit statuses (including the separate SonarCloud integration); combined commit status alone is not proof.
+- Bind evidence to the exact current HEAD, event, PR number, latest applicable run attempt, and the final published description. A `pull_request` run can test a synthetic merge SHA; a `pull_request_target` run uses base SHA. Establish their relationship to the current PR from run/event metadata and the revision checked, not just a matching SHA or the overall workflow conclusion. For edited descriptions, the applicable format run is the one for the final body.
+- Wait for applicable Ubuntu and Windows checks, coverage, Sonar job and its external `SonarCloud Code Analysis` check, the candidate format check and the trusted format check when deployed; include other applicable or required contexts established from actual configuration. `Проверки (macos-latest)` is excluded by default from required waiting and fixing; keep its actual status separate, even when queued, pending or failed. Do not remove the job, hide a failure or make Sonar depend on macOS. A specific macOS assignment or changed ruleset supersedes the default exception.
+- Queued/in-progress is not success. Missing, cancelled, skipped or unrun mandatory checks are not success either. Establish that a conditional job's skip condition really applies. Wait at reasonable intervals within actual execution limits; do not infer success from an unavailable tool.
+
+### Close failures and report the final state
+
+Read actual job steps/logs for a failure, establish root cause through systematic-debugging, and fix defects within the assignment. Run applicable local checks, publish the next HEAD normally, and repeat the CI loop. For a demonstrated infrastructure error, retry the affected job/run when permitted and useful; avoid endless retries. Report a blocking external or out-of-scope failure with evidence without changing unrelated code or weakening any gate.
+
+Update the existing description's `## CI` with actual outcomes for the current HEAD; apply § 3–5 (including real linting before and after the write). An edit can trigger format checks on the same HEAD: wait for the applicable checks of the final published body. Do not edit for a timestamp or run ID alone if substantive outcomes are unchanged. A Conversation-only change need not trigger a workflow; the mandatory pre/post comment linter and history comparison remain required. Do not create a privileged issue_comment workflow or empty commits merely to force a format check.
+
+If the execution environment cannot wait, read logs or perform an authorised fix, report the exact PR, HEAD, run/job IDs, observed statuses, blocker and next action; keep the task incomplete rather than claim success or promise background work.
+
+### Format checks and trusted bootstrap
+
+The candidate `Структура PR` check runs on pull_request using candidate validators. `Доверенная структура PR` runs on pull_request_target from the exact trusted base SHA with read-only permissions; it must never execute candidate code. Use the currently applicable base and candidate contracts together on future validator changes; incompatible changes require an agreed transition. Neither check proves the truth of PR assertions or the review's substantive completion.
+
+The first PR introducing the trusted workflow can only validate its configuration/tests and candidate workflow; the trusted check is not yet deployed on main. After that PR is separately authorised and merged, the owner verifies both check contexts appear on a subsequent PR (with their GitHub Actions integration) before adding exactly `Структура PR` and `Доверенная структура PR` to the required checks of the existing main ruleset. Preserve the existing requirements, confirm the updated ruleset and verify a valid and invalid format case. Do not claim either new check is required until the actual settings confirm it; a ruleset change is a separate owner action.

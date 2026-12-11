@@ -37,9 +37,7 @@ The skill does not own:
 Do not create a second owner of this procedure in `AGENTS.md` or in another skill.
 The skill does not create its own wrapper over `git`/`gh`, its own CLI, a state
 machine, a persisted publication log or a separate state store.
-The form of the PR description is checked substantively against
-[`references/pr-body.md`](references/pr-body.md); there is no separate validator and no
-special form check in CI.
+The PR description is checked by the structural linter and substantive re-reading under [`references/pr-body.md`](references/pr-body.md); [`references/pr-lifecycle.md`](references/pr-lifecycle.md) owns pre/post-publication validation and the required CI completion loop.
 The format, history and publication of the CodeRabbit cumulative report belong to
 [`../coderabbit-review/references/review-report.md`](../coderabbit-review/references/review-report.md):
 it is a separate PR comment, not part of the description.
@@ -100,7 +98,8 @@ change
 → push of the current working branch
 → exact match check of the remote HEAD
 → creating or updating the Draft PR with a description per `references/pr-body.md`
-→ re-reading and checking the published PR
+→ re-reading and validating the published PR
+→ completing applicable CI and correcting in-scope failures per `references/pr-lifecycle.md`
 → handing over to the user for review
 ```
 
@@ -212,11 +211,10 @@ section "Git and publication".
   unknown result of a network operation and the forbidden publication operations.
 - [`references/pr-body.md`](references/pr-body.md) — the substantive structure
   of the PR description, the five mandatory sections, the non-emptiness rules, the 10 000
-  Unicode code point limit and the independent check of the description without a separate
-  validator.
+  Unicode code point limit, structural linter and independent substantive check.
 - [`references/pr-lifecycle.md`](references/pr-lifecycle.md) — task artefacts,
   PR identification, the description source, publication and re-reading, Ready, merge,
-  conflicts with the base, cleanup and the role of CI.
+  conflicts with the base, cleanup and the mandatory CI completion loop.
 
 Read the needed reference document before performing the corresponding step:
 `SKILL.md` sets the contract and the scope, the reference documents own the order of actions.

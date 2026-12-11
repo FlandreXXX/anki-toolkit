@@ -94,6 +94,9 @@ jobs:
       - name: Тесты (pytest)
         run: uv run --group visual pytest
 
+      - name: Регрессионные тесты структуры PR
+        run: uv run --group visual python -X utf8 -m unittest discover -s .github/scripts
+
       # Минимальная совместимость объявлена отдельно в requires-python и ботом не
       # меняется, поэтому при переходе линии разработки выше неё совместимость
       # подтверждает прогон на минимальной версии. Нижняя граница берётся целиком,

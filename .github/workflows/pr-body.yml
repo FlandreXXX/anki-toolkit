@@ -1,0 +1,25 @@
+name: Контракт описания PR
+# Адаптировано из anki-deck-toolkit (AGPL-3.0). Кандидат не является доверенным валидатором.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-body:
+    name: Структура PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Получить валидатор кандидата
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Проверить опубликованные описание и комментарий PR
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check_coderabbit_comment.py

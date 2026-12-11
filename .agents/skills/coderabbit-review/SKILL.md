@@ -89,13 +89,12 @@ published HEAD (commit + push, confirmed remote SHA)
 → a separate commit (or an empty marker commit)
 → publication per `git-workflow` and verification of the exact remote SHA
 → cumulative report per `references/review-report.md`
-→ re-reading the published comment and the current PR
+→ re-reading and validating the published comment and the current PR
+→ completing applicable CI for the new HEAD per `git-workflow`
 → a clean tree and the local HEAD matching the remote one
 ```
 
-The counter increases exactly once and only on six confirmed conditions:
-the commit, the remote SHA, a clean tree, the exact comment, the preserved history and
-a current PR. The next iteration checks the new published revision.
+The counter increases exactly once and only when the commit, remote SHA, clean tree, validated exact comment, preserved history, current PR and applicable CI success under [PR lifecycle](../git-workflow/references/pr-lifecycle.md#11-the-role-of-ci) are confirmed. The next iteration checks the new published revision.
 
 The following do not count as an iteration: rate limiting, an authorisation, network or provider error,
 a corrupted or incomplete result, any failure before the result is actually received,

@@ -182,31 +182,19 @@ ignore rule, the check that the file is absent from the index and the mode witho
 working copy are described there and are not duplicated here.
 
 Only the content requirements remain here: the file is formed and
-re-read in full before publication, its structure is checked against § 2–3, and a
-templating engine, a generator or a description schema are not introduced.
+re-read in full before publication, its structure is checked by the linter in § 7, and a templating engine or generator is not introduced.
 
 ## 7. Checking the description before publication
 
-There is no separate description validator: neither a program nor a special CI task. The form,
-the content and the length are checked by the agent on its own before every publication and
-update.
+Run the standard-library structural linter from the repository root on the full final Markdown file:
 
-The check order:
+```bash
+python .github/scripts/check_pr_body.py --body-file <path>
+```
 
-1. Re-read `meta/body.md` **in full**, not in fragments.
-2. Check the structure against § 2–4: the five mandatory sections, each with exactly one
-   visible `##` heading, non-emptiness, the absence of placeholders, the absence of nested
-   signs of Markdown blocks hiding a section.
-3. Check the correspondence to the **actual state** of the task: the description does not
-   retell an old state, does not attribute the checks of the previous HEAD to the new one
-   and does not present the unavailable as performed.
-4. Check the length in Unicode code points after normalising CRLF/CR to LF (§ 1).
-   The counting may be done with a standard shell command or a small situational
-   helper; a permanent linting subsystem is not created for this.
-5. If defects are found, fix the file and repeat the check from the beginning.
+The check enforces § 1–3, including the normalised 10 000 code point limit, visible headings, order, duplicates and substantive non-placeholder content. A nonzero exit (contract violation or operational failure) prohibits publication; correct the source and rerun it. When a trusted base validator is deployed, run both the applicable base and candidate versions on the same text; do not bypass either contract on a validator-changing PR. The publication and re-reading procedure is owned by [PR lifecycle](pr-lifecycle.md).
 
-Neither this order nor its result proves the truthfulness of the content: the reliability of the
-facts is confirmed by the reviewer and the actual state of the repository, not by a form check.
+The agent still re-reads the complete text, checks its Markdown readability (§ 5), accuracy against the actual task and HEAD, scope, verification evidence and known limitations. A structural success does not prove a claim is true. Optional sections are not subject to an additional content schema.
 
 ## 8. Updating the description
 
@@ -220,15 +208,12 @@ When the facts change:
    file, as described there);
 2. re-read the full file and check it against § 7;
 3. publish it in the way from [`pr-lifecycle.md`](pr-lifecycle.md);
-4. re-read the published PR and compare its full description with the local source
-   allowing for the permissible normalisation of line endings.
+4. re-read the published PR, compare its full description with the local source
+   allowing for the permissible normalisation of line endings, and run § 7 on the actual returned text.
 
 The re-read is a check, not an atomic lock: a parallel writer
 is able to change the description between the write and the read. On a divergence do not
 overwrite silently and do not consider the publication complete; establish the actual
 state and name it.
 
-Updating the description by itself creates a new revision and, if the repository
-has checks on PR events, a new run of them. Do not arrange a cycle of "run → edit a
-CI line → run". Name the specific HEAD or state explicitly that there is no current
-result for the new revision yet.
+Description edits may trigger new format checks even with the same HEAD. Follow the [CI completion loop](pr-lifecycle.md#11-the-role-of-ci); do not edit again for a timestamp or run ID alone.
