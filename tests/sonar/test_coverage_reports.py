@@ -1,14 +1,6 @@
 """Пригодность отчётов о покрытии: утвердительные и отрицательные сценарии.
 
-Валидатор существует ради одного свойства: непригодный отчёт не должен приводить
-к анализу с ложным покрытием. Sonar такой отчёт не роняет — он сообщает об
-отсутствии покрытия, и Quality Gate остаётся зелёным. Поэтому каждый сценарий
-здесь описывает реальный способ испортить отчёт, а не выдуманную порчу.
-
-Ожидания заданы независимо от реализации: используется рукописный отчёт и
-рукописное дерево проекта, а не результат того же инструмента, который создаёт
-настоящие файлы. Форма отчётов соответствует тому, что пишут закреплённые
-покрытие-инструменты: Cobertura от coverage.py и LCOV от c8.
+Тестовые отчёты описывают небольшое дерево проекта в форматах Cobertura и LCOV.
 """
 
 from __future__ import annotations
@@ -108,25 +100,78 @@ def test_usable_reports_are_accepted(project: Path) -> None:
 
 
 def test_uncovered_file_is_accepted(project: Path) -> None:
-    """Законный нуль покрытия файла — не дефект отчёта.
-
-    coverage.py описывает и непокрытый файл, если он входит в поверхность: такой
-    ноль показывает реальное состояние, а отказ требовал бы подделки данных.
-    """
+    """Исполненные строки и измерения ветвей требуются от отчёта целиком."""
+    write(project / "src/anki_toolkit/unused.py", "unused = 1\n")
+    write(project / "src/anki_toolkit/empty.py", "")
     document = (
-        '<?xml version="1.0" ?>'
-        '<coverage version="7.0" lines-valid="2" lines-covered="0"'
-        ' branches-valid="2" branches-covered="0">'
-        "<packages><package><classes>"
-        f'<class name="example.py" filename="{PYTHON_SOURCE}"><lines>'
-        '<line number="1" hits="0"/>'
-        '<line number="2" hits="0" branch="true" condition-coverage="0% (0/2)"/>'
-        "</lines></class></classes></package></packages></coverage>"
+        COBERTURA.format(filename=PYTHON_SOURCE)
+        .replace("50% (1/2)", "0% (0/2)")
+        .replace('branches-covered="1"', 'branches-covered="0"')
+        .replace('lines-valid="2"', 'lines-valid="3"')
+        .replace(
+            "</classes>",
+            '<class filename="src/anki_toolkit/unused.py"><lines>'
+            '<line number="1" hits="0"/></lines></class>'
+            '<class filename="src/anki_toolkit/empty.py"><lines/></class></classes>',
+        )
     )
 
     summary = python_summary(python_report(project, document), project)
 
-    assert (summary.covered, summary.covered_branches) == (0, 0)
+    assert summary == Summary(3, 3, 1, 2, 0)
+
+
+@pytest.mark.parametrize(
+    ("edits", "reason"),
+    [
+        (
+            [('hits="1"', 'hits="0"'), ('lines-covered="1"', 'lines-covered="0"')],
+            "нулевыми попаданиями",
+        ),
+        (
+            [
+                (' branch="true" condition-coverage="50% (1/2)"', ""),
+                (
+                    'branches-valid="2" branches-covered="1"',
+                    'branches-valid="0" branches-covered="0"',
+                ),
+            ],
+            "нет измерений ветвей",
+        ),
+        ([('lines-valid="2"', "")], "Нет обязательного поля lines-valid"),
+        ([(' branch="true"', "")], "Несогласованные данные о ветвях"),
+    ],
+)
+def test_python_report_requires_usable_measurements(
+    project: Path, edits: list[tuple[str, str]], reason: str
+) -> None:
+    document = COBERTURA.format(filename=PYTHON_SOURCE)
+    for old, new in edits:
+        document = document.replace(old, new)
+
+    with pytest.raises(ReportError, match=reason):
+        python_summary(python_report(project, document), project)
+
+
+def test_cobertura_filenames_are_relative_to_sources(project: Path) -> None:
+    document = COBERTURA.format(filename="example.py").replace(
+        "<source></source>", "<source>src/anki_toolkit</source>"
+    )
+    assert python_summary(python_report(project, document), project).files == 1
+
+    document = document.replace('filename="example.py"', f'filename="{PYTHON_SOURCE}"')
+    with pytest.raises(ReportError, match="не найден в проекте"):
+        python_summary(python_report(project, document), project)
+
+
+def test_cobertura_ambiguous_sources_are_rejected(project: Path) -> None:
+    write(project / "example.py", "value = 1\nother = 2\n")
+    document = COBERTURA.format(filename="example.py").replace(
+        "<source></source>", "<source>.</source><source>src/anki_toolkit</source>"
+    )
+
+    with pytest.raises(ReportError, match="Путь неоднозначен"):
+        python_summary(python_report(project, document), project)
 
 
 @pytest.mark.parametrize("missing", [PYTHON_REPORT, FRONTEND_REPORT])
@@ -294,6 +339,17 @@ def test_duplicate_file_is_rejected(project: Path) -> None:
         frontend_summary(path, project)
 
 
+def test_existing_unmeasured_python_resource_is_rejected(project: Path) -> None:
+    filename = "src/anki_toolkit/resources/asset.py"
+    write(project / filename, "value = 1\nother = 2\n")
+    document = COBERTURA.format(filename=PYTHON_SOURCE).replace(
+        "</classes>", f'<class filename="{filename}"><lines/></class></classes>'
+    )
+
+    with pytest.raises(ReportError, match="вне измеряемой поверхности"):
+        python_summary(python_report(project, document), project)
+
+
 def test_incomplete_frontend_coverage_is_rejected(project: Path) -> None:
     """Отчёт, описывающий только исполненные файлы, обязан быть отвергнут.
 
@@ -343,10 +399,6 @@ def test_invalid_numeric_python_fields_fail_clearly(project: Path, field: str, v
 def test_line_outside_the_file_fails(project: Path) -> None:
     """Номер строки за концом файла описывает код, которого нет."""
     document = COBERTURA.format(filename=PYTHON_SOURCE).replace('number="2"', 'number="9"')
-    document = document.replace("condition-coverage", "condition-coverage")
-    document = document.replace(
-        'branches-valid="2" branches-covered="1"', 'branches-valid="0" branches-covered="0"'
-    )
     path = python_report(project, document)
 
     with pytest.raises(ReportError, match="Номер строки вне файла"):
@@ -410,15 +462,11 @@ def test_unterminated_record_fails(project: Path) -> None:
         frontend_summary(path, project)
 
 
-def test_branch_without_hits_is_not_covered(project: Path) -> None:
-    """Ветвь без попаданий помечается прочерком и не считается покрытой.
-
-    Произвольная строка в этом поле засчитала бы покрытую ветвь, которой не
-    измеряли; реальный ноль остаётся нулём.
-    """
+@pytest.mark.parametrize("taken", ["-", "00"])
+def test_branch_without_hits_is_not_covered(project: Path, taken: str) -> None:
     document = (
         LCOV.format(filename=FRONTEND_SOURCE)
-        .replace("BRDA:2,0,0,1\nBRDA:2,0,1,0", "BRDA:2,0,0,-\nBRDA:2,0,1,0")
+        .replace("BRDA:2,0,0,1", f"BRDA:2,0,0,{taken}")
         .replace("BRH:1", "BRH:0")
     )
     summary = frontend_summary(frontend_report(project, document), project)
@@ -457,6 +505,21 @@ def test_lcov_summary_disagreeing_with_records_fails(project: Path) -> None:
         frontend_summary(path, project)
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        ("BRF:2", "BRDA:2,0,1,0\nBRF:3", "Ветвь .* дважды"),
+        ("BRH:1", "BRH:1\nBRH:1", "Сводка BRH объявлена дважды"),
+        ("BRH:1\n", "", "Нет обязательного поля BRH"),
+    ],
+)
+def test_lcov_fields_have_one_record(project: Path, old: str, new: str, reason: str) -> None:
+    document = LCOV.format(filename=FRONTEND_SOURCE).replace(old, new)
+
+    with pytest.raises(ReportError, match=reason):
+        frontend_summary(frontend_report(project, document), project)
+
+
 def test_declaration_file_is_not_measured(project: Path) -> None:
     """Объявления типов c8 не измеряет: их отсутствие в отчёте — норма."""
     write(project / "frontend" / "src" / "types.d.ts", "export type A = number;\n")
@@ -467,7 +530,10 @@ def test_declaration_file_is_not_measured(project: Path) -> None:
     assert summary.files == 1
 
 
-@pytest.mark.parametrize("name", ["example.test.ts", "example-test.ts", "test.ts", "test-unit.ts"])
+@pytest.mark.parametrize(
+    "name",
+    ["example.test.ts", "example-test.ts", "test.ts", "test-unit.ts", "test/example.ts"],
+)
 def test_test_files_are_not_required_in_the_report(project: Path, name: str) -> None:
     """Тестовые файлы c8 исключает по умолчанию, поэтому их нет в ожиданиях.
 
@@ -475,22 +541,26 @@ def test_test_files_are_not_required_in_the_report(project: Path, name: str) -> 
     убирают эти имена из отчёта. Если ожидание строится только по расширению,
     законный отчёт отвергается как неполный.
     """
-    write(project / "frontend" / "src" / name, "export const testOnly = 1;\n")
+    path = write(project / "frontend" / "src" / name, "export const testOnly = 1;\n" * 2)
 
     summary = frontend_summary(
         frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE)), project
     )
 
     assert summary.files == 1
+    extra = LCOV.format(filename=FRONTEND_SOURCE) + LCOV.format(
+        filename=path.relative_to(project).as_posix()
+    )
+    with pytest.raises(ReportError, match="вне измеряемой поверхности"):
+        frontend_summary(frontend_report(project, extra), project)
 
 
-def test_name_containing_test_is_still_required(project: Path) -> None:
-    """Имя с `test` внутри, но не по шаблону c8, остаётся продуктовым файлом.
-
-    `ab-test-result.ts` не подходит ни под `test{,-*}`, ни под `**/*{.,-}test`:
-    c8 его измеряет, поэтому пропуск такого файла обязан ломать проверку полноты.
-    """
-    write(project / "frontend" / "src" / "ab-test-result.ts", "export const ab = 1;\n")
+@pytest.mark.parametrize(
+    "name", ["ab-test-result.ts", "nested/tests/example.ts", "nested/test-unit.ts"]
+)
+def test_name_containing_test_is_still_required(project: Path, name: str) -> None:
+    """Шаблоны c8 для test{,-*} и каталога tests относятся к корню --src."""
+    write(project / "frontend" / "src" / name, "export const ab = 1;\n")
     report = frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE))
 
     with pytest.raises(ReportError, match=r"отсутствуют файлы проекта \(1\)"):

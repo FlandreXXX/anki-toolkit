@@ -96,10 +96,11 @@ branch = true
 # переносится между заданиями и машинами, а Sonar сопоставляет записи с файлами
 # проекта. Абсолютный путь делает такое сопоставление невозможным.
 relative_files = true
+# Ресурсы сборки исключены из области анализа Sonar.
+omit = ["src/anki_toolkit/resources/**"]
 
 [tool.coverage.xml]
-# Единственное место, задающее путь Cobertura-отчёта; его читает
-# sonar.python.coverage.reportPaths в sonar-project.properties.
+# Путь производителя сверяется с валидатором и настройкой импорта Sonar.
 output = "coverage-reports/python-coverage.xml"
 
 [tool.uv]

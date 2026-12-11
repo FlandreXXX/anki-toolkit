@@ -17,33 +17,11 @@ from __future__ import annotations
 
 import re
 import subprocess
-from pathlib import Path
+import tomllib
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-PROPERTIES = ROOT / "sonar-project.properties"
-
-# Минимальная версия Python, которую разбирает анализатор SonarQube Cloud.
-# Верхняя граница намеренно не задана: она принадлежит внешнему контракту и
-# меняется без участия проекта; следить за ней должен владелец конфигурации, а не
-# закреплённое в тесте число, которое устаревает молча.
-SONAR_PYTHON_MIN = (3, 0)
-
-
-def parse(path: Path = PROPERTIES) -> dict[str, str]:
-    """Разобрать `sonar-project.properties` в отображение ключ → значение."""
-    assert path.is_file(), f"Нет канонической конфигурации анализа: {path}"
-    result: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        key, separator, value = stripped.partition("=")
-        assert separator, f"Строка без разделителя: {line!r}"
-        assert key not in result, f"Повторяющийся ключ {key!r}: второй источник истины."
-        result[key] = value.strip()
-    return result
+from tests.sonar.properties import ROOT, parse_properties
 
 
 def paths(value: str) -> list[str]:
@@ -74,7 +52,7 @@ def test_keys_belong_to_the_confirmed_project() -> None:
     Значения подтверждены публичным API SonarQube Cloud: организация `wonderland`,
     публичный проект с GitHub binding на этот репозиторий.
     """
-    config = parse()
+    config = parse_properties()
 
     assert config["sonar.organization"] == "wonderland"
     assert config["sonar.projectKey"] == "FlandreXXX_anki-toolkit"
@@ -88,7 +66,7 @@ def test_sources_and_tests_do_not_overlap() -> None:
     Сканер отказывает с «File ... can't be indexed twice», поэтому дубликат здесь
     означал бы падение анализа, а не спорную классификацию.
     """
-    config = parse()
+    config = parse_properties()
     sources = paths(config["sonar.sources"])
     tests = paths(config["sonar.tests"])
 
@@ -177,7 +155,7 @@ def test_exclusion_glob_semantics(relative: str, pattern: str, expected: bool) -
 
 def covered(relative: str) -> bool:
     """Попадает ли файл в одну из объявленных областей."""
-    config = parse()
+    config = parse_properties()
     return within(relative, paths(config["sonar.sources"]) + paths(config["sonar.tests"]))
 
 
@@ -203,7 +181,7 @@ def test_product_and_test_surfaces_are_complete() -> None:
     той же поверхности не ломает проверку.
     """
     extensions = (".py", ".ts", ".js", ".tsx", ".jsx", ".svelte", ".html", ".yml", ".yaml")
-    config = parse()
+    config = parse_properties()
     product = paths(config["sonar.sources"])
     surface_tests = paths(config["sonar.tests"])
     candidates = [
@@ -245,7 +223,7 @@ def test_exclusions_are_limited_to_generated_and_local_material() -> None:
     Git. Исключение рукописного кода обнаруживается на фактическом дереве, поэтому
     проверка не зависит от текущего списка компонентов.
     """
-    config = parse()
+    config = parse_properties()
     excluded = paths(config["sonar.exclusions"])
     excluded_tests = paths(config.get("sonar.test.exclusions", ""))
 
@@ -268,21 +246,21 @@ def test_exclusions_are_limited_to_generated_and_local_material() -> None:
     # дерева, а не на конкретных именах компонентов.
     handwritten = [
         item
-        for pattern in ("src/anki_toolkit", "frontend/src")
+        for pattern in (
+            "src/anki_toolkit",
+            "frontend/src",
+            ".github/workflows",
+            "frontend/index.html",
+            "frontend/vite.config.ts",
+        )
         for item in tracked(pattern)
-        if item.endswith((".py", ".ts", ".svelte"))
+        if not item.startswith("src/anki_toolkit/resources/")
     ]
     assert handwritten, "Git не вернул рукописных файлов поверхности."
     for relative in handwritten:
-        assert not any(
-            relative == pattern.removesuffix("/**")
-            or relative.startswith(pattern.removesuffix("/**") + "/")
-            for pattern in excluded
-        ), f"Написанный вручную код исключён из анализа: {relative}"
-
-    # Исключение из анализа не подменяется исключением из одной метрики.
-    assert "sonar.coverage.exclusions" not in config
-    assert "sonar.cpd.exclusions" not in config
+        assert not matches(relative, excluded), (
+            f"Написанный вручную код исключён из анализа: {relative}"
+        )
 
     # Исключения тестовой поверхности так же не могут задеть рукописные тесты:
     # `**/*.py` проходил проверку наличия и убирал из анализа все тесты Python.
@@ -304,7 +282,7 @@ def test_coverage_report_paths_belong_to_the_configured_surface() -> None:
     Совпадение значений с производителем проверяется отдельно; здесь — то, что
     отчёт не попадёт в собственную область сканирования и не отслеживается Git.
     """
-    config = parse()
+    config = parse_properties()
     reports = [
         config["sonar.python.coverage.reportPaths"],
         config["sonar.javascript.lcov.reportPaths"],
@@ -323,50 +301,39 @@ def test_coverage_report_paths_belong_to_the_configured_surface() -> None:
         assert not covered(report), f"Отчёт попал в область анализа: {report}"
 
 
+def _python_lines(specifier: str, development: str) -> list[str]:
+    release = r"(\d+)\.(\d+)(?:\.(\d+))?"
+    minimum = re.fullmatch(r">=\s*" + release, specifier.strip())
+    assert minimum, f"Неподдерживаемый requires-python: {specifier!r}"
+    current = re.fullmatch(release, development)
+    assert current, f"Ожидалась версия X.Y или X.Y.Z: {development!r}"
+    start = tuple(int(part) for part in minimum.groups(default="0"))
+    end = tuple(int(part) for part in current.groups(default="0"))
+    assert start <= end, "Версия разработки ниже минимальной поддерживаемой."
+    assert start[0] == end[0], "Диапазон анализатора должен оставаться в одной основной версии."
+    return [f"{start[0]}.{minor}" for minor in range(start[1], end[1] + 1)]
+
+
 def test_python_version_follows_the_supported_contract() -> None:
-    """Версия Python в конфигурации следует контракту поддержки проекта.
+    config = parse_properties()
+    settings = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    development = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
 
-    Минимальная граница объявлена в pyproject.toml, линия разработки — в
-    `.python-version`, где допускается полная версия `X.Y.Z`. Патч-часть настройкой
-    анализатора игнорируется: формат значения — `X.Y` через запятую.
-    """
-    config = parse()
-    minimum = re.search(
-        r'^requires-python\s*=\s*">=\s*(\d+)\.(\d+)',
-        (ROOT / "pyproject.toml").read_text(encoding="utf-8"),
-        re.MULTILINE,
-    )
-    assert minimum, "В pyproject.toml не найдена минимальная версия Python."
-
-    development = re.fullmatch(
-        r"(\d+)\.(\d+)(?:\.\d+)?",
-        (ROOT / ".python-version").read_text(encoding="utf-8").strip(),
-    )
-    assert development, ".python-version не содержит версии вида X.Y или X.Y.Z."
-
-    start = (int(minimum.group(1)), int(minimum.group(2)))
-    end = (int(development.group(1)), int(development.group(2)))
-    assert start <= end, "Линия разработки ниже минимальной версии."
-
-    configured = _lines(config["sonar.python.version"])
-    expected = [(start[0], minor) for minor in range(start[1], end[1] + 1)]
-    assert configured == expected, (
-        "sonar.python.version не соответствует requires-python и .python-version."
-    )
-    assert configured[0] >= SONAR_PYTHON_MIN, (
-        f"Анализатор не поддерживает версии ниже {SONAR_PYTHON_MIN}."
+    assert paths(config["sonar.python.version"]) == _python_lines(
+        settings["project"]["requires-python"], development
     )
 
 
-def _lines(value: str) -> list[tuple[int, int]]:
-    """Разобрать список версий анализатора в упорядоченный набор линий."""
-    result: list[tuple[int, int]] = []
-    for item in paths(value):
-        matched = re.fullmatch(r"(\d+)\.(\d+)", item.strip())
-        assert matched, f"Ожидался формат X.Y: {item!r}"
-        result.append((int(matched.group(1)), int(matched.group(2))))
-    assert result, "Пустой список версий Python."
-    return result
+def test_python_version_uses_patch_before_selecting_minor_lines() -> None:
+    assert _python_lines(">=3.13.2", "3.13.2") == ["3.13"]
+    with pytest.raises(AssertionError, match="ниже минимальной"):
+        _python_lines(">=3.13.2", "3.13.1")
+
+
+@pytest.mark.parametrize("specifier", [">=3.13,<3.15", ">=3.13.1rc2", "==3.13.*", ">=3.13bogus"])
+def test_unhandled_python_specifiers_are_rejected(specifier: str) -> None:
+    with pytest.raises(AssertionError, match="Неподдерживаемый requires-python"):
+        _python_lines(specifier, "3.15.2")
 
 
 def test_scanner_version_is_not_duplicated() -> None:
@@ -375,7 +342,7 @@ def test_scanner_version_is_not_duplicated() -> None:
     Параметр CLI-версии относится к способу запуска, поэтому второй записи здесь
     быть не должно: иначе одно из значений устареет незаметно.
     """
-    assert not any("scanner" in key for key in parse()), (
+    assert not any("scanner" in key for key in parse_properties()), (
         "Версия CLI-анализатора принадлежит workflow, а не sonar-project.properties."
     )
 
@@ -387,15 +354,7 @@ def test_cpd_and_coverage_exclusions_are_not_used_to_hide_files() -> None:
     и скрыл бы непокрытый код. Наличие таких ключей проверяется здесь один раз,
     потому что владелец настройки — этот файл.
     """
-    config = parse()
+    config = parse_properties()
 
     assert "sonar.coverage.exclusions" not in config
     assert "sonar.cpd.exclusions" not in config
-
-
-@pytest.mark.parametrize(
-    "key", ["sonar.python.coverage.reportPaths", "sonar.javascript.lcov.reportPaths"]
-)
-def test_report_paths_are_declared_exactly_once(key: str) -> None:
-    """Путь отчёта задаётся ровно в одном месте конфигурации."""
-    assert list(parse()).count(key) == 1

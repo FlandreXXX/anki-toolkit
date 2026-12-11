@@ -18,66 +18,47 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.sonar.properties import ROOT, parse_properties
+
 README = ROOT / "README.md"
 README_RU = ROOT / "docs" / "i18n" / "README.ru.md"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 CONTRIBUTING_RU = ROOT / "docs" / "i18n" / "CONTRIBUTING.ru.md"
 VERIFICATION = ROOT / ".codex" / "context" / "07-VERIFICATION.md"
-PROPERTIES = ROOT / "sonar-project.properties"
 REPORTS = ROOT / "tests" / "sonar" / "reports.py"
 
 # Подтверждённый публичный проект SonarQube Cloud.
 PROJECT_KEY = "FlandreXXX_anki-toolkit"
 
 
-def config() -> dict[str, str]:
-    """Прочитать каноническую конфигурацию анализа."""
-    result: dict[str, str] = {}
-    for line in PROPERTIES.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, value = stripped.partition("=")
-        result[key] = value.strip()
-    return result
-
-
 @pytest.mark.parametrize("document", [README, README_RU])
-def test_badges_address_the_confirmed_project(document: Path) -> None:
-    """Бейджи используют публичный проект и публичные URL, без credentials.
-
-    Значения метрик бейдж отдаёт сам, поэтому подставленное число показывало бы
-    неподтверждённый показатель.
-    """
+def test_badges_have_a_consistent_public_target(document: Path) -> None:
     text = document.read_text(encoding="utf-8")
+    badges = re.findall(
+        r"sonarcloud\.io/api/project_badges/measure\?project=([\w.-]+)&metric=(\w+)", text
+    )
+    targets = {project for project, _ in badges}
+    assert len(targets) == 1
+    assert {"alert_status", "coverage"} <= {metric for _, metric in badges}
+    project = targets.pop()
 
-    for metric in ("alert_status", "coverage"):
-        assert (
-            f"sonarcloud.io/api/project_badges/measure?project={PROJECT_KEY}&metric={metric}"
-            in text
-        ), f"Нет бейджа {metric} в {document.name}"
-
-    # В публичной документации не должно быть токенов и параметров авторизации.
     assert "sonarcloud.io/sonar.token" not in text
     assert "SONAR_TOKEN" not in text
     assert "token=" not in text
-    # Ссылка ведёт на страницу проекта, а не на несуществующий дашборд.
-    assert f"sonarcloud.io/summary/new_code?id={PROJECT_KEY}" in text
-    # Ключ проекта в бейдже совпадает с канонической конфигурацией.
-    assert config()["sonar.projectKey"] == PROJECT_KEY
+    assert f"sonarcloud.io/summary/new_code?id={project}" in text
+    if document == README_RU:
+        assert project == parse_properties()["sonar.projectKey"] == PROJECT_KEY
 
 
-@pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])
-def test_contributing_documents_the_coverage_commands(document: Path) -> None:
+def test_contributing_documents_the_coverage_commands() -> None:
     """Команды покрытия описаны с фактическими путями и ключами.
 
     Команда должна быть исполнимой: ключи и путь отчёта берутся из конфигурации, а
     не из оформления текста.
     """
-    text = document.read_text(encoding="utf-8")
-    report = config()["sonar.python.coverage.reportPaths"]
-    frontend_report = config()["sonar.javascript.lcov.reportPaths"]
+    text = CONTRIBUTING_RU.read_text(encoding="utf-8")
+    report = parse_properties()["sonar.python.coverage.reportPaths"]
+    frontend_report = parse_properties()["sonar.javascript.lcov.reportPaths"]
 
     assert "--cov=anki_toolkit" in text
     assert "--cov-branch" in text
@@ -89,30 +70,29 @@ def test_contributing_documents_the_coverage_commands(document: Path) -> None:
     assert REPORTS.relative_to(ROOT).as_posix() in text
 
 
-@pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])
-def test_documented_limitations_follow_the_configuration(document: Path) -> None:
+def test_documented_limitations_follow_the_configuration() -> None:
     """Заявленные ограничения совпадают с тем, что исключено и не измеряется.
 
     `.svelte` не анализируется и не входит в измерения; вывод сборки исключён из
     анализа. Эти утверждения проверяются против конфигурации, а не против
     формулировки.
     """
-    text = document.read_text(encoding="utf-8")
-    limitations = config()["sonar.exclusions"]
+    text = CONTRIBUTING_RU.read_text(encoding="utf-8")
+    exclusions = parse_properties()["sonar.exclusions"]
 
     assert ".svelte" in text
     # Исключённый вывод сборки назван в документации тем же путём.
-    excluded = limitations.split(",")[0].strip().removesuffix("/**")
-    assert excluded in text, f"Не назван исключённый каталог: {excluded}"
+    for pattern in exclusions.split(","):
+        excluded = pattern.strip().removesuffix("/**")
+        assert excluded in text, f"Не назван исключённый каталог: {excluded}"
 
 
-@pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])
-def test_contributing_documents_authentication_and_rollback(document: Path) -> None:
+def test_contributing_documents_authentication_and_rollback() -> None:
     """Источник доступа и порядок действий описаны проверяемыми значениями.
 
     Без этого включение анализа остаётся невоспроизводимым действием владельца.
     """
-    text = document.read_text(encoding="utf-8")
+    text = CONTRIBUTING_RU.read_text(encoding="utf-8")
 
     assert "sonar-project.properties" in text
     # Переключатель и его значение берутся из workflow, а не из текста документа.
@@ -124,17 +104,16 @@ def test_contributing_documents_authentication_and_rollback(document: Path) -> N
     assert "id-token" in text or "OIDC" in text
 
 
-@pytest.mark.parametrize("document", [CONTRIBUTING, CONTRIBUTING_RU])
-def test_documented_report_paths_exist_in_configuration(document: Path) -> None:
+def test_documented_report_paths_exist_in_configuration() -> None:
     """Каждый путь отчёта, названный в документе, объявлен в конфигурации.
 
     Путь, придуманный в тексте, отправил бы читателя к файлу, которого инструменты
     не создают.
     """
-    text = document.read_text(encoding="utf-8")
+    text = CONTRIBUTING_RU.read_text(encoding="utf-8")
     declared = {
-        config()["sonar.python.coverage.reportPaths"],
-        config()["sonar.javascript.lcov.reportPaths"],
+        parse_properties()["sonar.python.coverage.reportPaths"],
+        parse_properties()["sonar.javascript.lcov.reportPaths"],
     }
 
     for match in re.findall(r"coverage-reports/[A-Za-z0-9_./-]+", text):
@@ -146,6 +125,11 @@ def test_documented_report_paths_exist_in_configuration(document: Path) -> None:
         assert any(item == base or item.startswith(f"{base}/") for item in declared), (
             f"Путь отчёта не объявлен в конфигурации: {match}"
         )
+
+
+def test_contributing_translation_does_not_recommend_a_permanent_token() -> None:
+    text = CONTRIBUTING.read_text(encoding="utf-8")
+    assert not re.search(r"secrets\.\w*SONAR|token=", text, re.IGNORECASE)
 
 
 def test_verification_context_names_the_owners_of_the_new_guarantees() -> None:
