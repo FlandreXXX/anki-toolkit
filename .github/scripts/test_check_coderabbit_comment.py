@@ -105,14 +105,14 @@ class CommentTests(unittest.TestCase):
             self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
             self.assertEqual(
                 subprocess.run(
-                    command + ["--previous-file", str(old)], capture_output=True
+                    [*command, "--previous-file", str(old)], capture_output=True
                 ).returncode,
                 0,
             )
             new.write_text(REPORT.replace("Исправлено", "Другое"), encoding="utf-8")
             self.assertEqual(
                 subprocess.run(
-                    command + ["--previous-file", str(old)], capture_output=True
+                    [*command, "--previous-file", str(old)], capture_output=True
                 ).returncode,
                 1,
             )
@@ -121,21 +121,23 @@ class CommentTests(unittest.TestCase):
 class PaginationTests(unittest.TestCase):
     def test_full_page_without_link(self):
         first = [comment(i, body="обычный") for i in range(1, 101)]
-        with patch.object(
-            check, "get_json", side_effect=[(first, None), ([comment(101)], None)]
-        ) as request:
-            self.assertEqual(len(check.list_comments(REPO, NUMBER, "token")), 101)
-            self.assertEqual(request.call_count, 2)
-
-    def test_reject_unsafe_link(self):
-        path = f"/repos/{REPO}/issues/{NUMBER}/comments"
-        for url in (
-            "https://evil.example" + path,
-            "https://api.github.com/other",
-            "http://api.github.com" + path,
+        with (
+            patch.object(
+                check, "get_json", side_effect=[(first, None), ([comment(101)], None)]
+            ) as request:
+                self.assertEqual(len(check.list_comments(REPO, NUMBER, "token")), 101)
+                self.assertEqual(request.call_count, 2)
+            
+            test_reject_unsafe_link(self):
+            path = f"/repos/{REPO}/issues/{NUMBER}/comments"
+            for url in (
+                "https://evil.example" + path,
+                "https://api.github.com/other",
+                "http://api.github.com" + path,
+            ),
+            self.assertRaises(check.CheckError),
         ):
-            with self.assertRaises(check.CheckError):
-                check.next_page(f'<{url}?page=2&per_page=100>; rel="next"', path, 1)
+            check.next_page(f'<{url}?page=2&per_page=100>; rel="next"', path, 1)
         self.assertEqual(
             check.next_page(
                 f'<https://api.github.com{path}?page=2&per_page=100>; rel="next"', path, 1
@@ -145,9 +147,11 @@ class PaginationTests(unittest.TestCase):
 
     def test_duplicate_comment_id(self):
         first = [comment(i, body="обычный") for i in range(1, 101)]
-        with patch.object(check, "get_json", side_effect=[(first, None), ([comment()], None)]):
-            with self.assertRaises(check.CheckError):
-                check.list_comments(REPO, NUMBER, "token")
+        with (
+            patch.object(check, "get_json", side_effect=[(first, None), ([comment()], None)]),
+            self.assertRaises(check.CheckError),
+        ):
+            check.list_comments(REPO, NUMBER, "token")
 
 
 class PublishedPrTests(unittest.TestCase):
@@ -178,34 +182,42 @@ class PublishedPrTests(unittest.TestCase):
                 self.assertEqual(check.run(env), [])
             modified = copy.deepcopy(original)
             modified["head"]["sha"] = "c" * 40
-            with patch.object(check, "get_json", return_value=(modified, None)):
-                with self.assertRaises(check.CheckError):
-                    check.run(env)
-            with patch.object(
-                check,
-                "get_json",
-                side_effect=[
-                    (original, None),
-                    ([comment()], None),
-                    ([comment(body="изменено")], None),
-                ],
+            with (
+                patch.object(check, "get_json", return_value=(modified, None)),
+                self.assertRaises(check.CheckError),
             ):
-                with self.assertRaises(check.CheckError):
-                    check.run(env)
-            with patch.object(check, "get_json", side_effect=check.CheckError("API недоступен")):
-                with self.assertRaises(check.CheckError):
-                    check.run(env)
+                check.run(env)
+            with (
+                patch.object(
+                    check,
+                    "get_json",
+                    side_effect=[
+                        (original, None),
+                        ([comment()], None),
+                        ([comment(body="изменено")], None),
+                    ],
+                ),
+                self.assertRaises(check.CheckError),
+            ):
+                check.run(env)
+            with (
+                patch.object(check, "get_json", side_effect=check.CheckError("API недоступен")),
+                self.assertRaises(check.CheckError),
+            ):
+                check.run(env)
             modified = copy.deepcopy(original)
             modified["body"] += "изменение"
-            with patch.object(
-                check,
-                "get_json",
-                side_effect=[
-                    (original, None),
-                    ([comment()], None),
-                    ([comment()], None),
-                    (modified, None),
-                ],
+            with (
+                patch.object(
+                    check,
+                    "get_json",
+                    side_effect=[
+                        (original, None),
+                        ([comment()], None),
+                        ([comment()], None),
+                        (modified, None),
+                    ],
+                ),
+                self.assertRaises(check.CheckError),
             ):
-                with self.assertRaises(check.CheckError):
-                    check.run(env)
+                check.run(env)
