@@ -484,6 +484,26 @@ def test_test_files_are_not_required_in_the_report(project: Path, name: str) -> 
     assert summary.files == 1
 
 
+def test_empty_source_file_is_accepted(project: Path) -> None:
+    """Пустой файл получает у c8 синтетическую первую строку — это не дефект.
+
+    `v8-to-istanbul` обрезает хвостовые пробелы и строит для пустого источника
+    одну строку, поэтому в LCOV появляется `DA:1,0`. Сравнение номера с числом
+    строк файла (ноль) отвергало бы законный вывод закреплённого инструмента.
+    """
+    write(project / "frontend" / "src" / "empty.ts", "")
+    document = (
+        f"TN:\nSF:{FRONTEND_SOURCE}\n"
+        "DA:1,1\nBRDA:1,0,0,1\nBRF:1\nBRH:1\nLF:1\nLH:1\nend_of_record\n"
+        f"TN:\nSF:frontend/src/empty.ts\nDA:1,0\nBRDA:1,0,0,0\n"
+        "BRF:1\nBRH:0\nLF:1\nLH:0\nend_of_record\n"
+    )
+
+    summary = frontend_summary(frontend_report(project, document), project)
+
+    assert (summary.files, summary.lines, summary.covered) == (2, 2, 1)
+
+
 def test_omitted_production_file_still_fails_next_to_a_test_file(project: Path) -> None:
     """Исключение тестов не отменяет полноту: пропуск продуктового файла — отказ."""
     write(project / "frontend" / "src" / "example.test.ts", "export const testOnly = 1;\n")

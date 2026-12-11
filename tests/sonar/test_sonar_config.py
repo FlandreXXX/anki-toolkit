@@ -52,16 +52,20 @@ def paths(value: str) -> list[str]:
 
 
 def tracked(pattern: str) -> list[str]:
-    """Файлы Git под шаблоном: независимый владелец фактического состава дерева."""
+    """Файлы Git под шаблоном: независимый владелец фактического состава дерева.
+
+    Разделитель `-z` обязателен: без него Git цитирует имена с не-ASCII, а
+    разбиение по пробелам рвёт имя с пробелом на два пути.
+    """
     result = subprocess.run(
-        ["git", "ls-files", "--", pattern],
+        ["git", "ls-files", "-z", "--", pattern],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0, "Git недоступен: состав дерева не проверить."
-    return [item for item in result.stdout.split() if item]
+    return [item for item in result.stdout.split("\0") if item]
 
 
 def test_keys_belong_to_the_confirmed_project() -> None:
@@ -175,6 +179,20 @@ def covered(relative: str) -> bool:
     """Попадает ли файл в одну из объявленных областей."""
     config = parse()
     return within(relative, paths(config["sonar.sources"]) + paths(config["sonar.tests"]))
+
+
+def test_tracked_names_survive_spaces_and_quoting() -> None:
+    """Имена файлов из Git берутся целиком, включая пробелы и не-ASCII.
+
+    Разбиение по пробелам рвёт такое имя на два пути, а без `-z` Git ещё и
+    цитирует не-ASCII. Оба дефекта делают проверку поверхностей ложно-красной.
+    """
+    names = tracked("docs")
+
+    assert names, "Git не вернул отслеживаемых файлов: проверять нечего."
+    for name in names:
+        assert (ROOT / name).exists(), f"Имя из Git не является путём проекта: {name!r}"
+        assert "\\" not in name or name.startswith("docs"), f"Имя осталось экранированным: {name!r}"
 
 
 def test_product_and_test_surfaces_are_complete() -> None:

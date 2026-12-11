@@ -131,11 +131,20 @@ def _resolve(filename: str, root: Path, surface: Path) -> Path:
 
 
 def _line_count(path: Path) -> int:
-    """Фактическое число строк файла: граница допустимых номеров в отчёте."""
+    """Фактическое число строк файла: граница допустимых номеров в отчёте.
+
+    Пустой источник — не то же самое, что ноль допустимых строк: `v8-to-istanbul`
+    обрезает хвостовые пробелы и создаёт для пустого файла синтетическую первую
+    строку, поэтому c8 пишет `DA:1,0`. Отказ на таком отчёте отвергал бы законный
+    вывод закреплённого инструмента.
+    """
     try:
-        return len(path.read_text(encoding="utf-8").splitlines())
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise ReportError(f"Файл из отчёта не читается как текст: {path} ({error})") from error
+    if not text.strip():
+        return 1
+    return len(text.splitlines())
 
 
 def _relative_surface(root: Path, surface: Path) -> list[Path]:
