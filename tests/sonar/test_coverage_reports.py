@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.sonar.producer import check_empty_python
 from tests.sonar.reports import (
     FRONTEND_REPORT,
     PYTHON_REPORT,
@@ -99,10 +100,20 @@ def test_usable_reports_are_accepted(project: Path) -> None:
     assert (frontend.branches, frontend.covered_branches) == (2, 1)
 
 
-def test_uncovered_file_is_accepted(project: Path) -> None:
+@pytest.mark.parametrize(
+    "without_statements",
+    [
+        "",
+        "# Комментарий\n",
+        '"""Строка документации."""\n',
+        "if TYPE_CHECKING:\n    import x\n",
+        "def unused():  # pragma: no cover\n    return 1\n",
+    ],
+)
+def test_uncovered_file_is_accepted(project: Path, without_statements: str) -> None:
     """Исполненные строки и измерения ветвей требуются от отчёта целиком."""
     write(project / "src/anki_toolkit/unused.py", "unused = 1\n")
-    write(project / "src/anki_toolkit/empty.py", "")
+    write(project / "src/anki_toolkit/empty.py", without_statements)
     document = (
         COBERTURA.format(filename=PYTHON_SOURCE)
         .replace("50% (1/2)", "0% (0/2)")
@@ -116,9 +127,23 @@ def test_uncovered_file_is_accepted(project: Path) -> None:
         )
     )
 
-    summary = python_summary(python_report(project, document), project)
+    summary = python_summary(
+        python_report(project, document), project, check_empty_python=check_empty_python
+    )
 
     assert summary == Summary(3, 3, 1, 2, 0)
+
+
+def test_missing_measurements_in_one_python_file_are_rejected(project: Path) -> None:
+    filename = "src/anki_toolkit/lost.py"
+    write(project / filename, "value = 1\n")
+    document = COBERTURA.format(filename=PYTHON_SOURCE).replace(
+        "</classes>", f'<class filename="{filename}"><lines/></class></classes>'
+    )
+    path = python_report(project, document)
+
+    with pytest.raises(ReportError, match=r"Потеряны измерения строк файла: .*lost\.py"):
+        python_summary(path, project, check_empty_python=check_empty_python)
 
 
 @pytest.mark.parametrize(

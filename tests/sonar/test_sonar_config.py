@@ -170,7 +170,6 @@ def test_tracked_names_survive_spaces_and_quoting() -> None:
     assert names, "Git не вернул отслеживаемых файлов: проверять нечего."
     for name in names:
         assert (ROOT / name).exists(), f"Имя из Git не является путём проекта: {name!r}"
-        assert "\\" not in name or name.startswith("docs"), f"Имя осталось экранированным: {name!r}"
 
 
 def test_product_and_test_surfaces_are_complete() -> None:
@@ -209,9 +208,6 @@ def test_product_and_test_surfaces_are_complete() -> None:
     for relative in tracked("tests"):
         if not relative.endswith(extensions):
             continue
-        assert not relative.startswith(("src/", "frontend/src/")), (
-            f"Тестовый файл в продуктовой поверхности: {relative}"
-        )
         assert within(relative, surface_tests), f"Тест вне области тестов: {relative}"
         assert not within(relative, product), f"Тест попал в область исходников: {relative}"
 

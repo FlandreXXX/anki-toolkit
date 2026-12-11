@@ -17,6 +17,8 @@ WORKFLOW = ROOT / ".github/workflows/ci.yml"
 AUTH = "SonarSource/sonarqube-auth-action"
 SCAN = "SonarSource/sonarqube-scan-action"
 VALIDATOR = "python3 -X utf8 tests/sonar/reports.py"
+PRODUCER_VALIDATOR = "uv run --no-sync python -X utf8 -m tests.sonar.producer"
+# Разрешённые команды сверки в задании с доступом к OIDC.
 BINDING_CHECK = r"""
 set -eu
 expected_organization=$(grep -m1 '^sonar\.organization=' sonar-project.properties | cut -d= -f2-)
@@ -203,20 +205,22 @@ def test_coverage_reports_are_transferred_within_the_same_run(workflow: dict) ->
 
 def test_coverage_producers_and_validation_use_the_configured_paths(workflow: dict) -> None:
     coverage = workflow["jobs"]["coverage"]
+    checkout = action_step(coverage, "actions/checkout")
     sync = command_step(coverage, "uv", "sync")
     pytest_command = ["uv", "run", "--locked", "--no-build", "--group", "visual", "pytest"]
     tests = command_step(coverage, *pytest_command)
     c8_command = ["frontend/node_modules/.bin/c8", "report"]
     c8 = command_step(coverage, *c8_command)
-    validate = command_step(coverage, *shlex.split(VALIDATOR))
+    validate = command_step(coverage, *shlex.split(PRODUCER_VALIDATOR))
     upload = action_step(coverage, "actions/upload-artifact")
-    ordered(coverage, sync, tests, c8, validate, upload)
+    ordered(coverage, checkout, sync, tests, c8, validate, upload)
+    assert not {"ref", "repository", "path"}.intersection(checkout.get("with", {}))
 
     assert command(sync) == ["uv", "sync", "--locked", "--no-build", "--group", "visual"]
     assert sorted(command(tests)[len(pytest_command) :]) == sorted(
         ["--cov=anki_toolkit", "--cov-branch", "--cov-report=xml"]
     )
-    assert command(validate) == shlex.split(VALIDATOR)
+    assert command(validate) == shlex.split(PRODUCER_VALIDATOR)
 
     directory = tests["env"]["NODE_V8_COVERAGE"]
     assert re.fullmatch(r"\$\{\{\s*runner\.temp\s*\}\}/[\w-]+", directory)

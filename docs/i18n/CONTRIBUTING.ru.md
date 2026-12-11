@@ -79,7 +79,7 @@ Cobertura записывается в `coverage-reports/python-coverage.xml`. П
     --cov=anki_toolkit --cov-branch --cov-report=xml
   frontend/node_modules/.bin/c8 report --all --src=frontend/src --reporter=lcovonly \
     --temp-directory="$v8" --report-dir=coverage-reports/frontend
-  uv run --no-sync python -X utf8 tests/sonar/reports.py
+  uv run --no-sync python -X utf8 -m tests.sonar.producer
   complete=1
 )
 ```
@@ -111,7 +111,7 @@ Cobertura записывается в `coverage-reports/python-coverage.xml`. П
             "--temp-directory=$($v8.FullName)" --report-dir=coverage-reports/frontend
         if ($LASTEXITCODE -ne 0) { throw 'Ошибка c8' }
 
-        uv run --no-sync python -X utf8 tests/sonar/reports.py
+        uv run --no-sync python -X utf8 -m tests.sonar.producer
         if ($LASTEXITCODE -ne 0) { throw 'Отчёты о покрытии непригодны' }
         $complete = $true
     } finally {
@@ -126,7 +126,7 @@ Cobertura записывается в `coverage-reports/python-coverage.xml`. П
 }
 ```
 
-В каждом отчёте должны быть исполненные строки и измерения ветвей. Процент покрытия на этом шаге не проверяется. Cobertura допускает непокрытые и пустые файлы, а также файлы без ветвлений. У c8 в текущем прогоне даже пустой файл получает синтетическое измерение строки и ветви с нулём попаданий. Состав обоих отчётов сверяется с измеряемыми исходниками.
+В каждом отчёте должны быть исполненные строки и измерения ветвей. Процент покрытия на этом шаге не проверяется. Cobertura допускает нулевые попадания и файлы без ветвлений. Записи без строк проверяются через Coverage.py до отправки артефакта: пустой файл, комментарии или исключённый код могут законно не иметь измерений. У c8 в текущем прогоне даже пустой файл получает синтетическое измерение строки и ветви с нулём попаданий. Состав обоих отчётов сверяется с измеряемыми исходниками.
 
 ### Что входит в покрытие и чего в нём нет
 

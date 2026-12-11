@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import sys
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
@@ -215,7 +216,12 @@ def _frontend_surface(root: Path) -> set[str]:
     return expected
 
 
-def python_summary(path: Path = PYTHON_REPORT, root: Path | None = None) -> Summary:
+def python_summary(
+    path: Path = PYTHON_REPORT,
+    root: Path | None = None,
+    *,
+    check_empty_python: Callable[[Path], None] | None = None,
+) -> Summary:
     """Разобрать Cobertura XML и подтвердить его пригодность."""
     path = _require(path)
     root = (root or Path.cwd()).resolve()
@@ -243,13 +249,16 @@ def python_summary(path: Path = PYTHON_REPORT, root: Path | None = None) -> Summ
         resolved, normalized = _resolve(filename, root, expected, bases)
         if normalized in recorded:
             raise ReportError(f"Файл описан в отчёте дважды: {filename}")
-        recorded.add(normalized)
         limit = _line_count(resolved)
         numbers: set[int] = set()
         line_data = element.find("lines")
         if line_data is None:
             raise ReportError(f"Нет элемента lines: {filename}")
-        for line in line_data.findall("line"):
+        entries = line_data.findall("line")
+        if not entries and check_empty_python is not None:
+            check_empty_python(resolved)
+        recorded.add(normalized)
+        for line in entries:
             number = _count(line.get("number"), "number", filename)
             if number < 1 or number > limit:
                 raise ReportError(
@@ -467,20 +476,22 @@ class _LcovRecord:
         return number
 
 
-def verify(root: Path | None = None) -> tuple[Summary, Summary]:
+def verify(
+    root: Path | None = None, *, check_empty_python: Callable[[Path], None] | None = None
+) -> tuple[Summary, Summary]:
     """Проверить оба отчёта. Используется шагом CI перед публикацией и сканированием."""
     root = (root or Path.cwd()).resolve()
     return (
-        python_summary(root / PYTHON_REPORT, root),
+        python_summary(root / PYTHON_REPORT, root, check_empty_python=check_empty_python),
         frontend_summary(root / FRONTEND_REPORT, root),
     )
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, check_empty_python: Callable[[Path], None] | None = None) -> int:
     """Напечатать сводку и вернуть код выхода для шага CI."""
     root = Path(argv[1]).resolve() if len(argv) > 1 else Path.cwd()
     try:
-        python, frontend = verify(root)
+        python, frontend = verify(root, check_empty_python=check_empty_python)
     except ReportError as error:
         print(f"Отчёт о покрытии непригоден: {error}", file=sys.stderr)
         return 1
