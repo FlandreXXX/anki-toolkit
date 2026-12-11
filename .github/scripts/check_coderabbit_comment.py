@@ -59,6 +59,8 @@ DECISIONS = {
     "clean",
 }
 ITERATION = re.compile(r"^([1-9]\d*)\s*·\s*`([0-9a-f]{8})`$")
+# HTML-разметка в ячейке не является её отображаемым содержимым.
+MARKUP = re.compile(r"<[^>]*>")
 SENTINEL = "CODERABBIT_MARKER_LOCATION_SENTINEL"
 API = "https://api.github.com"
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -80,14 +82,26 @@ def positive_id(value):
     return type(value) is int and value > 0
 
 
-def report_table(text):
+def displayed(text):
+    """Отображаемый текст ячейки: без HTML-разметки."""
+    return MARKUP.sub("", text).strip()
+
+
+def iteration_number(digits):
+    """Номер итерации без неконтролируемого преобразования длинной строки."""
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def report_table(lines):
     """Строки единственной видимой таблицы отчёта или список ошибок.
 
     Границы ячеек берутся из исходной строки: по GFM они находятся до обработки
     встроенной разметки, поэтому HTML-комментарий не меняет их количество и не
     создаёт канонический заголовок.
     """
-    lines = parse(text)
     headers = [
         number
         for number, line in enumerate(lines)
@@ -147,14 +161,18 @@ def row_errors(rows):
         if len(cells) != len(TABLE_COLUMNS):
             errors.append(f"строка {index}: {len(cells)} столбцов вместо {len(TABLE_COLUMNS)}")
             continue
-        if not all(visible):
+        if not all(displayed(cell) for cell in visible):
             errors.append(f"строка {index}: есть пустые ячейки")
             continue
         match = ITERATION.match(cells[0])
         if not match:
             errors.append(f"строка {index}: первая ячейка должна быть «N · `8-значный SHA`»")
             continue
-        number, sha = int(match.group(1)), match.group(2)
+        number = iteration_number(match.group(1))
+        if number is None:
+            errors.append(f"строка {index}: номер итерации слишком велик для последовательности")
+            continue
+        sha = match.group(2)
         if number != last_number:
             if number != last_number + 1:
                 errors.append(
@@ -181,6 +199,8 @@ def row_errors(rows):
         name = filename.strip("`").strip()
         if not name or name == "—":
             errors.append(f"строка {index}: в «Файл» нужно имя файла")
+        elif re.search(r":\d+$", name):
+            errors.append(f"строка {index}: в «Файл» указывается имя файла без номера строки")
         elif "/" in name or re.search(r"\\(?!\|)", name):
             errors.append(f"строка {index}: в «Файл» указывается имя без каталогов")
     for number, index in clean_rows.items():
@@ -208,13 +228,20 @@ def marker_errors(text):
 def validate_comment(text):
     """Проверить один документ отчёта без сравнения с историей."""
     text = normalize(text)
-    errors = marker_errors(text)
-    if errors:
-        return errors
-    rows, problems = report_table(text)
+    lines = parse(text)
+    errors = [
+        f"строка {line.number}: «--!>» не завершает HTML-комментарий в GFM; "
+        "структура неоднозначна, используйте «-->»"
+        for line in lines
+        if line.ambiguous
+    ]
+    marker = marker_errors(text)
+    if marker:
+        return errors + marker
+    rows, problems = report_table(lines)
     if rows is None:
-        return problems
-    return problems + row_errors(rows)
+        return errors + problems
+    return errors + problems + row_errors(rows)
 
 
 def _row_key(line: Line) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -228,10 +255,10 @@ def validate_history(previous, current):
         return []
     if marker_errors(previous):
         return ["предыдущий отчёт не содержит видимого маркера отдельной строкой"]
-    old_rows, problems = report_table(previous)
+    old_rows, problems = report_table(parse(previous))
     if old_rows is None:
         return ["предыдущий отчёт не содержит корректной таблицы: " + problems[0]]
-    new_rows, problems = report_table(normalize(current))
+    new_rows, problems = report_table(parse(normalize(current)))
     if new_rows is None:
         return ["новый отчёт не содержит корректной таблицы: " + problems[0]]
     if len(new_rows) < len(old_rows):
@@ -252,7 +279,9 @@ def validate_history(previous, current):
 
 def _iteration_number(row: Line) -> int:
     match = ITERATION.match(row.cells[0])
-    return int(match.group(1)) if match else 0
+    if not match:
+        return 0
+    return iteration_number(match.group(1)) or 0
 
 
 def validate_comment_file(comment_path, previous_path):

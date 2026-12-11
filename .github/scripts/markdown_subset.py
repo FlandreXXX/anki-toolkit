@@ -2,10 +2,10 @@
 """Общий разбор Markdown-подмножества для проверок публикаций.
 
 Поддерживается ровно то, что требуется контрактам описания PR и отчёта
-CodeRabbit: ATX-заголовки, ограждённый и отступный код, HTML-комментарии и
-HTML-блоки, цитаты, списки, GFM-таблицы и абзацы. Это не универсальный
-Markdown-движок: конструкция вне подмножества не принимается за структуру
-молча.
+CodeRabbit: ATX- и Setext-заголовки, ограждённый и отступный код,
+HTML-комментарии и HTML-блоки, цитаты, списки, GFM-таблицы и абзацы. Это не
+универсальный Markdown-движок: конструкция вне подмножества не принимается за
+структуру молча.
 
 Классификация блочных конструкций одна на всех потребителей: заголовки,
 видимый текст, таблицы и правило физических строк используют один разбор, а
@@ -17,16 +17,19 @@ Markdown-движок: конструкция вне подмножества н
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Заголовок ATX: до трёх пробелов отступа, 1–6 «#», затем пробел или конец строки.
 ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 # Ограждённый код: маркер и необязательная информационная строка.
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-# Закрывающая граница не допускает информационную строку: ```python — содержимое.
-FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
-LIST_MARKER = re.compile(r"^( {0,3})((?:[-*+])|(?:\d{1,9}[.)]))[ \t]+")
+# Голый маркер закрытия: применяется к строке без ведущих пробелов, а их
+# допустимый отступ проверяется отдельно с учётом контейнера.
+FENCE_CLOSE = re.compile(r"^(`{3,}|~{3,})[ \t]*$")
+LIST_MARKER = re.compile(r"^( {0,3})((?:[-*+]|(?:\d{1,9}[.)])))[ \t]+")
 HORIZONTAL_RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+# Подчёркивание Setext: «=» или «-» после абзаца делают его заголовком.
+SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 QUOTE = re.compile(r"^ {0,3}>")
 DELIMITER_CELL = re.compile(r"^:?-+:?$")
 FIELD = re.compile(
@@ -41,36 +44,44 @@ _BLOCK_TAG_NAMES = (
     "tbody|td|tfoot|th|thead|title|tr|track|ul"
 )
 # Порядок важен: типы 1–5 завершаются своим маркером, типы 6–7 — пустой строкой.
+# Прерывать абзац могут типы 1–6, тип 7 — нет.
 _HTML_START = (
     (
         "tag",
+        True,
         re.compile(r"^ {0,3}<(?:script|pre|style|textarea)(?:[ \t>]|$)", re.IGNORECASE),
     ),
-    ("comment", re.compile(r"^ {0,3}<!--")),
-    ("pi", re.compile(r"^ {0,3}<\?")),
-    ("cdata", re.compile(r"^ {0,3}<!\[CDATA\[")),
-    ("decl", re.compile(r"^ {0,3}<![A-Za-z]")),
+    ("comment", True, re.compile(r"^ {0,3}<!--")),
+    ("pi", True, re.compile(r"^ {0,3}<\?")),
+    ("cdata", True, re.compile(r"^ {0,3}<!\[CDATA\[")),
+    ("decl", True, re.compile(r"^ {0,3}<![A-Za-z]")),
     (
         "blank",
+        True,
         re.compile(r"^ {0,3}</?(?:" + _BLOCK_TAG_NAMES + r")(?:[ \t]|/?>|$)", re.IGNORECASE),
     ),
     (
         "blank",
+        False,
         re.compile(r"^ {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:[ \t][^<>]*)?/?>[ \t]*$"),
     ),
 )
 _HTML_END = {
     "tag": re.compile(r"</(?:script|pre|style|textarea)[ \t]*>", re.IGNORECASE),
-    # Браузер и GitHub закрывают комментарий и последовательностью `--!>`.
-    "comment": re.compile(r"--!?>"),
     "pi": re.compile(r"\?>"),
     "cdata": re.compile(r"\]\]>"),
     "decl": re.compile(r">"),
 }
+# Структуру Markdown определяет GFM: комментарий завершается только на `-->`.
+COMMENT_END = "-->"
+# Браузер завершает комментарий и на `--!>`: для валидатора это неоднозначность.
+BROWSER_COMMENT_END = "--!>"
 
 BLANK = "blank"
 TEXT = "text"
 HEADING = "heading"
+SETEXT_HEADING = "setext_heading"
+SETEXT_LINE = "setext_line"
 LIST = "list"
 QUOTE_LINE = "quote"
 CODE = "code"
@@ -81,7 +92,7 @@ TABLE_HEADER = "table_header"
 TABLE_DELIMITER = "table_delimiter"
 TABLE_ROW = "table_row"
 
-CONTAINED = frozenset({QUOTE_LINE, CODE, FENCE_LINE, HTML, RULE, BLANK})
+CONTAINED = frozenset({QUOTE_LINE, CODE, FENCE_LINE, HTML, RULE, SETEXT_LINE, BLANK})
 
 
 @dataclass(frozen=True)
@@ -96,6 +107,7 @@ class Line:
     name: str = ""
     cells: tuple[str, ...] = ()
     masked_cells: tuple[str, ...] = ()
+    ambiguous: bool = False
 
     @property
     def visible(self) -> bool:
@@ -181,12 +193,19 @@ def heading_name(content: str | None) -> str:
     return re.sub(r"[ \t]+#+[ \t]*$", "", content or "").strip()
 
 
-def closes_fence(line: str, char: str, length: int, limit: int = 3) -> bool:
-    """Строка закрывает ограждённый блок того же символа и достаточной длины."""
+def closes_fence(line: str, char: str, length: int, base: int = 0) -> bool:
+    """Строка закрывает ограждённый блок того же символа и достаточной длины.
+
+    ``base`` — отступ содержимого контейнера, в котором открыт блок: закрывающий
+    маркер может быть сдвинут на три пробела относительно него, а не только
+    относительно начала строки.
+    """
     expanded = line.expandtabs(4)
-    if _indent(line) > limit:
+    stripped = expanded.lstrip(" ")
+    indent = len(expanded) - len(stripped)
+    if not (indent <= 3 or base <= indent <= base + 3):
         return False
-    close = FENCE_CLOSE.match(expanded)
+    close = FENCE_CLOSE.match(stripped)
     return bool(close and close.group(1)[0] == char and len(close.group(1)) >= length)
 
 
@@ -196,25 +215,28 @@ def _fence_open(line: str) -> tuple[str, int] | None:
     if not opening:
         return None
     token = opening.group(1)
-    # У backtick-fence информационная строка не может содержать обратную кавычку.
+    # В блоке с обратными кавычками информационная строка не содержит такую кавычку.
     if token[0] == "`" and "`" in opening.group(2):
         return None
     return token[0], len(token)
 
 
-def _html_start(line: str) -> str | None:
-    for end_kind, pattern in _HTML_START:
+def _html_start(line: str) -> tuple[str, bool] | None:
+    """Вид завершения HTML-блока и признак допустимого прерывания абзаца."""
+    for end_kind, interrupt, pattern in _HTML_START:
         if pattern.match(line):
-            return end_kind
+            return end_kind, interrupt
     return None
 
 
 def _html_ends(end_kind: str, line: str) -> bool:
+    if end_kind == "comment":
+        return COMMENT_END in line
     return bool(_HTML_END[end_kind].search(line))
 
 
 def _code_spans(text: str) -> list[tuple[int, int]]:
-    """Границы inline-кода: серия обратных кавычек и равная ей закрывающая."""
+    """Границы встроенного кода: серия обратных кавычек и равная ей закрывающая."""
     spans: list[tuple[int, int]] = []
     index = 0
     while index < len(text):
@@ -240,24 +262,18 @@ def _code_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _mask_comments(raw: str, open_comment: bool) -> tuple[str, bool]:
-    """Заменить HTML-комментарии пробелами, сохранив длину и позиции символов.
+def _mask_comments(raw: str) -> tuple[str, bool, bool]:
+    """Скрыть комментарии одной строки.
 
-    Буквальный `<!--` внутри inline-кода комментарий не открывает.
+    Возвращает видимый текст, признак незакрытого комментария и признак
+    неоднозначного терминатора `--!>`, который браузер принимает, а GFM нет.
+    Буквальный `<!--` во встроенном коде комментарий не открывает.
     """
     chars = list(raw)
-    spans = [] if open_comment else _code_spans(raw)
+    spans = _code_spans(raw)
     position = 0
+    ambiguous = False
     while position < len(raw):
-        if open_comment:
-            end = _HTML_END["comment"].search(raw, position)
-            if end is None:
-                chars[position:] = " " * (len(chars) - position)
-                return "".join(chars), True
-            chars[position : end.end()] = " " * (end.end() - position)
-            open_comment = False
-            position = end.end()
-            continue
         start = raw.find("<!--", position)
         if start < 0:
             break
@@ -265,9 +281,15 @@ def _mask_comments(raw: str, open_comment: bool) -> tuple[str, bool]:
         if literal is not None:
             position = literal
             continue
-        open_comment = True
-        position = start
-    return "".join(chars), open_comment
+        end = raw.find(COMMENT_END, start + 4)
+        tail = raw[start : end if end >= 0 else len(raw)]
+        ambiguous = ambiguous or BROWSER_COMMENT_END in tail
+        if end < 0:
+            chars[start:] = " " * (len(chars) - start)
+            return "".join(chars), True, ambiguous
+        chars[start : end + 3] = " " * (end + 3 - start)
+        position = end + 3
+    return "".join(chars), False, ambiguous
 
 
 def _ordered_marker(marker: re.Match[str]) -> int | None:
@@ -276,7 +298,7 @@ def _ordered_marker(marker: re.Match[str]) -> int | None:
 
 
 def _block_start(line: str) -> bool:
-    """Строка начинает новый блочный элемент и прерывает цитату или таблицу."""
+    """Строка начинает новый блочный элемент и прерывает цитату, список или таблицу."""
     expanded = line.expandtabs(4)
     return bool(
         ATX.match(expanded)
@@ -297,6 +319,7 @@ def _line(
     name: str = "",
     cells: tuple[str, ...] = (),
     masked_cells: tuple[str, ...] = (),
+    ambiguous: bool = False,
 ) -> Line:
     return Line(
         number=number,
@@ -307,10 +330,11 @@ def _line(
         name=name,
         cells=cells,
         masked_cells=masked_cells,
+        ambiguous=ambiguous,
     )
 
 
-def _row(number: int, raw: str, masked: str, kind: str) -> Line:
+def _row(number: int, raw: str, masked: str, kind: str, ambiguous: bool = False) -> Line:
     return _line(
         number,
         raw,
@@ -318,6 +342,7 @@ def _row(number: int, raw: str, masked: str, kind: str) -> Line:
         kind,
         cells=table_cells(raw) or (),
         masked_cells=_masked_cells(raw, masked),
+        ambiguous=ambiguous,
     )
 
 
@@ -333,6 +358,7 @@ def parse(body: str) -> list[Line]:
     table = False
     expected_delimiter = False
     previous = BLANK
+    text_run = 0
     index = 0
     while index < len(source):
         raw = source[index]
@@ -340,14 +366,16 @@ def parse(body: str) -> list[Line]:
         expanded = raw.expandtabs(4)
         index += 1
 
+        # Ограждённый код: содержимое буквально, комментарии не разбираются.
         if fence is not None:
-            char, length, limit = fence
-            if closes_fence(raw, char, length, limit):
+            char, length, base = fence
+            if closes_fence(expanded, char, length, base):
                 fence = None
             lines.append(_line(number, raw, raw, FENCE_LINE))
             previous = FENCE_LINE
             continue
 
+        # HTML-блок: типы 1–5 завершаются своим маркером, типы 6–7 — пустой строкой.
         if html is not None and (html != "blank" or expanded.strip()):
             lines.append(_line(number, raw, raw, HTML))
             if html != "blank" and _html_ends(html, expanded):
@@ -357,10 +385,29 @@ def parse(body: str) -> list[Line]:
         if html is not None:
             html = None
 
-        masked, comment = _mask_comments(raw, comment)
-        text = masked.strip()
-        if not text:
+        # Комментарий, открытый на предыдущей строке, скрывает строку целиком:
+        # по GFM вся строка с терминатором принадлежит HTML-блоку.
+        if comment:
+            closed = COMMENT_END in raw
+            stop = raw.find(COMMENT_END)
+            ambiguous = BROWSER_COMMENT_END in (raw if stop < 0 else raw[:stop])
+            if not closed and lists and _indent(raw) < lists[-1]:
+                # Комментарий внутри пункта списка заканчивается вместе с контейнером.
+                comment = False
+            else:
+                lines.append(
+                    Line(number=number, source=raw, text="", kind=BLANK, ambiguous=ambiguous)
+                )
+                comment = not closed
+                table = False
+                expected_delimiter = False
+                quote = False
+                previous = BLANK
+                continue
+
+        if not expanded.strip():
             lines.append(Line(number=number, source=raw, text="", kind=BLANK))
+            comment = False
             table = False
             expected_delimiter = False
             quote = False
@@ -368,54 +415,83 @@ def parse(body: str) -> list[Line]:
             continue
 
         indent = _indent(raw)
+
+        # Цитата: её содержимое скрыто, а встроенные комментарии в ней не
+        # распространяются на остальной документ.
         if quote:
-            if QUOTE.match(masked):
-                lines.append(_line(number, raw, masked, QUOTE_LINE))
+            if QUOTE.match(expanded):
+                lines.append(_line(number, raw, expanded, QUOTE_LINE))
                 previous = QUOTE_LINE
                 continue
-            if not _block_start(masked):
+            if not _block_start(expanded):
                 # Ленивое продолжение абзаца цитаты остаётся внутри цитаты.
-                lines.append(_line(number, raw, masked, QUOTE_LINE))
+                lines.append(_line(number, raw, expanded, QUOTE_LINE))
                 previous = QUOTE_LINE
                 continue
             quote = False
 
-        while lists and indent < lists[-1]:
-            lists.pop()
+        # Границы списка: ленивое продолжение пункта сохраняет контейнер.
         marker = LIST_MARKER.match(expanded)
         if marker and previous == TEXT and _ordered_marker(marker) not in (None, 1):
             # Нумерованный пункт с номером ≠ 1 не прерывает абзац: это текст.
             marker = None
-        elif marker:
+        lazy = marker is None and previous == LIST and not _block_start(expanded)
+        if marker is None and not lazy:
+            while lists and indent < lists[-1]:
+                lists.pop()
+        if marker:
             while lists and len(marker.group(1)) < lists[-1]:
                 lists.pop()
             lists.append(len(marker.group(0)))
             table = False
-
         base = lists[-1] if lists else 0
-        relative = expanded[base:] if len(expanded) >= base else ""
+        # Содержимое пункта начинается сразу после маркера, у продолжения — после
+        # отступа контейнера; ленивая строка остаётся без относительного среза.
+        relative = expanded[base:] if marker is not None or indent >= base else expanded
+        in_container = bool(lists) and (indent >= lists[-1] or lazy)
+
+        # Ограждение распознаётся до маскировки: информационная строка буквальна.
         opening = _fence_open(relative)
         if opening is not None:
-            fence = (opening[0], opening[1], base + 3)
+            fence = (opening[0], opening[1], base)
             table = False
-            lines.append(_line(number, raw, masked, FENCE_LINE))
+            lines.append(_line(number, raw, raw, FENCE_LINE))
             previous = FENCE_LINE
             continue
 
-        end_kind = _html_start(relative)
-        if end_kind is not None and not (previous == TEXT and end_kind == "blank"):
-            # Типы 1–5 прерывают абзац, типы 6–7 открываются только на его границе.
-            if end_kind == "blank" or not _html_ends(end_kind, relative):
+        # Отступный код тоже распознаётся до маскировки: `<!--` в нём буквален.
+        if indent >= base + 4 and previous not in (TEXT, LIST):
+            table = False
+            lines.append(Line(number=number, source=raw, text=raw.strip(), kind=CODE))
+            previous = CODE
+            continue
+
+        masked, opened, ambiguous = _mask_comments(raw)
+        comment = opened
+        masked_expanded = masked.expandtabs(4)
+        relative_masked = masked_expanded[base:] if indent >= base else masked_expanded
+        if not masked.strip():
+            lines.append(Line(number=number, source=raw, text="", kind=BLANK, ambiguous=ambiguous))
+            table = False
+            expected_delimiter = False
+            previous = BLANK
+            continue
+        text = masked.strip()
+
+        # HTML-блок: типы 1–6 прерывают абзац, тип 7 — только на его границе.
+        start = _html_start(relative_masked)
+        if start is not None and (start[1] or previous != TEXT):
+            end_kind = start[0]
+            if end_kind == "blank" or not _html_ends(end_kind, relative_masked):
                 html = end_kind
             table = False
-            lines.append(_line(number, raw, raw, HTML))
+            lines.append(_line(number, raw, raw, HTML, ambiguous=ambiguous))
             previous = HTML
             continue
 
-        in_container = bool(lists) and indent >= lists[-1]
         if not in_container:
             if expected_delimiter:
-                lines.append(_row(number, raw, masked, TABLE_DELIMITER))
+                lines.append(_row(number, raw, masked, TABLE_DELIMITER, ambiguous))
                 expected_delimiter = False
                 previous = TABLE_DELIMITER
                 continue
@@ -424,25 +500,31 @@ def parse(body: str) -> list[Line]:
                 following = table_cells(source[index]) if index < len(source) else None
                 if _delimiter_row(following):
                     table = len(cells) == len(following or ())
-                    lines.append(_row(number, raw, masked, TABLE_HEADER))
+                    lines.append(_row(number, raw, masked, TABLE_HEADER, ambiguous))
                     expected_delimiter = True
                     previous = TABLE_HEADER
                     continue
             if table:
-                if not _block_start(raw):
+                if not _block_start(masked):
                     lines.append(
-                        _row(number, raw, masked, TABLE_ROW)
+                        _row(number, raw, masked, TABLE_ROW, ambiguous)
                         if cells is not None
-                        else Line(number=number, source=raw, text=text, kind=TABLE_ROW)
+                        else Line(
+                            number=number,
+                            source=raw,
+                            text=text,
+                            kind=TABLE_ROW,
+                            ambiguous=ambiguous,
+                        )
                     )
                     previous = TABLE_ROW
                     continue
                 table = False
             if cells is not None and _delimiter_row(cells):
-                lines.append(_row(number, raw, masked, TABLE_DELIMITER))
+                lines.append(_row(number, raw, masked, TABLE_DELIMITER, ambiguous))
                 previous = TABLE_DELIMITER
                 continue
-            match = ATX.match(expanded)
+            match = ATX.match(masked_expanded)
             if match:
                 table = False
                 lines.append(
@@ -453,31 +535,45 @@ def parse(body: str) -> list[Line]:
                         HEADING,
                         level=len(match.group(1)),
                         name=heading_name(match.group(2)),
+                        ambiguous=ambiguous,
                     )
                 )
                 previous = HEADING
                 continue
-            if HORIZONTAL_RULE.match(expanded):
+            if previous == TEXT and SETEXT.match(masked_expanded):
+                # Подчёркивание Setext превращает текущий абзац в заголовок.
+                for position in range(text_run, len(lines)):
+                    lines[position] = replace(lines[position], kind=SETEXT_HEADING)
                 table = False
-                lines.append(_line(number, raw, masked, RULE))
+                lines.append(_line(number, raw, masked, SETEXT_LINE, ambiguous=ambiguous))
+                previous = SETEXT_LINE
+                continue
+            if HORIZONTAL_RULE.match(masked_expanded):
+                table = False
+                lines.append(_line(number, raw, masked, RULE, ambiguous=ambiguous))
                 previous = RULE
                 continue
             if QUOTE.match(masked):
                 table = False
                 quote = True
-                lines.append(_line(number, raw, masked, QUOTE_LINE))
+                lines.append(_line(number, raw, masked, QUOTE_LINE, ambiguous=ambiguous))
                 previous = QUOTE_LINE
                 continue
         if marker is not None or in_container:
-            lines.append(Line(number=number, source=raw, text=text, kind=LIST))
+            lines.append(
+                Line(
+                    number=number,
+                    source=raw,
+                    text=text,
+                    kind=LIST,
+                    ambiguous=ambiguous,
+                )
+            )
             previous = LIST
             continue
-        if indent >= 4 and previous != TEXT:
-            # Отступный код открывается только на границе блока, а не посреди абзаца.
-            lines.append(Line(number=number, source=raw, text=text, kind=CODE))
-            previous = CODE
-            continue
-        lines.append(Line(number=number, source=raw, text=text, kind=TEXT))
+        if previous != TEXT:
+            text_run = len(lines)
+        lines.append(Line(number=number, source=raw, text=text, kind=TEXT, ambiguous=ambiguous))
         previous = TEXT
     return lines
 
@@ -503,6 +599,11 @@ def visible_lines(body: str) -> list[str]:
     поэтому номер строки в диагностике остаётся исходным.
     """
     return [line.text if line.visible else "" for line in parse(body)]
+
+
+def ambiguous_lines(lines: list[Line]) -> list[int]:
+    """Строки с конструкцией, которую GFM и браузер разбирают по-разному."""
+    return [line.number for line in lines if line.ambiguous]
 
 
 def field_line(text: str) -> tuple[str, str] | None:

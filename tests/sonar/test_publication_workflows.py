@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import re
+import shlex
 
 import pytest
 import yaml
@@ -91,6 +92,15 @@ def scalars(value) -> list[str]:
     return [str(value)]
 
 
+def script_lines(step: dict) -> list[str]:
+    """Исполняемые строки скрипта без пустых строк и комментариев оболочки."""
+    return [
+        line.strip()
+        for line in step.get("run", "").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
 def assert_shape(workflow: dict, job: dict) -> None:
     assert set(workflow) <= TOP_LEVEL, set(workflow) - TOP_LEVEL
     assert set(job) <= JOB_KEYS, set(job) - JOB_KEYS
@@ -102,7 +112,10 @@ def assert_shape(workflow: dict, job: dict) -> None:
 
 def assert_validator_step(job: dict) -> None:
     step = validator_step(job)
-    assert " ".join(step.get("run", "").split()) == VALIDATOR
+    lines = script_lines(step)
+    # Нормализация пробелов склеила бы две отдельные команды в одну строку.
+    assert len(lines) == 1, f"Ожидалась одна исполняемая строка: {lines}"
+    assert shlex.split(lines[0]) == shlex.split(VALIDATOR), lines[0]
     assert step.get("env") == {"PR_NUMBER": PR_NUMBER, "GITHUB_TOKEN": TOKEN}
 
 
@@ -117,8 +130,7 @@ def assert_candidate(workflow: dict) -> None:
     assert actions(job) == [CHECKOUT, ""]
     checkout = checkout_step(job)
     # Кандидат проверяет опубликованное состояние кодом самого PR.
-    assert "ref" not in checkout.get("with", {})
-    assert checkout["with"]["persist-credentials"] is False
+    assert checkout.get("with") == {"persist-credentials": False}
     assert_validator_step(job)
 
 
@@ -132,8 +144,8 @@ def assert_trusted(workflow: dict) -> None:
     assert_shape(workflow, job)
     assert actions(job) == [CHECKOUT, ""]
     checkout = checkout_step(job)
-    assert checkout["with"]["ref"] == BASE_SHA
-    assert checkout["with"]["persist-credentials"] is False
+    # Точный набор параметров: лишний path изменил бы расположение репозитория.
+    assert checkout.get("with") == {"ref": BASE_SHA, "persist-credentials": False}
     assert_validator_step(job)
     for value in scalars(workflow):
         for token in FORBIDDEN:
@@ -198,3 +210,15 @@ def test_contract_predicates_reject_tampering() -> None:
     only_job(wrong_token)["steps"][1]["env"]["GITHUB_TOKEN"] = "${{ secrets.EXTRA }}"
     with pytest.raises(AssertionError):
         assert_candidate(wrong_token)
+
+    split_command = copy.deepcopy(candidate)
+    only_job(split_command)["steps"][1]["run"] = (
+        "python3\n.github/scripts/check_coderabbit_comment.py\n"
+    )
+    with pytest.raises(AssertionError):
+        assert_candidate(split_command)
+
+    path_override = copy.deepcopy(workflow)
+    only_job(path_override)["steps"][0]["with"]["path"] = "sub"
+    with pytest.raises(AssertionError):
+        assert_trusted(path_override)

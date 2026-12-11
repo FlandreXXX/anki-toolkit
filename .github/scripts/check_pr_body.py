@@ -18,11 +18,15 @@ from pathlib import Path
 from markdown_subset import (
     HEADING,
     LIST,
+    LIST_MARKER,
     QUOTE_LINE,
     TABLE_DELIMITER,
+    TABLE_HEADER,
+    TABLE_ROW,
     TEXT,
     Line,
     Section,
+    ambiguous_lines,
     field_line,
     fields,
     normalize,
@@ -69,7 +73,8 @@ PLACEHOLDERS = {
     "?",
 }
 TASK_BOX = re.compile(r"^\[[ xX]\]\s*")
-LIST_MARKER = re.compile(r"^( {0,3})((?:[-*+])|(?:\d{1,9}[.)]))[ \t]+")
+# Префикс цитаты: сам символ «>» содержанием раздела не является.
+QUOTE_PREFIX = re.compile(r"^(?: {0,3}>[ \t]?)+")
 # Числовой результат с единицей: миллисекунды, проценты, размеры, операции.
 RESULT_UNIT = (
     r"(?:ms|µs|μs|us|ns|s|%|KiB|MiB|GiB|B|bytes?|count|ops/s|ops|мс|мкс|нс|с|"
@@ -97,15 +102,25 @@ def substantive(values: list[str]) -> bool:
 
 
 def section_has_content(section: Section) -> bool:
-    """Видимый содержательный текст раздела без заголовков, кода и заглушек.
+    """Видимый содержательный текст раздела без разметки, кода и заглушек.
 
-    Текст цитаты отображается читателю, поэтому считается содержанием, хотя
-    заголовки внутри цитаты обязательными не признаются.
+    Текст цитаты отображается читателю, поэтому считается содержанием, но сам
+    символ цитирования, строка разделителя таблицы и пустые ячейки им не являются.
     """
     for line in section.lines:
-        if line.kind == HEADING or not (line.visible or line.kind == QUOTE_LINE):
+        if line.kind == HEADING or line.kind == TABLE_DELIMITER:
             continue
-        text = line.text
+        if line.kind in (TABLE_HEADER, TABLE_ROW):
+            cells = line.masked_cells or (line.text,)
+            if any(cell and not placeholder(cell) for cell in cells):
+                return True
+            continue
+        if line.kind == QUOTE_LINE:
+            text = QUOTE_PREFIX.sub("", line.text)
+        elif line.visible:
+            text = line.text
+        else:
+            continue
         if line.kind == LIST and (marker := LIST_MARKER.match(text)):
             text = text[marker.end() :]
         text = TASK_BOX.sub("", text).strip().strip("*_` ").strip()
@@ -192,11 +207,11 @@ def _prose_lines(lines: list[Line], field_lines: set[int]) -> list[tuple[int, st
     return violations
 
 
-def _visible_text_lines(body: str) -> list[tuple[int, str]]:
+def _visible_text_lines(lines: list[Line]) -> list[tuple[int, str]]:
     """Видимый текст без кода, ссылок, URL и HTML-блоков — для поиска автоссылок."""
     result: list[tuple[int, str]] = []
-    for line in parse(body):
-        if not line.visible and line.kind != "quote":
+    for line in lines:
+        if not line.visible and line.kind != QUOTE_LINE:
             continue
         text = INLINE_LINK.sub("", line.text)
         text = REFERENCE_LINK.sub("", text)
@@ -207,10 +222,10 @@ def _visible_text_lines(body: str) -> list[tuple[int, str]]:
     return result
 
 
-def implicit_reference_errors(body: str) -> list[str]:
+def implicit_reference_errors(lines: list[Line]) -> list[str]:
     """Неявные ссылки `#123` и `owner/repo#123` в видимом тексте."""
     errors: list[str] = []
-    for number, line in _visible_text_lines(body):
+    for number, line in _visible_text_lines(lines):
         for match in list(IMPLICIT_HASH.finditer(line)) + list(IMPLICIT_REPO.finditer(line)):
             errors.append(
                 f"Строка {number}: неявная ссылка «{match.group(0)}»; "
@@ -278,7 +293,12 @@ def validate(body: str) -> list[str]:
         f"Строка {number}: {problem}"
         for number, problem in _prose_lines(lines, performance_field_lines(sections))
     )
-    errors.extend(implicit_reference_errors(body))
+    errors.extend(
+        f"Строка {number}: «--!>» не завершает HTML-комментарий в GFM; "
+        "структура неоднозначна, используйте «-->»"
+        for number in ambiguous_lines(lines)
+    )
+    errors.extend(implicit_reference_errors(lines))
     errors.extend(table_errors(lines))
     return errors
 

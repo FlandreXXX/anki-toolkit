@@ -121,10 +121,14 @@ class ReportFormatTests(unittest.TestCase):
             CR_MARKER + "\n<pre>\nкод\n</pre>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
             CR_MARKER + "\n<?php echo 1;\n?>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
             CR_MARKER + "\n<![CDATA[данные]]>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
-            "<!-- пояснение --!>\n" + report(CR_ROW),
         ):
             with self.subTest(body=body[:40]):
                 self.assertEqual(check.validate_comment(body), [])
+
+    def test_browser_comment_terminator_is_ambiguous(self):
+        body = "<!-- пояснение --!>\n" + report(CR_ROW)
+        errors = check.validate_comment(body)
+        self.assertTrue(any("«--!>" in error for error in errors), errors)
 
     def test_donor_format_is_rejected(self):
         donor_header = (
@@ -165,6 +169,12 @@ class ReportFormatTests(unittest.TestCase):
             ("| 1 · `01234567` | blocker | `a.py` | x | confirmed | y |", "уровень"),
             ("| 1 · `01234567` | major | `a.py` | x | fixed | y |", "решение"),
             ("| 1 · `01234567` | major | `src/a.py` | x | confirmed | y |", "каталогов"),
+            ("| 1 · `01234567` | major | `a.py:42` | x | confirmed | y |", "номера строки"),
+            (
+                "| 1 · `01234567` | major | `a.py` | <escape><span></span></escape> "
+                "| confirmed | y |",
+                "пустые",
+            ),
             ("| 1 · `01234567` | major | | x | confirmed | y |", "пустые"),
             ("| 1 · `01234567` | major | `a.py` | x | confirmed |", "столбцов"),
             ("| 1 · `01234567` | major | ` ` | x | confirmed | y |", "Файл"),
@@ -735,6 +745,19 @@ class LocalModeTests(unittest.TestCase):
                 check.main(["--comment-file", str(current), "--previous-file", "missing.md"]),
                 2,
             )
+
+    def test_oversized_iteration_number_is_a_format_violation(self):
+        huge = "| " + "9" * 5000 + " · `01234567` | major | `a.py` | эффект | confirmed | fix |"
+        body = "\n".join((CR_MARKER, CR_HEADER, CR_DELIMITER, huge))
+        self.assertTrue(any("итерации" in e for e in check.validate_comment(body)))
+        with tempfile.TemporaryDirectory() as tmp:
+            current = Path(tmp) / "comment.md"
+            current.write_text(body, encoding="utf-8")
+            errors = io.StringIO()
+            with patch("sys.stderr", errors):
+                self.assertEqual(check.main(["--comment-file", str(current)]), 1)
+            self.assertNotIn("Traceback", errors.getvalue())
+            self.assertIn("итерации", errors.getvalue())
 
 
 if __name__ == "__main__":

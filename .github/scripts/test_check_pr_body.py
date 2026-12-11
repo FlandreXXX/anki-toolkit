@@ -86,13 +86,17 @@ class PrBodyContractTests(unittest.TestCase):
         )
         self.assertTrue(any("Область изменений" in error for error in validate(body)))
 
-    def test_comment_ends_at_the_browser_terminator(self):
-        # `--!>` закрывает комментарий так же, как `-->`: скрытая структура
-        # не должна становиться видимой, а текст после терминатора — скрытым.
+    def test_comment_structure_follows_gfm_not_the_browser(self):
+        # `--!>` завершает комментарий в HTML-парсере браузера, но не в GFM:
+        # структуру определяет рендерер Markdown, а неоднозначный вход отклоняется.
         body = replace_section(valid_body(), "CI", "<!-- пояснение --!>\nФактическая информация.")
-        self.assertEqual(validate(body), [])
-        hidden = "<!--\n" + valid_body() + "\n--!>"
-        self.assertTrue(any("Цель" in error for error in validate(hidden)))
+        errors = validate(body)
+        self.assertTrue(any("«--!>" in error for error in errors), errors)
+        self.assertTrue(any("Пустой обязательный раздел" in error for error in errors), errors)
+        documented = replace_section(
+            valid_body(), "CI", "<!-- пояснение -->\nФактическая информация."
+        )
+        self.assertEqual(validate(documented), [])
 
     def test_comment_marker_inside_fence_is_literal(self):
         # Внутри код-блока `<!--` — пример, а не комментарий, поэтому описанный
@@ -107,7 +111,7 @@ class PrBodyContractTests(unittest.TestCase):
         self.assertEqual(validate(body), [])
 
     def test_comment_syntax_inside_inline_code_is_literal(self):
-        # Буквальный `<!--` в inline-коде не открывает скрытый блок.
+        # Буквальный `<!--` во встроенном коде не открывает скрытый блок.
         body = replace_section(
             valid_body(), "Реализация", "Маркер `<!--` и `-->` описаны в примере абзаца."
         )
@@ -116,6 +120,59 @@ class PrBodyContractTests(unittest.TestCase):
     def test_hidden_example_does_not_invalidate_document(self):
         documented = valid_body() + "\n\n```md\n<!-- скрытый пример -->\n```"
         self.assertEqual(validate(documented), [])
+
+    def test_indented_code_keeps_comment_syntax_literal(self):
+        # Четыре пробела отступа — буквальный код, а не начало комментария.
+        self.assertEqual(validate("    <!--\n\n" + valid_body()), [])
+        fenced = "```<!--\nпример\n```\n\n" + valid_body()
+        self.assertEqual(validate(fenced), [])
+
+    def test_nested_fence_closes_with_container_indent(self):
+        for indent in ("    ", "     ", "\t"):
+            with self.subTest(indent=indent):
+                content = f"- Пример:\n\n{indent}```text\n{indent}Содержимое примера\n{indent}```"
+                body = replace_section(valid_body(), "Реализация", content)
+                self.assertEqual(validate(body), [], content)
+
+    def test_fields_inside_list_nested_code_are_not_fields(self):
+        content = "- Пример:\n\n      Статус: не применимо\n      Причина: изменена документация."
+        errors = validate(body_with(content))
+        self.assertTrue(any("Статус" in error for error in errors), errors)
+
+    def test_html_block_interrupts_a_paragraph_only_where_gfm_allows(self):
+        interrupts = "Описание реализации.\n<div>\n## Заголовок внутри HTML\n</div>"
+        self.assertEqual(validate(replace_section(valid_body(), "Реализация", interrupts)), [])
+        complete_tag = "Описание реализации.\n<br>\nПродолжение описания."
+        errors = validate(replace_section(valid_body(), "Реализация", complete_tag))
+        self.assertTrue(any("переносом" in error for error in errors), errors)
+
+    def test_setext_headings_are_recognised(self):
+        for content in (
+            "Дополнительный заголовок\n========================",
+            "Дополнительный заголовок\n-----------------------",
+            "Первая часть заголовка\nвторая часть заголовка\n---",
+            "Заголовок\n=========\n\nОписание реализации.",
+        ):
+            with self.subTest(content=content):
+                body = replace_section(valid_body(), "Реализация", content)
+                self.assertEqual(validate(body), [], content)
+        break_after_blank = "Факт.\n\n---\n\nЕщё факт."
+        self.assertEqual(
+            validate(replace_section(valid_body(), "Реализация", break_after_blank)), []
+        )
+
+    def test_lazy_list_continuation_is_not_a_paragraph_break(self):
+        content = "- Начало пункта списка\nпродолжение пункта\nещё одна строка продолжения."
+        self.assertEqual(validate(replace_section(valid_body(), "Реализация", content)), [])
+        separated = "- пункт списка\n\nПервая строка\nвторая строка"
+        errors = validate(replace_section(valid_body(), "Реализация", separated))
+        self.assertTrue(any("переносом" in error for error in errors), errors)
+
+    def test_empty_quote_and_empty_table_are_not_content(self):
+        for content in (">", "> ", "> TODO", "| | |\n| --- | --- |"):
+            with self.subTest(content=content):
+                errors = validate(replace_section(valid_body(), "Цель", content))
+                self.assertTrue(any("заглушка" in error for error in errors), errors)
 
     def test_duplicate_and_reordered_headings(self):
         self.assertTrue(
