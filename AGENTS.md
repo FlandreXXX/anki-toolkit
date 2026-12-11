@@ -48,6 +48,8 @@ Apply the complete mandatory [versioning policy](.codex/context/08-DEVELOPMENT-E
 - Analysis, a review without edits, work without Git and an ambiguous request do not grant the right to publish. An explicit "local only", "no push" and similar restrictions narrow the chain.
 - Ready and merge require a separate current explicit instruction for a specific PR; a green CI, a push and an existing Draft do not replace it. Force-push, rewriting published history and deleting unknown remote branches require a separate justified permission.
 - Confirm publication by an exact match of the expected HEAD with the actual SHA of the remote branch; a successful push or a tracking reference is not enough. The procedure owner is `git-workflow`.
+- Any creation or update of the PR description or the cumulative CodeRabbit comment requires a successful local validator run over the exact payload after the substantive proofreading; an edit after the run invalidates it. After writing, re-read, compare and validate the published payload again. If the validation cannot be performed, publication is blocked; a manual read does not replace it.
+- An ordinary task with publication completes only with a confirmed current HEAD and successful applicable CI checks, read per job and check run. The predicate, the macOS exclusion and the trusted-workflow bootstrap are owned by `git-workflow` ([pr-lifecycle](.agents/skills/git-workflow/references/pr-lifecycle.md), § 11). A missing required context, a skipped or cancelled check and an error are not success.
 
 ## Checks
 
