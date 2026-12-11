@@ -17,9 +17,6 @@ from pathlib import Path
 
 from markdown_subset import (
     HEADING,
-    LIST,
-    LIST_MARKER,
-    QUOTE_LINE,
     TABLE_DELIMITER,
     TABLE_HEADER,
     TABLE_ROW,
@@ -33,6 +30,7 @@ from markdown_subset import (
     parse,
     scenario_blocks,
     split_sections,
+    unterminated_lines,
 )
 
 REQUIRED = (
@@ -73,8 +71,6 @@ PLACEHOLDERS = {
     "?",
 }
 TASK_BOX = re.compile(r"^\[[ xX]\]\s*")
-# Префикс цитаты: сам символ «>» содержанием раздела не является.
-QUOTE_PREFIX = re.compile(r"^(?: {0,3}>[ \t]?)+")
 # Числовой результат с единицей: миллисекунды, проценты, размеры, операции.
 RESULT_UNIT = (
     r"(?:ms|µs|μs|us|ns|s|%|KiB|MiB|GiB|B|bytes?|count|ops/s|ops|мс|мкс|нс|с|"
@@ -115,15 +111,9 @@ def section_has_content(section: Section) -> bool:
             if any(cell and not placeholder(cell) for cell in cells):
                 return True
             continue
-        if line.kind == QUOTE_LINE:
-            text = QUOTE_PREFIX.sub("", line.text)
-        elif line.visible:
-            text = line.text
-        else:
+        if not line.visible:
             continue
-        if line.kind == LIST and (marker := LIST_MARKER.match(text)):
-            text = text[marker.end() :]
-        text = TASK_BOX.sub("", text).strip().strip("*_` ").strip()
+        text = TASK_BOX.sub("", line.text).strip().strip("*_` ").strip()
         if text and not placeholder(text):
             return True
     return False
@@ -196,7 +186,7 @@ def _prose_lines(lines: list[Line], field_lines: set[int]) -> list[tuple[int, st
     violations: list[tuple[int, str]] = []
     previous: Line | None = None
     for line in lines:
-        if line.kind != TEXT:
+        if line.kind != TEXT or line.context:
             previous = None
             continue
         if previous is not None and not (
@@ -211,7 +201,7 @@ def _visible_text_lines(lines: list[Line]) -> list[tuple[int, str]]:
     """Видимый текст без кода, ссылок, URL и HTML-блоков — для поиска автоссылок."""
     result: list[tuple[int, str]] = []
     for line in lines:
-        if not line.visible and line.kind != QUOTE_LINE:
+        if not line.visible:
             continue
         text = INLINE_LINK.sub("", line.text)
         text = REFERENCE_LINK.sub("", text)
@@ -297,6 +287,11 @@ def validate(body: str) -> list[str]:
         f"Строка {number}: «--!>» не завершает HTML-комментарий в GFM; "
         "структура неоднозначна, используйте «-->»"
         for number in ambiguous_lines(lines)
+    )
+    errors.extend(
+        f"Строка {number}: HTML-комментарий не закрыт до конца контейнера; "
+        "GitHub может скрыть остаток документа, закройте его «-->»"
+        for number in unterminated_lines(lines)
     )
     errors.extend(implicit_reference_errors(lines))
     errors.extend(table_errors(lines))

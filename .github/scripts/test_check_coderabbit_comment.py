@@ -349,6 +349,28 @@ class ReportFormatTests(unittest.TestCase):
             with self.subTest(body=body[:40]):
                 self.assertTrue(check.validate_comment(body))
 
+    def test_nested_table_does_not_supply_the_report(self):
+        for name, lines in (
+            ("list", ("- " + CR_HEADER, "  " + CR_DELIMITER, "  " + CR_ROW)),
+            ("quote", ("> " + CR_HEADER, "> " + CR_DELIMITER, "> " + CR_ROW)),
+            ("quote-list", ("> - " + CR_HEADER, ">   " + CR_DELIMITER, ">   " + CR_ROW)),
+            ("list-quote", ("- > " + CR_HEADER, "  > " + CR_DELIMITER, "  > " + CR_ROW)),
+        ):
+            with self.subTest(container=name):
+                body = CR_MARKER + "\n\n" + "\n".join(lines)
+                errors = check.validate_comment(body)
+                self.assertTrue(any("отсутствует заголовок" in e for e in errors), errors)
+
+    def test_unclosed_comment_in_a_container_is_diagnosed(self):
+        for lines in (
+            ("- <!--", "  скрыто", "", CR_HEADER, CR_DELIMITER, CR_ROW),
+            ("> <!--", "", CR_HEADER, CR_DELIMITER, CR_ROW),
+        ):
+            with self.subTest(content=lines[0]):
+                body = "\n".join((CR_MARKER, *lines))
+                errors = check.validate_comment(body)
+                self.assertTrue(any("не закрыт до конца контейнера" in e for e in errors), errors)
+
     def test_history_is_append_only(self):
         first = report(
             "| 1 · `01234567` | major | `a.py` | исходный эффект | confirmed | "

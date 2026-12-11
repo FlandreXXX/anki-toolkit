@@ -35,6 +35,7 @@ from markdown_subset import (
     normalize,
     parse,
     table_cells,
+    unterminated_lines,
     visible_lines,
 )
 
@@ -105,7 +106,7 @@ def report_table(lines):
     headers = [
         number
         for number, line in enumerate(lines)
-        if line.kind == TABLE_HEADER and line.cells == TABLE_COLUMNS
+        if line.kind == TABLE_HEADER and line.cells == TABLE_COLUMNS and not line.context
     ]
     if not headers:
         return None, ["отсутствует заголовок накопительной таблицы"]
@@ -116,6 +117,7 @@ def report_table(lines):
     if (
         delimiter is None
         or delimiter.kind != TABLE_DELIMITER
+        or delimiter.context
         or len(delimiter.cells) != len(TABLE_COLUMNS)
         or not all(DELIMITER_CELL.match(cell) for cell in delimiter.cells)
     ):
@@ -127,7 +129,7 @@ def report_table(lines):
     end = len(lines)
     for offset in range(start + 2, len(lines)):
         line = lines[offset]
-        if line.kind != TABLE_ROW:
+        if line.kind != TABLE_ROW or line.context:
             end = offset
             break
         rows.append(line)
@@ -137,7 +139,7 @@ def report_table(lines):
     # без внешних «|» и повреждённый reviewed HEAD.
     errors = []
     for line in lines[end:]:
-        if not line.visible:
+        if line.context or not line.visible:
             continue
         cells = table_cells(line.source) or ()
         if cells and (
@@ -235,6 +237,11 @@ def validate_comment(text):
         for line in lines
         if line.ambiguous
     ]
+    errors.extend(
+        f"строка {number}: HTML-комментарий не закрыт до конца контейнера; "
+        "GitHub может скрыть остаток документа, закройте его «-->»"
+        for number in unterminated_lines(lines)
+    )
     marker = marker_errors(text)
     if marker:
         return errors + marker

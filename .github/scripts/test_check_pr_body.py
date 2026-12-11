@@ -29,6 +29,27 @@ def report_row():
     return "\n".join((CR_MARKER, CR_HEADER, CR_DELIMITER, CR_ROW))
 
 
+def in_container(name, text):
+    """Поместить блок в контейнер, сохранив относительные отступы строк."""
+    lines = text.split("\n")
+    if name == "document":
+        return text
+    if name == "list":
+        return "\n".join(["- " + lines[0]] + ["  " + line for line in lines[1:]])
+    if name == "quote":
+        return "\n".join("> " + line for line in lines)
+    if name == "quote-list":
+        return "\n".join(["> - " + lines[0]] + [">   " + line for line in lines[1:]])
+    if name == "list-quote":
+        return "\n".join(["- > " + lines[0]] + ["  > " + line for line in lines[1:]])
+    if name == "nested-quote":
+        return "\n".join("> > " + line for line in lines)
+    raise ValueError(name)
+
+
+CONTAINERS = ("document", "list", "quote", "quote-list", "list-quote", "nested-quote")
+
+
 class PrBodyContractTests(unittest.TestCase):
     def test_valid_and_normalized_line_endings(self):
         self.assertEqual(validate(valid_body()), [])
@@ -277,12 +298,122 @@ class PrBodyContractTests(unittest.TestCase):
         self.assertFalse(any("Отсутствует обязательный заголовок" in e for e in errors), errors)
         self.assertEqual(errors, [])
 
-    def test_quote_comment_on_first_line_does_not_hide_the_document(self):
-        # Незакрытый комментарий принадлежит цитате: пустая строка завершает и её,
-        # поэтому следующие верхнеуровневые разделы остаются видимыми.
-        self.assertEqual(validate("> <!--\n\n" + valid_body()), [])
+    def test_unclosed_comment_inside_a_container_is_diagnosed(self):
+        # GFM завершает комментарий с контейнером, а рендерер GitHub может скрыть
+        # остаток документа: конструкция неоднозначна и требует явной закрывающей «-->».
+        errors = validate("> <!--\n\n" + valid_body())
+        self.assertTrue(any("не закрыт до конца контейнера" in e for e in errors), errors)
         hidden = "<!--\n\n" + valid_body()
         self.assertTrue(any("Цель" in error for error in validate(hidden)))
+
+    def test_heading_closes_the_previous_paragraph(self):
+        # ATX-заголовок завершает предыдущий абзац: отступные строки после него —
+        # код, а не поля «Производительности».
+        parts = []
+        for name in HEADINGS:
+            parts.append(f"## {name}")
+            if name == "Производительность":
+                parts.extend(("    Статус: не применимо", "    Причина: изменена документация."))
+            else:
+                parts.append("Текст раздела.")
+        errors = validate("\n".join(parts))
+        self.assertTrue(
+            any("Пустой обязательный раздел: ## Производительность" in e for e in errors),
+            errors,
+        )
+
+    def test_rule_and_setext_close_the_previous_paragraph(self):
+        for separator in ("---", "==="):
+            with self.subTest(separator=separator):
+                content = (
+                    "Описание.\n"
+                    f"{separator}\n"
+                    "    Статус: не применимо\n"
+                    "    Причина: изменена документация."
+                )
+                errors = validate(body_with(content))
+                self.assertTrue(
+                    any("нужна ровно одна строка «Статус:»" in e for e in errors), errors
+                )
+
+    def test_table_inside_a_container_does_not_supply_fields(self):
+        content = (
+            "| A | B |\n"
+            "| --- | --- |\n"
+            "| Статус | не применимо |\n"
+            "| Причина | изменена документация. |"
+        )
+        for name in ("document", "list", "quote", "quote-list", "list-quote", "nested-quote"):
+            with self.subTest(container=name):
+                errors = validate(body_with(in_container(name, content)))
+                self.assertTrue(
+                    any("нужна ровно одна строка «Статус:»" in e for e in errors), errors
+                )
+
+    def test_nested_quote_code_and_html_are_not_section_content(self):
+        for content in (
+            "> > ```text\n> > Скрытый пример.\n> > ```",
+            "> - <script>\n>   скрытое содержимое\n>   </script>",
+            "- > <script>\n  > скрытое содержимое\n  > </script>",
+        ):
+            with self.subTest(content=content[:24]):
+                errors = validate(replace_section(valid_body(), "Цель", content))
+                self.assertTrue(any("Пустой обязательный раздел" in e for e in errors), errors)
+
+    def test_heading_inside_a_list_does_not_open_a_paragraph(self):
+        content = "- ## Заголовок\nПервая строка обычного абзаца\nвторая строка обычного абзаца."
+        errors = validate(replace_section(valid_body(), "Реализация", content))
+        self.assertTrue(any("переносом" in error for error in errors), errors)
+
+    def test_block_type_by_container_matrix(self):
+        hidden = (
+            ("fence", "```text\nкод\n```"),
+            ("indented", "    код"),
+            ("html", "<script>скрыто</script>"),
+            ("comment", "<!-- скрыто -->"),
+            ("rule", "---"),
+        )
+        for name in CONTAINERS:
+            for block, content in hidden:
+                with self.subTest(container=name, block=block):
+                    errors = validate(
+                        replace_section(valid_body(), "Цель", in_container(name, content))
+                    )
+                    self.assertTrue(any("Пустой обязательный раздел" in e for e in errors), errors)
+            for block, content in (
+                ("paragraph", "Видимый текст."),
+                ("setext", "Видимый текст.\n==="),
+                ("table", "| A | B |\n| --- | --- |\n| 1 | 2 |"),
+            ):
+                with self.subTest(container=name, block=block):
+                    self.assertEqual(
+                        validate(
+                            replace_section(valid_body(), "Цель", in_container(name, content))
+                        ),
+                        [],
+                    )
+
+    def test_heading_inside_a_container_is_not_structure(self):
+        for name in ("list", "quote", "quote-list", "list-quote", "nested-quote"):
+            with self.subTest(container=name):
+                body = valid_body().replace("## Цель", in_container(name, "## Цель"), 1)
+                errors = validate(body)
+                self.assertTrue(
+                    any("Отсутствует обязательный заголовок: ## Цель" in e for e in errors),
+                    errors,
+                )
+
+    def test_container_fields_matrix(self):
+        content = "Статус: не применимо\nПричина: изменена документация."
+        for name in CONTAINERS:
+            with self.subTest(container=name):
+                if name in ("document", "list"):
+                    self.assertEqual(validate(body_with(in_container(name, content))), [])
+                else:
+                    errors = validate(body_with(in_container(name, content)))
+                    self.assertTrue(
+                        any("нужна ровно одна строка «Статус:»" in e for e in errors), errors
+                    )
 
     def test_unterminated_list_fence_does_not_capture_outer_structure(self):
         # Вложенное ограждение завершается вместе с пунктом списка, а внешний
