@@ -61,7 +61,8 @@ _HTML_START = (
 )
 _HTML_END = {
     "tag": re.compile(r"</(?:script|pre|style|textarea)[ \t]*>", re.IGNORECASE),
-    "comment": re.compile(r"-->"),
+    # Браузер и GitHub закрывают комментарий и последовательностью `--!>`.
+    "comment": re.compile(r"--!?>"),
     "pi": re.compile(r"\?>"),
     "cdata": re.compile(r"\]\]>"),
     "decl": re.compile(r">"),
@@ -249,13 +250,13 @@ def _mask_comments(raw: str, open_comment: bool) -> tuple[str, bool]:
     position = 0
     while position < len(raw):
         if open_comment:
-            end = raw.find("-->", position)
-            if end < 0:
+            end = _HTML_END["comment"].search(raw, position)
+            if end is None:
                 chars[position:] = " " * (len(chars) - position)
                 return "".join(chars), True
-            chars[position : end + 3] = " " * (end + 3 - position)
+            chars[position : end.end()] = " " * (end.end() - position)
             open_comment = False
-            position = end + 3
+            position = end.end()
             continue
         start = raw.find("<!--", position)
         if start < 0:

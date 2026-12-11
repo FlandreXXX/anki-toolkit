@@ -89,6 +89,7 @@ class ReportFormatTests(unittest.TestCase):
             report(CR_ROW) + "\n\n" + CR_MARKER,
             "```\n" + report(CR_ROW) + "\n```",
             "<!--\n" + CR_MARKER + "\n-->\n" + visible,
+            "<!--\n" + CR_MARKER + "\n--!>\n" + visible,
             "> " + CR_MARKER + "\n" + visible,
             "    " + CR_MARKER + "\n" + visible,
             "<div>\n" + CR_MARKER + "\n</div>\n" + visible,
@@ -120,6 +121,7 @@ class ReportFormatTests(unittest.TestCase):
             CR_MARKER + "\n<pre>\nкод\n</pre>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
             CR_MARKER + "\n<?php echo 1;\n?>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
             CR_MARKER + "\n<![CDATA[данные]]>\n\n" + "\n".join((CR_HEADER, CR_DELIMITER, CR_ROW)),
+            "<!-- пояснение --!>\n" + report(CR_ROW),
         ):
             with self.subTest(body=body[:40]):
                 self.assertEqual(check.validate_comment(body), [])

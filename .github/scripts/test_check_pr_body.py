@@ -86,6 +86,14 @@ class PrBodyContractTests(unittest.TestCase):
         )
         self.assertTrue(any("Область изменений" in error for error in validate(body)))
 
+    def test_comment_ends_at_the_browser_terminator(self):
+        # `--!>` закрывает комментарий так же, как `-->`: скрытая структура
+        # не должна становиться видимой, а текст после терминатора — скрытым.
+        body = replace_section(valid_body(), "CI", "<!-- пояснение --!>\nФактическая информация.")
+        self.assertEqual(validate(body), [])
+        hidden = "<!--\n" + valid_body() + "\n--!>"
+        self.assertTrue(any("Цель" in error for error in validate(hidden)))
+
     def test_comment_marker_inside_fence_is_literal(self):
         # Внутри код-блока `<!--` — пример, а не комментарий, поэтому описанный
         # в примере заголовок не становится разделом реального описания.
