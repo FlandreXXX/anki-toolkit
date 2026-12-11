@@ -6,7 +6,7 @@
 
 [English documentation](docs/i18n/en/README.md) · [Architecture (Russian)](docs/architecture.md)
 
-The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/1745a18434817658e9ea70e547f4c1f70a71d911/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The translation was checked against the linked revision and may not include later changes.
+The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/bb149887e302088dc0c2f847c0be680bc8829968/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The coverage and SonarQube Cloud sections were checked against this revision. Later changes may appear first in the Russian guide.
 
 Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interface running inside Anki Desktop. Most checks use synthetic data, so you can start contributing without installing Anki or using a personal deck.
 
@@ -63,70 +63,114 @@ For changes to linguistic logic, dictionaries, or migrations, refer to the [anal
 
 ## Test coverage
 
-Coverage is collected on demand only, so ordinary checks do not pay for instrumentation and benchmarks are not distorted. Both reports are produced from fresh data of one run and written to `coverage-reports/`, which is ignored by Git. Data accumulated by a previous run is not reused: a report assembled from mixed runs describes a state that is not being analyzed.
+Coverage runs on demand. After installing the dependencies, run either script below **from the repository root**. The script removes previous reports, runs the full test suite with Python and Node coverage, generates LCOV, and validates both files. On failure it removes the output files and returns a shell error.
 
-Python is measured on the production package, so the tests themselves are not reported; both lines and branches are required:
+Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproject.toml](pyproject.toml) sets the output path, branch measurement and relative filenames. The scenario in `tests/test_contour_geometry.py` runs `frontend/src/lib/pitch/contour.ts` in Node. `NODE_V8_COVERAGE` points to a fresh temporary directory. c8 reads from that directory after the variable is unset, which keeps c8's own coverage out of the input. `--all` includes uncovered files. Running from the repository root preserves project-relative paths in `coverage-reports/frontend/lcov.info`.
 
-```console
-uv run --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
+### POSIX shell
+
+```sh
+(
+  set -eu
+  v8=
+  complete=0
+  clear_reports() {
+    rm -f -- coverage-reports/python-coverage.xml coverage-reports/frontend/lcov.info
+  }
+  cleanup() {
+    status=$?
+    if [ "$complete" -eq 0 ]; then clear_reports || :; fi
+    if [ -n "$v8" ]; then rm -rf -- "$v8" || :; fi
+    exit "$status"
+  }
+  trap cleanup 0
+  clear_reports
+  v8=$(mktemp -d)
+  unset NODE_V8_COVERAGE
+  NODE_V8_COVERAGE="$v8" uv run --locked --group visual pytest \
+    --cov=anki_toolkit --cov-branch --cov-report=xml
+  frontend/node_modules/.bin/c8 report --all --src=frontend/src --reporter=lcovonly \
+    --temp-directory="$v8" --report-dir=coverage-reports/frontend
+  uv run --no-sync python -X utf8 tests/sonar/reports.py
+  complete=1
+)
 ```
 
-The result is `coverage-reports/python-coverage.xml` in Cobertura format. The path and the `branch`/`relative_files` settings are declared in `[tool.coverage.run]` and `[tool.coverage.xml]` of [pyproject.toml](pyproject.toml); relative paths are mandatory, otherwise the report cannot be matched to project files on another machine.
+### PowerShell 7
 
-TypeScript is measured by the existing geometry scenario: `tests/test_contour_geometry.py` executes the real `frontend/src/lib/pitch/contour.ts` in Node, so no separate test set is needed for coverage. `NODE_V8_COVERAGE` makes Node record coverage for every run, and `c8` turns those records into LCOV. The two commands run separately: `c8` is itself a Node program and would otherwise record its own coverage into the same directory. CI records the coverage of the **whole** suite under that variable; running a single scenario locally is a shortcut that yields the same shape of report but covers less.
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $reports = 'coverage-reports/python-coverage.xml', 'coverage-reports/frontend/lcov.info'
+    function Clear-Reports {
+        foreach ($report in $reports) {
+            if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+        }
+    }
 
-The V8 directory must be new and must live outside the repository. The POSIX example below uses a temporary directory that is created again on every call:
+    $previousV8 = $env:NODE_V8_COVERAGE
+    $v8 = $null
+    $complete = $false
+    try {
+        Clear-Reports
+        $v8 = [IO.Directory]::CreateTempSubdirectory('anki-toolkit-v8-')
+        $env:NODE_V8_COVERAGE = $v8.FullName
+        uv run --locked --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
+        if ($LASTEXITCODE -ne 0) { throw 'Ошибка pytest' }
 
-```console
-v8=$(mktemp -d) && NODE_V8_COVERAGE="$v8" uv run --group visual pytest
-frontend/node_modules/.bin/c8 report --all --src=frontend/src --reporter=lcovonly \
-  --temp-directory="$v8" --report-dir=coverage-reports/frontend
-rm -rf "$v8"
+        Remove-Item Env:NODE_V8_COVERAGE
+        & .\frontend\node_modules\.bin\c8.cmd report --all --src=frontend/src --reporter=lcovonly `
+            "--temp-directory=$($v8.FullName)" --report-dir=coverage-reports/frontend
+        if ($LASTEXITCODE -ne 0) { throw 'Ошибка c8' }
+
+        uv run --no-sync python -X utf8 tests/sonar/reports.py
+        if ($LASTEXITCODE -ne 0) { throw 'Отчёты о покрытии непригодны' }
+        $complete = $true
+    } finally {
+        $env:NODE_V8_COVERAGE = $previousV8
+        if (-not $complete) {
+            try { Clear-Reports } catch { Write-Warning $_ }
+        }
+        if ($null -ne $v8 -and $v8.Parent.FullName -eq [IO.Path]::GetTempPath().TrimEnd('\', '/')) {
+            Remove-Item -LiteralPath $v8.FullName -Recurse -ErrorAction Continue
+        }
+    }
+}
 ```
 
-The command is invoked from the repository root: `--src` and `--report-dir` are resolved against the working directory, so the paths in LCOV stay project-relative. In PowerShell the same steps use a `%TEMP%` directory and c8 runs as `frontend/node_modules/.bin/c8`.
-
-The result is `coverage-reports/frontend/lcov.info`. The `--all` flag is mandatory: without it only executed files are reported and coverage looks better than it is.
-
-Before using either report, check that it is usable:
-
-```console
-uv run --no-project python -X utf8 tests/sonar/reports.py
-```
-
-The check parses both reports completely and fails when a report is missing, empty, unparsable, contains absolute paths, references files outside the measured surface or files that do not exist, contains invalid numeric fields, duplicate records, branches on unmeasured lines, unterminated LCOV records, or does not describe the whole measured surface. A legitimate zero coverage of a single file and the absence of branches in a single file are not treated as a failure.
+Each report must contain executed lines and branch measurements. Validation imposes no percentage threshold. Cobertura accepts uncovered files, empty files, and files without branches. In the current c8 run even an empty file gets a synthetic line and branch with zero hits. Validation checks both reports against the measured sources.
 
 ### What coverage includes and what it does not
 
-- Python: `src/anki_toolkit` only. Uncovered files stay in the report with zero coverage, which is a visible state rather than an omission.
-- TypeScript: only `.ts`/`.svelte.ts` files under `frontend/src`. Most of them are not executed by any current scenario and therefore show 0%; this is a real baseline, not a measurement error.
-- `.svelte`: **not measured and not analyzed**. The SonarQube Cloud JavaScript/TypeScript analyzer does not parse `.svelte`, and `c8` handles only `.js`/`.cjs`/`.mjs`/`.ts`/`.tsx`/`.jsx`. Component coverage can be measured separately (rendering through `svelte/server`), but Cloud will not accept it, so it is not added to the Sonar report and is never replaced with fabricated data.
-- 80% is a Quality Gate condition on **new code** using the Sonar formula, not a pytest or c8 threshold. No overall project coverage threshold is set, deliberately.
+- Python coverage measures `src/anki_toolkit`, excluding generated resources. Uncovered files remain in the report with zero hits.
+- TypeScript coverage includes `.ts` files, including `.svelte.ts`, in `frontend/src`. Files that the current tests do not execute remain in LCOV with zero hits. Sonar analyzes `frontend/vite.config.ts` outside the c8 coverage scope.
+- `.svelte` files are outside both c8 coverage and JavaScript/TypeScript analysis. c8 measures `.js`, `.cjs`, `.mjs`, `.ts`, `.tsx`, and `.jsx` files subject to its exclusions.
+- The 80% condition applies to new code in the Quality Gate. The local coverage tools impose no project-wide threshold.
 
 <a name="анализ-sonarqube-cloud"></a>
 
 ## SonarQube Cloud analysis
 
-Analysis runs in CI, not automatically. The canonical parameters live in `sonar-project.properties` at the repository root: organization, project key, analysis scope, exclusions and report paths. The Python version in `sonar.python.version` is a declared value, and `tests/sonar/test_sonar_config.py` verifies that it matches `requires-python` and `.python-version`, so the setting does not silently go stale when the interpreter is updated.
+CI runs SonarQube Cloud analysis. `sonar-project.properties` defines the organization, project key, analysis scope, exclusions, and report paths. `tests/sonar/test_sonar_config.py` checks `sonar.python.version` against `requires-python` and the development version in `.python-version`.
 
-Analysis scopes do not overlap: `src/anki_toolkit`, `frontend/src`, `frontend/index.html`, `frontend/vite.config.ts` and `.github/workflows` are sources, `tests` holds tests together with the stand infrastructure. Only generated and local material is excluded: the Vite build output and local E2E fixtures. Hand-written code, including UI components, stays in scope.
+The source scope includes `src/anki_toolkit`, `frontend/src`, `frontend/index.html`, `frontend/vite.config.ts`, and `.github/workflows`. `sonar.tests` includes `tests`, with the test environments' Dockerfiles and shell scripts. The scanner recognizes Docker and Shell, but their specialized analyzers did not process the test environment files in the current run. `src/anki_toolkit/resources` and local E2E fixtures are excluded.
 
-Authentication is OIDC without a long-lived secret. The `sonar` job receives the `id-token: write` permission (it applies to the whole job, which is why the job runs neither tests nor dependency installation), requests a temporary token immediately before the scan, and passes that token to a single step. There is no permanent `SONAR_TOKEN` in repository secrets, and there must not be one. Coverage reports are transferred from the same run as an artifact, so data from another revision is unreachable.
+Renovate and pnpm check `renovate.json` and `frontend/pnpm-workspace.yaml` respectively. These files are outside the Sonar source scope, and the generic JSON and YAML analyzers were disabled in the current run. The TypeScript analyzer discovers `frontend/tsconfig.json` as project configuration outside the indexed source scope. Discovery alone does not establish that it resolves external types.
 
-Analysis is enabled explicitly: the job runs only when the repository variable `SONAR_ANALYSIS_ENABLED=true`. Automatic Analysis is disabled for the project; without that, running the scanner alongside it would fail the build. With the switch off there is no job and no Sonar check run: that is the state "analysis did not run", not a passed gate. A missing or skipped analysis is not a successful Quality Gate.
+The `sonar` job uses OIDC. It requests a temporary token immediately before scanning and passes it only to the scan step. `id-token: write` applies to the whole job, so testing, builds, and dependency installation run separately. Coverage travels as an artifact within the same workflow run.
 
-A pull request from a fork does not receive `id-token: write`, so it cannot be analyzed in this repository. The trust signal is the source repository, not the author name: Renovate branches come from this repository and are analyzed. For a fork the safe path is to move the reviewed revision into a trusted branch and open a pull request from it.
+The analysis job requires the repository variable `SONAR_ANALYSIS_ENABLED=true`. Keep Automatic Analysis disabled when CI runs the scanner. With the variable disabled, the scanner and the app's check are absent.
 
-Operation and rollback:
+The scanner accepts pushes to `main` and PRs from the same repository, including Renovate branches. GitHub treats Dependabot runs as fork runs even when the head repository matches. If OIDC is unavailable, transfer the reviewed revision to a trusted branch and open a PR from there. [GitHub Actions restrictions for Dependabot](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions).
 
-1. Confirm that the checks and coverage pass in an ordinary run.
-2. Confirm that Automatic Analysis is disabled for the project, and **only then** set `SONAR_ANALYSIS_ENABLED=true`.
-3. For emergency shutdown, remove the variable or set it back to `false`: scanning stops, and the existing GitHub checks keep working.
-4. Account for the required context: `SonarCloud Code Analysis` is part of the `Protect main` ruleset. While it is there, a missing result blocks the merge, so turning the switch off is an emergency measure rather than a way around the gate. Restoring the merge is a separate owner decision about the set of required checks.
+To enable or roll back analysis:
 
-Typical causes of empty coverage: the report was written to the wrong path, coverage was collected without `--cov=anki_toolkit` and included the tests, `relative_files` was disabled so absolute paths appear in the XML, `--all` was omitted for LCOV, or the coverage step failed and left an empty file. All of these are caught by `tests/sonar/reports.py`.
+1. Verify that the checks and coverage pass in a regular CI run.
+2. Confirm that Automatic Analysis is disabled, then set `SONAR_ANALYSIS_ENABLED=true`.
+3. For an emergency stop, unset the variable or set it to `false`. Existing GitHub checks continue to run.
+4. `Protect main` requires `SonarCloud Code Analysis`, so a missing result blocks merging. The repository owner controls the list of required checks.
 
-The analysis result is published by the SonarQube Cloud app as a separate check on the commit; that check, not the success of the scanning step, reflects the Quality Gate. In the `Protect main` ruleset this context is already required together with `Проверки (ubuntu-latest)` and `Проверки (windows-latest)`.
+The validator detects missing or unusable reports, files outside the measured scope, absolute filenames, and incomplete coverage of the source tree. The SonarQube Cloud app publishes the Quality Gate as a separate commit check. `Protect main` requires that context along with `Проверки (ubuntu-latest)` and `Проверки (windows-latest)`.
 
 <a name="сборка-дистрибутивов"></a>
 
