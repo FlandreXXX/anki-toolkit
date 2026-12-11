@@ -491,9 +491,10 @@ def test_name_containing_test_is_still_required(project: Path) -> None:
     c8 его измеряет, поэтому пропуск такого файла обязан ломать проверку полноты.
     """
     write(project / "frontend" / "src" / "ab-test-result.ts", "export const ab = 1;\n")
+    report = frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE))
 
     with pytest.raises(ReportError, match=r"отсутствуют файлы проекта \(1\)"):
-        frontend_summary(frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE)), project)
+        frontend_summary(report, project)
 
 
 def test_empty_source_file_is_accepted(project: Path) -> None:
@@ -537,6 +538,7 @@ def test_omitted_production_file_still_fails_next_to_a_test_file(project: Path) 
     """Исключение тестов не отменяет полноту: пропуск продуктового файла — отказ."""
     write(project / "frontend" / "src" / "example.test.ts", "export const testOnly = 1;\n")
     write(project / "frontend" / "src" / "unused.ts", "export const unused = 2;\n")
+    report = frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE))
 
     with pytest.raises(ReportError, match=r"отсутствуют файлы проекта \(1\)"):
-        frontend_summary(frontend_report(project, LCOV.format(filename=FRONTEND_SOURCE)), project)
+        frontend_summary(report, project)
