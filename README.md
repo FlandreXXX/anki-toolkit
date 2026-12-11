@@ -17,6 +17,8 @@ Use these features in the Anki Desktop add-on's configuration window. The add-on
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=FlandreXXX_anki-toolkit&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=FlandreXXX_anki-toolkit)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=FlandreXXX_anki-toolkit&metric=coverage)](https://sonarcloud.io/summary/new_code?id=FlandreXXX_anki-toolkit)
 [![Minimum Python version from pyproject.toml](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project%5B%27requires-python%27%5D&label=Python&logo=python&logoColor=white&color=3776ab)](pyproject.toml)
 [![Core and CLI CI platforms](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](LICENSE)
@@ -150,7 +152,7 @@ The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are the authoritative documentation and receive updates first; translations may lag behind. See [documentation and language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are the authoritative documentation and receive updates first; translations may lag behind. See [documentation and language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/da5c377fcb39fc4eac66c8e2d303fbf321cf6901/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |

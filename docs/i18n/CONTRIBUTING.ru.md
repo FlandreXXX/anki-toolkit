@@ -49,6 +49,133 @@ uv run --group visual pytest
 
 Для изменений лингвистики, словарей и миграций выбирайте [проверки анализа и E2E](../../docs/pitch-accent-testing.md). Для интерфейса — [Chromium и нативный Anki](../../docs/visual-testing.md). Живой APKG/Anki-стенд, визуальные захваты и бенчмарки — отдельные запуски; успешный pytest не означает, что они выполнены.
 
+## Покрытие тестами
+
+Покрытие снимается по требованию. Выполните один из сценариев ниже **из корня репозитория** после установки зависимостей. Сценарий удаляет прежние отчёты, запускает полный набор тестов с покрытием Python и Node, создаёт LCOV и проверяет оба файла. При сбое итоговые файлы удаляются, а ошибка генератора или проверки передаётся оболочке.
+
+Каталог `.lock` внутри `coverage-reports` защищает общие файлы измерений в одной рабочей копии. Второй сценарий завершится до удаления отчётов. Для одновременных прогонов используйте разные рабочие копии. Если после принудительной остановки каталог блокировки остался, удалите его только после завершения всех процессов покрытия в этой копии.
+
+Cobertura записывается в `coverage-reports/python-coverage.xml`. Путь, измерение ветвей и относительные имена файлов заданы в [pyproject.toml](../../pyproject.toml). Сценарий `tests/test_contour_geometry.py` запускает `frontend/src/lib/pitch/contour.ts` в Node. Для него `NODE_V8_COVERAGE` указывает на свежий временный каталог. c8 читает данные из этого каталога после снятия переменной, чтобы сам генератор туда ничего не записал. Флаг `--all` включает непокрытые файлы, а запуск из корня сохраняет пути проекта в `coverage-reports/frontend/lcov.info`.
+
+### POSIX-оболочка
+
+```sh
+(
+  set -eu
+  reports=coverage-reports
+  mkdir -p "$reports"
+  lock="$reports/.lock"
+  mkdir "$lock" || {
+    printf 'Не удалось получить блокировку %s\n' "$lock" >&2
+    exit 1
+  }
+  v8=
+  complete=0
+  clear_reports() {
+    rm -f -- coverage-reports/python-coverage.xml coverage-reports/frontend/lcov.info
+  }
+  cleanup() {
+    status=$?
+    if [ "$complete" -eq 0 ]; then clear_reports || :; fi
+    if [ -n "$v8" ]; then rm -rf -- "$v8" || :; fi
+    rmdir "$lock" || :
+    exit "$status"
+  }
+  trap cleanup 0
+  clear_reports
+  v8=$(mktemp -d)
+  unset NODE_V8_COVERAGE
+  NODE_V8_COVERAGE="$v8" uv run --locked --group visual pytest \
+    --cov=anki_toolkit --cov-branch --cov-report=xml
+  frontend/node_modules/.bin/c8 report --all --src=frontend/src --reporter=lcovonly \
+    --temp-directory="$v8" --report-dir=coverage-reports/frontend
+  uv run --no-sync python -X utf8 -m tests.sonar.producer
+  complete=1
+)
+```
+
+### PowerShell 7
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $reports = 'coverage-reports/python-coverage.xml', 'coverage-reports/frontend/lcov.info'
+    function Clear-Reports {
+        foreach ($report in $reports) {
+            if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+        }
+    }
+
+    $previousV8 = $env:NODE_V8_COVERAGE
+    $v8 = $null
+    $complete = $false
+    New-Item -ItemType Directory -Force -Path 'coverage-reports' | Out-Null
+    $lock = New-Item -ItemType Directory -Path (Join-Path 'coverage-reports' '.lock')
+    try {
+        Clear-Reports
+        $v8 = [IO.Directory]::CreateTempSubdirectory('anki-toolkit-v8-')
+        $env:NODE_V8_COVERAGE = $v8.FullName
+        uv run --locked --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
+        if ($LASTEXITCODE -ne 0) { throw 'Ошибка pytest' }
+
+        Remove-Item Env:NODE_V8_COVERAGE
+        & .\frontend\node_modules\.bin\c8.cmd report --all --src=frontend/src --reporter=lcovonly `
+            "--temp-directory=$($v8.FullName)" --report-dir=coverage-reports/frontend
+        if ($LASTEXITCODE -ne 0) { throw 'Ошибка c8' }
+
+        uv run --no-sync python -X utf8 -m tests.sonar.producer
+        if ($LASTEXITCODE -ne 0) { throw 'Отчёты о покрытии непригодны' }
+        $complete = $true
+    } finally {
+        $env:NODE_V8_COVERAGE = $previousV8
+        if (-not $complete) {
+            try { Clear-Reports } catch { Write-Warning $_ }
+        }
+        if ($null -ne $v8 -and $v8.Parent.FullName -eq [IO.Path]::GetTempPath().TrimEnd('\', '/')) {
+            Remove-Item -LiteralPath $v8.FullName -Recurse -ErrorAction Continue
+        }
+        Remove-Item -LiteralPath $lock.FullName -ErrorAction Continue
+    }
+}
+```
+
+В каждом отчёте должны быть исполненные строки и измерения ветвей. Процент покрытия на этом шаге не проверяется. До отправки артефакта набор строк Cobertura сверяется с анализом исходников Coverage.py, включая исключения. Для LCOV проверяются все строки по правилам закреплённого c8. Пустой исходник в LCOV получает синтетическое измерение строки и ветви с нулём попаданий.
+
+### Что входит в покрытие и чего в нём нет
+
+- Python: только `src/anki_toolkit`. Файлы без покрытия остаются в отчёте с нулём — это видимое состояние, а не пропуск.
+- TypeScript: `.ts`, включая `.svelte.ts`, в `frontend/src`. Файлы, которые текущие сценарии не исполняют, остаются в LCOV с нулём попаданий. Сборочный `frontend/vite.config.ts` входит в анализ Sonar, а c8 измеряет только `frontend/src`.
+- `.svelte` вне измерений c8 и анализа JavaScript/TypeScript. c8 измеряет файлы с расширениями `.js`, `.cjs`, `.mjs`, `.ts`, `.tsx` и `.jsx` с учётом исключений.
+- 80 % — условие Quality Gate **на новом коде** по формуле Sonar, а не порог pytest или c8. Общий порог покрытия проекта не задан намеренно.
+
+## Анализ SonarQube Cloud
+
+Анализ выполняется в CI. Организация, ключ проекта, области анализа, исключения и пути отчётов заданы в `sonar-project.properties`. Соответствие `sonar.python.version` диапазону `requires-python` и версии разработки `.python-version` проверяет `tests/sonar/test_sonar_config.py`.
+
+К исходникам относятся `src/anki_toolkit`, `frontend/src`, `frontend/index.html`, `frontend/vite.config.ts` и `.github/workflows`. В `sonar.tests` входит `tests`, включая Dockerfile и сценарии оболочки стендов. Сканер распознаёт языки Docker и Shell, но в текущем прогоне их специализированные анализаторы не обработали файлы стендов из тестовой области. Из анализа исключены `src/anki_toolkit/resources` и локальные фикстуры E2E.
+
+`renovate.json` и `frontend/pnpm-workspace.yaml` проверяются средствами Renovate и pnpm. Эти файлы вне области исходников Sonar, а универсальные анализаторы JSON и YAML в текущем прогоне отключены. Анализатор TypeScript находит `frontend/tsconfig.json` как конфигурацию проекта за пределами индексируемых исходников. Обнаружение файла не подтверждает разрешение внешних типов.
+
+Аутентификация — OIDC без постоянного секрета. Задание `sonar` получает разрешение `id-token: write` (оно действует на всё задание, поэтому в нём нет ни тестов, ни установки зависимостей), запрашивает временный токен непосредственно перед сканированием и передаёт его единственному шагу. Постоянных `SONAR_TOKEN` в секретах репозитория нет и быть не должно. Отчёты о покрытии переносятся из того же запуска как артефакт, поэтому данные другой ревизии недоступны.
+
+Граница доверия OIDC проходит по привязанному GitHub-репозиторию. Исходники и валидатор из PR этого репозитория считаются доверенными, а авторы, способные публиковать изменённые рабочие процессы в его ветках, входят в эту границу. SonarQube Cloud ограничивает выданный токен анализом одного проекта и 30 минутами. Адрес `https://sonarcloud.io` закреплён в аргументах сканера. Свойство `sonar.host.url` в файле проекта отклоняется проверкой CI. [Модель доверия SonarQube Cloud](https://www.sonarsource.com/blog/inside-secretless-analysis/).
+
+Анализ включается явно: задание запускается только при переменной репозитория `SONAR_ANALYSIS_ENABLED=true`. Automatic Analysis на проекте отключён; без этого одновременный запуск сканера валил бы сборку. При выключенном переключателе задания нет, а check-run Sonar отсутствует: это состояние «анализ не выполнен», а не пройденный гейт. Отсутствующий или пропущенный анализ не является успешным Quality Gate.
+
+Сканирование допускает push в `main` и PR из текущего репозитория, включая ветви Renovate. Для Dependabot GitHub применяет ограничения запусков из форков даже при совпадении репозитория-источника. Если OIDC недоступен, перенесите проверенную ревизию в доверенную ветку и откройте PR из неё. [Ограничения Dependabot в GitHub Actions](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions).
+
+Эксплуатация и откат:
+
+1. Убедиться, что проверки и покрытие проходят в обычном прогоне.
+2. Убедиться, что Automatic Analysis для проекта отключён, и только затем задать `SONAR_ANALYSIS_ENABLED=true`.
+3. Для аварийного отключения снять переменную или вернуть её в `false`: сканирование перестаёт запускаться, существующие проверки GitHub продолжают работать.
+4. Учесть установленный обязательный контекст: `SonarCloud Code Analysis` добавлен в ruleset `Protect main`. Пока он там, отсутствие его результата блокирует merge, поэтому отключение переключателя — аварийная мера, а не способ обойти гейт. Вернуть слияние можно только решением владельца по составу обязательных проверок.
+
+Типовые причины пустого покрытия: отчёт создан не в тот путь, покрытие снималось без `--cov=anki_toolkit` и включило тесты, `relative_files` выключен и в XML попали абсолютные пути, для LCOV не использован `--all`, либо шаг покрытия упал и оставил пустой файл. Все эти случаи ловит `tests/sonar/reports.py`.
+
+Результат анализа публикует приложение SonarQube Cloud отдельной проверкой на коммите; именно она, а не успешность шага сканирования, отражает Quality Gate. В ruleset `Protect main` этот контекст уже обязателен вместе с `Проверки (ubuntu-latest)` и `Проверки (windows-latest)`.
+
+
 ## Сборка дистрибутивов
 
 После сборки веб-интерфейса из раздела подготовки:
