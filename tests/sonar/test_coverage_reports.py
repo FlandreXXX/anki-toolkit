@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.sonar.producer import check_empty_python
+from tests.sonar.producer import python_statements
 from tests.sonar.reports import (
     FRONTEND_REPORT,
     PYTHON_REPORT,
@@ -128,22 +128,25 @@ def test_uncovered_file_is_accepted(project: Path, without_statements: str) -> N
     )
 
     summary = python_summary(
-        python_report(project, document), project, check_empty_python=check_empty_python
+        python_report(project, document), project, python_statements=python_statements
     )
 
     assert summary == Summary(3, 3, 1, 2, 0)
 
 
-def test_missing_measurements_in_one_python_file_are_rejected(project: Path) -> None:
+@pytest.mark.parametrize("entries", ["", '<line number="1" hits="0"/>'])
+def test_missing_measurements_in_one_python_file_are_rejected(project: Path, entries: str) -> None:
     filename = "src/anki_toolkit/lost.py"
-    write(project / filename, "value = 1\n")
+    write(project / filename, "value = 1\nother = 2\n")
     document = COBERTURA.format(filename=PYTHON_SOURCE).replace(
-        "</classes>", f'<class filename="{filename}"><lines/></class></classes>'
+        "</classes>", f'<class filename="{filename}"><lines>{entries}</lines></class></classes>'
     )
+    if entries:
+        document = document.replace('lines-valid="2"', 'lines-valid="3"')
     path = python_report(project, document)
 
-    with pytest.raises(ReportError, match=r"Потеряны измерения строк файла: .*lost\.py"):
-        python_summary(path, project, check_empty_python=check_empty_python)
+    with pytest.raises(ReportError, match=r"Измеренные строки Cobertura не совпадают.*lost\.py"):
+        python_summary(path, project, python_statements=python_statements)
 
 
 @pytest.mark.parametrize(
@@ -587,7 +590,13 @@ def test_test_files_are_not_required_in_the_report(project: Path, name: str) -> 
 
 
 @pytest.mark.parametrize(
-    "name", ["ab-test-result.ts", "nested/tests/example.ts", "nested/test-unit.ts"]
+    "name",
+    [
+        "ab-test-result.ts",
+        "nested/tests/example.ts",
+        "nested/test-unit.ts",
+        "nested/example.spec.ts",
+    ],
 )
 def test_name_containing_test_is_still_required(project: Path, name: str) -> None:
     """Шаблоны c8 для test{,-*} и каталога tests относятся к корню --src."""
@@ -606,16 +615,26 @@ def test_empty_source_file_is_accepted(project: Path) -> None:
     строк файла (ноль) отвергало бы законный вывод закреплённого инструмента.
     """
     write(project / "frontend" / "src" / "empty.ts", "")
-    document = (
-        f"TN:\nSF:{FRONTEND_SOURCE}\n"
-        "DA:1,1\nBRDA:1,0,0,1\nBRF:1\nBRH:1\nLF:1\nLH:1\nend_of_record\n"
-        f"TN:\nSF:frontend/src/empty.ts\nDA:1,0\nBRDA:1,0,0,0\n"
+    document = LCOV.format(filename=FRONTEND_SOURCE) + (
+        "TN:\nSF:frontend/src/empty.ts\nDA:1,0\nBRDA:1,0,0,0\n"
         "BRF:1\nBRH:0\nLF:1\nLH:0\nend_of_record\n"
     )
 
     summary = frontend_summary(frontend_report(project, document), project)
 
-    assert (summary.files, summary.lines, summary.covered) == (2, 2, 1)
+    assert (summary.files, summary.lines, summary.covered) == (2, 3, 1)
+
+
+def test_lcov_requires_every_line_before_trailing_whitespace(project: Path) -> None:
+    write(project / FRONTEND_SOURCE, "export const one = 1;\n\nexport const three = 3;\n  \n")
+    document = LCOV.format(filename=FRONTEND_SOURCE).replace("BRDA:2", "BRDA:3")
+    complete = document.replace("DA:2,0\n", "DA:2,0\nDA:3,0\n").replace("LF:2", "LF:3")
+    assert frontend_summary(frontend_report(project, complete), project).lines == 3
+
+    incomplete = document.replace("DA:2,0", "DA:3,0")
+    path = frontend_report(project, incomplete)
+    with pytest.raises(ReportError, match="Измерены не все строки LCOV"):
+        frontend_summary(path, project)
 
 
 def test_extensions_c8_does_not_measure_are_not_required(project: Path) -> None:

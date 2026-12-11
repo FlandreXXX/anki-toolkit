@@ -176,13 +176,18 @@ def test_privileged_steps_only_validate_authenticate_and_scan(workflow: dict) ->
                 assert "SONAR_TOKEN" not in step.get("env", {})
 
 
-def test_scanning_waits_for_the_quality_gate(workflow: dict) -> None:
+def test_scanning_pins_the_host_and_waits_for_the_quality_gate(workflow: dict) -> None:
     scan = action_step(workflow["jobs"]["sonar"], SCAN)
     assert set(scan["with"]) == {"args"}
     assert sorted(shlex.split(scan["with"]["args"])) == sorted(
-        ["-Dsonar.qualitygate.wait=true", "-Dsonar.qualitygate.timeout=300"]
+        [
+            "-Dsonar.host.url=https://sonarcloud.io",
+            "-Dsonar.qualitygate.wait=true",
+            "-Dsonar.qualitygate.timeout=300",
+        ]
     )
     config = parse_properties()
+    assert "sonar.host.url" not in config
     assert "sonar.qualitygate.wait" not in config
     assert "sonar.qualitygate.timeout" not in config
 

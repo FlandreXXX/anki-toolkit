@@ -286,6 +286,8 @@ jobs:
     # 2. Push в main или PR из текущего репозитория. Для PR Renovate ветвь
     #    находится здесь. GitHub применяет отдельные ограничения к Dependabot,
     #    поэтому совпадение репозитория само по себе не подтверждает доступ к OIDC.
+    # SonarQube Cloud доверяет репозиторию целиком, включая авторов веток с правом
+    # менять рабочие процессы. Ограничения этого задания действуют внутри CI.
     if: >-
       vars.SONAR_ANALYSIS_ENABLED == 'true' &&
       (github.event_name == 'push' || (github.event_name == 'pull_request' &&
@@ -355,5 +357,6 @@ jobs:
           # без него успешная отправка отчёта выглядела бы как пройденный гейт.
           # Ожидание ограничено 300 секундами.
           args: >-
+            -Dsonar.host.url=https://sonarcloud.io
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300

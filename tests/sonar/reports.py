@@ -41,6 +41,11 @@ _FRONTEND_TOOL_CONFIG = re.compile(
 
 _COUNT = re.compile(r"[0-9]+")
 _CONDITION = re.compile(r"(\d+)%\s*\((\d+)/(\d+)\)")
+# Символы trimEnd в JavaScript, который v8-to-istanbul применяет к исходнику.
+_V8_TRAILING_SPACE = (
+    "\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 _RECORD_START = ("SF:",)
 _RECORD_DATA = ("DA:", "BRDA:", "LF:", "LH:", "BRF:", "BRH:")
 
@@ -147,21 +152,11 @@ def _python_bases(coverage: ElementTree.Element, root: Path) -> list[Path]:
     return bases or [root]
 
 
-def _line_count(path: Path) -> int:
-    """Фактическое число строк файла: граница допустимых номеров в отчёте.
-
-    Пустой источник — не то же самое, что ноль допустимых строк: `v8-to-istanbul`
-    обрезает хвостовые пробелы и создаёт для пустого файла синтетическую первую
-    строку, поэтому c8 пишет `DA:1,0`. Отказ на таком отчёте отвергал бы законный
-    вывод закреплённого инструмента.
-    """
+def _source_text(path: Path) -> str:
     try:
-        text = path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8", newline="")
     except (OSError, UnicodeDecodeError) as error:
         raise ReportError(f"Файл из отчёта не читается как текст: {path} ({error})") from error
-    if not text.strip():
-        return 1
-    return len(text.splitlines())
 
 
 def _relative_surface(root: Path, surface: Path) -> list[Path]:
@@ -220,7 +215,7 @@ def python_summary(
     path: Path = PYTHON_REPORT,
     root: Path | None = None,
     *,
-    check_empty_python: Callable[[Path], None] | None = None,
+    python_statements: Callable[[Path], set[int]] | None = None,
 ) -> Summary:
     """Разобрать Cobertura XML и подтвердить его пригодность."""
     path = _require(path)
@@ -249,16 +244,13 @@ def python_summary(
         resolved, normalized = _resolve(filename, root, expected, bases)
         if normalized in recorded:
             raise ReportError(f"Файл описан в отчёте дважды: {filename}")
-        limit = _line_count(resolved)
+        limit = len(_source_text(resolved).splitlines())
         numbers: set[int] = set()
         line_data = element.find("lines")
         if line_data is None:
             raise ReportError(f"Нет элемента lines: {filename}")
-        entries = line_data.findall("line")
-        if not entries and check_empty_python is not None:
-            check_empty_python(resolved)
         recorded.add(normalized)
-        for line in entries:
+        for line in line_data.findall("line"):
             number = _count(line.get("number"), "number", filename)
             if number < 1 or number > limit:
                 raise ReportError(
@@ -286,6 +278,9 @@ def python_summary(
                 raise ReportError(f"Невозможное покрытие ветвей: {condition!r}")
             branches += total
             covered_branches += done
+
+        if python_statements is not None and numbers != python_statements(resolved):
+            raise ReportError(f"Измеренные строки Cobertura не совпадают с исходником: {filename}")
 
     if lines == 0:
         raise ReportError("В отчёте нет измеренных строк: покрытие не посчитано.")
@@ -353,7 +348,10 @@ def frontend_summary(path: Path = FRONTEND_REPORT, root: Path | None = None) -> 
             if normalized in recorded:
                 raise ReportError(f"Файл описан в отчёте дважды: {name}")
             recorded.add(normalized)
-            record = _LcovRecord(name, _line_count(resolved))
+            # v8-to-istanbul выдаёт DA для каждой строки после trimEnd, включая
+            # синтетическую DA:1,0 для пустого исходника.
+            limit = _source_text(resolved).rstrip(_V8_TRAILING_SPACE).count("\n") + 1
+            record = _LcovRecord(name, limit)
             continue
         if line == "end_of_record":
             if record is None:
@@ -452,6 +450,8 @@ class _LcovRecord:
             raise ReportError(f"Запись {self.name} не содержит измеренных строк.")
         if not self.branches:
             raise ReportError(f"Запись {self.name} не содержит измерений ветвей.")
+        if len(self.numbers) != self.limit:
+            raise ReportError(f"Измерены не все строки LCOV: {self.name}")
         expected = {
             "LF": len(self.numbers),
             "LH": len(self.covered),
@@ -477,21 +477,21 @@ class _LcovRecord:
 
 
 def verify(
-    root: Path | None = None, *, check_empty_python: Callable[[Path], None] | None = None
+    root: Path | None = None, *, python_statements: Callable[[Path], set[int]] | None = None
 ) -> tuple[Summary, Summary]:
     """Проверить оба отчёта. Используется шагом CI перед публикацией и сканированием."""
     root = (root or Path.cwd()).resolve()
     return (
-        python_summary(root / PYTHON_REPORT, root, check_empty_python=check_empty_python),
+        python_summary(root / PYTHON_REPORT, root, python_statements=python_statements),
         frontend_summary(root / FRONTEND_REPORT, root),
     )
 
 
-def main(argv: list[str], *, check_empty_python: Callable[[Path], None] | None = None) -> int:
+def main(argv: list[str], *, python_statements: Callable[[Path], set[int]] | None = None) -> int:
     """Напечатать сводку и вернуть код выхода для шага CI."""
     root = Path(argv[1]).resolve() if len(argv) > 1 else Path.cwd()
     try:
-        python, frontend = verify(root, check_empty_python=check_empty_python)
+        python, frontend = verify(root, python_statements=python_statements)
     except ReportError as error:
         print(f"Отчёт о покрытии непригоден: {error}", file=sys.stderr)
         return 1
