@@ -61,7 +61,9 @@ def visible_lines(body: str, marker: str = "") -> list[str]:
             result.append("")
             continue
         if quote_lazy:
-            if not line.strip() or re.match(r"^ {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|[-*+] |[0-9]+[.)] )", line):
+            if not line.strip() or re.match(
+                r"^ {0,3}(?:#{1,6}[ \t]|`{3,}|~{3,}|[-*+] |[0-9]+[.)] )", line
+            ):
                 quote_lazy = False
             else:
                 result.append("")
@@ -69,7 +71,7 @@ def visible_lines(body: str, marker: str = "") -> list[str]:
         item = LIST.match(relative) if not in_comment else None
         if item:
             list_indent = (list_indent if nested else 0) + max(item.end(), 2)
-            relative = relative[item.end():]
+            relative = relative[item.end() :]
         if not in_comment:
             opening = FENCE.fullmatch(relative)
             if opening and (opening[1][0] != "`" or "`" not in opening[2]):
@@ -112,7 +114,7 @@ def visible_lines(body: str, marker: str = "") -> list[str]:
                 if end_index < 0:
                     break
                 in_comment = False
-                rest = rest[end_index + 3:]
+                rest = rest[end_index + 3 :]
             else:
                 start = rest.find("<!--")
                 if start < 0:
@@ -120,9 +122,13 @@ def visible_lines(body: str, marker: str = "") -> list[str]:
                     break
                 visible += rest[:start]
                 in_comment = True
-                rest = rest[start + 4:]
+                rest = rest[start + 4 :]
         # Удаление комментария не должно создавать заголовок или строку таблицы.
-        if was_hidden or (visible != line and re.match(r"^ {0,3}#", visible)) or (marker and raw.lstrip().startswith("<!--")):
+        if (
+            was_hidden
+            or (visible != line and re.match(r"^ {0,3}#", visible))
+            or (marker and raw.lstrip().startswith("<!--"))
+        ):
             visible = ""
         if (nested and HEADING.fullmatch(relative)) or (marker and (nested or item)):
             visible = ""
@@ -138,7 +144,7 @@ def substantive(line: str) -> bool:
         item = LIST.match(text)
         if not item:
             break
-        text = text[item.end():].strip()
+        text = text[item.end() :].strip()
     text = re.sub(r"^\[[ xX]\](?:\s+|$)", "", text).strip()
     if re.fullmatch(r"(?:[-*_][ \t]*){3,}", text) or re.match(r"^#{1,6}(?:\s|$)", text):
         return False
@@ -174,7 +180,9 @@ def is_automation_pr(payload: dict) -> bool:
     pr = payload.get("pull_request") or {}
     user = pr.get("user") or {}
     branch = (pr.get("head") or {}).get("ref", "")
-    return user.get("type") == "Bot" and branch.startswith(BOT_BRANCHES.get(user.get("login"), "\0"))
+    return user.get("type") == "Bot" and branch.startswith(
+        BOT_BRANCHES.get(user.get("login"), "\0")
+    )
 
 
 def main() -> int:
