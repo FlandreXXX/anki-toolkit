@@ -6,7 +6,7 @@
 
 [English documentation](docs/i18n/en/README.md) · [Architecture (Russian)](docs/architecture.md)
 
-The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/2bf3d81fac569b596a6369384806f0623df2bb7e/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The coverage and SonarQube Cloud sections were checked against this revision. Later changes may appear first in the Russian guide.
+The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/5a1cf716c3b0849f4c9b01e72d87e172051b672d/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The coverage and SonarQube Cloud sections were checked against this revision. Later changes may appear first in the Russian guide.
 
 Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interface running inside Anki Desktop. Most checks use synthetic data, so you can start contributing without installing Anki or using a personal deck.
 
@@ -65,6 +65,8 @@ For changes to linguistic logic, dictionaries, or migrations, refer to the [anal
 
 Coverage runs on demand. After installing the dependencies, run either script below **from the repository root**. The script removes previous reports, runs the full test suite with Python and Node coverage, generates LCOV, and validates both files. On failure it removes the output files and returns a shell error.
 
+The `.lock` directory in `coverage-reports` protects shared coverage files in one checkout. A second script exits before deleting any reports. Use separate checkouts for concurrent runs. If a forced stop leaves the lock directory behind, remove it only after all coverage processes in that checkout have stopped.
+
 Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproject.toml](pyproject.toml) sets the output path, branch measurement and relative filenames. The scenario in `tests/test_contour_geometry.py` runs `frontend/src/lib/pitch/contour.ts` in Node. `NODE_V8_COVERAGE` points to a fresh temporary directory. c8 reads from that directory after the variable is unset, which keeps c8's own coverage out of the input. `--all` includes uncovered files. Running from the repository root preserves project-relative paths in `coverage-reports/frontend/lcov.info`.
 
 ### POSIX shell
@@ -72,6 +74,13 @@ Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproje
 ```sh
 (
   set -eu
+  reports=coverage-reports
+  mkdir -p "$reports"
+  lock="$reports/.lock"
+  mkdir "$lock" || {
+    printf 'Не удалось получить блокировку %s\n' "$lock" >&2
+    exit 1
+  }
   v8=
   complete=0
   clear_reports() {
@@ -81,6 +90,7 @@ Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproje
     status=$?
     if [ "$complete" -eq 0 ]; then clear_reports || :; fi
     if [ -n "$v8" ]; then rm -rf -- "$v8" || :; fi
+    rmdir "$lock" || :
     exit "$status"
   }
   trap cleanup 0
@@ -111,6 +121,8 @@ Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproje
     $previousV8 = $env:NODE_V8_COVERAGE
     $v8 = $null
     $complete = $false
+    New-Item -ItemType Directory -Force -Path 'coverage-reports' | Out-Null
+    $lock = New-Item -ItemType Directory -Path (Join-Path 'coverage-reports' '.lock')
     try {
         Clear-Reports
         $v8 = [IO.Directory]::CreateTempSubdirectory('anki-toolkit-v8-')
@@ -134,11 +146,12 @@ Coverage.py writes Cobertura to `coverage-reports/python-coverage.xml`. [pyproje
         if ($null -ne $v8 -and $v8.Parent.FullName -eq [IO.Path]::GetTempPath().TrimEnd('\', '/')) {
             Remove-Item -LiteralPath $v8.FullName -Recurse -ErrorAction Continue
         }
+        Remove-Item -LiteralPath $lock.FullName -ErrorAction Continue
     }
 }
 ```
 
-Each report must contain executed lines and branch measurements. Validation imposes no percentage threshold. Cobertura accepts zero hits and files without branches. Before upload, Coverage.py checks records without line data. Empty files, comments, and excluded code can have no reportable statements. In the current c8 run even an empty file gets a synthetic line and branch with zero hits. Validation checks both reports against the measured sources.
+Each report must contain executed lines and branch measurements. Validation imposes no percentage threshold. Before upload, Coverage.py checks every Cobertura line against the reportable statements, including exclusions. LCOV validation checks all lines under the pinned c8 format. An empty LCOV source still has a synthetic line and branch with zero hits.
 
 ### What coverage includes and what it does not
 
@@ -158,6 +171,8 @@ The source scope includes `src/anki_toolkit`, `frontend/src`, `frontend/index.ht
 Renovate and pnpm check `renovate.json` and `frontend/pnpm-workspace.yaml` respectively. These files are outside the Sonar source scope, and the generic JSON and YAML analyzers were disabled in the current run. The TypeScript analyzer discovers `frontend/tsconfig.json` as project configuration outside the indexed source scope. Discovery alone does not establish that it resolves external types.
 
 The `sonar` job uses OIDC. It requests a temporary token immediately before scanning and passes it only to the scan step. `id-token: write` applies to the whole job, so testing, builds, and dependency installation run separately. Coverage travels as an artifact within the same workflow run.
+
+The OIDC trust boundary is the bound GitHub repository. Source code and the validator in PRs from that repository are trusted, as are contributors who can publish modified workflows from its branches. SonarQube Cloud scopes the token to analysis of one project for 30 minutes. The scanner arguments pin `https://sonarcloud.io`. CI rejects `sonar.host.url` in the project configuration. [SonarQube Cloud trust model](https://www.sonarsource.com/blog/inside-secretless-analysis/).
 
 The analysis job requires the repository variable `SONAR_ANALYSIS_ENABLED=true`. Keep Automatic Analysis disabled when CI runs the scanner. With the variable disabled, the scanner and the app's check are absent.
 
