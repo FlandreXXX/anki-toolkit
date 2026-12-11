@@ -25,7 +25,9 @@ jobs:
       - name: Получить доверенный валидатор из base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # Доверенный base SHA, а не head PR. S7631 срабатывает на любое
+          # выражение в ref; здесь исполняется только код base.
+          ref: ${{ github.event.pull_request.base.sha }} # NOSONAR(S7631)
           persist-credentials: false
       - name: Проверить опубликованные описание и комментарий валидатором base
         env:
