@@ -102,7 +102,8 @@ def test_scanning_job_runs_after_coverage_on_linux(workflow: dict) -> None:
     assert scan["runs-on"] == "ubuntu-latest"
     coverage = workflow["jobs"]["coverage"]
     assert coverage["runs-on"] == "ubuntu-latest"
-    assert not coverage.get("needs") and not coverage.get("strategy")
+    assert not coverage.get("needs")
+    assert not coverage.get("strategy")
     required(coverage)
     assert coverage.get("defaults", {}).get("run", {}) in ({}, {"shell": "bash"})
     assert not workflow.get("defaults")
@@ -191,7 +192,8 @@ def test_coverage_reports_are_transferred_within_the_same_run(workflow: dict) ->
     artifact_root = Path(upload["path"])
     assert artifact_root == Path(download["path"])
     for report in (PYTHON_REPORT, FRONTEND_REPORT):
-        assert report != artifact_root and report.is_relative_to(artifact_root)
+        assert report != artifact_root
+        assert report.is_relative_to(artifact_root)
     assert set(download) == {"name", "path"}
     assert download["name"] == upload["name"]
     assert upload["if-no-files-found"] == "error"

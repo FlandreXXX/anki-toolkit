@@ -149,8 +149,9 @@ def test_python_report_requires_usable_measurements(
     for old, new in edits:
         document = document.replace(old, new)
 
+    path = python_report(project, document)
     with pytest.raises(ReportError, match=reason):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 def test_cobertura_filenames_are_relative_to_sources(project: Path) -> None:
@@ -160,8 +161,9 @@ def test_cobertura_filenames_are_relative_to_sources(project: Path) -> None:
     assert python_summary(python_report(project, document), project).files == 1
 
     document = document.replace('filename="example.py"', f'filename="{PYTHON_SOURCE}"')
+    path = python_report(project, document)
     with pytest.raises(ReportError, match="не найден в проекте"):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 def test_cobertura_ambiguous_sources_are_rejected(project: Path) -> None:
@@ -170,8 +172,9 @@ def test_cobertura_ambiguous_sources_are_rejected(project: Path) -> None:
         "<source></source>", "<source>.</source><source>src/anki_toolkit</source>"
     )
 
+    path = python_report(project, document)
     with pytest.raises(ReportError, match="Путь неоднозначен"):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 @pytest.mark.parametrize("missing", [PYTHON_REPORT, FRONTEND_REPORT])
@@ -346,8 +349,9 @@ def test_existing_unmeasured_python_resource_is_rejected(project: Path) -> None:
         "</classes>", f'<class filename="{filename}"><lines/></class></classes>'
     )
 
+    path = python_report(project, document)
     with pytest.raises(ReportError, match="вне измеряемой поверхности"):
-        python_summary(python_report(project, document), project)
+        python_summary(path, project)
 
 
 def test_incomplete_frontend_coverage_is_rejected(project: Path) -> None:
@@ -516,8 +520,9 @@ def test_lcov_summary_disagreeing_with_records_fails(project: Path) -> None:
 def test_lcov_fields_have_one_record(project: Path, old: str, new: str, reason: str) -> None:
     document = LCOV.format(filename=FRONTEND_SOURCE).replace(old, new)
 
+    path = frontend_report(project, document)
     with pytest.raises(ReportError, match=reason):
-        frontend_summary(frontend_report(project, document), project)
+        frontend_summary(path, project)
 
 
 def test_declaration_file_is_not_measured(project: Path) -> None:
@@ -551,8 +556,9 @@ def test_test_files_are_not_required_in_the_report(project: Path, name: str) -> 
     extra = LCOV.format(filename=FRONTEND_SOURCE) + LCOV.format(
         filename=path.relative_to(project).as_posix()
     )
+    path = frontend_report(project, extra)
     with pytest.raises(ReportError, match="вне измеряемой поверхности"):
-        frontend_summary(frontend_report(project, extra), project)
+        frontend_summary(path, project)
 
 
 @pytest.mark.parametrize(
