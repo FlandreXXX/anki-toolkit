@@ -33,8 +33,8 @@
   ];
 
   const lightContrast = { high: '#a23864', low: '#2759bd' };
-  const presetsHigh = ['#f1a3bf', '#f06292', '#e05575', lightContrast.high, '#d9b9c7'];
-  const presetsLow = ['#7fb4e8', '#42a5f5', '#5d8fd6', lightContrast.low, '#9aa7b8'];
+  const presetsHigh = ['#f1a3bf', '#d66796', '#e05575', lightContrast.high, '#d9b9c7'];
+  const presetsLow = ['#7fb4e8', '#708bd4', '#5d8fd6', lightContrast.low, '#9aa7b8'];
 
   let composing = $state(false);
   let personal = $state<EntryView | null>(null);
@@ -137,7 +137,7 @@
           {config.pitch_accent.enabled ? 'включён' : 'выключен'}
         </span>
       </div>
-      <p class="text-meta mt-0.5">Показывать контур в предпросмотре и списке слов.</p>
+      <p class="text-meta mt-0.5">Без контура в предпросмотре останется чтение, а на карточках — исходное поле Anki. Контуры в списке слов также скроются.</p>
     </div>
     <Switch aria-label="Тональный акцент" bind:checked={config.pitch_accent.enabled} />
   </div>

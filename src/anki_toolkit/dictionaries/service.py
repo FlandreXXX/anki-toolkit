@@ -506,10 +506,10 @@ class DictionaryService:
                 return storage.lookup_readings(db, term_key(term))
 
     @contextmanager
-    def pitch_snapshot(self) -> Iterator[PitchSnapshot]:
+    def pitch_snapshot(self, *, timeout: float = storage.BUSY_TIMEOUT) -> Iterator[PitchSnapshot]:
         """Связать поколение и все поиски запроса с одной читающей транзакцией."""
         state = self._storage.file_state(storage.ARCHIVES_NAME)
-        with self._storage.connect() as db:
+        with self._storage.connect(timeout=timeout) as db:
             index = storage.index_name(db)
             index_state = self._storage.file_state(index)
             has_sources = db.execute(_HAS_SOURCES_SQL).fetchone() is not None

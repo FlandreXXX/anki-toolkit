@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
@@ -17,7 +18,7 @@ import pytest
 from anki_toolkit.anki import card_pitch
 from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.dictionaries import DictionaryService
-from anki_toolkit.dictionaries.storage import INDEX_NAME
+from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
 from tests.dictionary_fixtures import READING_ARTICLES, archive, index, jmdict_file, pitch
 
 QUERY = "もんく{文句}"
@@ -142,10 +143,11 @@ def test_many_queries_evict_oldest_without_retaining_a_connection(tmp_path: Path
     renderer = card_pitch.CardPitch()
     with service.pitch_snapshot() as snapshot:
         first = renderer.analyze(QUERY, data, snapshot)
+        assert renderer.analyze(QUERY, data, snapshot) is first
         for a, b in product(ascii_uppercase, repeat=2):
             renderer.analyze(f"もんく{{文句{a}{b}}}", data, snapshot)
         assert len(renderer._cache) == 256
-        assert QUERY not in renderer._cache
+        assert renderer.analyze(QUERY, data, snapshot) is not first
         assert renderer.analyze(QUERY, data, snapshot) == first
     service.rebuild("user")
     assert _payloads(_show(renderer, QUERY, data))[0]["following"] == "L"
@@ -185,9 +187,9 @@ def test_native_hooks_project_only_real_fields(
         card_will_show=[],
         webview_will_set_content=[],
         profile_will_close=[],
-        Reviewer=object,
-        Previewer=object,
-        CardLayout=object,
+        Reviewer=type("Reviewer", (), {}),
+        Previewer=type("Previewer", (), {}),
+        CardLayout=type("CardLayout", (), {}),
     )
     monkeypatch.setattr(card_pitch, "import_module", lambda _: hooks)
     data = tmp_path / "data"
@@ -198,14 +200,18 @@ def test_native_hooks_project_only_real_fields(
     (show,) = hooks.card_will_show
     (load,) = hooks.webview_will_set_content
     content = SimpleNamespace(css=[], js=[])
-    load(content, object())
+    load(content, hooks.Reviewer())
     assert not content.css
     assert not content.js
     for name in card_pitch.ASSET_NAMES:
         (tmp_path / name).touch()
     load(content, object())
-    assert content.js == ["/local/card-pitch.js"]
-    assert content.css == ["/local/card-pitch.css"]
+    assert not content.js and not content.css
+    for host in (hooks.Reviewer, hooks.Previewer, hooks.CardLayout):
+        content = SimpleNamespace(css=[], js=[])
+        load(content, host())
+        assert content.js == ["/local/card-pitch.js"]
+        assert content.css == ["/local/card-pitch.css"]
     raw = QUERY
     fields = {
         "Произвольное": raw,
@@ -266,6 +272,15 @@ def test_native_hooks_project_only_real_fields(
     assert back.endswith(" 未知語")
     config["pitch_accent"]["enabled"] = False
     assert show(a, card, "clayoutAnswer") == a
+    config["pitch_accent"]["enabled"] = True
+    output.answer_text += "!"
+    prepare(output, Context())
+    assert show(q, card, "reviewQuestion") == q
+    output.answer_text = a
+    prepare(output, Context())
+    monkeypatch.delattr(Context, "_partially_render")
+    prepare(output, Context())
+    assert show(q, card, "reviewQuestion") == q
     fields.clear()
     prepare(output, Context())
     assert show(q, card, "reviewQuestion") == q
@@ -281,3 +296,57 @@ def test_unconfirmed_slots_leave_anki_output_untouched() -> None:
         card_pitch._requests({"Имя": "текст", "Другое": "", "Слово": "もんく&#123;文句&#125;"})
         == set()
     )
+
+
+@pytest.mark.parametrize("filename", [ARCHIVES_NAME, INDEX_NAME])
+def test_busy_snapshot_never_serves_cached_tones(tmp_path: Path, filename: str) -> None:
+    service = DictionaryService(tmp_path)
+    entry = service.save_user_entry("文句", "もんく", (1,))
+    renderer = card_pitch.CardPitch()
+    for warm in (False, True):
+        if warm:
+            assert _payloads(_show(renderer, QUERY, tmp_path))
+        lock = sqlite3.connect(tmp_path / filename)
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+            assert _show(renderer, QUERY, tmp_path) == "<section>もんく</section>"
+        finally:
+            lock.close()
+    service.save_user_entry("文句", "もんく", (0,), previous=entry)
+    assert _payloads(_show(renderer, QUERY, tmp_path))[0]["tones"] == ["L", "H", "H"]
+
+
+def test_card_work_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = DictionaryService(tmp_path)
+    service.save_user_entry("文句", "もんく", (1,))
+    renderer = card_pitch.CardPitch()
+    limit = card_pitch._MAX_PART
+    assert card_pitch.pending_field("あ" * limit + "{語}", "元") != "元"
+    for field in (
+        "あ" * (limit + 1) + "{語}",
+        "あ{" + "語" * (limit + 1) + "}",
+        "あ" * 100000 + "{語}",
+        ",".join("あ" * n for n in range(1, 34)) + "{語}",
+    ):
+        assert card_pitch.pending_field(field, "元") == "元"
+    marker = card_pitch.pending_field(QUERY, QUERY)
+    for _ in range(2):
+        assert renderer.show(marker * 17, default_config(), tmp_path) == QUERY * 17
+    assert len(_payloads(renderer.show(marker * 16, default_config(), tmp_path))) == 16
+    assert not card_pitch._requests({str(i): QUERY for i in range(17)})
+    rows = tuple(SimpleNamespace(reading="あ" * i) for i in range(1, 34))
+    monkeypatch.setattr(
+        card_pitch.PitchSnapshot, "lookup_readings", lambda *_: SimpleNamespace(readings=rows)
+    )
+    assert _show(renderer, "*{文句}", tmp_path) == "<section>*{文句}</section>"
+    assert _payloads(_show(renderer, QUERY, tmp_path))
+
+
+def test_card_oracle_detects_hidden_differences() -> None:
+    from tests.e2e.visual import _check_card
+
+    same = ("partial", "こうば こうじょう", [])
+    expected = (*same, "multiple", ["reading_mismatch", "found"])
+    for changed in ((*same, "all", expected[-1]), (*same, "multiple", ["not_found", "found"])):
+        with pytest.raises(ValueError, match="GUID test"):
+            _check_card("test", changed, expected)

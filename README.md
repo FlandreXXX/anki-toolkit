@@ -13,7 +13,7 @@
 
 Look up readings and pitch accents for Japanese words, customize pitch accent graphs, and add your own dictionary entries.
 
-Use these features in the Anki Desktop add-on's configuration window. Enter a [pitch accent query](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) in an ordinary field. The contour appears wherever the template displays that field.
+Use these features in the Anki Desktop add-on's configuration window. Enter a [pitch accent query](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) in an ordinary field. With rendering enabled, the query must fill the entire field. In a regular or `text:` replacement, Toolkit shows the resolved reading and adds a contour when an accent is available. The template controls placement.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
@@ -152,7 +152,7 @@ The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first. Translations may lag behind. See the [language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/da5c377fcb39fc4eac66c8e2d303fbf321cf6901/docs/i18n/README.ru.md), [revision used for the card rendering update](https://github.com/FlandreXXX/anki-toolkit/blob/11200203ea0fc41224ddc78efaf90d53ecb662fd/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first. Translations may lag behind. See the [language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/da5c377fcb39fc4eac66c8e2d303fbf321cf6901/docs/i18n/README.ru.md), [revision used for the card rendering update](https://github.com/FlandreXXX/anki-toolkit/blob/4088901ac66d1516fe8c65e4f10d1c762625207c/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |

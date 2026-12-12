@@ -38,7 +38,9 @@ fonts.status = 'loading';
 assert.notEqual(measure(), measure());
 fonts.status = 'loaded';
 for (let i = 0; i < 513; i++) measureGlyph(canvas, String(i), 1);
-assert.equal(measure(), 518);
+const beforeMiss = calls;
+assert.equal(measure(), beforeMiss + 1);
+assert.equal(measure(), beforeMiss + 1);
 const box = { left: 0, right: 30, ink: { left: 2, right: 28, top: 2, bottom: 28 } };
 const layout = () => measuredLayout({ boxes: [box], top: 2, bottom: 28, lineHeight: 30 },
   { morae: ['げ'], tones: ['H'], following: 'L' }, saved);

@@ -64,7 +64,7 @@ def test_card_uses_the_configuration_contour_and_keeps_css_local(
     html = CardPitch().show(pending_field(field, field), default_config(), data)
     sample = config_page.get_by_test_id("appearance-preview").locator(".atk-contour").first
     expect(sample.locator("path")).to_have_count(1)
-    glyph = sample.locator(".contour-glyph").first
+    glyph = sample.locator(".atk-contour-glyph").first
     font = glyph.evaluate("(node) => getComputedStyle(node).font")
     color = glyph.evaluate("(node) => getComputedStyle(node).color")
     card = config_page.context.new_page()
@@ -122,8 +122,8 @@ def test_card_uses_the_configuration_contour_and_keeps_css_local(
     expect(second.locator("stop").first).to_have_attribute("stop-color", "rebeccapurple")
     expect(card.locator("#unchanged")).to_have_text("Обычный текст")
 
-    sample.locator(".contour-frame").screenshot(path=tmp_path / "configuration-contour.png")
-    first.locator(".contour-frame").screenshot(path=tmp_path / "card-contour.png")
+    sample.locator(".atk-contour-frame").screenshot(path=tmp_path / "configuration-contour.png")
+    first.locator(".atk-contour-frame").screenshot(path=tmp_path / "card-contour.png")
     card.screenshot(path=tmp_path / "card-instances.png")
 
     initial = card.evaluate("window.toolkitMeasureCalls")
@@ -153,7 +153,7 @@ def test_card_uses_the_configuration_contour_and_keeps_css_local(
     assert card.evaluate("window.toolkitMeasureCalls") > initial
     first.evaluate("(node) => node.style.fontFamily = 'DelayedContour, sans-serif'")
     card.wait_for_function(
-        "getComputedStyle(document.querySelector('.contour-glyph')).fontFamily.includes('DelayedContour')"
+        "getComputedStyle(document.querySelector('.atk-contour-glyph')).fontFamily.includes('DelayedContour')"
     )
     ready_frame(card)
     before_font = card.evaluate("window.toolkitMeasureCalls")
@@ -166,7 +166,7 @@ def test_card_uses_the_configuration_contour_and_keeps_css_local(
     card.wait_for_function("(count) => window.toolkitMeasureCalls > count", arg=before_font)
     first.evaluate("(node) => node.style.setProperty('--atk-pitch-stroke-width', '0px')")
     expect(first.locator("path")).to_have_count(0)
-    assert "".join(first.locator(".contour-glyph").all_text_contents()) == "まゆげ"
+    assert "".join(first.locator(".atk-contour-glyph").all_text_contents()) == "まゆげ"
 
 
 def test_card_follows_local_layout_and_ignores_generic_classes(
@@ -178,7 +178,8 @@ def test_card_follows_local_layout_and_ignores_generic_classes(
     html = CardPitch().show(pending_field(query, query), default_config(), data)
     page = visual_page[0].context.new_page()
     page.set_content(f"""<style>
-        .contour, .baseline, .contour-row {{ display:none }}
+        .contour, .baseline, .contour-row, .contour-frame,
+        .contour-line, .contour-mora, .contour-glyph {{ display:none !important }}
         .custom .anki-toolkit-pitch {{ font-size:36px; --atk-pitch-stroke-width:3px }}
         section {{ width:100%; font-size:16px }}
         </style><main id="qa">
@@ -193,6 +194,9 @@ def test_card_follows_local_layout_and_ignores_generic_classes(
     page.add_script_tag(path=assets / "card-pitch.js")
     expect(page.locator("path")).to_have_count(5)
     expect(page.locator(".contour")).to_be_hidden()
+    expect(page.locator(".atk-contour-line").first).to_be_visible()
+    expect(page.locator(".atk-contour-glyph").first).to_be_visible()
+    expect(page.locator("section").first).to_contain_text("рядом")
     assert not page.locator(".anki-toolkit-pitch div").count()
     for width in (620, 240, 900):
         page.set_viewport_size({"width": width, "height": 520})
@@ -201,7 +205,7 @@ def test_card_follows_local_layout_and_ignores_generic_classes(
           const root=row.querySelector('.anki-toolkit-pitch');
           const rect=root.getBoundingClientRect(), parent=row.getBoundingClientRect();
           return [rect.left-parent.left,parent.right-rect.right,
-            parseFloat(getComputedStyle(root.querySelector('.contour-glyph')).fontSize)]
+            parseFloat(getComputedStyle(root.querySelector('.atk-contour-glyph')).fontSize)]
         })""")
         assert metrics[0][0] == 0
         assert metrics[0][2] > 16
@@ -236,9 +240,9 @@ def test_card_scrolls_long_reading_inside_its_container(
     expect(contour).to_have_attribute("tabindex", "0")
     assert contour.evaluate("(el) => el.scrollWidth > el.clientWidth")
     assert card.locator("#qa").evaluate("(el) => el.scrollWidth === el.clientWidth")
-    assert "".join(contour.locator(".contour-glyph").all_text_contents()) == reading
+    assert "".join(contour.locator(".atk-contour-glyph").all_text_contents()) == reading
     contour.evaluate("(el) => { el.scrollLeft = el.scrollWidth; }")
-    expect(contour.locator(".contour-glyph").last).to_be_in_viewport()
+    expect(contour.locator(".atk-contour-glyph").last).to_be_in_viewport()
     card.screenshot(path=tmp_path / "card-long.png")
 
 
@@ -247,10 +251,10 @@ def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) 
     choose(ChromiumSurface(page), "Тема оформления", "Тёмная")
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     preview = page.get_by_test_id("appearance-preview")
-    expect(preview.locator(".contour-line path")).to_have_count(1)
+    expect(preview.locator(".atk-contour-line path")).to_have_count(1)
     page.get_by_role("switch", name="Тональный акцент").click()
-    expect(preview.locator(".contour-line")).to_have_count(0)
-    expect(preview.locator(".contour-mora").first).to_be_visible()
+    expect(preview.locator(".atk-contour-line")).to_have_count(0)
+    expect(preview.locator(".atk-contour-mora").first).to_be_visible()
     page.get_by_role("button", name="Сохранить", exact=True).click()
     expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
     page.reload(wait_until="domcontentloaded")
@@ -457,7 +461,7 @@ def test_removing_last_entry_refreshes_reopened_words_and_personal_preview(
     analysis.click()
     expect(query).to_have_value("きゃく{客}")
     expect(result).to_have_attribute("data-status", "dictionary_unavailable")
-    expect(page.locator(".analysis-results .contour-line")).to_have_count(0)
+    expect(page.locator(".analysis-results .atk-contour-line")).to_have_count(0)
 
 
 @pytest.mark.parametrize(
@@ -854,7 +858,7 @@ def test_exact_width_scenario_measures_painted_stroke(visual_page: tuple[Page, T
     page, _ = visual_page
     surface = ChromiumSurface(page)
     perform(surface, "appearance-edit", "light", "")
-    page.add_style_tag(content=f"{PREVIEW} .contour-line path {{ stroke-width: 4px }}")
+    page.add_style_tag(content=f"{PREVIEW} .atk-contour-line path {{ stroke-width: 4px }}")
     with pytest.raises(AssertionError, match=r"'paint': 4"):
         perform(surface, "appearance-edit", "light", "")
     expect(page.get_by_label("Толщина, точное значение")).to_have_value("4.125")
@@ -1104,7 +1108,7 @@ def assert_ink_clear(page: Page) -> None:
     """Сравнить растровые маски линии и глифов, отрисованные самим Chromium."""
     contour = page.locator(PREVIEW)
     normal = Image.open(BytesIO(contour.screenshot())).convert("RGB")
-    for selector in (".contour-line", ".atk-contour-row"):
+    for selector in (".atk-contour-line", ".atk-contour-row"):
         hidden = page.add_style_tag(content=f"{PREVIEW} {selector} {{ visibility: hidden }}")
         try:
             without = Image.open(BytesIO(contour.screenshot())).convert("RGB")
@@ -1115,13 +1119,13 @@ def assert_ink_clear(page: Page) -> None:
         content='[data-testid="appearance-preview"] { background: black } '
         f"{PREVIEW} {{ background: black }} "
         f"{PREVIEW} .atk-contour-row {{ color: white }} "
-        f"{PREVIEW} .contour-line path {{ stroke: white }} "
-        f"{PREVIEW} .contour-line {{ visibility: hidden }}"
+        f"{PREVIEW} .atk-contour-line path {{ stroke: white }} "
+        f"{PREVIEW} .atk-contour-line {{ visibility: hidden }}"
     )
     text = Image.open(BytesIO(contour.screenshot())).convert("L")
     css.evaluate(
         "(sheet, selector) => sheet.textContent += "
-        "' ' + selector + ' .contour-line { visibility: visible } ' "
+        "' ' + selector + ' .atk-contour-line { visibility: visible } ' "
         "+ selector + ' .atk-contour-row { visibility: hidden }'",
         PREVIEW,
     )
@@ -1155,14 +1159,14 @@ def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Trans
     numeric(surface, "Толщина", "8")
     assert geometry()["paint"] == 8
     numeric(surface, "Толщина", "0")
-    expect(page.locator(PREVIEW).locator(".contour-line")).to_have_count(0)
-    expect(page.locator(PREVIEW).locator(".contour-glyph").first).to_be_visible()
+    expect(page.locator(PREVIEW).locator(".atk-contour-line")).to_have_count(0)
+    expect(page.locator(PREVIEW).locator(".atk-contour-glyph").first).to_be_visible()
     numeric(surface, "Толщина", "8")
     numeric(surface, "Отступ", "0")
     assert_ink_clear(page)
-    hidden = page.add_style_tag(content=f"{PREVIEW} .contour-line {{ visibility: hidden }}")
+    hidden = page.add_style_tag(content=f"{PREVIEW} .atk-contour-line {{ visibility: hidden }}")
     try:
-        with pytest.raises(AssertionError, match=r"Не отрисован \.contour-line"):
+        with pytest.raises(AssertionError, match=r"Не отрисован \.atk-contour-line"):
             assert_ink_clear(page)
     finally:
         hidden.evaluate("(sheet) => sheet.remove()")
@@ -1180,7 +1184,7 @@ def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Trans
     assert geometry("LHHLL")["beyondWord"] > 8
 
     # Сдвиг полотна не должен маскироваться совпадением локальных SVG-координат.
-    mutant = page.add_style_tag(content=f"{PREVIEW} .contour-line {{ left: -12px }}")
+    mutant = page.add_style_tag(content=f"{PREVIEW} .atk-contour-line {{ left: -12px }}")
     with pytest.raises(AssertionError, match="distances"):
         geometry("LHHLL")
     mutant.evaluate("(sheet) => sheet.remove()")
@@ -1198,7 +1202,7 @@ def test_six_style_parameters_reach_all_four_surfaces(
         nav.get_by_role("button", name=name).click()
 
     def measure(selector: str) -> dict:
-        page.locator(f"{selector} .contour-line path").first.wait_for()
+        page.locator(f"{selector} .atk-contour-line path").first.wait_for()
         ready_frame(page)
         return contour_metrics(surface, selector, "HLL")
 
@@ -1242,10 +1246,10 @@ def test_six_style_parameters_reach_all_four_surfaces(
         assert frame["font"] == pytest.approx(default[name]["font"] * 1.25), name
 
     page.get_by_role("switch", name="Тональный акцент").click()
-    expect(page.locator(f"{PREVIEW} .contour-line")).to_have_count(0)
+    expect(page.locator(f"{PREVIEW} .atk-contour-line")).to_have_count(0)
     navigate("Мои слова")
-    expect(page.locator("tbody .contour-glyph").first).to_be_visible()
-    expect(page.locator("tbody .contour-line")).to_have_count(0)
+    expect(page.locator("tbody .atk-contour-glyph").first).to_be_visible()
+    expect(page.locator("tbody .atk-contour-line")).to_have_count(0)
     page.get_by_role("button", name="Изменить 眉毛 — まゆげ").click()
     assert measure("[data-variant] .atk-contour")["stops"] == list(CUSTOM_COLORS)
     page.get_by_role("button", name="Отмена", exact=True).click()

@@ -220,7 +220,9 @@ class Storage:
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
     @contextmanager
-    def connect(self, *, create: bool = False) -> Iterator[sqlite3.Connection]:
+    def connect(
+        self, *, create: bool = False, timeout: float = BUSY_TIMEOUT
+    ) -> Iterator[sqlite3.Connection]:
         path = self.path
         if path is None:
             raise DictionaryError(ErrorKind.NOT_CONFIGURED, "Задайте dictionaries.data_dir.")
@@ -236,7 +238,7 @@ class Storage:
             connection = sqlite3.connect(
                 f"{archives.as_uri()}?mode={mode}",
                 uri=True,
-                timeout=BUSY_TIMEOUT,
+                timeout=timeout,
                 autocommit=True,
             )
             with closing(connection) as db:

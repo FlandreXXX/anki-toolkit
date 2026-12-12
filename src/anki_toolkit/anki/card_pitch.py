@@ -17,13 +17,14 @@ from uuid import uuid4
 from anki_toolkit.core.config import Config, DisplayConfig, default_config
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
+from anki_toolkit.dictionaries.lexical import ReadingLookup
 from anki_toolkit.dictionaries.service import PitchSnapshot
 from anki_toolkit.modules.pitch_accent import (
     Analysis,
     RequestAnalysis,
     analyze_request,
 )
-from anki_toolkit.modules.pitch_accent.reading import parse_request
+from anki_toolkit.modules.pitch_accent.reading import ReadingRequest, parse_request
 from anki_toolkit.modules.pitch_accent.tones import Tone
 
 _SLOT = re.compile(r"{{([^{}]+)}}")
@@ -33,6 +34,42 @@ _LOG = logging.getLogger(__name__)
 _DEFAULT_DISPLAY = default_config().display
 _CACHE_SIZE = 256
 _CACHE_TEXT_LIMIT = 4096
+_MAX_FIELDS = 16
+_MAX_FIELD = 512
+_MAX_PAIRS = 32
+_MAX_PART = 192
+
+
+def _check_size(field: str) -> None:
+    if len(field) > _MAX_FIELD or field.count(",") >= _MAX_PAIRS:
+        raise ValueError("Слишком большой запрос карточки.")
+    if any(len(part) > _MAX_PART for part in re.split("[,{}]", field)):
+        raise ValueError("Слишком длинное чтение или написание.")
+
+
+def _request(field: str) -> ReadingRequest:
+    _check_size(field)
+    return parse_request(field)
+
+
+class _ExpansionLimit(Exception):
+    pass
+
+
+class _CardDictionary:
+    def __init__(self, snapshot: PitchSnapshot) -> None:
+        self.lookup = snapshot.lookup
+        self._snapshot = snapshot
+
+    def lookup_readings(self, term: str) -> ReadingLookup:
+        result = self._snapshot.lookup_readings(term)
+        if (
+            len(result.readings) > 256
+            or any(len(row.reading) > _MAX_PART for row in result.readings)
+            or len({row.reading for row in result.readings}) > _MAX_PAIRS
+        ):
+            raise _ExpansionLimit
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +85,8 @@ class CardAnalysis:
     status: str
     readings: tuple[CardReading, ...]
     errors: tuple[ErrorKind, ...] = ()
+    mode: str | None = None
+    pair_statuses: tuple[str, ...] = ()
 
 
 def _reading(item: Analysis) -> CardReading:
@@ -61,7 +100,11 @@ def _reading(item: Analysis) -> CardReading:
 
 
 def _analyze(field: str, snapshot: PitchSnapshot) -> CardAnalysis:
-    result = analyze_request(field, snapshot)
+    try:
+        _check_size(field)
+        result = analyze_request(field, _CardDictionary(snapshot))
+    except (ValueError, _ExpansionLimit):
+        return CardAnalysis("limit", ())
     items = result.analyses if isinstance(result, RequestAnalysis) else (result,)
     diagnostics = (result.diagnostic, *(item.diagnostic for item in items))
     errors = tuple(
@@ -79,12 +122,18 @@ def _analyze(field: str, snapshot: PitchSnapshot) -> CardAnalysis:
         readings = (CardReading(result.term),)
     else:
         readings = ()
-    return CardAnalysis(result.status, readings, errors)
+    return CardAnalysis(
+        result.status,
+        readings,
+        errors,
+        result.mode if isinstance(result, RequestAnalysis) else "single",
+        tuple(item.status for item in items),
+    )
 
 
 def _fallback(field: str, readable: str) -> tuple[CardReading, ...]:
     try:
-        request = parse_request(field)
+        request = _request(field)
     except ValueError:
         return (CardReading(readable),) if readable.strip() else ()
     return tuple(CardReading(pair.display_reading) for pair in request.inputs) or (
@@ -95,7 +144,7 @@ def _fallback(field: str, readable: str) -> tuple[CardReading, ...]:
 def pending_field(field: str, original: str) -> str:
     """Размечать только полные запросы. Второе значение сохраняет исходный HTML."""
     try:
-        parse_request(field)
+        _request(field)
     except ValueError:
         return original
     return f'<span data-atk-pitch-field="{escape(field)}">{escape(original)}</span>'
@@ -150,6 +199,8 @@ def _project(html: str, expected: str, token: str) -> str:
         return expected
     if html.replace(token, "") != expected:
         return expected
+    if html.count(token) > 2 * _MAX_FIELDS:
+        return expected
     slots = _Slots(html, token)
 
     def expand(match: re.Match[str]) -> str:
@@ -163,11 +214,15 @@ def _project(html: str, expected: str, token: str) -> str:
 
 def _requests(note: Any) -> set[str]:
     result = set()
+    candidates = 0
     for name, raw in note.items():
-        if "{" not in raw:
+        if len(raw) > _MAX_FIELD or "{" not in raw:
             continue
+        candidates += 1
+        if candidates > _MAX_FIELDS:
+            return set()
         try:
-            parse_request(raw)
+            _request(raw)
         except ValueError:
             continue
         result.add(name)
@@ -204,10 +259,12 @@ def _prepare(output: Any, context: Any) -> None:
     probe._template = dict(context._template or context.card().template())
     for key in ("qfmt", "afmt"):
         probe._template[key] = _SLOT.sub(slot, probe._template[key])
-    if not any(token in probe._template[key] for key in ("qfmt", "afmt")):
+    counts = [probe._template[key].count(token) for key in ("qfmt", "afmt")]
+    if not any(counts) or max(counts) > 2 * _MAX_FIELDS:
         return
     # Повторный запуск чужих фильтров мог бы иметь побочные эффекты.
     partial = probe._partially_render()
+    prepared = {}
     front = ""
     for key, nodes in (("question_text", partial.qnodes), ("answer_text", partial.anodes)):
         text = _join_nodes(nodes, front)
@@ -219,10 +276,13 @@ def _prepare(output: Any, context: Any) -> None:
             .text
         )
         raw = getattr(output, key)
+        if text.replace(token, "") != raw:
+            return
         marked = _project(text, raw, token)
         if marked != raw:
-            card._atk_fields[key == "answer_text"] = (raw, marked)
+            prepared[key == "answer_text"] = (raw, marked)
         front = text
+    card._atk_fields = prepared
 
 
 def _readings_html(readings: tuple[CardReading, ...], display: DisplayConfig | None) -> str:
@@ -301,15 +361,17 @@ class CardPitch:
         def display_plain(match: re.Match[str]) -> str:
             return _readings_html(_fallback(*map(unescape, match.groups())), None)
 
-        if not config.pitch_accent.enabled:
+        if not config.pitch_accent.enabled or html.count('data-atk-pitch-field="') > _MAX_FIELDS:
             return _FIELD.sub(lambda m: unescape(m[2]), html)
 
         try:
-            with DictionaryService(path).pitch_snapshot() as snapshot:
+            with DictionaryService(path).pitch_snapshot(timeout=0) as snapshot:
 
                 def render(match: re.Match[str]) -> str:
                     field, readable = map(unescape, match.groups())
                     result = self.analyze(field, path, snapshot)
+                    if result.status == "limit":
+                        return readable
                     for kind in result.errors:
                         _LOG.warning("Ошибка словарного поиска при показе карточки (%s).", kind)
                     return _readings_html(
@@ -351,8 +413,12 @@ def register(
             return html
         raw, marked = side
         if not html.endswith(raw):
-            prepare_text = import_module("aqt").mw.prepare_card_text_for_display
-            raw, marked = prepare_text(raw), prepare_text(marked)
+            try:
+                prepare_text = import_module("aqt").mw.prepare_card_text_for_display
+                raw, marked = prepare_text(raw), prepare_text(marked)
+            except Exception:
+                _LOG.exception("Не удалось сопоставить HTML карточки Anki.")
+                return html
             if not html.endswith(raw):
                 return html
         try:

@@ -69,7 +69,7 @@
 
   function measure() {
     if (!row || !canvas) return;
-    const glyphs = Array.from(row.querySelectorAll<HTMLElement>('.contour-glyph'));
+    const glyphs = Array.from(row.querySelectorAll<HTMLElement>('.atk-contour-glyph'));
     if (glyphs.some((node, index) => node !== observed[index]) || glyphs.length !== observed.length) {
       observer?.disconnect();
       observer?.observe(row);
@@ -175,7 +175,7 @@
   aria-label={scrollable ? 'Тональный контур' : undefined} tabindex={scrollable ? 0 : undefined}
   bind:clientWidth bind:clientHeight>
   <span
-    class="contour-frame"
+    class="atk-contour-frame"
     bind:offsetWidth bind:offsetHeight
     style:padding-top={`${above}px`}
     style:padding-inline-start={`${layout?.inset ?? 0}px`}
@@ -184,7 +184,7 @@
   >
     {#if layout}
       <svg
-        class="contour-line"
+        class="atk-contour-line"
         width={layout.width}
         height={layout.height}
         viewBox={`0 0 ${layout.width} ${layout.height}`}
@@ -220,10 +220,10 @@
       aria-label={`${label ?? morae.join('')}. ${describeContour({ morae, tones, following })}`}
     >
       {#each morae as mora, index (index)}
-        <span class="contour-mora" data-mora style:padding-inline={`${spacing[index] ?? 0}px`}>
-          <span class="contour-glyph" lang="ja">{mora}<span class="atk-baseline" aria-hidden="true"></span></span>
+        <span class="atk-contour-mora" data-mora style:padding-inline={`${spacing[index] ?? 0}px`}>
+          <span class="atk-contour-glyph" lang="ja">{mora}<span class="atk-baseline" aria-hidden="true"></span></span>
           {#if interactive && onTone}
-            <span class="contour-mora-control" role="group" aria-label={`Мора ${index + 1}: ${mora}`}>
+            <span class="atk-contour-mora-control" role="group" aria-label={`Мора ${index + 1}: ${mora}`}>
               {#each options as option (option.tone)}
                 <button
                   type="button"
@@ -258,14 +258,14 @@
     outline-offset: -2px;
   }
 
-  .contour-frame {
+  .atk-contour-frame {
     display: block;
     position: relative;
     width: max-content;
     margin-inline: auto;
   }
 
-  .contour-line {
+  .atk-contour-line {
     position: absolute;
     left: 0;
     max-width: none;
@@ -278,13 +278,13 @@
     white-space: nowrap;
   }
 
-  .contour-mora {
+  .atk-contour-mora {
     display: grid;
     justify-items: center;
     align-content: start;
   }
 
-  .contour-glyph {
+  .atk-contour-glyph {
     font-size: var(--reading-size);
     line-height: 1.14;
   }
@@ -296,7 +296,7 @@
     height: 0;
   }
 
-  .contour-mora-control {
+  .atk-contour-mora-control {
     display: grid;
     gap: 4px;
     justify-items: center;

@@ -278,7 +278,7 @@ def frame_metrics(surface: Surface, *, japanese: bool = False) -> dict[str, Any]
           analysis_status: document.querySelector('[data-testid=analysis-result]')
             ?.dataset.status ?? null,
           entries: document.querySelector('[data-testid=word-count]')?.textContent.trim() ?? null,
-          contour: [...document.querySelectorAll('main .contour-line path')].slice(0, 1)
+          contour: [...document.querySelectorAll('main .atk-contour-line path')].slice(0, 1)
             .map(path => ({
               width: Number(path.getAttribute('stroke-width')),
               colors: [...path.ownerSVGElement.querySelectorAll('stop')]
@@ -334,7 +334,7 @@ def contour_metrics(surface: Surface, selector: str, tones: str) -> dict[str, An
     metrics = surface.evaluate(
         r"""(({selector, tones}) => {
           const root = document.querySelector(selector);
-          const path = root.querySelector('.contour-line path');
+          const path = root.querySelector('.atk-contour-line path');
           const svg = path.ownerSVGElement;
           const ctm = path.getScreenCTM();
           const screen = (x, y) => new DOMPoint(x, y).matrixTransform(ctm);
@@ -369,14 +369,15 @@ def contour_metrics(surface: Surface, selector: str, tones: str) -> dict[str, An
           const canvas = svg.viewBox.baseVal;
           const stops = Array.from(svg.querySelectorAll('stop'), s =>
             s.getAttribute('stop-color'));
-          const glyph = cells[0].querySelector('.contour-glyph');
+          const glyph = cells[0].querySelector('.atk-contour-glyph');
           const turns = [...path.getAttribute('d').matchAll(/Q ([^MLQ]+)/g)]
             .map(([, coordinates]) => {
               const [x, y, endX, endY] = coordinates.trim().split(/\s+/).map(Number);
               return Math.hypot(endX - x, endY - y);
             });
           const alignment = cells.flatMap((cell, i) => {
-            const control = cell.querySelector('.contour-mora-control')?.getBoundingClientRect();
+            const control = cell.querySelector('.atk-contour-mora-control')
+              ?.getBoundingClientRect();
             const rect = rects[i];
             const center = (rect.left + rect.right) / 2;
             return control ? [Math.abs((control.left + control.right) / 2 - center)] : [];
@@ -447,13 +448,13 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             sample("国際空港")
             surface.click('button[aria-label="Тональный акцент"]')
             requested["pitch_accent"] = False
-            surface.wait("!document.querySelector('.contour-line')")
-            shown(surface, ".contour-mora")
+            surface.wait("!document.querySelector('.atk-contour-line')")
+            shown(surface, ".atk-contour-mora")
             surface.wait(f"""(() => {{
                 const root = {element(preview)};
                 const box = root.getBoundingClientRect();
                 return root.firstElementChild.offsetHeight <= root.clientHeight + 1
-                    && [...root.querySelectorAll('.contour-glyph')].every(glyph => {{
+                    && [...root.querySelectorAll('.atk-contour-glyph')].every(glyph => {{
                         const ink = glyph.getBoundingClientRect();
                         return ink.top >= box.top - 1
                             && ink.bottom <= box.top + root.clientHeight + 1;
@@ -467,7 +468,7 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
                 write(surface, field, query)
                 button(surface, "Показать")
                 if found:
-                    shown(surface, ".contour-line path")
+                    shown(surface, ".atk-contour-line path")
                 else:
                     shown(surface, '[data-testid="appearance-preview"] [role="alert"]')
             shown(surface, field)
@@ -526,7 +527,7 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
                 set_number("Скругление", "24")
             if name == "appearance-edit":
                 set_number("Толщина", "4.125")
-            shown(surface, ".contour-line path")
+            shown(surface, ".atk-contour-line path")
             if name in {"appearance-scale", "appearance-custom", "appearance-long"}:
                 surface.evaluate(
                     "(document.activeElement?.blur(), document.querySelector('main').scrollTop = 0)"
@@ -648,9 +649,9 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             raise ValueError(f"Неизвестный сценарий: {scenario}")
 
     if styled:
-        shown(surface, ".contour-line path")
+        shown(surface, ".atk-contour-line path")
         contours = surface.evaluate(
-            """Array.from(document.querySelectorAll('.contour-line')).map(svg => ({
+            """Array.from(document.querySelectorAll('.atk-contour-line')).map(svg => ({
                  id: svg.querySelector('linearGradient').id,
                  colors: Array.from(svg.querySelectorAll('stop'), stop =>
                    stop.getAttribute('stop-color')),

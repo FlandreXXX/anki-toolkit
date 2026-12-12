@@ -291,7 +291,8 @@ def _capture(args: argparse.Namespace) -> None:
             "pitch_field": inputs.get("pitch_field"),
             "pitch_count": inputs.get("pitch_count", 1),
             "pitch_front_count": inputs.get("pitch_front_count", 0),
-            "pitch_selector": inputs.get("pitch_selector", ".reading-box > .reading-content"),
+            "pitch_selector": inputs.get("pitch_selector", "*"),
+            "pitch_template": inputs.get("pitch_template"),
             "pitch_mutations": inputs.get("pitch_mutations", False),
             "anki_dark": args.anki_dark,
         }
@@ -501,6 +502,11 @@ def _compare(args: argparse.Namespace) -> None:
     _write(args.output / "comparison.json", result)
 
 
+def _check_card(guid: str, actual: tuple, expected: tuple) -> None:
+    if actual != expected:
+        raise ValueError(f"Представление карточки расходится с эталоном у GUID {guid}.")
+
+
 def _card_batch(args: argparse.Namespace) -> None:
     from html import unescape
     from time import perf_counter
@@ -524,10 +530,14 @@ def _card_batch(args: argparse.Namespace) -> None:
 
     class ObservedCard(CardPitch):
         status: str | None = None
+        mode: str | None = None
+        pairs: tuple[str, ...] = ()
 
         def analyze(self, field: str, path: Path, snapshot: PitchSnapshot):
             result = super().analyze(field, path, snapshot)
             self.status = result.status
+            self.mode = result.mode
+            self.pairs = result.pair_statuses
             return result
 
     inputs = _inputs(args.inputs)
@@ -582,14 +592,19 @@ def _card_batch(args: argparse.Namespace) -> None:
             observed_status = renderer.status or (
                 "invalid_input" if field.strip() else "empty_input"
             )
-            if (observed_status, observed_text, actual) != (status, text, contours):
-                raise ValueError(f"Представление карточки расходится с эталоном у GUID {guid}.")
+            mode = renderer.mode if renderer.status else observed_status
+            observed_pairs = list(renderer.pairs) if renderer.status else []
+            _check_card(
+                guid,
+                (observed_status, observed_text, actual, mode, observed_pairs),
+                (status, text, contours, expected["mode"], pairs),
+            )
             registry.append(
                 {
                     "guid": guid,
                     "category": observed_status,
-                    "mode": expected["mode"],
-                    "pair_statuses": pairs,
+                    "mode": mode,
+                    "pair_statuses": observed_pairs,
                 }
             )
     coverage = _coverage(registry)
@@ -598,6 +613,7 @@ def _card_batch(args: argparse.Namespace) -> None:
         args.output / "card-batch.json",
         {
             **coverage,
+            "level": "pending_field + CardPitch.show",
             "prepare_seconds": seconds,
             "product": __version__,
             "apkg_sha256": reference["apkg_sha256"],
