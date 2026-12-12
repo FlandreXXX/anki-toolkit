@@ -13,7 +13,7 @@
 
 Look up readings and pitch accents for Japanese words, customize pitch accent graphs, and add your own dictionary entries.
 
-Use these features in the Anki Desktop add-on's configuration window. Add the [`toolkit-pitch` template filter](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) to display the same pitch contour on the card side you choose.
+Use these features in the Anki Desktop add-on's configuration window. Enter a [pitch accent query](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) in an ordinary field. The contour appears wherever the template displays that field.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
@@ -101,7 +101,7 @@ The screenshots show the interface in Russian.
 </picture>
 </p>
 
-<p align="center"><sub>The same settings in light and dark themes. Cards with the Toolkit filter use the saved appearance settings. The light screenshot is from Anki Desktop. The dark screenshot is from Chromium.</sub></p>
+<p align="center"><sub>The same settings in light and dark themes. Cards use the saved appearance settings. The light screenshot is from Anki Desktop. The dark screenshot is from Chromium.</sub></p>
 
 <a name="словари-и-собственные-записи"></a>
 
@@ -143,7 +143,7 @@ Anki Toolkit is an extensible toolkit for Anki. Japanese pitch accent is its fir
 
 | Available now | Not yet implemented |
 | --- | --- |
-| Anki Desktop configuration window and template filter, standalone CLI, and shared local core | A ready-to-install `.ankiaddon` file, published releases, and mobile support |
+| Anki Desktop configuration window and automatic field rendering, standalone CLI, and shared local core | A ready-to-install `.ankiaddon` file, published releases, and mobile support |
 | Reading and pitch accent analysis, appearance settings, dictionaries, and custom entries | Import and export of custom entries |
 
 The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki integration is tested in a separate Linux environment. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
@@ -152,7 +152,7 @@ The core and CLI are tested in CI on Windows, Linux, and macOS. The native Anki 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first. Translations may lag behind. See the [language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/da5c377fcb39fc4eac66c8e2d303fbf321cf6901/docs/i18n/README.ru.md), [revision used for the card rendering update](https://github.com/FlandreXXX/anki-toolkit/blob/308d11f1aaaa741e65dc84b96e48c8a088234a3b/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first. Translations may lag behind. See the [language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/da5c377fcb39fc4eac66c8e2d303fbf321cf6901/docs/i18n/README.ru.md), [revision used for the card rendering update](https://github.com/FlandreXXX/anki-toolkit/blob/11200203ea0fc41224ddc78efaf90d53ecb662fd/docs/i18n/README.ru.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |
