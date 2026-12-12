@@ -209,8 +209,11 @@ Use a separate task-scoped browser session and controlled inputs. Before use,
 establish where the tool writes task artefacts and configure its supported
 output location or invocation so that generated snapshots, screenshots, traces,
 logs and saved session state remain in the permitted local task area, as defined
-by `AGENTS.md`. Verify the actual output location; do not leave generated task
-artefacts elsewhere in the working tree or track them in Git. Avoid collecting
+by `AGENTS.md`. Use session- or run-unique output directories or filenames
+within that area to prevent concurrent or subsequent runs from overwriting
+each other's evidence and associated metadata. Verify the actual output
+location; do not leave generated task artefacts elsewhere in the working tree
+or track them in Git. Avoid collecting
 authentication state or other sensitive material unless necessary and authorised.
 Do not attach to an existing personal browser profile or reuse its authentication
 state without permission. Close the task-owned session when it is no longer
