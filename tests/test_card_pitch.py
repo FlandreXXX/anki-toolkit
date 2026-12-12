@@ -319,7 +319,8 @@ def test_prepare_uses_cloze_card_ordinal() -> None:
             cloze = "一" if self._template["ord"] == 0 else "二"
             qfmt = self._template["qfmt"]
             afmt = self._template["afmt"]
-            assert isinstance(qfmt, str) and isinstance(afmt, str)
+            assert isinstance(qfmt, str)
+            assert isinstance(afmt, str)
 
             def render(text: str) -> str:
                 return text.replace("{{cloze:Текст}}", cloze).replace(
