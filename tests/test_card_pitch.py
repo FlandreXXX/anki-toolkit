@@ -200,6 +200,25 @@ def test_card_retries_one_conflicted_snapshot(
     assert attempts == 2
 
 
+def test_card_keeps_fallback_after_repeated_snapshot_conflicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = 0
+
+    @contextmanager
+    def conflict(service: DictionaryService, *, timeout: float = 2.0) -> Iterator[PitchSnapshot]:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            raise DictionaryError(ErrorKind.CONFLICT, "Словарь менялся.")
+        with DictionaryService.pitch_snapshot(service, timeout=timeout) as value:
+            yield value
+
+    monkeypatch.setattr(DictionaryService, "pitch_snapshot", conflict)
+    assert _show(card_pitch.CardPitch(), QUERY, tmp_path / "dict") == "<section>もんく</section>"
+    assert attempts == 2
+
+
 def test_card_runtime() -> None:
     node = shutil.which("node")
     assert node
