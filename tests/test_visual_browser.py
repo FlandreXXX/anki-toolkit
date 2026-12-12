@@ -1390,3 +1390,35 @@ def test_long_editor_scrolls_text_and_controls_together(
       return area.left <= last.left && last.right <= area.right;
     }""")
     assert_window_width(surface)
+
+
+def test_inspect_render(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from tests.e2e.visual import main
+
+    data = tmp_path / "data"
+    DictionaryService(data).save_user_entry("客", "きゃく", ("HL",))
+    css = tmp_path / "example.css"
+    css.write_text("body{font-size:30px;--atk-pitch-stroke-width:3px}", "utf-8")
+    out = tmp_path / "render"
+    args = [
+        "render",
+        "きゃく{客}",
+        "--inspect",
+        "--data-dir",
+        str(data),
+        "--css",
+        str(css),
+        "--output",
+    ]
+    main([*args, str(out)])
+    assert json.loads(capsys.readouterr().out)["frames"] == 1
+    frame = out / "0"
+    geometry = json.loads((frame / "geometry.json").read_bytes())
+    assert any(e["name"] == "measurement" for e in geometry["events"])
+    assert geometry["contours"][0]["data"]["morae"] == ["きゃ", "く"]
+    assert (frame / "clean.png").read_bytes() != (frame / "overlay.png").read_bytes()
+    assert (frame / "playwright.zip").is_file()
+    css.write_text("body{font-size:18px}", "utf-8")
+    with pytest.raises(SystemExit):
+        main([*args, str(tmp_path / "repeat"), "--verify", str(out / "summary.json")])
+    assert not (tmp_path / "repeat").exists()

@@ -180,6 +180,15 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         command = config_commands.add_parser(name, help=help_text)
         _add_common_options(command)
+    for action in ("set", "reset"):
+        edit = config_commands.add_parser(action)
+        edit.add_argument("key")
+        if action == "set":
+            edit.add_argument("value")
+        edit.add_argument("-c", "--config", type=Path, required=True)
+        edit.add_argument("--json", action="store_true")
+        edit.set_defaults(data_dir=None)
+    _add_common_options(commands.add_parser("doctor", help="проверить локальное окружение"))
     dictionary.add_commands(
         commands.add_parser("dictionary", help="работа с локальными словарями"),
         _add_common_options,
@@ -208,6 +217,9 @@ def _resolve_config(args: argparse.Namespace) -> Config:
         return Config.from_mapping(default_config().to_mapping() | overrides, source="<cli>")
     # Переопределение применяется до валидации: иначе корректный --data-dir не смог бы
     # исправить некорректное значение файла, хотя приоритет у него выше.
+    if args.command == "doctor":
+        args.explicit = set()
+        return load_config_file(args.config, overrides=overrides, explicit=args.explicit)
     return load_config_file(args.config, overrides=overrides)
 
 
@@ -228,6 +240,17 @@ def _print_json(document: Mapping[str, Any]) -> None:
     sys.stdout.write(json.dumps(document, ensure_ascii=False, indent=2) + "\n")
 
 
+def _mutation_report(report: dict[str, Any]) -> None:
+    try:
+        _print_json(report)
+        sys.stdout.flush()
+    except OSError:
+        sys.stderr.write(
+            json.dumps(dict(version=1, applied=report["applied"], error="report_failed")) + "\n"
+        )
+        raise
+
+
 def _print_error(error: ConfigError, *, as_json: bool) -> None:
     """В JSON-режиме документ ошибки уходит в stdout, иначе сообщение печатается в stderr."""
     if as_json:
@@ -243,14 +266,48 @@ def _run(args: argparse.Namespace) -> int:
     """Выполнить команду; ожидаемые ошибки конфигурации дают код 1."""
     as_json = bool(getattr(args, "json", False))
     try:
+        if getattr(args, "config_command", None) in {"set", "reset"}:
+            from . import engineering
+
+            config = _resolve_config(args) if args.config.exists() else default_config()
+            report = engineering.change(args, config)
+            _mutation_report(report)
+            return 0
         config = _resolve_config(args)
+        from anki_toolkit.core.diagnostics import current
+
+        if trace := current.get():
+            trace.event(
+                "cli",
+                "config",
+                file=bool(args.config),
+                override=bool(args.data_dir),
+                values=config.to_mapping() if trace.detailed else None,
+            )
+        if args.command == "doctor":
+            from . import engineering
+
+            code, report = engineering.doctor(config, args)
+            _print_json(report)
+            return code
+        if getattr(args, "pitch_command", None) == "analyze-batch":
+            from . import engineering
+
+            code, report = engineering.batch(args, config)
+            _print_json(report)
+            return code
     except ConfigError as error:
-        _print_error(error, as_json=as_json)
+        if args.command == "doctor":
+            _print_json(dict(version=1, ready=False, reason="configuration"))
+        else:
+            _print_error(error, as_json=as_json)
         return EXIT_CONFIG_ERROR
 
     if args.command == "dictionary":
         code, result = dictionary.run(args, config.dictionaries)
-        if as_json:
+        if "applied" in result:
+            _mutation_report(result)
+        elif as_json:
             sys.stdout.write(json.dumps(result, ensure_ascii=True, indent=2) + "\n")
         elif "error" in result:
             error = result["error"]
@@ -307,7 +364,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exit_request:
         # argparse уже напечатал справку или ошибку использования в нужный поток.
         return int(exit_request.code or EXIT_OK)
-    return _run(args)
+    try:
+        if getattr(args, "detailed", False) and not args.trace_output:
+            return EXIT_USAGE_ERROR
+        if getattr(args, "trace_output", None) or getattr(args, "profile", None):
+            from .profiling import observe
+
+            return observe(args, _run)
+        return _run(args)
+    except (ValueError, RecursionError, OverflowError):
+        _print_json(dict(version=1, error="invalid_input"))
+        return 5
+    except (OSError, KeyboardInterrupt):
+        sys.stderr.write(
+            "Сбой ввода-вывода или отмена. Перед повтором проверьте состояние данных.\n"
+        )
+        return 4
 
 
 if __name__ == "__main__":

@@ -22,10 +22,13 @@ from zipfile import ZipFile
 from anki_toolkit import Config, __version__
 from anki_toolkit.anki.card_pitch import ASSET_NAMES
 from anki_toolkit.anki.config_dialog import ConfigDialog
+from anki_toolkit.core.diagnostics import Trace, operation
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.modules.pitch_accent.reading import parse_input
 
+from .visual_inspection import GEOMETRY, OBSERVE, OVERLAY
 from .visual_scenarios import (
     ISOLATED_SCENARIOS,
     NATIVE_SCENARIOS,
@@ -746,6 +749,9 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
         preview.resize(*settings["viewport"])
         preview.move(preview.screen().availableGeometry().center() - preview.rect().center())
         surface = QtSurface(preview._web)
+        trace = active_trace.get()
+        if trace:
+            surface.evaluate(OBSERVE)
         rendered = "document.documentElement.dataset.toolkitSide"
         surface.wait(f"{rendered} === 'previewQuestion'")
         for side in ("front", "back"):
@@ -781,6 +787,42 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
             surface.frame_ready()
             file = reports / f"{scenario}-{settings['theme']}.png"
             _capture_card(preview, file, surface)
+            if trace:
+                geometry = surface.evaluate(GEOMETRY)
+                (reports / f"{scenario}-geometry.json").write_text(json.dumps(geometry), "utf-8")
+                (reports / f"{scenario}.html").write_text(
+                    surface.evaluate("document.documentElement.outerHTML"), "utf-8"
+                )
+                trace.event(
+                    "frame",
+                    "capture",
+                    source="webview",
+                    file=file.name,
+                    sha256=_hash(file),
+                    webview=id(surface.web),
+                    context=surface.evaluate(rendered),
+                    show_id=trace.shows[surface.evaluate(rendered)],
+                    geometry=f"{scenario}-geometry.json",
+                    count=len(geometry["contours"]),
+                )
+                assert not geometry["truncated"]
+                assert not any(
+                    e["name"] in {"error", "unhandledrejection"} for e in geometry["events"]
+                )
+                assert all(item.get("path") for item in geometry["contours"])
+                if geometry["contours"]:
+                    assert all(c.get("measurement") for c in geometry["contours"])
+                for event in geometry["events"]:
+                    trace.event(
+                        "contour", "observe", source="webview", event=event, frame=file.name
+                    )
+                surface.evaluate(OVERLAY)
+                try:
+                    surface.frame_ready()
+                    _screenshot(preview, file.with_stem(scenario + "-overlay"), surface)
+                finally:
+                    surface.evaluate("document.getElementById('atk-inspection')?.remove()")
+                    surface.evaluate("window.atkEvents.length=0")
             output.append(
                 {
                     "scenario": scenario,
@@ -833,7 +875,84 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
     return output
 
 
+def _cancel_request(surface: QtSurface, dialog: Any, _ready: float) -> None:
+    entered, release = Event(), Event()
+    original = dialog.model.run
+
+    def delayed(action: str, *args: Any) -> Any:
+        entered.set()
+        assert release.wait(10)
+        return original(action, *args)
+
+    rid = dialog.last_id + 1
+
+    def send(number: int, action: str, args: dict) -> None:
+        payload = json.dumps(dict(id=number, action=action, args=args))
+        surface.evaluate(f"window.pycmd({literal('anki-toolkit:' + payload)})")
+
+    with patch.object(dialog.model, "run", delayed):
+        try:
+            send(rid, "sources", {})
+            deadline = perf_counter() + 5
+            while not entered.is_set() and perf_counter() < deadline:
+                _qtest.qWait(20)
+            assert entered.is_set() and rid in dialog.jobs
+            send(rid + 1, "cancel", {"id": rid})
+            deadline = perf_counter() + 3
+            while not dialog.jobs[rid][1].is_set() and perf_counter() < deadline:
+                _qtest.qWait(20)
+            assert dialog.jobs[rid][1].is_set()
+        finally:
+            release.set()
+        deadline = perf_counter() + 10
+        while rid in dialog.jobs and perf_counter() < deadline:
+            _qtest.qWait(20)
+        assert rid not in dialog.jobs
+
+
+def _memory(trace: Trace) -> None:
+    # В контейнере стенда отдельное пространство PID. RSS может включать общие страницы.
+    anki = None
+    engines = []
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if process.name != str(os.getpid()) and not (process / "comm").read_text().startswith(
+                "QtWebEngine"
+            ):
+                continue
+            rows = (process / "status").read_text().splitlines()
+            rss = next(int(row.split()[1]) for row in rows if row.startswith("VmRSS:"))
+            if process.name == str(os.getpid()):
+                anki = rss
+            else:
+                engines.append(rss)
+        except (OSError, ValueError, StopIteration, IndexError):
+            continue
+    trace.event("memory", "rss", source="anki", anki=anki, webengine=engines or None, unit="KiB")
+
+
 def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, Any]:
+    if not config["visual"].get("inspect"):
+        return _capture(config, col, card_ids)
+    trace = Trace(detailed=True, size=16777216, limit=50000)
+    timer = _qt.QTimer()
+    timer.timeout.connect(lambda: _memory(trace))
+    token = active_trace.set(trace)
+    try:
+        _memory(trace)
+        timer.start(1000)
+        with operation("native", "capture", source="anki"):
+            result = _capture(config, col, card_ids)
+            _memory(trace)
+    finally:
+        timer.stop()
+        active_trace.reset(token)
+        trace.save(Path(config["reports"]) / "trace.jsonl")
+    assert not trace.dropped
+    return result
+
+
+def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, Any]:
     settings = config["visual"]
     reports = Path(config["reports"])
     manager = _aqt.mw.addonManager
@@ -913,6 +1032,8 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                         manager.writeConfig(_module, isolated_config)
             else:
                 _open(exercise, settings["viewport"])
+        if settings.get("inspect") and "analysis" in settings["scenarios"]:
+            _open(_cancel_request, settings["viewport"])
     finally:
         manager.writeConfig(_module, previous)
     bundle = resources_dir() / "configuration"

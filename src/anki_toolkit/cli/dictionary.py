@@ -84,6 +84,8 @@ def add_commands(
     user = actions.add_parser("user", help="пользовательские словарные записи")
     entries = user.add_subparsers(dest="user_command", metavar="<действие>", required=True)
     for action, description in (
+        ("export", "выгрузить личные записи"),
+        ("import", "проверить или применить набор записей"),
         ("list", "показать записи"),
         ("add", "добавить запись"),
         ("edit", "изменить запись"),
@@ -93,7 +95,13 @@ def add_commands(
     ):
         command = entries.add_parser(action, help=description, description=description)
         add_common(command)
-        if action == "identify-contours":
+        if action == "export":
+            command.add_argument("--output", type=Path, required=True)
+        elif action == "import":
+            command.add_argument("--input", type=Path, required=True)
+            command.add_argument("--apply", action="store_true")
+            command.add_argument("--replace", nargs=2, action="append", default=[])
+        elif action == "identify-contours":
             command.add_argument("--sha256", required=True, help="SHA-256 установленного архива")
             command.add_argument("--semantics", required=True, choices=("legacy", "current"))
         elif action != "list":
@@ -178,6 +186,10 @@ def _user_command(
     args: argparse.Namespace, service: "DictionaryService"
 ) -> tuple[int, dict[str, Any]]:
     action = args.user_command
+    if action in {"export", "import"}:
+        from .engineering import transfer
+
+        return transfer(args, service)
     if action == "list":
         return 0, {"entries": [asdict(item) for item in service.user_entries()]}
     if action == "identify-contours":

@@ -162,7 +162,7 @@
   });
 
   const layout = $derived(visible && measured
-    ? measuredLayout(measured, { morae, tones, following }, { width, radius, padding })
+    ? measuredLayout(measured, { morae, tones, following }, { width, radius, padding }, gradientId)
     : null);
   const top = $derived(layout && measured ? measured.top - layout.inkInset : 0);
   const above = $derived(Math.ceil(Math.max(0, -top)));

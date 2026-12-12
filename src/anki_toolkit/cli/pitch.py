@@ -26,9 +26,23 @@ def add_commands(
         help="{написание}, чтение{написание}, чтение,чтение{написание} или *{написание}",
     )
     add_common(command)
+    batch = actions.add_parser("analyze-batch", help="пакетный анализ JSONL")
+    add_common(batch)
+    batch.add_argument("--input", type=Path, required=True)
+    batch.add_argument("--output", type=Path, required=True)
+    batch.add_argument("--problems", action="store_true")
+    for action in (command, batch):
+        action.add_argument("--trace-output", type=Path)
+        action.add_argument("--trace-component", action="append", default=[])
+        action.add_argument("--trace-request", action="append", default=[])
+        action.add_argument("--trace-limit", type=int, default=10000)
+        action.add_argument("--trace-bytes", type=int, default=4194304)
+        action.add_argument("--detailed", action="store_true")
+        action.add_argument("--profile", type=Path)
 
 
 def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | RequestAnalysis]:
+    from anki_toolkit.core.diagnostics import current
     from anki_toolkit.dictionaries import DictionaryService, ErrorKind
     from anki_toolkit.modules.pitch_accent import (
         Analysis,
@@ -55,6 +69,14 @@ def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | Request
                     "dictionary_error", value, request.mode, request.term, diagnostic=diagnostic
                 )
             )
+    if trace := current.get():
+        trace.event(
+            "pitch",
+            "result",
+            result.status,
+            reason=result.diagnostic.code if result.diagnostic else None,
+            analysis=json_document(result) if trace.detailed else None,
+        )
     if result.diagnostic is not None and result.diagnostic.dictionary_kind is not None:
         return error_code(result.diagnostic.dictionary_kind), result
     return {

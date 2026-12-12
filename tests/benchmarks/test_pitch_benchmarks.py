@@ -144,3 +144,57 @@ def test_deck(
         lambda: [analyze_request(value, dictionary) for value in values], rounds=5
     )
     assert measured == expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_tracing(benchmark: BenchmarkFixture, service: DictionaryService, enabled: bool) -> None:
+    from anki_toolkit.core.diagnostics import Trace, current
+
+    def run():
+        if not enabled:
+            return analyze_request(_VALUE, service)
+        token = current.set(Trace())
+        try:
+            return analyze_request(_VALUE, service)
+        finally:
+            current.reset(token)
+
+    assert benchmark(run).status == "found"
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_cli_series(
+    benchmark: BenchmarkFixture, tmp_path: Path, service: DictionaryService, batched: bool
+) -> None:
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    from anki_toolkit.cli.main import main
+
+    path = tmp_path / "queries.jsonl"
+    output = tmp_path / "out.jsonl"
+    size = 16
+    path.write_text(
+        "".join(json.dumps(dict(id=str(i), query=_VALUE)) + "\n" for i in range(size)), "utf-8"
+    )
+    common = ["--data-dir", str(tmp_path / "dictionary"), "--json"]
+    benchmark.extra_info.update(sample_size=size, mode="cli_in_process")
+
+    def run() -> int:
+        with redirect_stdout(StringIO()):
+            if batched:
+                output.unlink(missing_ok=True)
+                return main(
+                    [
+                        "pitch",
+                        "analyze-batch",
+                        "--input",
+                        str(path),
+                        "--output",
+                        str(output),
+                        *common,
+                    ]
+                )
+            return max(main(["pitch", "analyze", _VALUE, *common]) for _ in range(size))
+
+    assert benchmark(run) == 0

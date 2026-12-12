@@ -53,7 +53,7 @@ test_addon="$scratch/profile/addons21/pitch_acceptance"
 mkdir -p "$test_addon"
 cp "$harness/desktop_addon.py" "$test_addon/acceptance.py"
 cp "$harness/deck_reference.py" "$test_addon/deck_reference.py"
-cp "$harness/visual_native.py" "$harness/visual_scenarios.py" "$test_addon/"
+cp "$harness/visual_native.py" "$harness/visual_scenarios.py" "$harness/visual_inspection.py" "$test_addon/"
 cp "$harness/historical-storage.zip" "$test_addon/historical-storage.zip"
 cat > "$test_addon/__init__.py" <<'PY'
 from . import acceptance

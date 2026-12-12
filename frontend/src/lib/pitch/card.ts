@@ -1,3 +1,4 @@
+import { inspectPitch } from './contour-cache';
 import { displayRanges, type ContourStyle } from './contour';
 
 const selector = '.anki-toolkit-pitch[data-atk-pitch]';
@@ -23,7 +24,7 @@ export function effectiveStyle(root: HTMLElement, saved: ContourStyle & { adapti
   const ratio = Math.min(1.5, Math.max(0.5, Number.parseFloat(css.fontSize) * scale / 30));
   const size = (key: 'width' | 'radius' | 'padding') =>
     saved.adaptive?.includes(key) ? saved[key] * ratio : saved[key];
-  return {
+  const resolved = {
     highColor: color('high-color', saved.highColor),
     lowColor: color('low-color', saved.lowColor),
     width: number('stroke-width', displayRanges.outline_width, size('width')),
@@ -31,6 +32,8 @@ export function effectiveStyle(root: HTMLElement, saved: ContourStyle & { adapti
     padding: number('padding', displayRanges.padding, size('padding')),
     fontScale: scale,
   };
+  inspectPitch('css', resolved);
+  return resolved;
 }
 
 export function start(mountReading: (root: HTMLElement) => { update(): void; destroy(): void }) {
@@ -43,11 +46,13 @@ export function start(mountReading: (root: HTMLElement) => { update(): void; des
       if (!qa.contains(root)) {
         mounted.delete(root);
         view.destroy();
+        inspectPitch('unmount');
       }
     }
     for (const root of qa.querySelectorAll<HTMLElement>(selector)) {
       try {
         const view = mounted.get(root) ?? mountReading(root);
+        inspectPitch(mounted.has(root) ? 'update' : 'mount');
         mounted.set(root, view);
         view.update();
       } catch (error) {
