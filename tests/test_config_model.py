@@ -358,3 +358,23 @@ def test_root_must_be_mapping() -> None:
     """Корень не отображение — ошибка значения."""
     with pytest.raises(ConfigValueError):
         Config.from_mapping(cast("dict[str, Any]", ["display"]))
+
+
+def test_default_contour_contrast_on_light_and_dark_surfaces() -> None:
+    def luminance(rgb: bytes) -> float:
+        def channel(value: float) -> float:
+            return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+        return sum(
+            weight * channel(value / 255)
+            for weight, value in zip((0.2126, 0.7152, 0.0722), rgb, strict=True)
+        )
+
+    display = default_config().display
+    high = bytes.fromhex(display.high_tone_color[1:])
+    low = bytes.fromhex(display.low_tone_color[1:])
+    for step in range(101):
+        color = bytes(round(a + (b - a) * step / 100) for a, b in zip(high, low, strict=True))
+        for background in ("f5f5f7", "423e35", "fff8e1"):
+            dark, light = sorted((luminance(color), luminance(bytes.fromhex(background))))
+            assert (light + 0.05) / (dark + 0.05) >= 3

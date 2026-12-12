@@ -69,6 +69,7 @@ _KANJIUM_DOWNLOAD_ROOT = (
 _SHA = re.compile(r"[a-fA-F0-9]{64}")
 _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
+_HAS_SOURCES_SQL = "SELECT 1 FROM main.sources LIMIT 1"
 _CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
 
 type _Record = Record | LexicalEntry
@@ -209,6 +210,27 @@ def _source(archive: _Archive, source_id: str | None) -> Source:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PitchSnapshot:
+    _db: sqlite3.Connection
+    generation: tuple[object, ...]
+    _has_sources: bool
+
+    def lookup(self, term: str, reading: str) -> LookupResult:
+        if not usable_text(term) or not usable_text(reading):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите непустое написание и чтение.")
+        if not self._has_sources:
+            return LookupResult("no_dictionary")
+        return storage.lookup(self._db, *storage.keys(term, reading))
+
+    def lookup_readings(self, term: str) -> ReadingLookup:
+        if not usable_text(term):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите непустое написание.")
+        if not self._has_sources:
+            return ReadingLookup("no_dictionary")
+        return storage.lookup_readings(self._db, term_key(term))
+
+
 class DictionaryService:
     """Локальный сервис, не открывающий хранилище и сеть при создании."""
 
@@ -222,7 +244,7 @@ class DictionaryService:
 
     def list(self) -> tuple[Installation, ...]:
         with self._storage.connect() as db:
-            if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
+            if not db.execute(_HAS_SOURCES_SQL).fetchone():
                 return ()
             try:
                 index = self._storage.attach(db)
@@ -408,7 +430,7 @@ class DictionaryService:
     @contextmanager
     def _index_for_publish(self, db: sqlite3.Connection) -> Iterator[None]:
         """Открыть транзакцию публикации, при необходимости заменив активный индекс."""
-        create = db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone() is None
+        create = db.execute(_HAS_SOURCES_SQL).fetchone() is None
         expected = storage.index_name(db)
         try:
             index = self._storage.attach(db, create=create, name=expected)
@@ -419,16 +441,13 @@ class DictionaryService:
                 yield
         else:
             with storage.transaction(db, write=True, index=index, initialize_index=create):
-                if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
+                if not db.execute(_HAS_SOURCES_SQL).fetchone():
                     self._purge(db)
                 yield
 
     @staticmethod
     def _require_empty(db: sqlite3.Connection, expected: str) -> None:
-        if (
-            storage.index_name(db) != expected
-            or db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone()
-        ):
+        if storage.index_name(db) != expected or db.execute(_HAS_SOURCES_SQL).fetchone():
             raise DictionaryError(
                 ErrorKind.CONFLICT, "Индекс или источники изменились во время операции."
             )
@@ -470,7 +489,7 @@ class DictionaryService:
         if not usable_text(term) or not usable_text(reading):
             raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите непустое написание и чтение.")
         with self._storage.connect() as db:
-            if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
+            if not db.execute(_HAS_SOURCES_SQL).fetchone():
                 return LookupResult("no_dictionary")
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
@@ -480,11 +499,39 @@ class DictionaryService:
         if not usable_text(term):
             raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите непустое написание.")
         with self._storage.connect() as db:
-            if not db.execute("SELECT 1 FROM main.sources LIMIT 1").fetchone():
+            if not db.execute(_HAS_SOURCES_SQL).fetchone():
                 return ReadingLookup("no_dictionary")
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
                 return storage.lookup_readings(db, term_key(term))
+
+    @contextmanager
+    def pitch_snapshot(self, *, timeout: float = storage.BUSY_TIMEOUT) -> Iterator[PitchSnapshot]:
+        """Связать поколение и все поиски запроса с одной читающей транзакцией."""
+        state = self._storage.file_state(storage.ARCHIVES_NAME)
+        with self._storage.connect(timeout=timeout) as db:
+            index = storage.index_name(db)
+            index_state = self._storage.file_state(index)
+            has_sources = db.execute(_HAS_SOURCES_SQL).fetchone() is not None
+            if has_sources:
+                self._storage.attach(db, name=index)
+            with storage.transaction(db, index=index if has_sources else None):
+                sources = tuple(
+                    tuple(row)
+                    for row in db.execute(
+                        "SELECT id, token, priority, manifest FROM main.sources ORDER BY id"
+                    )
+                )
+                if has_sources:
+                    storage.check_markers(db)
+                if (
+                    bool(sources) != has_sources
+                    or storage.index_name(db) != index
+                    or state != self._storage.file_state(storage.ARCHIVES_NAME)
+                    or index_state != self._storage.file_state(index)
+                ):
+                    raise DictionaryError(ErrorKind.CONFLICT, "Состояние словарей изменилось.")
+                yield PitchSnapshot(db, (state, index, index_state, sources), has_sources)
 
     def user_entries_snapshot(
         self, cached: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None

@@ -5,6 +5,7 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
 from hashlib import file_digest
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,16 @@ def _reading_key(text: str) -> str:
         for char in decomposed
     )
     return unicodedata.normalize("NFC", hira)
+
+
+def _user_pairs(entries: Iterable[Mapping[str, Any]]) -> UserPairs:
+    return {
+        (
+            _width_key(entry["term"].strip(" \u3000")),
+            _reading_key(entry["reading"].strip(" \u3000")),
+        ): entry["positions"]
+        for entry in entries
+    }
 
 
 def _load_raw(path: Path, terms: set[str], *, raw_readings: bool = False) -> RawRows:
@@ -97,22 +108,24 @@ _EXIT_CODES = {
 _UPPER_DIAGNOSTICS = {"invalid_input", "reading_not_found"}
 
 
-def _check_contour(variant: dict[str, Any], count: int) -> bool:
-    position = variant["match"]["pitch"]["position"]
+def _expected_tones(position: int | str, count: int) -> str:
     if isinstance(position, str):
-        complete = (
+        return (
             position if len(position) in (count, count + 1) and set(position) <= {"H", "L"} else ""
         )
-    elif 0 <= position <= count:
-        complete = (
+    if 0 <= position <= count:
+        return (
             "L" + "H" * count
             if position == 0
             else "H" + "L" * count
             if position == 1
             else "L" + "H" * (position - 1) + "L" * (count + 1 - position)
         )
-    else:
-        complete = ""
+    return ""
+
+
+def _check_contour(variant: dict[str, Any], count: int) -> bool:
+    complete = _expected_tones(variant["match"]["pitch"]["position"], count)
     contour = variant["contour"]
     if not complete:
         assert contour is None and variant["diagnostic"]["code"] == "invalid_position"
@@ -125,6 +138,61 @@ def _check_contour(variant: dict[str, Any], count: int) -> bool:
     assert contour["downsteps"] == expected_steps
     assert contour["word_final_drop"] == (count in expected_steps if expected_next else None)
     return True
+
+
+def expected_card(
+    expected: dict[str, Any], raw: RawRows, user: UserPairs
+) -> tuple[str, str, list[dict[str, Any]], list[str]]:
+    mode, term, readings = expected["mode"], expected["term"], expected["readings"]
+    if mode == "empty_input":
+        return mode, expected["value"], [], []
+    if mode == "invalid_input":
+        return mode, expected["value"], [], []
+    if not readings:
+        return "reading_not_found", term, [], []
+
+    term_key = _width_key(term)
+    alternatives = raw.get(term_key, {})
+    payloads = []
+    statuses = []
+    for reading in readings:
+        key = _reading_key(reading)
+        morae = _MORAE.findall(_width_key(reading))
+        positions = [
+            *user.get((term_key, key), []),
+            *(variant["position"] for variant in alternatives.get(key, [])),
+        ]
+        tones = next(
+            (value for pos in positions if (value := _expected_tones(pos, len(morae)))), ""
+        )
+        if tones:
+            statuses.append("found")
+            payloads.append(
+                {
+                    "morae": morae,
+                    "tones": list(tones[: len(morae)]),
+                    "following": tones[len(morae) :] or None,
+                }
+            )
+        else:
+            statuses.append(
+                "invalid_accent"
+                if positions
+                else "reading_mismatch"
+                if alternatives or any(pair[0] == term_key for pair in user)
+                else "not_found"
+            )
+    count = statuses.count("found")
+    status = (
+        statuses[0]
+        if mode == "single"
+        else "found"
+        if count == len(readings)
+        else "partial"
+        if count
+        else "no_accent"
+    )
+    return status, " ".join(map(_width_key, readings)), payloads, statuses
 
 
 def _check_pair(

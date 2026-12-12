@@ -277,3 +277,24 @@ def test_capture_publishes_only_a_validated_result(
 def test_unregistered_appearance_case_does_not_render_default() -> None:
     with pytest.raises(ValueError, match="Неизвестный сценарий"):
         perform(cast(Surface, object()), "appearance-unknown", "light", "")
+
+
+def test_native_mutation_requires_expected_pitch(tmp_path: Path) -> None:
+    inputs = tmp_path / "inputs.json"
+    inputs.write_text(json.dumps({"pitch_mutations": True, "pitch_count": 0}), "utf-8")
+    args = Namespace(
+        mode="native",
+        scenarios=["card-front"],
+        theme="light",
+        viewport=[430, 390],
+        dpi=96,
+        output=tmp_path / "capture",
+        command="capture",
+        inputs=inputs,
+        font=None,
+        anki_dark=False,
+    )
+
+    with pytest.raises(ValueError, match="положительный pitch_count"):
+        visual._capture(args)
+    assert not args.output.exists()

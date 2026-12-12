@@ -49,8 +49,8 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
         "dictionaries": MappingProxyType({"data_dir": None, "check_for_updates": True}),
         "display": MappingProxyType(
             {
-                "high_tone_color": "#f06292",
-                "low_tone_color": "#42a5f5",
+                "high_tone_color": "#d66796",
+                "low_tone_color": "#708bd4",
                 "outline_width": 2.5,
                 "corner_radius": 6.0,
                 "padding": 10.0,

@@ -1,0 +1,15 @@
+:where(.anki-toolkit-pitch:not([data-atk-manual])) {
+  font-size: clamp(1em, 1.4em, 30px);
+}
+
+.anki-toolkit-pitch {
+  display: inline-block;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  vertical-align: middle;
+  --ring: currentColor;
+}
+
+.anki-toolkit-pitch .atk-contour-frame {
+  direction: ltr;
+}

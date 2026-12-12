@@ -1,0 +1,45 @@
+import { flushSync, mount, unmount } from 'svelte';
+import PitchContour from '$lib/components/PitchContour.svelte';
+import { effectiveStyle, start } from '$lib/pitch/card';
+import type { ContourInput, ContourStyle } from '$lib/pitch/contour';
+import './card-pitch.css';
+
+type Payload = ContourInput & { style: ContourStyle };
+function mountReading(root: HTMLElement) {
+  const { style: saved, ...input } = JSON.parse(root.dataset.atkPitch!) as Payload;
+  const fallback = [...root.childNodes];
+  let style = $state(effectiveStyle(root, saved));
+  let fontMetrics = $state('');
+  const instance = mount(PitchContour, {
+    target: root,
+    props: {
+      ...input,
+      inheritedSize: true,
+      get style() { return style; },
+      get fontMetrics() { return fontMetrics; },
+    },
+  });
+  try {
+    flushSync();
+    for (const node of fallback) node.remove();
+  } catch (error) {
+    void unmount(instance);
+    root.replaceChildren(...fallback);
+    throw error;
+  }
+
+  return {
+    destroy() { void unmount(instance); },
+    update() {
+      const next = effectiveStyle(root, saved);
+      if (JSON.stringify(style) !== JSON.stringify(next)) style = next;
+      const css = getComputedStyle(root);
+      fontMetrics = JSON.stringify([
+        css.font, css.letterSpacing, css.fontKerning, root.currentCSSZoom, window.devicePixelRatio,
+      ]);
+    },
+  };
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => start(mountReading), { once: true });
+else start(mountReading);

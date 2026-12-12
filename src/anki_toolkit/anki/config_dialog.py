@@ -23,7 +23,7 @@ from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation, Progress
 
-from . import dictionary_directory
+from . import card_pitch, dictionary_directory
 from .ui_model import UiModel, segmentation, source_id
 
 _aqt = import_module("aqt")
@@ -82,10 +82,36 @@ def register(module: str) -> None:
     manager = _aqt.mw.addonManager
     addon = manager.addonFromModule(module)
     folder = Path(manager.addonsFolder(addon))
-    asset_dir = _ASSETS.resolve().relative_to(folder.resolve()).as_posix()
-    files = "|".join(map(re.escape, _ASSET_NAMES))
-    manager.setWebExports(addon, rf"^{re.escape(asset_dir)}/(?:{files})$")
+    root = resources_dir().resolve().relative_to(folder.resolve()).as_posix()
+    asset_dir = f"{root}/configuration"
+    card_dir = f"{root}/card-pitch"
+    exports = "|".join(
+        re.escape(f"{directory}/{file}")
+        for directory, files in (
+            (asset_dir, _ASSET_NAMES),
+            (card_dir, card_pitch.ASSET_NAMES),
+        )
+        for file in files
+    )
+    manager.setWebExports(addon, rf"^(?:{exports})$")
     _initialize_defaults(folder / "config.json")
+
+    def get_config() -> Config:
+        stored = manager.getConfig(addon)
+        if stored is None:
+            raise ValueError("Anki не удалось прочитать конфигурацию дополнения.")
+        return Config.from_mapping(stored)
+
+    def get_path(config: Config) -> Path:
+        directory = config.dictionaries.data_dir
+        return Path(directory) if directory else dictionary_directory(folder)
+
+    card_pitch.register(
+        get_config,
+        get_path,
+        f"/_addons/{quote(addon)}/{quote(card_dir)}",
+        resources_dir() / "card-pitch",
+    )
 
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
@@ -105,22 +131,14 @@ def register(module: str) -> None:
             active.activateWindow()
             return
         try:
-            stored = manager.getConfig(addon)
-            if stored is None:
-                raise ValueError("Anki не удалось прочитать конфигурацию дополнения.")
-            config = Config.from_mapping(stored)
+            config = get_config()
         except (ConfigError, ValueError) as error:
             _utils.showWarning(str(error), parent=_aqt.mw)
             return
         if not all((_ASSETS / name).is_file() for name in _ASSET_NAMES):
             _utils.showWarning("В установленной сборке отсутствуют ресурсы окна.", parent=_aqt.mw)
             return
-        path = (
-            Path(config.dictionaries.data_dir)
-            if config.dictionaries.data_dir
-            else (dictionary_directory(folder))
-        )
-        active = ConfigDialog(addon, asset_dir, path, config, claim_check)
+        active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
         try:
             active.exec()
         finally:

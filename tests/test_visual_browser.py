@@ -15,8 +15,10 @@ pytest.importorskip("playwright")
 from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect, sync_playwright
 
+from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+from anki_toolkit.core.config import default_config
 from anki_toolkit.core.paths import resources_dir
-from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.storage import INDEX_NAME
 from tests.e2e import visual_browser
 from tests.e2e.visual_browser import URL, ChromiumSurface, Transport, provide_bundle, ready_frame
@@ -52,15 +54,239 @@ def visual_page(tmp_path: Path) -> Iterator[tuple[Page, Transport]]:
         browser.close()
 
 
+def test_card_uses_the_configuration_contour_and_keeps_css_local(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    config_page, _ = visual_page
+    data = tmp_path / "card-dict"
+    DictionaryService(data).save_user_entry("眉毛", "まゆげ", (1,))
+    field = "まゆげ{眉毛}"
+    html = CardPitch().show(pending_field(field, field), default_config(), data)
+    sample = config_page.get_by_test_id("appearance-preview").locator(".atk-contour").first
+    expect(sample.locator("path")).to_have_count(1)
+    glyph = sample.locator(".atk-contour-glyph").first
+    font = glyph.evaluate("(node) => getComputedStyle(node).font")
+    color = glyph.evaluate("(node) => getComputedStyle(node).color")
+    card = config_page.context.new_page()
+    card.set_content(f'<main id="qa">{html}{html}<div id="unchanged">Обычный текст</div></main>')
+    expect(card.locator(".anki-toolkit-pitch").first).to_have_text("まゆげ")
+    expect(card.locator("svg")).to_have_count(0)
+    display = default_config().display
+    card.add_style_tag(
+        content=f"body {{ font: {font}; color: {color}; }} "
+        f".anki-toolkit-pitch:first-child {{ --atk-pitch-stroke-width:{display.outline_width}px; "
+        f"--atk-pitch-corner-radius:{display.corner_radius}px; "
+        f"--atk-pitch-padding:{display.padding}px; }}"
+        ".anki-toolkit-pitch:nth-child(2) { --atk-pitch-font-scale: 1.15; "
+        "--atk-pitch-stroke-width: 3.25px; --atk-pitch-padding: 7.5px; "
+        "--atk-pitch-high-color: rebeccapurple; --atk-pitch-corner-radius: 999px; } "
+    )
+    assets = resources_dir() / "card-pitch"
+    card.add_style_tag(path=assets / "card-pitch.css")
+    card.evaluate("""() => {
+        const measure = CanvasRenderingContext2D.prototype.measureText;
+        window.toolkitMeasureCalls = 0;
+        CanvasRenderingContext2D.prototype.measureText = function(text) {
+            window.toolkitMeasureCalls++;
+            return measure.call(this, text);
+        };
+        const Resize = ResizeObserver;
+        const tracked = window.toolkitObserved = new Map();
+        window.ResizeObserver = class extends Resize {
+            observe(node, options) {
+                if (!tracked.has(this)) tracked.set(this, new Set());
+                tracked.get(this).add(node);
+                super.observe(node, options);
+            }
+            unobserve(node) {
+                const nodes = tracked.get(this);
+                nodes?.delete(node);
+                if (!nodes?.size) tracked.delete(this);
+                super.unobserve(node);
+            }
+            disconnect() {
+                tracked.delete(this);
+                super.disconnect();
+            }
+        };
+    }""")
+    card.add_script_tag(path=assets / "card-pitch.js")
+    root = card.locator(".anki-toolkit-pitch")
+    first, second = root.first, root.nth(1)
+    expect(root.locator("path")).to_have_count(2)
+    expect(first.locator("path")).to_have_attribute("d", sample.locator("path").get_attribute("d"))
+    assert first.locator("linearGradient").get_attribute("id") != second.locator(
+        "linearGradient"
+    ).get_attribute("id")
+    expect(second.locator("path")).to_have_attribute("stroke-width", "3.25")
+    expect(second.locator("stop").first).to_have_attribute("stop-color", "rebeccapurple")
+    expect(card.locator("#unchanged")).to_have_text("Обычный текст")
+
+    sample.locator(".atk-contour-frame").screenshot(path=tmp_path / "configuration-contour.png")
+    first.locator(".atk-contour-frame").screenshot(path=tmp_path / "card-contour.png")
+    card.screenshot(path=tmp_path / "card-instances.png")
+
+    initial = card.evaluate("window.toolkitMeasureCalls")
+    original_path = first.locator("path").get_attribute("d")
+    first.evaluate("(node) => node.style.setProperty('--atk-pitch-high-color', '#090')")
+    expect(first.locator("stop").first).to_have_attribute("stop-color", "#090")
+    expect(first.locator("path")).to_have_attribute("d", original_path)
+    assert card.evaluate("window.toolkitMeasureCalls") == initial
+
+    seen = set()
+    for _ in range(100):
+        card.locator("#qa").evaluate("(root, html) => { root.innerHTML = html; }", html)
+        expect(root.locator("path")).to_have_count(1)
+        seen.add(first.locator("linearGradient").get_attribute("id"))
+    assert len(seen) == 100
+    assert card.evaluate("window.toolkitMeasureCalls") == initial
+    active = card.evaluate(
+        "Array.from(window.toolkitObserved.values(), nodes => [...nodes]).flat()"
+    )
+    assert active
+    assert card.evaluate(
+        "Array.from(window.toolkitObserved.values())"
+        ".every(nodes => [...nodes].every(n => n.isConnected))"
+    )
+    first.evaluate("(node) => node.style.fontSize = '92px'")
+    expect(first.locator("path")).not_to_have_attribute("d", original_path)
+    assert card.evaluate("window.toolkitMeasureCalls") > initial
+    first.evaluate("(node) => node.style.fontFamily = 'DelayedContour, sans-serif'")
+    card.wait_for_function(
+        "getComputedStyle(document.querySelector('.atk-contour-glyph')).fontFamily.includes('DelayedContour')"
+    )
+    ready_frame(card)
+    before_font = card.evaluate("window.toolkitMeasureCalls")
+    card.evaluate("""async () => {
+        const font = new FontFace('DelayedContour', 'local("Arial"), local("Liberation Sans")');
+        document.fonts.add(font);
+        await font.load();
+        await document.fonts.ready;
+    }""")
+    card.wait_for_function("(count) => window.toolkitMeasureCalls > count", arg=before_font)
+    first.evaluate("(node) => node.style.setProperty('--atk-pitch-stroke-width', '0px')")
+    expect(first.locator("path")).to_have_count(0)
+    assert "".join(first.locator(".atk-contour-glyph").all_text_contents()) == "まゆげ"
+
+
+def test_card_follows_local_layout_and_ignores_generic_classes(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    data = tmp_path / "layout"
+    DictionaryService(data).save_user_entry("眉毛", "まゆげ", (1,))
+    query = "まゆげ{眉毛}"
+    html = CardPitch().show(pending_field(query, query), default_config(), data)
+    page = visual_page[0].context.new_page()
+    page.set_content(f"""<style>
+        .contour, .baseline, .contour-row, .contour-frame,
+        .contour-line, .contour-mora, .contour-glyph {{ display:none !important }}
+        .custom .anki-toolkit-pitch {{ font-size:36px; --atk-pitch-stroke-width:3px }}
+        section {{ width:100%; font-size:16px }}
+        </style><main id="qa">
+        <section style="text-align:left"><i>{html}</i> рядом</section>
+        <section style="text-align:right">{html}</section>
+        <section class="custom" style="display:flex;justify-content:center">{html}</section>
+        <section style="display:grid;justify-items:end;font-size:32px">{html}</section>
+        <section style="font-size:14px;--atk-pitch-font-scale:0.75">{html}</section>
+        <span class="contour">Контроль</span></main>""")
+    assets = resources_dir() / "card-pitch"
+    page.add_style_tag(path=assets / "card-pitch.css")
+    page.add_script_tag(path=assets / "card-pitch.js")
+    expect(page.locator("path")).to_have_count(5)
+    expect(page.locator(".contour")).to_be_hidden()
+    expect(page.locator(".atk-contour-line").first).to_be_visible()
+    expect(page.locator(".atk-contour-glyph").first).to_be_visible()
+    expect(page.locator("section").first).to_contain_text("рядом")
+    assert not page.locator(".anki-toolkit-pitch div").count()
+    for width in (620, 240, 900):
+        page.set_viewport_size({"width": width, "height": 520})
+        ready_frame(page)
+        metrics = page.locator("section").evaluate_all("""rows => rows.map(row => {
+          const root=row.querySelector('.anki-toolkit-pitch');
+          const rect=root.getBoundingClientRect(), parent=row.getBoundingClientRect();
+          return [rect.left-parent.left,parent.right-rect.right,
+            parseFloat(getComputedStyle(root.querySelector('.atk-contour-glyph')).fontSize)]
+        })""")
+        assert metrics[0][0] == 0
+        assert metrics[0][2] > 16
+        assert metrics[1][1] == metrics[3][1] == 0
+        assert abs(metrics[2][0] - metrics[2][1]) < 1
+        assert metrics[2][2] == 36
+        assert metrics[3][2] == 32
+        assert metrics[4][2] == 10.5
+        expect(page.locator(".custom path")).to_have_attribute("stroke-width", "3")
+        page.screenshot(path=tmp_path / f"layout-{width}.png")
+
+
+def test_card_contour_alignment_is_independent_of_host_direction(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    data = tmp_path / "rtl"
+    DictionaryService(data).save_user_entry("眉毛", "まゆげ", (1,))
+    html = CardPitch().show(pending_field("まゆげ{眉毛}", "まゆげ{眉毛}"), default_config(), data)
+    page = visual_page[0].context.new_page()
+    page.set_content(f"""<main id="qa" style="font:32px sans-serif">
+        <div class="case" dir="ltr">{html}</div>
+        <div class="case" dir="rtl">{html}</div>
+        </main>""")
+    assets = resources_dir() / "card-pitch"
+    page.add_style_tag(path=assets / "card-pitch.css")
+    page.add_script_tag(path=assets / "card-pitch.js")
+    expect(page.locator(".anki-toolkit-pitch path")).to_have_count(2)
+    ready_frame(page)
+
+    offsets = []
+    for index, case in enumerate(page.locator(".case").all()):
+        case.locator(".atk-contour-frame").screenshot(path=tmp_path / f"direction-{index}.png")
+        offsets.append(
+            case.locator(".anki-toolkit-pitch").evaluate("""root => {
+              const row = root.querySelector('.atk-contour-row').getBoundingClientRect();
+              const path = root.querySelector('path');
+              const start = path.getPointAtLength(0);
+              return path.ownerSVGElement.getBoundingClientRect().left + start.x - row.left;
+            }""")
+        )
+
+    assert offsets[1] == pytest.approx(offsets[0], abs=1)
+
+
+def test_card_scrolls_long_reading_inside_its_container(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    config_page, _ = visual_page
+    data = tmp_path / "long"
+    reading = "キャットウーン" * 24
+    DictionaryService(data).save_user_entry("猫", reading, (0,))
+    field = f"{reading}{{猫}}"
+    renderer = CardPitch()
+    card = config_page.context.new_page()
+    card.set_content(
+        f'<main id="qa" style="width: 235px; font-size: 32px">'
+        f"{renderer.show(pending_field(field, field), default_config(), data)}</main>"
+    )
+    assets = resources_dir() / "card-pitch"
+    card.add_style_tag(path=assets / "card-pitch.css")
+    card.add_script_tag(path=assets / "card-pitch.js")
+    contour = card.locator(".anki-toolkit-pitch .atk-contour")
+    expect(contour.locator("path")).to_have_count(1)
+    expect(contour).to_have_attribute("tabindex", "0")
+    assert contour.evaluate("(el) => el.scrollWidth > el.clientWidth")
+    assert card.locator("#qa").evaluate("(el) => el.scrollWidth === el.clientWidth")
+    assert "".join(contour.locator(".atk-contour-glyph").all_text_contents()) == reading
+    contour.evaluate("(el) => { el.scrollLeft = el.scrollWidth; }")
+    expect(contour.locator(".atk-contour-glyph").last).to_be_in_viewport()
+    card.screenshot(path=tmp_path / "card-long.png")
+
+
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     choose(ChromiumSurface(page), "Тема оформления", "Тёмная")
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     preview = page.get_by_test_id("appearance-preview")
-    expect(preview.locator(".contour-line path")).to_have_count(1)
+    expect(preview.locator(".atk-contour-line path")).to_have_count(1)
     page.get_by_role("switch", name="Тональный акцент").click()
-    expect(preview.locator(".contour-line")).to_have_count(0)
-    expect(preview.locator(".contour-mora").first).to_be_visible()
+    expect(preview.locator(".atk-contour-line")).to_have_count(0)
+    expect(preview.locator(".atk-contour-mora").first).to_be_visible()
     page.get_by_role("button", name="Сохранить", exact=True).click()
     expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
     page.reload(wait_until="domcontentloaded")
@@ -124,7 +350,7 @@ def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) 
     expect(page.get_by_test_id("analysis-result")).to_have_attribute("data-status", "found")
 
 
-PREVIEW = '[data-testid="appearance-preview"] .contour'
+PREVIEW = '[data-testid="appearance-preview"] .atk-contour'
 
 
 def delay_bridge(page: Page, action: str) -> None:
@@ -267,7 +493,7 @@ def test_removing_last_entry_refreshes_reopened_words_and_personal_preview(
     analysis.click()
     expect(query).to_have_value("きゃく{客}")
     expect(result).to_have_attribute("data-status", "dictionary_unavailable")
-    expect(page.locator(".analysis-results .contour-line")).to_have_count(0)
+    expect(page.locator(".analysis-results .atk-contour-line")).to_have_count(0)
 
 
 @pytest.mark.parametrize(
@@ -664,7 +890,7 @@ def test_exact_width_scenario_measures_painted_stroke(visual_page: tuple[Page, T
     page, _ = visual_page
     surface = ChromiumSurface(page)
     perform(surface, "appearance-edit", "light", "")
-    page.add_style_tag(content=f"{PREVIEW} .contour-line path {{ stroke-width: 4px }}")
+    page.add_style_tag(content=f"{PREVIEW} .atk-contour-line path {{ stroke-width: 4px }}")
     with pytest.raises(AssertionError, match=r"'paint': 4"):
         perform(surface, "appearance-edit", "light", "")
     expect(page.get_by_label("Толщина, точное значение")).to_have_value("4.125")
@@ -787,7 +1013,7 @@ def test_long_stored_entry_can_be_edited_and_removed_in_a_compact_window(
     service.save_user_entry("語", "ご", (0,))
     page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
     expect(page.get_by_test_id("word-count")).to_have_text("Записей: 2")
-    scroller = page.locator("tbody tr").filter(has_text=entry.term).locator(".contour")
+    scroller = page.locator("tbody tr").filter(has_text=entry.term).locator(".atk-contour")
     assert scroller.evaluate("(el) => el.scrollWidth > el.clientWidth")
     page.get_by_label("Поиск по написанию или чтению").fill(entry.reading)
     expect(page.get_by_test_id("word-count")).to_have_text("Найдено 1 из 2")
@@ -871,13 +1097,13 @@ def test_following_tone_changes_only_the_tail(visual_page: tuple[Page, Transport
     page.get_by_role("button", name="3. く — высокий").click()
     ready_frame(page)
     surface = ChromiumSurface(page)
-    unknown = contour_metrics(surface, "[data-variant] .contour", "LHH")
+    unknown = contour_metrics(surface, "[data-variant] .atk-contour", "LHH")
     assert unknown["beyondWord"] == pytest.approx(0, abs=0.1)
     assert page.get_by_role("group", name="Вариант 1.", exact=False).count() == 1
     for label, line in (("Высокий", "высокий"), ("Низкий", "низкий")):
         page.get_by_role("button", name=label, exact=True).click()
         ready_frame(page)
-        known = contour_metrics(surface, "[data-variant] .contour", "LHH")
+        known = contour_metrics(surface, "[data-variant] .atk-contour", "LHH")
         assert known["beyondWord"] > 0
         assert known["shape"] != unknown["shape"]
         expect(
@@ -914,7 +1140,7 @@ def assert_ink_clear(page: Page) -> None:
     """Сравнить растровые маски линии и глифов, отрисованные самим Chromium."""
     contour = page.locator(PREVIEW)
     normal = Image.open(BytesIO(contour.screenshot())).convert("RGB")
-    for selector in (".contour-line", ".contour-row"):
+    for selector in (".atk-contour-line", ".atk-contour-row"):
         hidden = page.add_style_tag(content=f"{PREVIEW} {selector} {{ visibility: hidden }}")
         try:
             without = Image.open(BytesIO(contour.screenshot())).convert("RGB")
@@ -924,15 +1150,15 @@ def assert_ink_clear(page: Page) -> None:
     css = page.add_style_tag(
         content='[data-testid="appearance-preview"] { background: black } '
         f"{PREVIEW} {{ background: black }} "
-        f"{PREVIEW} .contour-row {{ color: white }} "
-        f"{PREVIEW} .contour-line path {{ stroke: white }} "
-        f"{PREVIEW} .contour-line {{ visibility: hidden }}"
+        f"{PREVIEW} .atk-contour-row {{ color: white }} "
+        f"{PREVIEW} .atk-contour-line path {{ stroke: white }} "
+        f"{PREVIEW} .atk-contour-line {{ visibility: hidden }}"
     )
     text = Image.open(BytesIO(contour.screenshot())).convert("L")
     css.evaluate(
         "(sheet, selector) => sheet.textContent += "
-        "' ' + selector + ' .contour-line { visibility: visible } ' "
-        "+ selector + ' .contour-row { visibility: hidden }'",
+        "' ' + selector + ' .atk-contour-line { visibility: visible } ' "
+        "+ selector + ' .atk-contour-row { visibility: hidden }'",
         PREVIEW,
     )
     stroke = Image.open(BytesIO(contour.screenshot())).convert("L")
@@ -965,14 +1191,14 @@ def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Trans
     numeric(surface, "Толщина", "8")
     assert geometry()["paint"] == 8
     numeric(surface, "Толщина", "0")
-    expect(page.locator(PREVIEW).locator(".contour-line")).to_have_count(0)
-    expect(page.locator(PREVIEW).locator(".contour-glyph").first).to_be_visible()
+    expect(page.locator(PREVIEW).locator(".atk-contour-line")).to_have_count(0)
+    expect(page.locator(PREVIEW).locator(".atk-contour-glyph").first).to_be_visible()
     numeric(surface, "Толщина", "8")
     numeric(surface, "Отступ", "0")
     assert_ink_clear(page)
-    hidden = page.add_style_tag(content=f"{PREVIEW} .contour-line {{ visibility: hidden }}")
+    hidden = page.add_style_tag(content=f"{PREVIEW} .atk-contour-line {{ visibility: hidden }}")
     try:
-        with pytest.raises(AssertionError, match=r"Не отрисован \.contour-line"):
+        with pytest.raises(AssertionError, match=r"Не отрисован \.atk-contour-line"):
             assert_ink_clear(page)
     finally:
         hidden.evaluate("(sheet) => sheet.remove()")
@@ -990,7 +1216,7 @@ def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Trans
     assert geometry("LHHLL")["beyondWord"] > 8
 
     # Сдвиг полотна не должен маскироваться совпадением локальных SVG-координат.
-    mutant = page.add_style_tag(content=f"{PREVIEW} .contour-line {{ left: -12px }}")
+    mutant = page.add_style_tag(content=f"{PREVIEW} .atk-contour-line {{ left: -12px }}")
     with pytest.raises(AssertionError, match="distances"):
         geometry("LHHLL")
     mutant.evaluate("(sheet) => sheet.remove()")
@@ -1008,21 +1234,21 @@ def test_six_style_parameters_reach_all_four_surfaces(
         nav.get_by_role("button", name=name).click()
 
     def measure(selector: str) -> dict:
-        page.locator(f"{selector} .contour-line path").first.wait_for()
+        page.locator(f"{selector} .atk-contour-line path").first.wait_for()
         ready_frame(page)
         return contour_metrics(surface, selector, "HLL")
 
     def all_surfaces() -> dict[str, dict]:
         preview = measure(PREVIEW)
         navigate("Мои слова")
-        words = measure("tbody .contour")
+        words = measure("tbody .atk-contour")
         page.get_by_role("button", name="Изменить 眉毛 — まゆげ").click()
-        editor = measure("[data-variant] .contour")
+        editor = measure("[data-variant] .atk-contour")
         page.get_by_role("button", name="Отмена", exact=True).click()
         navigate("Проверка слов")
         page.get_by_label("Написание", exact=True).fill("眉毛")
         page.get_by_role("button", name="Проверить").click()
-        result = measure("[data-reading] .contour")
+        result = measure("[data-reading] .atk-contour")
         navigate("Оформление")
         return {"предпросмотр": preview, "слова": words, "редактор": editor, "проверка": result}
 
@@ -1052,15 +1278,15 @@ def test_six_style_parameters_reach_all_four_surfaces(
         assert frame["font"] == pytest.approx(default[name]["font"] * 1.25), name
 
     page.get_by_role("switch", name="Тональный акцент").click()
-    expect(page.locator(f"{PREVIEW} .contour-line")).to_have_count(0)
+    expect(page.locator(f"{PREVIEW} .atk-contour-line")).to_have_count(0)
     navigate("Мои слова")
-    expect(page.locator("tbody .contour-glyph").first).to_be_visible()
-    expect(page.locator("tbody .contour-line")).to_have_count(0)
+    expect(page.locator("tbody .atk-contour-glyph").first).to_be_visible()
+    expect(page.locator("tbody .atk-contour-line")).to_have_count(0)
     page.get_by_role("button", name="Изменить 眉毛 — まゆげ").click()
-    assert measure("[data-variant] .contour")["stops"] == list(CUSTOM_COLORS)
+    assert measure("[data-variant] .atk-contour")["stops"] == list(CUSTOM_COLORS)
     page.get_by_role("button", name="Отмена", exact=True).click()
     navigate("Проверка слов")
-    assert measure("[data-reading] .contour")["stops"] == list(CUSTOM_COLORS)
+    assert measure("[data-reading] .atk-contour")["stops"] == list(CUSTOM_COLORS)
 
 
 def test_compact_actions_shared_style_and_main_overflow(
@@ -1148,10 +1374,10 @@ def test_long_editor_scrolls_text_and_controls_together(
         page.get_by_role("button", name=f"{index}. {mora} — {label}").click()
     page.get_by_role("button", name="Высокий", exact=True).click()
     ready_frame(page)
-    contour = page.locator("[data-variant] .contour")
+    contour = page.locator("[data-variant] .atk-contour")
     assert contour.evaluate("(el) => el.scrollWidth > el.clientWidth")
     expect(contour).to_have_attribute("tabindex", "0")
-    metrics = contour_metrics(surface, "[data-variant] .contour", "LHHHHHLL")
+    metrics = contour_metrics(surface, "[data-variant] .atk-contour", "LHHHHHLL")
     assert metrics["beyondWord"] > 0
     last = page.get_by_role("button", name="8. う — высокий")
     last.focus()

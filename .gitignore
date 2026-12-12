@@ -4,6 +4,7 @@
 /tests/e2e/fixtures/
 /frontend/node_modules/
 /src/anki_toolkit/resources/configuration/
+/src/anki_toolkit/resources/card-pitch/
 
 # Локальные окружения, кэши и продукты сборки Python/uv.
 __pycache__/

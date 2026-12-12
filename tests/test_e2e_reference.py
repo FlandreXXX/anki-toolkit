@@ -17,6 +17,8 @@ from tests.e2e.verify_reference import (
     _check_exit,
     _check_request,
     _coverage,
+    _user_pairs,
+    expected_card,
 )
 
 
@@ -148,6 +150,31 @@ def test_reference_from_apkg_crowdanki_and_raw_dictionaries(
     crowd.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(AssertionError, match="APKG и CrowdAnki расходятся"):
         build(apkg, crowd, lexical, accent, config, user, {})
+
+
+@pytest.mark.parametrize("value", ("", "\u3000", " \u3000\t\n"))
+def test_expected_empty_input_preserves_original_card_text(value: str) -> None:
+    expected = {"mode": "empty_input", "term": "", "readings": [], "value": value}
+
+    assert expected_card(expected, {}, {}) == ("empty_input", value, [], [])
+
+
+def test_user_reference_trims_field_padding_and_keeps_user_priority() -> None:
+    users = _user_pairs([{"term": " 眉毛\u3000", "reading": " まゆげ\u3000", "positions": [1]}])
+    raw = {"眉毛": {"まゆげ": [{"position": 0}]}}
+    expected = {
+        "mode": "single",
+        "term": "眉毛",
+        "readings": ["まゆげ"],
+        "value": "まゆげ{眉毛}",
+    }
+
+    assert expected_card(expected, raw, users) == (
+        "found",
+        "まゆげ",
+        [{"morae": ["ま", "ゆ", "げ"], "tones": ["H", "L", "L"], "following": "L"}],
+        ["found"],
+    )
 
 
 def test_multiple_explicit_readings_count_as_one_resolved_note() -> None:

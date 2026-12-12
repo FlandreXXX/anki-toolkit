@@ -34,6 +34,8 @@ export type ContourStyle = {
   fontScale: number;
 };
 
+export type GeometryStyle = Pick<ContourStyle, 'width' | 'radius' | 'padding'>;
+
 export const displayRanges = {
   outline_width: [0, 8],
   corner_radius: [0, 24],
@@ -57,7 +59,7 @@ export type ContourLayout = {
   /** Единый путь контура. */
   path: string;
   /** Вертикальная ось цветового перехода: от высокого тона к низкому. */
-  gradient: { from: number; to: number; high: string; low: string };
+  gradient: { from: number; to: number };
   /** Участки одного тона в порядке чтения. */
   runs: { tone: Tone; first: number; last: number }[];
   /** Толщина линии; ноль означает, что контур не рисуется. */
@@ -107,7 +109,7 @@ export function contourLayout(
   boxes: readonly MoraBox[],
   ink: InkBox,
   input: ContourInput,
-  style: ContourStyle,
+  style: GeometryStyle,
 ): ContourLayout | null {
   const { morae, tones, following } = input;
   if (morae.length === 0 || boxes.length !== morae.length) return null;
@@ -170,7 +172,7 @@ export function contourLayout(
     // Цвет участков задаётся одной вертикальной осью: горизонтальный участок
     // получает цвет своего уровня, а сама ступень — согласованный переход между
     // цветами. Отдельные несогласованные обводки не появляются.
-    gradient: { from: highY, to: lowY, high: style.highColor, low: style.lowColor },
+    gradient: { from: highY, to: lowY },
     runs,
     stroke,
     highY,

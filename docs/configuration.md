@@ -41,8 +41,8 @@
 | `pitch_accent.enabled` | bool | строго `true`/`false`; явная команда [`pitch analyze`](pitch-accent.md) доступна при обоих значениях | `true` |
 | `dictionaries.data_dir` | null или str | `null` — не настроен; строка — абсолютный путь, без символа NUL и без пустой строки; существование каталога не требуется | `null` |
 | `dictionaries.check_for_updates` | bool | строго `true`/`false` | `true` |
-| `display.high_tone_color` | str | `#` и шесть шестнадцатеричных цифр (`#[0-9a-fA-F]{6}`), приводится к нижнему регистру | `#f06292` |
-| `display.low_tone_color` | str | то же правило | `#42a5f5` |
+| `display.high_tone_color` | str | `#` и шесть шестнадцатеричных цифр (`#[0-9a-fA-F]{6}`), приводится к нижнему регистру | `#d66796` |
+| `display.low_tone_color` | str | то же правило | `#708bd4` |
 | `display.outline_width` | number | конечное число, `0.0 ≤ x ≤ 8.0` | `2.5` |
 | `display.corner_radius` | number | конечное число, `0.0 ≤ x ≤ 24.0` | `6.0` |
 | `display.padding` | number | конечное число, `0.0 ≤ x ≤ 32.0` | `10.0` |
@@ -59,7 +59,7 @@
 - `NaN` и `inf` отвергаются: значение обязано быть конечным;
 - строка не заменяется числом и наоборот: молчаливого приведения типов нет.
 
-Значения `display.*` применяются в действующем окне настройки и его предпросмотре. Они не описывают внешний вид карточки: карточный рендерер пока не реализован.
+Значения `display.*` применяются в окне настройки и при [показе обычных полей на карточках](pitch-accent.md#тональный-акцент-на-карточке-anki-desktop). Карточки используют сохранённые параметры и допускают локальные CSS-переопределения.
 
 ## Пример файла
 
@@ -69,8 +69,8 @@
   "pitch_accent": {"enabled": true},
   "dictionaries": {"data_dir": null, "check_for_updates": true},
   "display": {
-    "high_tone_color": "#f06292",
-    "low_tone_color": "#42a5f5",
+    "high_tone_color": "#d66796",
+    "low_tone_color": "#708bd4",
     "outline_width": 2.5,
     "corner_radius": 6.0,
     "padding": 10.0,

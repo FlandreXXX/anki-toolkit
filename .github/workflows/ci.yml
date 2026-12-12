@@ -172,7 +172,7 @@ jobs:
 
       - name: Ресурсы окна из установленного колеса
         working-directory: ${{ runner.temp }}
-        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "from anki_toolkit.core.paths import resources_dir; root=resources_dir()/'configuration'; html=(root/'index.html').read_text(encoding='utf-8'); assert all('./configuration.'+ext in html and (root/('configuration.'+ext)).stat().st_size>0 for ext in ('js','css'))"
+        run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "from anki_toolkit.core.paths import resources_dir; root=resources_dir(); html=(root/'configuration/index.html').read_text(encoding='utf-8'); assert all('./configuration.'+ext in html for ext in ('js','css')); assert all((root/name/(name+'.'+ext)).stat().st_size>0 for name in ('configuration','card-pitch') for ext in ('js','css'))"
 
       - name: Каталог и схемы из установленного колеса
         working-directory: ${{ runner.temp }}

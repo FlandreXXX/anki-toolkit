@@ -18,10 +18,12 @@ from typing import Any
 
 import pytest
 
+from anki_toolkit.core.config import default_config
+
 # Параметры по умолчанию совпадают с конфигурацией и не подбираются под пример.
 STYLE = {
-    "highColor": "#f06292",
-    "lowColor": "#42a5f5",
+    "highColor": default_config().display.high_tone_color,
+    "lowColor": default_config().display.low_tone_color,
     "width": 2.5,
     "radius": 6.0,
     "padding": 10.0,

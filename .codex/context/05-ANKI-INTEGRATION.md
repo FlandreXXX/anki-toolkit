@@ -18,7 +18,9 @@
 
 ## Resources and limits
 
-The UI served by Anki is the bundle in `resources_dir()/configuration`. [Vite config](../../frontend/vite.config.ts) and [frontend context](06-FRONTEND.md) own its generation; the wheel packages the result. Only the adapter needs Anki and Qt; browser test harness transport is a verification substitute, not a supported production deployment. There is no implemented product card filter, card renderer, general import/export of personal entries, distributable .ankiaddon release or mobile integration. Native card preview scenarios in the test environment exercise existing cards, not an implemented toolkit card renderer.
+The two frontend bundles served by Anki are `resources_dir()/configuration` and `resources_dir()/card-pitch`. [Vite config](../../frontend/vite.config.ts) and [frontend context](06-FRONTEND.md) own generation. The wheel packages both, and the adapter exports the specific JS and CSS files.
+
+[card_pitch.py](../../src/anki_toolkit/anki/card_pitch.py) uses `card_did_render` to locate complete requests in regular field replacements and text-filtered replacements. A marked template copy goes through Anki partial rendering and must reproduce the original output exactly. Only text positions are eligible. The card retains both versions without changing the original render. `card_will_show` resolves the confirmed slots with the current configuration and storage snapshot for reviewer, browser preview and the card template editor. A bounded analysis cache carries only the prepared reading data for the current storage generation. The card WebViews load the local renderer without the configuration bridge. Profile close clears analysis state. Card snapshots use a zero busy timeout. The card adapter bounds field and reading expansion independently of the CLI. Template scripts can read the rendered result, including a selected personal variant.
 
 ## Verification route
 

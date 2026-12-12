@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -7,6 +8,7 @@ from pathlib import Path
 from queue import Queue
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -147,3 +149,34 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
         assert dispatch_until("reply", 3)["ok"]
         assert not dialog._busy("mutation")
         assert model.service.verify("jmdict").archive.sha256 != original
+
+
+def test_register_card_assets_and_live_config(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    manager = Mock()
+    manager.addonFromModule.return_value = "пакет"
+    manager.addonsFolder.return_value = str(tmp_path)
+    manager.getConfig.return_value = default_config().to_mapping()
+    monkeypatch.setattr(
+        dialog_module._aqt, "mw", SimpleNamespace(addonManager=manager), raising=False
+    )
+    monkeypatch.setattr(dialog_module, "resources_dir", lambda: tmp_path / "resources")
+    register = Mock()
+    monkeypatch.setattr(dialog_module.card_pitch, "register", register)
+    dialog_module.register("test")
+    addon, pattern = manager.setWebExports.call_args.args
+    assert addon == "пакет"
+    assert re.fullmatch(pattern, "resources/card-pitch/card-pitch.js")
+    assert re.fullmatch(pattern, "resources/card-pitch/card-pitch.css")
+    assert not re.fullmatch(pattern, "resources/card-pitch/configuration.js")
+    assert not re.fullmatch(pattern, "resources/card-pitch/card-pitch.js.map")
+    get_config, get_path, url, assets = register.call_args.args
+    assert url.endswith("/resources/card-pitch")
+    assert assets == tmp_path / "resources/card-pitch"
+    assert get_path(get_config()) == dialog_module.dictionary_directory(tmp_path)
+    manager.getConfig.return_value["dictionaries"]["data_dir"] = str(tmp_path / "personal")
+    assert get_path(get_config()) == tmp_path / "personal"
+    manager.getConfig.return_value = None
+    with pytest.raises(ValueError):
+        get_config()

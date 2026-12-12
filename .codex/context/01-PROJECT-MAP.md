@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-Anki Toolkit provides an installable Python package, a CLI and an Anki Desktop configuration window using the same dictionary and pitch-accent logic. [Architecture](../../docs/architecture.md) and the [canonical Russian README](../../docs/i18n/README.ru.md) own the public status. It is not a deck repository, a second Anki runtime, or a standalone production frontend server. The current native window is not a card-rendering filter. See [Anki integration](05-ANKI-INTEGRATION.md) for the actual host boundary.
+Anki Toolkit provides an installable Python package, a CLI, an Anki Desktop configuration window and automatic in-place field rendering using the same dictionary and pitch-accent logic. [Architecture](../../docs/architecture.md) and the [canonical Russian README](../../docs/i18n/README.ru.md) own the public status. See [Anki integration](05-ANKI-INTEGRATION.md) for the host boundary.
 
 ## Tracked structure and owners
 

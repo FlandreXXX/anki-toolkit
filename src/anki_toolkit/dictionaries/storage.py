@@ -206,8 +206,23 @@ class Storage:
     def __init__(self, path: Path | None) -> None:
         self.path = path
 
+    def file_state(self, name: str) -> tuple[int, int, int, int, int] | None:
+        if self.path is None:
+            return None
+        try:
+            stat = (self.path / name).stat()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise DictionaryError(
+                ErrorKind.STORAGE_UNAVAILABLE, "Не удалось определить состояние индекса."
+            ) from error
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
     @contextmanager
-    def connect(self, *, create: bool = False) -> Iterator[sqlite3.Connection]:
+    def connect(
+        self, *, create: bool = False, timeout: float = BUSY_TIMEOUT
+    ) -> Iterator[sqlite3.Connection]:
         path = self.path
         if path is None:
             raise DictionaryError(ErrorKind.NOT_CONFIGURED, "Задайте dictionaries.data_dir.")
@@ -223,7 +238,7 @@ class Storage:
             connection = sqlite3.connect(
                 f"{archives.as_uri()}?mode={mode}",
                 uri=True,
-                timeout=BUSY_TIMEOUT,
+                timeout=timeout,
                 autocommit=True,
             )
             with closing(connection) as db:

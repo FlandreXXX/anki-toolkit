@@ -45,15 +45,37 @@ def _write(path: Path, value: object) -> None:
     print(serialized)
 
 
+def _write_card_batch(output: Path, summary: object, registry: object) -> None:
+    serialized = json.dumps(summary, ensure_ascii=False, indent=2)
+    with TemporaryDirectory(dir=output.parent) as work:
+        stage = Path(work)
+        (stage / "card-batch.json").write_text(serialized + "\n", encoding="utf-8")
+        (stage / "guid-registry.json").write_text(
+            json.dumps(registry, ensure_ascii=False), encoding="utf-8"
+        )
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(output)
+        stage.rename(output)
+    print(serialized)
+
+
 def _sha(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
 
 
-def _wheel_assets(path: Path, names: tuple[str, ...]) -> dict[str, str]:
+def _snapshot_file(path: Path, target: Path) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copyfile(path, target)
+    return target
+
+
+def _wheel_assets(
+    path: Path, names: tuple[str, ...], group: str = "configuration"
+) -> dict[str, str]:
     with ZipFile(path) as wheel:
         return {
-            name: sha256(wheel.read(f"anki_toolkit/resources/configuration/{name}")).hexdigest()
+            name: sha256(wheel.read(f"anki_toolkit/resources/{group}/{name}")).hexdigest()
             for name in names
         }
 
@@ -132,6 +154,9 @@ def _native(
                 snapshots[key] = path
         hashes = {key: _sha(path) for key, path in snapshots.items()}
         bundled = _wheel_assets(snapshots["wheel"], ("configuration.css", "configuration.js"))
+        card_bundle = _wheel_assets(
+            snapshots["wheel"], ("card-pitch.css", "card-pitch.js"), "card-pitch"
+        )
         font = "system"
         font_path = None
         if args.font:
@@ -229,7 +254,7 @@ def _native(
         raise ValueError(report["error"])
     if report["wheel_sha256"] != hashes.pop("wheel"):
         raise ValueError("Установленное колесо отличается от переданного стенду.")
-    if report["bundle"] != bundled:
+    if report["bundle"] != bundled or report["card_bundle"] != card_bundle:
         raise ValueError("Установленные ресурсы Anki отличаются от ресурсов колеса.")
     if report["package_sha256"] != hashes["package"]:
         raise ValueError("Загруженный APKG отличается от переданного стенду.")
@@ -271,6 +296,12 @@ def _capture(args: argparse.Namespace) -> None:
     if args.mode != "native" and (args.font or args.anki_dark):
         raise ValueError("Параметры --font и --anki-dark применяются в режиме native.")
     inputs = _inputs(args.inputs)
+    if (
+        args.mode == "native"
+        and inputs.get("pitch_mutations")
+        and inputs.get("pitch_count", 1) == 0
+    ):
+        raise ValueError("Для pitch_mutations укажите положительный pitch_count.")
     source = _source_state()
     args.output.mkdir(parents=True, exist_ok=True)
     if any(args.output.iterdir()):
@@ -283,6 +314,12 @@ def _capture(args: argparse.Namespace) -> None:
             "dpi": args.dpi,
             "query": inputs.get("query", "まゆげ{眉毛}"),
             "card_index": inputs.get("card_index", 0),
+            "pitch_field": inputs.get("pitch_field"),
+            "pitch_count": inputs.get("pitch_count", 1),
+            "pitch_front_count": inputs.get("pitch_front_count", 0),
+            "pitch_selector": inputs.get("pitch_selector", "*"),
+            "pitch_template": inputs.get("pitch_template"),
+            "pitch_mutations": inputs.get("pitch_mutations", False),
             "anki_dark": args.anki_dark,
         }
         details = _native(args, settings, inputs)
@@ -491,6 +528,145 @@ def _compare(args: argparse.Namespace) -> None:
     _write(args.output / "comparison.json", result)
 
 
+def _check_card(guid: str, actual: tuple, expected: tuple) -> None:
+    if actual != expected:
+        raise ValueError(f"Представление карточки расходится с эталоном у GUID {guid}.")
+
+
+def _card_batch(args: argparse.Namespace) -> None:
+    from html import unescape
+    from time import perf_counter
+
+    from anki_toolkit import __version__
+    from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+    from anki_toolkit.core.config import default_config
+    from anki_toolkit.dictionaries import DictionaryService
+    from anki_toolkit.dictionaries.service import PitchSnapshot
+
+    from .user_reference import load as users
+    from .user_reference import main as load_words
+    from .verify_reference import (
+        _check_coverage,
+        _coverage,
+        _load_raw,
+        _user_pairs,
+        _width_key,
+        expected_card,
+    )
+
+    class ObservedCard(CardPitch):
+        status: str | None = None
+        mode: str | None = None
+        pairs: tuple[str, ...] = ()
+
+        def analyze(self, field: str, path: Path, snapshot: PitchSnapshot):
+            result = super().analyze(field, path, snapshot)
+            self.status = result.status
+            self.mode = result.mode
+            self.pairs = result.pair_statuses
+            return result
+
+    inputs = _inputs(args.inputs)
+    reference_bytes = args.reference.read_bytes()
+    reference = json.loads(reference_bytes.decode("utf-8-sig"))
+    if not isinstance(reference, dict):
+        raise ValueError(f"В файле ожидается объект JSON: {args.reference}")
+    reference_sha256 = sha256(reference_bytes).hexdigest()
+    if _sha(inputs["package"]) != reference["apkg_sha256"]:
+        raise ValueError("APKG отличается от эталона.")
+    deck = inputs["crowdanki"]
+    if _sha(deck / "deck.json" if deck.is_dir() else deck) != reference["crowdanki_sha256"]:
+        raise ValueError("CrowdAnki отличается от эталона.")
+
+    with TemporaryDirectory() as work:
+        source_dir = Path(work) / "sources"
+        source_paths = {
+            "kanjium": inputs.get("kanjium"),
+            "jmdict": inputs.get("jmdict"),
+            "user": inputs.get("words"),
+        }
+        snapshots = {
+            name: _snapshot_file(path, source_dir / name / path.name)
+            for name, path in source_paths.items()
+            if path is not None
+        }
+        for name in ("kanjium", "jmdict", "user"):
+            path = snapshots.get(name)
+            if reference["sources"].get(name) != (_sha(path) if path else None):
+                raise ValueError(f"Вход {name} отличается от эталона.")
+
+        entries = reference["notes"]
+        raw = _load_raw(
+            snapshots["kanjium"],
+            {_width_key(item["term"]) for item in entries.values() if item["term"]},
+        )
+        user = {}
+        if "user" in snapshots:
+            user = _user_pairs(users(snapshots["user"]))
+
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        if args.output.exists() or args.output.is_symlink():
+            raise FileExistsError(args.output)
+        data = Path(work) / "dict"
+        service = DictionaryService(data)
+        for name in ("kanjium", "jmdict"):
+            service.import_archive(snapshots[name])
+        if "user" in snapshots:
+            load_words(snapshots["user"], data)
+        renderer = ObservedCard()
+        config = default_config()
+        registry = []
+        seconds = 0.0
+        for guid, expected in entries.items():
+            status, text, contours, pairs = expected_card(expected, raw, user)
+            field = expected["value"]
+            renderer.status = None
+            start = perf_counter()
+            html = renderer.show(pending_field(field, field), config, data)
+            seconds += perf_counter() - start
+            actual = [
+                {key: value for key, value in json.loads(unescape(match)).items() if key != "style"}
+                for match in re.findall(r'data-atk-pitch="([^"]*)"', html)
+            ]
+            observed_text = (
+                html if renderer.status is None else unescape(re.sub(r"<[^>]*>", "", html))
+            )
+            observed_status = renderer.status or (
+                "invalid_input" if field.strip() else "empty_input"
+            )
+            mode = renderer.mode if renderer.status else observed_status
+            observed_pairs = list(renderer.pairs) if renderer.status else []
+            _check_card(
+                guid,
+                (observed_status, observed_text, actual, mode, observed_pairs),
+                (status, text, contours, expected["mode"], pairs),
+            )
+            registry.append(
+                {
+                    "guid": guid,
+                    "category": observed_status,
+                    "mode": mode,
+                    "pair_statuses": observed_pairs,
+                }
+            )
+    coverage = _coverage(registry)
+    _check_coverage(coverage, reference["criteria"])
+    _write_card_batch(
+        args.output,
+        {
+            **coverage,
+            "level": "pending_field + CardPitch.show",
+            "prepare_seconds": seconds,
+            "product": __version__,
+            "apkg_sha256": reference["apkg_sha256"],
+            "reference_sha256": reference_sha256,
+            "sources": reference["sources"],
+            "source": _source_state(),
+        },
+        registry,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -520,6 +696,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     comparison.add_argument("--before", type=Path, required=True)
     comparison.add_argument("--after", type=Path, required=True)
     comparison.add_argument("--output", type=Path, required=True)
+    batch = commands.add_parser("card-batch", help="сверить представление карточек с эталоном")
+    batch.add_argument("--inputs", type=Path, required=True)
+    batch.add_argument("--reference", type=Path, required=True)
+    batch.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         match args.command:
@@ -533,6 +713,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 )
             case "compare":
                 _compare(args)
+            case "card-batch":
+                _card_batch(args)
             case _:
                 _capture(args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
