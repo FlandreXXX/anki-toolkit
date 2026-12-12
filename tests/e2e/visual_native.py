@@ -542,6 +542,9 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
         # Очередь может начать с другой карты. Та же реальная карта нужна для проверки кэша.
         assert mw.state == "review", (mw.state, original.did, mw.col.decks.selected())
         reviewer.card = original
+        assert reviewer._v3 is not None
+        # После подмены карты состояния очереди больше не подходят для кнопок ответа.
+        reviewer._v3.states = mw.col._backend.get_scheduling_states(original.id)
         original.start_timer()
         reviewer._showQuestion()
         review_surface = QtSurface(reviewer.web)

@@ -366,26 +366,33 @@ class CardPitch:
         if not config.pitch_accent.enabled or html.count('data-atk-pitch-field="') > _MAX_FIELDS:
             return _FIELD.sub(lambda m: unescape(m[2]), html)
 
-        try:
-            with DictionaryService(path).pitch_snapshot(timeout=0) as snapshot:
+        retried = False
+        while True:
+            try:
+                with DictionaryService(path).pitch_snapshot(timeout=0) as snapshot:
 
-                def render(match: re.Match[str]) -> str:
-                    field, readable = map(unescape, match.groups())
-                    result = self.analyze(field, path, snapshot)
-                    if result.status == "limit":
-                        return readable
-                    for kind in result.errors:
-                        _LOG.warning("Ошибка словарного поиска при показе карточки (%s).", kind)
-                    return _readings_html(
-                        result.readings or _fallback(field, readable), config.display
+                    def render(match: re.Match[str]) -> str:
+                        field, readable = map(unescape, match.groups())
+                        result = self.analyze(field, path, snapshot)
+                        if result.status == "limit":
+                            return readable
+                        for kind in result.errors:
+                            _LOG.warning("Ошибка словарного поиска при показе карточки (%s).", kind)
+                        return _readings_html(
+                            result.readings or _fallback(field, readable), config.display
+                        )
+
+                    return _FIELD.sub(render, html)
+            except DictionaryError as error:
+                self.clear()
+                if error.kind == ErrorKind.CONFLICT and not retried:
+                    retried = True
+                    continue
+                if error.kind != ErrorKind.STORAGE_MISSING:
+                    _LOG.warning(
+                        "Недоступен словарь для карточки (%s): %s", error.kind, error.message
                     )
-
-                return _FIELD.sub(render, html)
-        except DictionaryError as error:
-            self.clear()
-            if error.kind != ErrorKind.STORAGE_MISSING:
-                _LOG.warning("Недоступен словарь для карточки (%s): %s", error.kind, error.message)
-            return _FIELD.sub(display_plain, html)
+                return _FIELD.sub(display_plain, html)
 
 
 def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:

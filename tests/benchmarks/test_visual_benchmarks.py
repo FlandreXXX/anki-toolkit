@@ -129,13 +129,19 @@ def test_visible_card(benchmark: BenchmarkFixture, browser_page: Page, tmp_path:
         bundle_sha256=sha(assets / "card-pitch.js"),
     )
 
+    measured = []
+
     def show() -> str:
         page.locator("#qa").evaluate("(root, html) => { root.innerHTML = html; }", html)
         path = page.locator("#qa path")
         path.wait_for()
         ready_frame(page)
-        return path.get_attribute("d") or ""
+        result = path.get_attribute("d") or ""
+        measured.append(result)
+        return result
 
     expected = show()
     assert expected
+    measured.clear()
     assert benchmark.pedantic(show, rounds=12) == expected
+    assert measured == [expected] * 12

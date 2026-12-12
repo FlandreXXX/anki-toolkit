@@ -5,7 +5,9 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from html import unescape
 from itertools import product
 from pathlib import Path
@@ -17,7 +19,8 @@ import pytest
 
 from anki_toolkit.anki import card_pitch
 from anki_toolkit.core.config import Config, default_config
-from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
+from anki_toolkit.dictionaries.service import PitchSnapshot
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
 from tests.dictionary_fixtures import READING_ARTICLES, archive, index, jmdict_file, pitch
 
@@ -171,6 +174,30 @@ def test_snapshot_never_pairs_new_generation_with_old_tones(tmp_path: Path) -> N
             assert renderer.analyze(QUERY, data, snapshot).readings[0].tones == ("H", "L", "L")
         mutation.result(timeout=5)
     assert _payloads(_show(renderer, QUERY, data))[0]["tones"] == ["L", "H", "H"]
+
+
+def test_card_retries_one_conflicted_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "dict"
+    DictionaryService(data).save_user_entry("文句", "もんく", (1,))
+    snapshot = DictionaryService.pitch_snapshot
+    attempts = 0
+
+    @contextmanager
+    def conflict_once(
+        service: DictionaryService, *, timeout: float = 2.0
+    ) -> Iterator[PitchSnapshot]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise DictionaryError(ErrorKind.CONFLICT, "Словарь менялся.")
+        with snapshot(service, timeout=timeout) as value:
+            yield value
+
+    monkeypatch.setattr(DictionaryService, "pitch_snapshot", conflict_once)
+    assert _payloads(_show(card_pitch.CardPitch(), QUERY, data))[0]["tones"] == ["H", "L", "L"]
+    assert attempts == 2
 
 
 def test_card_runtime() -> None:

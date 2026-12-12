@@ -45,6 +45,20 @@ def _write(path: Path, value: object) -> None:
     print(serialized)
 
 
+def _write_card_batch(output: Path, summary: object, registry: object) -> None:
+    serialized = json.dumps(summary, ensure_ascii=False, indent=2)
+    with TemporaryDirectory(dir=output.parent) as work:
+        stage = Path(work)
+        (stage / "card-batch.json").write_text(serialized + "\n", encoding="utf-8")
+        (stage / "guid-registry.json").write_text(
+            json.dumps(registry, ensure_ascii=False), encoding="utf-8"
+        )
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(output)
+        stage.rename(output)
+    print(serialized)
+
+
 def _sha(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
@@ -282,6 +296,12 @@ def _capture(args: argparse.Namespace) -> None:
     if args.mode != "native" and (args.font or args.anki_dark):
         raise ValueError("Параметры --font и --anki-dark применяются в режиме native.")
     inputs = _inputs(args.inputs)
+    if (
+        args.mode == "native"
+        and inputs.get("pitch_mutations")
+        and inputs.get("pitch_count", 1) == 0
+    ):
+        raise ValueError("Для pitch_mutations укажите положительный pitch_count.")
     source = _source_state()
     args.output.mkdir(parents=True, exist_ok=True)
     if any(args.output.iterdir()):
@@ -584,7 +604,9 @@ def _card_batch(args: argparse.Namespace) -> None:
         if "user" in snapshots:
             user = _user_pairs(users(snapshots["user"]))
 
-        args.output.mkdir(parents=True, exist_ok=False)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        if args.output.exists() or args.output.is_symlink():
+            raise FileExistsError(args.output)
         data = Path(work) / "dict"
         service = DictionaryService(data)
         for name in ("kanjium", "jmdict"):
@@ -629,8 +651,8 @@ def _card_batch(args: argparse.Namespace) -> None:
             )
     coverage = _coverage(registry)
     _check_coverage(coverage, reference["criteria"])
-    _write(
-        args.output / "card-batch.json",
+    _write_card_batch(
+        args.output,
         {
             **coverage,
             "level": "pending_field + CardPitch.show",
@@ -641,9 +663,7 @@ def _card_batch(args: argparse.Namespace) -> None:
             "sources": reference["sources"],
             "source": _source_state(),
         },
-    )
-    (args.output / "guid-registry.json").write_text(
-        json.dumps(registry, ensure_ascii=False), encoding="utf-8"
+        registry,
     )
 
 
