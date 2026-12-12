@@ -1,4 +1,4 @@
-FROM ghcr.io/renovatebot/renovate:45.25.3@sha256:46f9ee693b7dddb57e3587998ad9897b0101a494787a0a5d5bfc6e305e91bd18
+FROM ghcr.io/renovatebot/renovate:45.30.7@sha256:7f018b3669fe67ca0ca8b9d7cd01788ec1f1a4bbb808fa472bdc28ce15419492
 
 # Тот же непривилегированный пользователь, что и по умолчанию в образе Renovate
 # (USER 12021 в tools/docker/Dockerfile); стенду права root не нужны.
