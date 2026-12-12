@@ -7,7 +7,7 @@ owner of the acceptance criteria is [visual acceptance](visual-acceptance.md),
 and the conditions of a frame are owned by
 [visual workflow](visual-workflow.md); this file does not restate them.
 
-The skill is environment independent. The capabilities below are what the loop
+The skill is independent of the agent environment. The capabilities below are what the loop
 needs; the named tools are the preferred implementations in the current
 environment, not a hard requirement. Discover the actual tool names, argument
 schemas and availability in the running session before relying on any of them;
@@ -19,29 +19,29 @@ into the task notes.
 
 | Capability | What it answers | Preferred implementation here |
 | --- | --- | --- |
-| Perception of images | What does this frame actually show, and what is wrong with it? | The agent's available image-perception capability, supported by local crops, measurements and image comparisons when needed. |
+| Image perception | What does this frame actually show, and which visual defects does it contain? | The agent's available image-perception capability, supported by local crops, measurements and image comparisons when needed. |
 | Design criticism and shaping | Is the design direction right, and which concrete changes follow? | The visual review method of this skill; Impeccable playbooks when available and relevant. |
-| Framework documentation and component correctness | Is this component written the way the framework intends, and is the documentation current? | Svelte MCP: section listing, documentation retrieval, and the component analysis such as `svelte-autofixer`. |
-| Code navigation and impact | Where is this symbol used, and what does a change reach? | Serena for semantic questions; text search for markup, classes and custom properties. |
-| Past decisions | What was agreed earlier about this surface, and is it still valid? | Hindsight project memory, checked against the current sources. |
+| Framework documentation and component correctness | Is this component written the way the framework intends, and is the documentation current? | Current framework documentation and component analysis, preferably through Svelte MCP (for example, `svelte-autofixer`). |
+| Code navigation and impact | Where is this symbol used, and what does a change reach? | Semantic navigation, preferably through Serena; text search for markup, classes and custom properties. |
+| Past decisions | What was agreed earlier about this surface, and is it still valid? | Retrieval of project decisions, preferably through Hindsight, verified against the current sources. |
 | Reproducible renders and interaction | What does the built interface look like in a controlled state? | The project's visual stand for reproducible evidence; Playwright CLI for interactive browser work when needed. |
-| Native proof | What does the real Anki window, the real dialog and the real card look like? | Anki Desktop with Qt WebEngine, in the stand's native mode inside its Linux container. |
+| Native proof | What do the actual Anki window, native dialog and rendered card look like? | Anki Desktop with Qt WebEngine, in the stand's native mode inside its Linux container. |
 | Functional confirmation | Does the feature still work, and is the plot semantically correct? | The project's own checks. |
 
-These names are discovery pointers, not a dependency: the role each of them
-plays is what the loop requires, and another permitted implementation of the
-same role with the same evidentiary strength is acceptable. Reading the code is
-not perception of images, and a type check is not the framework's component
+Named tools are discovery pointers, not additional dependencies. Another
+permitted implementation of the same capability is acceptable if it preserves
+the project contracts and provides equivalent evidence. Reading the code is
+not image perception, and a type check is not the framework's component
 analysis.
 
-## Perception of images
+## Image perception
 
 Every finding about the visual appearance of a frame must come from actually
 inspecting that image. Prefer the image-perception capability available in the
 current agent environment. An equivalent permitted image-analysis tool may be
 used when the agent cannot inspect the image directly.
 
-The capability is independent of the harness, model, provider and tool name.
+The requirement is independent of any specific harness, model, provider or tool.
 Discover and verify the actual available mechanism before relying on it. Do not
 assume that producing a screenshot, receiving its path or reading a textual
 description means that its visual contents have been inspected.
@@ -80,9 +80,8 @@ Record the route used to inspect the images with the evidence. Follow the
 external-service restrictions below, including when a capability is integrated
 into the current agent environment.
 
-If no permitted capability can actually inspect the images, report the visual
-analysis as not performed. The mandatory visual acceptance criteria remain
-outstanding.
+If no permitted capability can inspect the images, follow the unavailability
+procedure below; the visual acceptance criteria remain outstanding.
 
 ## What may be sent to an external service
 
@@ -110,31 +109,29 @@ wider permission into a configured endpoint.
 ## Design criticism
 
 The visual review method of this skill is the primary design-analysis contract.
-An available external design skill is an additional critic and shaper, not the
-source of truth. Impeccable is one suitable implementation.
+An external design skill can provide supplementary critique and design guidance,
+but it is not the source of truth. Discover the capabilities that are actually
+available before relying on them. Their absence does not block design work or
+change the project's acceptance criteria.
 
-Discover whether it is available before relying on its playbooks. Its absence
-does not block design work or change the project's acceptance criteria.
-When Impeccable is available and relevant, apply the following guidance:
+Apply the following constraints to any external design-analysis tool or skill:
 
-- Use its critique and shaping playbooks when the direction is unclear or when an
-  independent judgement of the hierarchy, composition and usability is worth
-  having.
-- Use the targeted refinement playbooks — layout, typography, distillation,
-  clarity, colour, adaptation, hardening — when a specific finding maps onto one
-  of them.
-- Use its technical audit and final polish as an additional pass, after the
-  visual findings of this loop, not instead of them.
-- Do not run its whole command set on every task. Load the one playbook the
-  current decision needs.
-- Its recommendations are advice for a desktop settings window inside a desktop
-  application. Check applicability: responsive-web patterns, marketing
-  composition and motion suggestions rarely transfer to a fixed Qt window.
-- Its anti-pattern detector is a useful additional check of source files. An
-  empty detector result is not visual acceptance: the detector does not judge
-  composition, spacing or the rendered result.
-- Do not let it create or overwrite the project's canonical design or product
-  files as a side effect of a visual task.
+- Use only the capabilities relevant to the current decision; do not run the
+  entire toolset by default.
+- Check whether its recommendations apply to the project's desktop interface:
+  responsive-web patterns, marketing composition and motion suggestions rarely
+  transfer to a fixed Qt window.
+- Treat technical audits, anti-pattern detection and final polish as additional
+  checks, not substitutes for visual analysis and acceptance. A clean detector
+  result does not establish composition, spacing or rendered quality.
+- Do not allow the tool to create or overwrite canonical design or product files
+  as a side effect outside the authorised scope.
+
+Impeccable is one suitable implementation. When it is available and relevant,
+use its critique and shaping playbooks for direction and independent judgement,
+its targeted refinement playbooks for specific findings, and its technical audit
+and final polish after the visual analysis. Discover the relevant playbook in
+the installed skill rather than maintaining a command catalogue here.
 
 ## Framework documentation and component correctness
 
@@ -208,11 +205,16 @@ interaction, focus, hover, scrolling, dialogs, theme changes and error states
 when they are relevant to the assignment. Inspect DOM geometry, computed styles,
 console output and network activity when they answer a concrete question.
 
-Use a separate task-scoped browser session and controlled inputs. Keep its
-artifacts in the appropriate local task area. Do not attach to an existing
-personal browser profile or reuse its authentication state without permission.
-Close the task-owned session when it is no longer needed; do not close unrelated
-sessions.
+Use a separate task-scoped browser session and controlled inputs. Before use,
+establish where the tool writes task artefacts and configure its supported
+output location or invocation so that generated snapshots, screenshots, traces,
+logs and saved session state remain in the permitted local task area, as defined
+by `AGENTS.md`. Verify the actual output location; do not leave generated task
+artefacts elsewhere in the working tree or track them in Git. Avoid collecting
+authentication state or other sensitive material unless necessary and authorised.
+Do not attach to an existing personal browser profile or reuse its authentication
+state without permission. Close the task-owned session when it is no longer
+needed; do not close unrelated sessions.
 
 Accessibility snapshots help navigate and understand the page. They are not
 screenshots. After a meaningful visual change, capture the affected state and
@@ -224,10 +226,8 @@ Use the project's documented local serving and rendering mechanisms. For
 isolated experiments, use a permitted loopback HTTP server when appropriate
 rather than weakening browser security restrictions.
 
-If Playwright CLI is unavailable or cannot reach the required state, use a
-permitted equivalent browser-automation mechanism that preserves the required
-build, scenario, engine and capture conditions. A missing CLI does not remove
-the visual requirement.
+If Playwright CLI is unavailable or unsuitable for the required state, follow
+the unavailability procedure below; the visual requirement remains.
 
 - Use the documented capture commands with the documented scenario names.
 - For a state that the registry does not cover yet, the state must still be
@@ -290,8 +290,9 @@ and repeating an action that has already failed proves nothing new.
   an inspected image produced through a permitted capture path. If no permitted
   way exists, the visual analysis is not performed: record it as not performed
   instead of substituting a description of the code.
-- Interactive browser automation unavailable: use the project stand's existing
-  capabilities or another permitted mechanism that preserves the required
+- Interactive browser automation unavailable or unable to reach the required
+  state: use the project stand's existing capabilities or another permitted
+  mechanism that preserves the required build, scenario, engine and capture
   conditions. Record any affected state that could not be reached and inspected.
 - Design skill unavailable: proceed with the method of this skill. Its absence is
   not a defect of the task and does not remove the visual requirements.
@@ -305,11 +306,11 @@ and repeating an action that has already failed proves nothing new.
   [visual acceptance](visual-acceptance.md) defines what stays open and what is
   recorded; the criteria are not weakened to close it.
 
-Turn to the owner only when a genuinely unavailable fact, his permission or a
-decision that is exclusively his is needed, or when the absence of any reasonable
-permitted path is proven and his answer can help. Do not ask him to choose a
-tool, a wording or an ordinary technical solution, and do not use a question as a
-substitute for the search.
+Turn to the owner only when a necessary fact cannot be obtained, an explicit
+permission or decision reserved to the owner is required, or no reasonable
+permitted alternative can be found and the owner's answer can help. Do not ask
+the owner to choose a tool, wording or an ordinary technical solution, and do
+not use a question as a substitute for the search.
 
 ## Boundaries
 
