@@ -399,35 +399,19 @@ def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
         return None
     if html.endswith(raw):
         return raw, marked
+    return _confirmed_type_answer_side(html, raw, marked)
+
+
+def _confirmed_type_answer_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
     match = _TYPE_ANSWER.search(raw)
     marked_match = _TYPE_ANSWER.search(marked)
     if match is None or marked_match is None or marked_match.group() != match.group():
         return None
     before, after = raw[: match.start()], raw[match.end() :]
     if not html.endswith(after):
-        separator = "<hr id=answer>"
-        marked_after = marked[marked_match.end() :]
-        if not after.startswith(separator) or not marked_after.startswith(separator):
-            return None
-        tail = after[len(separator) :]
-        if tail and not html.endswith(tail):
-            return None
-        end = len(html) - len(tail) if tail else len(html)
-        if before:
-            start = html.find(before, 0, end)
-            if start < 0 or html.find(before, start + len(before), end) >= 0:
-                return None
-        else:
-            start = 0
-        separator_start = html.find(separator, start + len(before), end)
-        if separator_start < 0:
-            return None
-        if html.find(separator, separator_start + len(separator), end) >= 0:
-            return None
-        replacement = html[start + len(before) : end]
-        raw = html[start:]
-        marked = marked[: marked_match.start()] + replacement + marked_after[len(separator) :]
-        return (raw, marked) if html.endswith(raw) else None
+        return _confirmed_side_with_moved_answer_separator(
+            html, before, after, marked, marked_match
+        )
     end = len(html) - len(after) if after else len(html)
     if before:
         start = html.find(before, 0, end)
@@ -438,6 +422,38 @@ def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
         replacement = html[:end]
     raw = before + replacement + after
     marked = marked[: marked_match.start()] + replacement + marked[marked_match.end() :]
+    return (raw, marked) if html.endswith(raw) else None
+
+
+def _confirmed_side_with_moved_answer_separator(
+    html: str,
+    before: str,
+    after: str,
+    marked: str,
+    marked_match: re.Match[str],
+) -> tuple[str, str] | None:
+    separator = "<hr id=answer>"
+    marked_after = marked[marked_match.end() :]
+    if not after.startswith(separator) or not marked_after.startswith(separator):
+        return None
+    tail = after[len(separator) :]
+    if tail and not html.endswith(tail):
+        return None
+    end = len(html) - len(tail) if tail else len(html)
+    if before:
+        start = html.find(before, 0, end)
+        if start < 0 or html.find(before, start + len(before), end) >= 0:
+            return None
+    else:
+        start = 0
+    separator_start = html.find(separator, start + len(before), end)
+    if separator_start < 0:
+        return None
+    if html.find(separator, separator_start + len(separator), end) >= 0:
+        return None
+    replacement = html[start + len(before) : end]
+    raw = html[start:]
+    marked = marked[: marked_match.start()] + replacement + marked_after[len(separator) :]
     return (raw, marked) if html.endswith(raw) else None
 
 
