@@ -38,22 +38,26 @@ def test_transfer(tmp_path: Path) -> None:
     new = tmp_path / "new"
     target = DictionaryService(new)
     load = [*args, "import", "--input", str(path), "--data-dir", str(new), "--json"]
-    assert main(load) == 0 and not new.exists()
+    assert main(load) == 0
+    assert not new.exists()
     assert main([*load, "--apply"]) == 0
     assert target.user_entries() == (first, other)
     assert main([*load, "--apply"]) == 0
     stale = target.user_entries_snapshot()
     target.save_user_entries([UserEntry("雨", "あめ", (0,))], previous=other)
+    keys = frozenset({other.key})
     with pytest.raises(DictionaryError):
-        target.save_user_entries([other], expected=stale, replacements=frozenset({other.key}))
+        target.save_user_entries([other], expected=stale, replacements=keys)
     before = target.user_entries()
-    assert main([*load, "--apply"]) == 5 and target.user_entries() == before
+    assert main([*load, "--apply"]) == 5
+    assert target.user_entries() == before
     assert main([*load, "--apply", "--replace", "雨", "あめ"]) == 0
     assert target.user_entries() == (first, other)
     doc = json.loads(path.read_bytes())
     doc["entries"].append({"term": "例", "reading": "れい", "positions": [99]})
     path.write_text(json.dumps(doc), "utf-8")
-    assert main([*load, "--apply"]) == 5 and target.user_entries() == (first, other)
+    assert main([*load, "--apply"]) == 5
+    assert target.user_entries() == (first, other)
 
 
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -87,18 +91,21 @@ def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         == 5
     )
     assert json.loads(capsys.readouterr().out)["complete"]
-    assert not tracemalloc.is_tracing() and current.get() is None
+    assert not tracemalloc.is_tracing()
+    assert current.get() is None
     assert [
         (r["code"], r["result"]) for r in map(json.loads, out.read_bytes().splitlines())
     ] == rows
     events = list(map(json.loads, trace.read_bytes().splitlines()))
-    assert events[-1]["complete"] and events[-1]["counts"]["sql.plan"] == 1
+    assert events[-1]["complete"]
+    assert events[-1]["counts"]["sql.plan"] == 1
     assert all(e["request_id"] == "0" for e in events[:-1])
     assert "雨" not in json.dumps(events, ensure_ascii=False)
     assert main(cmd) == 4
     before = out.read_bytes()
     assert main(["pitch", "analyze", "あめ{雨}", *common, "--trace-output", str(out)]) == 4
-    assert out.read_bytes() == before and current.get() is None
+    assert out.read_bytes() == before
+    assert current.get() is None
 
 
 @pytest.mark.parametrize("data", ["", "null", "{", "{}"])
@@ -119,7 +126,8 @@ def test_bounds(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     )
     assert json.loads(capsys.readouterr().out)["status"] == "invalid_input"
     event, summary = map(json.loads, path.read_bytes().splitlines())
-    assert not summary["complete"] and summary["dropped"] > 0
+    assert not summary["complete"]
+    assert summary["dropped"] > 0
     assert event["trace_id"] == summary["trace_id"]
     assert current.get() is None
 
@@ -170,3 +178,14 @@ def test_doctor_and_private_trace(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert any("雨" in str(e.get("fields")) for e in events)
     assert events[-1]["complete"]
     assert current.get() is None
+
+
+def test_path_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "work"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    args = ["config", "reset", "display.corner_radius", "--config"]
+    assert main([*args, "../outside.json"]) == 2
+    assert not (tmp_path / "outside.json").exists()
+    assert main([*args, "settings.json"]) == 0
+    assert (folder / "settings.json").is_file()

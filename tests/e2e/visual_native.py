@@ -645,6 +645,31 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
         _capture_card(mw, reports / "pitch-reviewer-back.png", review_surface)
         assert original.render_output() is cached
 
+        if repeats := settings.get("review_repeats"):
+            trace = active_trace.get()
+            assert trace
+            # При повторе не дублируем содержимое карточки и SQL каждой итерации.
+            trace.detailed = False
+            try:
+                for number in range(repeats):
+                    with operation("reviewer", "repeat", str(number), source="anki"):
+                        reviewer._showQuestion()
+                        review_surface.wait(
+                            "document.documentElement.dataset.toolkitSide === 'reviewQuestion'"
+                        )
+                        reviewer._showAnswer()
+                        review_surface.wait(
+                            "document.documentElement.dataset.toolkitSide === 'reviewAnswer'"
+                        )
+                        shown = _pitch_metrics(review_surface, expected)
+                        assert [c["data"] for c in shown] == [
+                            c["data"] for c in result["reviewer_back"]
+                        ]
+                        assert original.render_output() is cached
+            finally:
+                trace.detailed = True
+            result["review_repeats"] = repeats
+
         manager = mw.addonManager
         stored = manager.getConfig(_module)
         disabled = Config.from_mapping(stored).to_mapping()

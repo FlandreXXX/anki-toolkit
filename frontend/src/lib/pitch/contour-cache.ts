@@ -8,8 +8,8 @@ let fontSet: FontFaceSet | undefined;
 
 export function inspectPitch(event: string, value?: unknown, instance?: string) {
   try {
-    const observe = (globalThis as { atkObservePitch?: (name: string, data: unknown, instance?: string) => void }).atkObservePitch;
-    if (observe) observe(event, value === undefined ? null : JSON.parse(JSON.stringify(value)), instance);
+    const observe = (globalThis as { atkObservePitch?: (name: string, data: string, instance?: string) => void }).atkObservePitch;
+    if (observe) observe(event, JSON.stringify(value ?? null), instance);
   } catch {
     // Ошибка наблюдателя не должна прерывать рендер.
   }

@@ -54,20 +54,20 @@ class Trace:
         span, parent = _span.get()
         if component == "card" and name == "html":
             self.shows[str(fields["context"])] = span
-        record = dict(
-            version=1,
-            trace_id=self.id,
-            span_id=span,
-            parent_id=parent,
-            sequence=self.sequence,
-            time_ns=perf_counter_ns(),
-            source=source,
-            component=component,
-            name=name,
-            outcome=outcome,
-            request_id=request,
-            fields=fields,
-        )
+        record = {
+            "version": 1,
+            "trace_id": self.id,
+            "span_id": span,
+            "parent_id": parent,
+            "sequence": self.sequence,
+            "time_ns": perf_counter_ns(),
+            "source": source,
+            "component": component,
+            "name": name,
+            "outcome": outcome,
+            "request_id": request,
+            "fields": fields,
+        }
         line = (json.dumps(record, default=str, separators=(",", ":")) + "\n").encode()
         if len(self.data) + len(line) > self.size:
             self.dropped += 1
@@ -80,14 +80,14 @@ class Trace:
             file.write(
                 (
                     json.dumps(
-                        dict(
-                            version=1,
-                            trace_id=self.id,
-                            summary=True,
-                            counts=self.counts,
-                            dropped=self.dropped,
-                            complete=not self.dropped,
-                        )
+                        {
+                            "version": 1,
+                            "trace_id": self.id,
+                            "summary": True,
+                            "counts": self.counts,
+                            "dropped": self.dropped,
+                            "complete": not self.dropped,
+                        }
                     )
                     + "\n"
                 ).encode()

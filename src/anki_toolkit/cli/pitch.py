@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from anki_toolkit.core.config import DictionariesConfig
 
+from .arguments import local_path
 from .dictionary import EXIT_INVALID, EXIT_NOT_FOUND, EXIT_UNAVAILABLE, error_code, match_payload
 
 if TYPE_CHECKING:
@@ -28,17 +29,17 @@ def add_commands(
     add_common(command)
     batch = actions.add_parser("analyze-batch", help="пакетный анализ JSONL")
     add_common(batch)
-    batch.add_argument("--input", type=Path, required=True)
-    batch.add_argument("--output", type=Path, required=True)
+    batch.add_argument("--input", type=local_path, required=True)
+    batch.add_argument("--output", type=local_path, required=True)
     batch.add_argument("--problems", action="store_true")
     for action in (command, batch):
-        action.add_argument("--trace-output", type=Path)
+        action.add_argument("--trace-output", type=local_path)
         action.add_argument("--trace-component", action="append", default=[])
         action.add_argument("--trace-request", action="append", default=[])
         action.add_argument("--trace-limit", type=int, default=10000)
         action.add_argument("--trace-bytes", type=int, default=4194304)
         action.add_argument("--detailed", action="store_true")
-        action.add_argument("--profile", type=Path)
+        action.add_argument("--profile", type=local_path)
 
 
 def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | RequestAnalysis]:
@@ -77,8 +78,12 @@ def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | Request
             reason=result.diagnostic.code if result.diagnostic else None,
             analysis=json_document(result) if trace.detailed else None,
         )
+    return _result_code(result), result
+
+
+def _result_code(result: Analysis | RequestAnalysis) -> int:
     if result.diagnostic is not None and result.diagnostic.dictionary_kind is not None:
-        return error_code(result.diagnostic.dictionary_kind), result
+        return error_code(result.diagnostic.dictionary_kind)
     return {
         "found": 0,
         "not_found": EXIT_NOT_FOUND,
@@ -99,7 +104,7 @@ def run(value: str, config: DictionariesConfig) -> tuple[int, Analysis | Request
             ),
             default=EXIT_UNAVAILABLE,
         ),
-    }[result.status], result
+    }[result.status]
 
 
 def json_document(result: Analysis | RequestAnalysis) -> dict[str, Any]:

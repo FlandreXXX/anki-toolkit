@@ -33,7 +33,7 @@ def change(args: argparse.Namespace, config: Config) -> dict[str, Any]:
     )
     updated = Config.from_mapping(data)
     save_config_file(args.config, updated)
-    return dict(version=1, applied=True, config=updated.to_mapping())
+    return {"version": 1, "applied": True, "config": updated.to_mapping()}
 
 
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -43,21 +43,8 @@ def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int, dict[str, Any]]:
-    if not args.data_dir and not args.config:
-        raise ValueError
-    snapshot = service.user_entries_snapshot()
-    stored, entries = snapshot
-    result: dict[str, Any] = dict(
-        version=1, applied=False, previous_semantics=stored.user_contours if stored else None
-    )
-    if args.user_command == "export":
-        with args.output.open("x", encoding="utf-8") as file:
-            json.dump(
-                dict(version=1, semantics="current", entries=[asdict(e) for e in entries]), file
-            )
-        return 0, result | dict(count=len(entries))
-    with args.input.open("rb") as file:
+def _load_entries(path: Path) -> list[UserEntry]:
+    with path.open("rb") as file:
         raw = file.read(16777217)
     if len(raw) > 16777216:
         raise ValueError
@@ -71,24 +58,44 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
         or not isinstance(doc["entries"], list)
     ):
         raise ValueError
-    existing = {e.key: e for e in entries}
-    allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
-    changes: list[UserEntry] = []
-    conflicts = []
-    seen = set()
-    replace = set()
-    for i, item in enumerate(doc["entries"]):
+    result = []
+    for item in doc["entries"]:
         if (
             not isinstance(item, dict)
             or set(item) != {"term", "reading", "positions"}
             or not isinstance(item["positions"], list)
         ):
             raise ValueError
-        entry = validated(item["term"], item["reading"], tuple(item["positions"]))
+        result.append(validated(item["term"], item["reading"], tuple(item["positions"])))
+    return result
+
+
+def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int, dict[str, Any]]:
+    snapshot = service.user_entries_snapshot()
+    stored, entries = snapshot
+    result: dict[str, Any] = {
+        "version": 1,
+        "applied": False,
+        "previous_semantics": stored.user_contours if stored else None,
+    }
+    if args.user_command == "export":
+        with args.output.open("x", encoding="utf-8") as file:
+            json.dump(
+                {"version": 1, "semantics": "current", "entries": [asdict(e) for e in entries]},
+                file,
+            )
+        return 0, result | {"count": len(entries)}
+    drafts = _load_entries(args.input)
+    existing = {e.key: e for e in entries}
+    allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
+    seen = {entry.key for entry in drafts}
+    if len(seen) != len(drafts) or not allowed <= seen & existing.keys():
+        raise ValueError
+    changes: list[UserEntry] = []
+    conflicts = []
+    replace = set()
+    for i, entry in enumerate(drafts):
         key = entry.key
-        if key in seen:
-            raise ValueError
-        seen.add(key)
         if existing.get(key) == entry:
             continue
         if key in existing:
@@ -97,8 +104,6 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
                 continue
             replace.add(key)
         changes.append(entry)
-    if allowed - seen or allowed - existing.keys():
-        raise ValueError
     result.update(
         add=len(changes) - len(replace),
         replace=len(replace),
@@ -135,7 +140,7 @@ def requests(path: Path):
 def batch(args: argparse.Namespace, config: Config) -> tuple[int, dict[str, Any]]:
     counts: Counter[str] = Counter()
     code = 0
-    summary: dict[str, Any] = dict(version=1, counts=counts, complete=False)
+    summary: dict[str, Any] = {"version": 1, "counts": counts, "complete": False}
     try:
         with args.output.open("x", encoding="utf-8") as file:
             for index, (key, value) in enumerate(requests(args.input)):
@@ -146,13 +151,13 @@ def batch(args: argparse.Namespace, config: Config) -> tuple[int, dict[str, Any]
                 if not args.problems or result.status != "found":
                     file.write(
                         json.dumps(
-                            dict(
-                                version=1,
-                                id=key,
-                                index=index,
-                                code=status,
-                                result=pitch.json_document(result),
-                            )
+                            {
+                                "version": 1,
+                                "id": key,
+                                "index": index,
+                                "code": status,
+                                "result": pitch.json_document(result),
+                            }
                         )
                         + "\n"
                     )
@@ -161,10 +166,10 @@ def batch(args: argparse.Namespace, config: Config) -> tuple[int, dict[str, Any]
         if not counts:
             raise ValueError
     except (ValueError, RecursionError):
-        return 5, summary | dict(error="invalid_input", line=counts.total() + 1)
+        return 5, summary | {"error": "invalid_input", "line": counts.total() + 1}
     except (OSError, KeyboardInterrupt):
-        return 4, summary | dict(error="io_or_cancelled")
-    return code, summary | dict(complete=True)
+        return 4, summary | {"error": "io_or_cancelled"}
+    return code, summary | {"complete": True}
 
 
 def doctor(config: Config, args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -195,32 +200,33 @@ def doctor(config: Config, args: argparse.Namespace) -> tuple[int, dict[str, Any
     }
     if args.data_dir:
         origins["dictionaries.data_dir"] = "override"
-    info: dict[str, Any] = dict(
-        installed=installed,
-        origins=origins,
-        effective=effective,
-        version=1,
-        package=__version__,
-        module=__package__,
-        python=sys.version.split()[0],
-        sqlite=sqlite3.sqlite_version,
-        missing_resources=missing,
-        configuration="file" if args.config else "defaults",
-        data_dir="override" if args.data_dir else "configured" if path else "unset",
-    )
+    directory = "configured" if path else "unset"
+    info: dict[str, Any] = {
+        "installed": installed,
+        "origins": origins,
+        "effective": effective,
+        "version": 1,
+        "package": __version__,
+        "module": __package__,
+        "python": sys.version.split()[0],
+        "sqlite": sqlite3.sqlite_version,
+        "missing_resources": missing,
+        "configuration": "file" if args.config else "defaults",
+        "data_dir": "override" if args.data_dir else directory,
+    }
     try:
         info["sources"] = [
-            dict(priority=s.priority, state=s.state, issue=s.issue, format=s.source.format)
+            {"priority": s.priority, "state": s.state, "issue": s.issue, "format": s.source.format}
             for s in service.list()
         ]
         with service.pitch_snapshot() as snapshot:
             info["generation"] = sha256(repr(snapshot.generation).encode()).hexdigest()
     except DictionaryError as error:
-        return 4, info | dict(ready=False, reason=error.kind)
+        return 4, info | {"ready": False, "reason": error.kind}
     ready = (
         bool(info["sources"])
         and all(s["state"] == "installed" for s in info["sources"])
         and not missing
         and installed == __version__
     )
-    return (0 if ready else 4), info | dict(ready=ready)
+    return (0 if ready else 4), info | {"ready": ready}

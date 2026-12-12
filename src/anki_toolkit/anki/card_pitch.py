@@ -268,20 +268,24 @@ def _prepare(output: Any, context: Any) -> None:
     for key in ("qfmt", "afmt"):
         probe._template[key] = _SLOT.sub(slot, probe._template[key])
     counts = [probe._template[key].count(token) for key in ("qfmt", "afmt")]
+    if not any(counts):
+        outcome = "missing"
+    elif max(counts) > 2 * _MAX_FIELDS:
+        outcome = "limit"
+    else:
+        outcome = "detected"
     if trace := active_trace.get():
-        trace.event(
-            "card",
-            "slots",
-            "missing"
-            if not any(counts)
-            else "limit"
-            if max(counts) > 2 * _MAX_FIELDS
-            else "detected",
-            source="anki",
-            counts=[n // 2 for n in counts],
-        )
-    if not any(counts) or max(counts) > 2 * _MAX_FIELDS:
-        return
+        trace.event("card", "slots", outcome, source="anki", counts=[n // 2 for n in counts])
+    if outcome == "detected":
+        _project_sides(output, context, probe, card, token)
+
+
+def _projection_event(side: str, outcome: str) -> None:
+    if trace := active_trace.get():
+        trace.event("card", "projection", outcome, source="anki", side=side)
+
+
+def _project_sides(output: Any, context: Any, probe: Any, card: Any, token: str) -> None:
     # Повторный запуск чужих фильтров мог бы иметь побочные эффекты.
     partial = probe._partially_render()
     prepared = {}
@@ -289,8 +293,7 @@ def _prepare(output: Any, context: Any) -> None:
     for key, nodes in (("question_text", partial.qnodes), ("answer_text", partial.anodes)):
         text = _join_nodes(nodes, front)
         if text is None:
-            if trace:
-                trace.event("card", "prepare", "filter", source="anki", side=key)
+            _projection_event(key, "filter")
             return
         text = (
             context.col()
@@ -299,18 +302,10 @@ def _prepare(output: Any, context: Any) -> None:
         )
         raw = getattr(output, key)
         if text.replace(token, "") != raw:
-            if trace:
-                trace.event("card", "prepare", "mismatch", source="anki", side=key)
+            _projection_event(key, "mismatch")
             return
         marked = _project(text, raw, token)
-        if trace:
-            trace.event(
-                "card",
-                "projection",
-                "marked" if marked != raw else "unresolved",
-                source="anki",
-                side=key,
-            )
+        _projection_event(key, "marked" if marked != raw else "unresolved")
         if marked != raw:
             prepared[key == "answer_text"] = (raw, marked)
         front = text
@@ -358,6 +353,11 @@ def _readings_html(readings: tuple[CardReading, ...], display: DisplayConfig | N
     return " ".join(parts)
 
 
+def _trace_failure(error: DictionaryError, retry: bool) -> None:
+    if trace := active_trace.get():
+        trace.event("card", "retry" if retry else "fallback", error.kind, source="anki")
+
+
 class CardPitch:
     def __init__(self) -> None:
         self._generation: tuple[object, ...] | None = None
@@ -391,6 +391,11 @@ class CardPitch:
             self._cache.move_to_end(field)
             return cached
         result = _analyze(field, snapshot)
+        self._remember(field, result)
+        return result
+
+    def _remember(self, field: str, result: CardAnalysis) -> None:
+        trace = active_trace.get()
         if not result.errors and (
             len(field) + sum(len(row.text) + len(row.tones) for row in result.readings)
             <= _CACHE_TEXT_LIMIT
@@ -404,7 +409,6 @@ class CardPitch:
                 self._cache.popitem(last=False)
         elif trace:
             trace.event("cache", "bypass", "error" if result.errors else "size", source="anki")
-        return result
 
     def show(self, html: str, config: Config, path: Path) -> str:
         if not _FIELD.search(html):
@@ -432,14 +436,9 @@ class CardPitch:
                     )
             except DictionaryError as error:
                 self.clear()
-                if trace := active_trace.get():
-                    trace.event(
-                        "card",
-                        "retry" if error.kind == ErrorKind.CONFLICT and not retried else "fallback",
-                        error.kind,
-                        source="anki",
-                    )
-                if error.kind == ErrorKind.CONFLICT and not retried:
+                retry = error.kind == ErrorKind.CONFLICT and not retried
+                _trace_failure(error, retry)
+                if retry:
                     retried = True
                     continue
                 if error.kind != ErrorKind.STORAGE_MISSING:
@@ -551,6 +550,33 @@ def _confirmed_side_with_moved_answer_separator(
     return (raw, marked) if html.endswith(raw) else None
 
 
+def _render_side(
+    html: str,
+    card: Any,
+    context: str,
+    renderer: CardPitch,
+    get_config: Callable[[], Config],
+    get_path: Callable[[Config], Path],
+) -> str:
+    side = getattr(card, "_atk_fields", {}).get(context.endswith("Answer"))
+    if not side:
+        if trace := active_trace.get():
+            trace.event("card", "confirm", "missing", source="anki")
+        return html
+    confirmed = _confirmed_side(html, *side)
+    if confirmed is None:
+        if trace := active_trace.get():
+            trace.event("card", "confirm", "incompatible", source="anki")
+        return html
+    raw, marked = confirmed
+    try:
+        config = get_config()
+    except (ConfigError, ValueError):
+        _LOG.exception("Не удалось прочитать настройки рендера карточки.")
+        return html
+    return html.removesuffix(raw) + renderer.show(marked, config, get_path(config))
+
+
 def register(
     get_config: Callable[[], Config],
     get_path: Callable[[Config], Path],
@@ -575,37 +601,17 @@ def register(
     def show(html: str, card: Any, context: str) -> str:
         if trace := active_trace.get():
             with operation("card", "show", source="anki"):
-                result = render(html, card, context)
+                result = _render_side(html, card, context, renderer, get_config, get_path)
                 trace.event(
                     "card",
                     "html",
                     "unchanged" if result == html else "changed",
                     source="anki",
                     context=context,
-                    before=html if trace.detailed else None,
-                    after=result if trace.detailed else None,
+                    **({"before": html, "after": result} if trace.detailed else {}),
                 )
                 return result
-        return render(html, card, context)
-
-    def render(html: str, card: Any, context: str) -> str:
-        side = getattr(card, "_atk_fields", {}).get(context.endswith("Answer"))
-        if not side:
-            if trace := active_trace.get():
-                trace.event("card", "confirm", "missing", source="anki")
-            return html
-        confirmed = _confirmed_side(html, *side)
-        if confirmed is None:
-            if trace := active_trace.get():
-                trace.event("card", "confirm", "incompatible", source="anki")
-            return html
-        raw, marked = confirmed
-        try:
-            config = get_config()
-        except (ConfigError, ValueError):
-            _LOG.exception("Не удалось прочитать настройки рендера карточки.")
-            return html
-        return html.removesuffix(raw) + renderer.show(marked, config, get_path(config))
+        return _render_side(html, card, context, renderer, get_config, get_path)
 
     def load_assets(content: Any, context: Any) -> None:
         if isinstance(context, contexts) and all((assets / name).is_file() for name in ASSET_NAMES):

@@ -122,6 +122,12 @@ def analyze(value: object, dictionary: PitchLookup) -> Analysis:
             status, original, parsed, morae, diagnostic=Diagnostic(lookup.status, message)
         )
 
+    return _choose(original, parsed, morae, lookup)
+
+
+def _choose(
+    original: str | None, parsed: PitchInput, morae: tuple[Mora, ...], lookup: LookupResult
+) -> Analysis:
     variants = tuple(_interpret_match(match, len(morae)) for match in lookup.matches)
     selected = select_variant(variants)
     if trace := active_trace.get():

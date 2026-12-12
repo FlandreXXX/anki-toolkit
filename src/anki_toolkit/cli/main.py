@@ -15,6 +15,7 @@ from anki_toolkit.core.config import Config, default_config, load_config_file
 from anki_toolkit.core.errors import ConfigError
 
 from . import dictionary, pitch
+from .arguments import local_path
 
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
@@ -185,7 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
         edit.add_argument("key")
         if action == "set":
             edit.add_argument("value")
-        edit.add_argument("-c", "--config", type=Path, required=True)
+        edit.add_argument("-c", "--config", type=local_path, required=True)
         edit.add_argument("--json", action="store_true")
         edit.set_defaults(data_dir=None)
     _add_common_options(commands.add_parser("doctor", help="проверить локальное окружение"))
@@ -246,7 +247,8 @@ def _mutation_report(report: dict[str, Any]) -> None:
         sys.stdout.flush()
     except OSError:
         sys.stderr.write(
-            json.dumps(dict(version=1, applied=report["applied"], error="report_failed")) + "\n"
+            json.dumps({"version": 1, "applied": report["applied"], "error": "report_failed"})
+            + "\n"
         )
         raise
 
@@ -298,7 +300,7 @@ def _run(args: argparse.Namespace) -> int:
             return code
     except ConfigError as error:
         if args.command == "doctor":
-            _print_json(dict(version=1, ready=False, reason="configuration"))
+            _print_json({"version": 1, "ready": False, "reason": "configuration"})
         else:
             _print_error(error, as_json=as_json)
         return EXIT_CONFIG_ERROR
@@ -373,7 +375,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return observe(args, _run)
         return _run(args)
     except (ValueError, RecursionError, OverflowError):
-        _print_json(dict(version=1, error="invalid_input"))
+        _print_json({"version": 1, "error": "invalid_input"})
         return 5
     except (OSError, KeyboardInterrupt):
         sys.stderr.write(

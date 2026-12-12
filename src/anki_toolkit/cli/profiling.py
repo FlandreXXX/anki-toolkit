@@ -57,23 +57,23 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
         profiler.dump_stats(str(args.profile / "profile.prof"))
         rows = sorted(profiler.getstats(), key=lambda row: row.inlinetime, reverse=True)
         top = [
-            dict(
-                function=getattr(row.code, "co_name", str(row.code)),
-                calls=row.callcount,
-                cpu_seconds=row.inlinetime,
-            )
+            {
+                "function": getattr(row.code, "co_name", str(row.code)),
+                "calls": row.callcount,
+                "cpu_seconds": row.inlinetime,
+            }
             for row in rows[:15]
         ]
         (args.profile / "summary.json").write_text(
             json.dumps(
-                dict(
-                    version=1,
-                    boundary=args.pitch_command,
-                    wall_ns=elapsed,
-                    python_bytes=used,
-                    peak_bytes=peak,
-                    top=top,
-                )
+                {
+                    "version": 1,
+                    "boundary": args.pitch_command,
+                    "wall_ns": elapsed,
+                    "python_bytes": used,
+                    "peak_bytes": peak,
+                    "top": top,
+                }
             ),
             encoding="utf-8",
         )

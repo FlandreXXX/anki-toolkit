@@ -3,12 +3,14 @@
 OBSERVE = """(() => {
   const events = [];
   window.atkEvents = events;
-  window.atkObservePitch = (name, data, instance) => {
+  window.atkObservePitch = (name, payload, instance) => {
+    const data = payload ? JSON.parse(payload) : null;
     if (events.length < 2048) events.push({name, data, instance, ms:performance.now()});
     else window.atkOverflow = true;
   };
   for (const kind of ['error','unhandledrejection'])
-    window.addEventListener(kind, e => window.atkObservePitch(kind,String(e.message || e.reason)));
+    window.addEventListener(kind, e =>
+      window.atkObservePitch(kind,JSON.stringify(String(e.message || e.reason))));
   window.atkObservePitch('observe');
 })()"""
 

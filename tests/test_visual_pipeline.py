@@ -52,3 +52,35 @@ def test_card_batch_publishes_all_outputs_after_writes_succeed(
     assert json.loads((output / "guid-registry.json").read_text(encoding="utf-8")) == [
         {"guid": "first"}
     ]
+
+
+@pytest.mark.parametrize("repeats", [True, -1, 501, 1])
+def test_review_repeats_require_inspection(tmp_path: Path, repeats: int) -> None:
+    from tests.e2e.visual import main
+
+    path = tmp_path / "inputs.json"
+    path.write_text(json.dumps({"review_repeats": repeats, "pitch_field": "test"}), "utf-8")
+    output = tmp_path / "frames"
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "capture",
+                "--mode",
+                "native",
+                "--scenarios",
+                "card-back",
+                "--theme",
+                "inherit",
+                "--dpi",
+                "96",
+                "--viewport",
+                "900",
+                "600",
+                "--inputs",
+                str(path),
+                "--output",
+                str(output),
+            ]
+        )
+    assert exc.value.code == 1
+    assert not output.exists()

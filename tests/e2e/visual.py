@@ -303,6 +303,21 @@ def _capture(args: argparse.Namespace) -> None:
         and inputs.get("pitch_count", 1) == 0
     ):
         raise ValueError("Для pitch_mutations укажите положительный pitch_count.")
+    repeats = inputs.get("review_repeats", 0)
+    if (
+        type(repeats) is not int
+        or not 0 <= repeats <= 500
+        or (
+            repeats
+            and not (
+                args.mode == "native"
+                and getattr(args, "inspect", False)
+                and inputs.get("pitch_field")
+                and "card-back" in names
+            )
+        )
+    ):
+        raise ValueError("Для 1–500 повторов нужны native, --inspect, pitch_field и card-back.")
     replay = None
     if getattr(args, "inspect", False) or getattr(args, "verify", None):
         replay = dict(
@@ -348,6 +363,7 @@ def _capture(args: argparse.Namespace) -> None:
             "pitch_field": inputs.get("pitch_field"),
             "pitch_count": inputs.get("pitch_count", 1),
             "pitch_front_count": inputs.get("pitch_front_count", 0),
+            "review_repeats": repeats,
             "pitch_selector": inputs.get("pitch_selector", "*"),
             "pitch_template": inputs.get("pitch_template"),
             "pitch_mutations": inputs.get("pitch_mutations", False),

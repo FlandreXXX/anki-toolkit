@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from anki_toolkit.core.config import DictionariesConfig
 from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
 
+from .arguments import local_path
+
 if TYPE_CHECKING:
     from anki_toolkit.dictionaries import DictionaryService
 
@@ -96,9 +98,9 @@ def add_commands(
         command = entries.add_parser(action, help=description, description=description)
         add_common(command)
         if action == "export":
-            command.add_argument("--output", type=Path, required=True)
+            command.add_argument("--output", type=local_path, required=True)
         elif action == "import":
-            command.add_argument("--input", type=Path, required=True)
+            command.add_argument("--input", type=local_path, required=True)
             command.add_argument("--apply", action="store_true")
             command.add_argument("--replace", nargs=2, action="append", default=[])
         elif action == "identify-contours":
@@ -172,6 +174,10 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
                 return 0, {"status": "removed", "installation": _public(service.remove(args.id))}
             case "priority":
                 return 0, {"order": service.priority(tuple(args.ids) if args.ids else None)}
+            case "user" if args.user_command in {"export", "import"}:
+                from .engineering import transfer
+
+                return transfer(args, service)
             case "user":
                 return _user_command(args, service)
         raise AssertionError(args.dictionary_command)
@@ -186,10 +192,6 @@ def _user_command(
     args: argparse.Namespace, service: "DictionaryService"
 ) -> tuple[int, dict[str, Any]]:
     action = args.user_command
-    if action in {"export", "import"}:
-        from .engineering import transfer
-
-        return transfer(args, service)
     if action == "list":
         return 0, {"entries": [asdict(item) for item in service.user_entries()]}
     if action == "identify-contours":
