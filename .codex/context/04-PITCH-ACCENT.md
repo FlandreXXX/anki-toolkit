@@ -34,7 +34,7 @@ Current/legacy/unknown stored contour semantics are owned by `interpret_stored`.
 
 Single-pair statuses distinguish `found`, `not_found`, `reading_mismatch`, `dictionary_unavailable`, `invalid_input` and `invalid_accent`. Request results distinguish missing readings/accent dictionaries, no accent, partial coverage and real dictionary errors. In `_analyze_pairs`, any non-null `diagnostic.dictionary_kind` other than `NOT_CONFIGURED` or `STORAGE_MISSING` takes precedence and yields `dictionary_error`, even alongside a successful pair. Otherwise all `found` results yield `found`, a mix of `found` and other statuses yields `partial` (including missing accents, reading mismatches or unavailable dictionaries), all `dictionary_unavailable` results yield `no_accent_dictionary`, and remaining combinations yield `no_accent`. In `_readings`, missing configuration or storage yields `no_reading_dictionary`; other dictionary exceptions yield `dictionary_error`. Use the public JSON and exit-code mapping, not a recreated mapping in the frontend. The `pitch_accent.enabled` flag does not suppress explicit analysis.
 
-The [Desktop card filter](05-ANKI-INTEGRATION.md) selects the same result and projects the chosen contour per pair. Its template location, fallback and appearance are documented in the [public filter contract](../../docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop).
+The [Desktop card adapter](05-ANKI-INTEGRATION.md) selects the same result and projects the chosen contour per pair. Its template location, fallback and appearance are documented in the [public card contract](../../docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop).
 
 ## Diagnose and verify
 

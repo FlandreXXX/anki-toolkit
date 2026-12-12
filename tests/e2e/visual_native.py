@@ -19,7 +19,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from anki_toolkit import Config, __version__
-from anki_toolkit.anki.card_pitch import ASSET_NAMES, FILTER
+from anki_toolkit.anki.card_pitch import ASSET_NAMES
 from anki_toolkit.anki.config_dialog import ConfigDialog
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryService
@@ -248,27 +248,26 @@ def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = Non
     return captured
 
 
-def connect_pitch_filter(col: Any, card_ids: list[int], settings: dict[str, Any]) -> None:
-    card = col.get_card(sorted(card_ids)[settings["card_index"]])
-    model = card.note_type()
-    field = settings["pitch_field"]
-    note = card.note()
-    assert field in note, "Выбранное поле отсутствует в типе заметки."
-    if settings.get("pitch_query") is not None:
-        note[field] = settings["pitch_query"]
-        col.update_note(note)
-    template = model["tmpls"][card.ord]
-    placeholder = "{{" + FILTER + ":" + field + "}}"
-    template["qfmt"] += f'<div data-toolkit-e2e="front">{placeholder}</div>'
-    if "{{FrontSide}}" not in template["afmt"]:
-        template["afmt"] = "{{FrontSide}}" + template["afmt"]
-    template["afmt"] += f'<div data-toolkit-e2e="back">{placeholder}</div>'
-    model["css"] += "\n" + settings["pitch_css"]
-    col.models.update_dict(model)
+def _composition(card: Any) -> str:
+    template = card.template()
+    values = [template["qfmt"], template["afmt"], card.note_type()["css"], card.note().items()]
+    return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
+def _capture_card(widget: Any, file: Path, surface: QtSurface) -> None:
+    _screenshot(widget, file, surface)
+    height, total = surface.evaluate("[innerHeight,document.scrollingElement.scrollHeight]")
+    for top in range(0, total, height):
+        if not top and not surface.evaluate("scrollY"):
+            continue
+        surface.evaluate(f"window.scrollTo({{top:{top},behavior:'instant'}})")
+        surface.frame_ready()
+        _screenshot(widget, file.with_stem(f"{file.stem}-{top}"), surface)
+    surface.evaluate("window.scrollTo({top:0,behavior:'instant'})")
 
 
 _CONTOURS = """Array.from(document.querySelectorAll('#qa .anki-toolkit-pitch'), root => {
-    const row = root.querySelector('.contour-row');
+    const row = root.querySelector('.atk-contour-row');
     const svg = root.querySelector('.contour-line');
     const path = svg?.querySelector('path');
     const css = row?.firstElementChild?.firstElementChild;
@@ -286,17 +285,8 @@ _CONTOURS = """Array.from(document.querySelectorAll('#qa .anki-toolkit-pitch'), 
 })"""
 
 
-def _pitch_metrics(
-    surface: QtSurface, count: int, *, side: str | None = None
-) -> list[dict[str, Any]]:
+def _pitch_metrics(surface: QtSurface, count: int) -> list[dict[str, Any]]:
     surface.wait(f"document.querySelectorAll('#qa .contour-line path').length === {count}")
-    if side and count:
-        target = element(f"[data-toolkit-e2e={side}] .contour-line")
-        surface.evaluate(f"{target}.scrollIntoView({{block: 'center', behavior: 'instant'}})")
-        surface.wait(
-            f"(({target}).getBoundingClientRect().top < innerHeight"
-            f" && ({target}).getBoundingClientRect().bottom > 0)"
-        )
     surface.frame_ready()
     contours = surface.evaluate(_CONTOURS)
     assert len(contours) == count
@@ -319,7 +309,7 @@ def _pitch_mutations(
         try:
             cached = reviewer.card.render_output()
             reviewer._showQuestion()
-            surface.wait("!document.querySelector('[data-toolkit-e2e=back]')")
+            surface.wait("!document.querySelector('#qa #answer')")
             _pitch_metrics(surface, 0)
             module_file = import_module("anki_toolkit").__file__
             assert module_file is not None
@@ -346,8 +336,8 @@ def _pitch_mutations(
                 timeout=20,
             )
             reviewer._showAnswer()
-            surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=back]'))")
-            cli = _pitch_metrics(surface, 2)
+            surface.wait("Boolean(document.querySelector('#qa #answer'))")
+            cli = _pitch_metrics(surface, 1)
             assert all(item["data"]["tones"][0] == "H" for item in cli)
 
             def edit(window: QtSurface, dialog: Any, _ready: float) -> None:
@@ -360,13 +350,55 @@ def _pitch_mutations(
 
             _open(edit, viewport)
             reviewer._showQuestion()
-            surface.wait("!document.querySelector('[data-toolkit-e2e=back]')")
+            surface.wait("!document.querySelector('#qa #answer')")
+            reviewer._showAnswer()
+            surface.wait("Boolean(document.querySelector('#qa #answer'))")
             gui = _pitch_metrics(surface, 1)
             assert gui[0]["data"]["tones"][0] == "L"
             assert reviewer.card.render_output() is cached
             return {"cli": cli, "gui": gui}
         finally:
             manager.writeConfig(_module, before)
+
+
+def _position(surface: QtSurface, settings: dict[str, Any], side: str) -> list[dict[str, Any]]:
+    front = side == "front"
+    count = settings["pitch_front_count" if front else "pitch_count"]
+    surface.wait(f"Boolean(document.querySelector('#qa #answer')) === {literal(not front)}")
+    contours = _pitch_metrics(surface, count)
+    selector = literal(settings["pitch_selector"])
+    assert surface.evaluate(f"""(() => {{
+        const qa = document.querySelector('#qa');
+        const roots = [...qa.querySelectorAll('.anki-toolkit-pitch')];
+        return roots.every(root => root.parentElement.matches({selector})
+          && root.parentElement.previousElementSibling?.classList.contains('section-label')
+          && root.parentElement.parentElement.nextElementSibling
+            ?.classList.contains('section-container'))
+          && !qa.innerText.includes({literal(settings["source_query"])});
+    }})()"""), "Нарушена позиция поля или остался видимый запрос."
+    return contours
+
+
+def _field_fixture(original: Any, query: str) -> dict[str, Any]:
+    """Отдельная несохранённая заметка для сочетаний, которых нет в исходной карточке."""
+    note = _aqt.mw.col.new_note(original.note_type())
+    first, second, empty = note.keys()[:3]
+    note[first] = note[second] = query
+    field = "{{" + first + "}}"
+    another = "{{text:" + second + "}}"
+    hidden = "{{#" + empty + "}}" + field + "{{/" + empty + "}}"
+    template = dict(original.template())
+    template["qfmt"] = f'<i title="{field}">{field}</i>{query}{hidden}'
+    template["afmt"] = "{{FrontSide}}<hr>" + field + another
+    card = note.ephemeral_card(original.ord, custom_template=template)
+    result = {}
+    for side, html, count in (("Question", card.question(), 1), ("Answer", card.answer(), 3)):
+        shown = _aqt.gui_hooks.card_will_show(html, card, "clayout" + side)
+        assert shown.count("data-atk-pitch=") == count, shown
+        assert f'<i title="{query}"><span class="anki-toolkit-pitch"' in shown
+        assert "</i>" + query in shown
+        result[side] = count
+    return {"query": query, "fields": [first, second, empty], "counts": result}
 
 
 def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path) -> dict[str, Any]:
@@ -378,17 +410,23 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
     try:
         layout.resize(*settings["viewport"])
         layout_surface = QtSurface(layout.preview_web)
-        layout_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=front]'))")
-        result["layout_front"] = _pitch_metrics(layout_surface, expected, side="front")
-        _screenshot(layout, reports / "pitch-layout-front.png", layout_surface)
+        layout_surface.wait("Boolean(document.querySelector('#qa .main-word'))")
+        result["layout_front"] = _position(layout_surface, settings, "front")
+        _capture_card(layout, reports / "pitch-layout-front.png", layout_surface)
         _qtest.mouseClick(layout.pform.preview_back, _qt.Qt.MouseButton.LeftButton)
-        layout_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=back]'))")
-        result["layout_back"] = _pitch_metrics(layout_surface, expected * 2, side="back")
-        _screenshot(layout, reports / "pitch-layout-back.png", layout_surface)
+        layout_surface.wait("Boolean(document.querySelector('#qa #answer'))")
+        result["layout_back"] = _position(layout_surface, settings, "back")
+        _capture_card(layout, reports / "pitch-layout-back.png", layout_surface)
     finally:
         layout.reject()
 
+    # Выбранная карта может находиться в колоде без доступных повторений.
     mw.col.decks.select(original.did)
+    if not mw.col.sched.get_queued_cards().cards:
+        for deck in mw.col.decks.all_names_and_ids():
+            mw.col.decks.select(deck.id)
+            if mw.col.sched.get_queued_cards().cards:
+                break
     mw.resize(*settings["viewport"])
     mw.raise_()
     mw.activateWindow()
@@ -396,19 +434,19 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
     try:
         reviewer = mw.reviewer
         # Очередь может начать с другой карты. Та же реальная карта нужна для проверки кэша.
-        assert mw.state == "review"
+        assert mw.state == "review", (mw.state, original.did, mw.col.decks.selected())
         reviewer.card = original
         original.start_timer()
         reviewer._showQuestion()
         review_surface = QtSurface(reviewer.web)
-        review_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=front]'))")
-        result["reviewer_front"] = _pitch_metrics(review_surface, expected, side="front")
-        _screenshot(mw, reports / "pitch-reviewer-front.png", review_surface)
+        review_surface.wait("Boolean(document.querySelector('#qa .main-word'))")
+        result["reviewer_front"] = _position(review_surface, settings, "front")
+        _capture_card(mw, reports / "pitch-reviewer-front.png", review_surface)
         cached = original.render_output()
         reviewer._showAnswer()
-        review_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=back]'))")
-        result["reviewer_back"] = _pitch_metrics(review_surface, expected * 2, side="back")
-        _screenshot(mw, reports / "pitch-reviewer-back.png", review_surface)
+        review_surface.wait("Boolean(document.querySelector('#qa #answer'))")
+        result["reviewer_back"] = _position(review_surface, settings, "back")
+        _capture_card(mw, reports / "pitch-reviewer-back.png", review_surface)
         assert original.render_output() is cached
 
         manager = mw.addonManager
@@ -418,14 +456,21 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
         manager.writeConfig(_module, disabled)
         try:
             reviewer._showQuestion()
-            review_surface.wait("!document.querySelector('[data-toolkit-e2e=back]')")
+            review_surface.wait("!document.querySelector('#qa #answer')")
+            reviewer._showAnswer()
+            review_surface.wait("Boolean(document.querySelector('#qa #answer'))")
             _pitch_metrics(review_surface, 0)
+            assert review_surface.evaluate(
+                f"document.querySelector('#qa').innerText.includes({literal(settings['source_query'])})"
+            )
+            reviewer._showQuestion()
+            review_surface.wait("!document.querySelector('#qa #answer')")
             assert original.render_output() is cached
         finally:
             manager.writeConfig(_module, stored)
         reviewer._showAnswer()
-        review_surface.wait("Boolean(document.querySelector('[data-toolkit-e2e=back]'))")
-        refreshed = _pitch_metrics(review_surface, expected * 2)
+        review_surface.wait("Boolean(document.querySelector('#qa #answer'))")
+        refreshed = _pitch_metrics(review_surface, expected)
         assert all(
             {key: value for key, value in before.items() if key != "id"}
             == {key: value for key, value in after.items() if key != "id"}
@@ -434,21 +479,14 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
         result["same_card_settings_refresh"] = True
         if settings.get("pitch_mutations"):
             result["dictionary_mutations"] = _pitch_mutations(
-                reviewer, review_surface, settings["pitch_query"], settings["viewport"]
+                reviewer,
+                review_surface,
+                original.note()[settings["pitch_field"]],
+                settings["viewport"],
             )
     finally:
         mw.moveToState("deckBrowser")
 
-    field_hook = import_module("anki.hooks").field_filter
-    (filter_call,) = [hook for hook in field_hook._hooks if hook.__module__.endswith(".card_pitch")]
-    field_hook.remove(filter_call)
-    try:
-        unfiltered = original.question(reload=True)
-        assert "data-atk-pitch-field" not in unfiltered
-        assert original.note()[settings["pitch_field"]] in unfiltered
-        result["unknown_filter_preserves_field"] = True
-    finally:
-        field_hook.append(filter_call)
     return result
 
 
@@ -456,6 +494,7 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
     selected = settings.get("card_index", 0)
     assert type(selected) is int and 0 <= selected < len(card_ids)
     original = col.get_card(sorted(card_ids)[selected])
+    before = _composition(original)
     module = import_module("aqt.browser.previewer")
 
     class Preview(module.MultiCardPreviewer):
@@ -468,6 +507,9 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
     preview = Preview(None, _aqt.mw, lambda: None)
     output = []
     pitch_field = settings.get("pitch_field")
+    if pitch_field:
+        settings["source_query"] = original.note()[pitch_field]
+        assert settings["source_query"]
 
     def mute_preview(tags: list[Any], _side: str, context: Any) -> None:
         if context is preview or pitch_field:
@@ -511,9 +553,7 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
             pitch = {}
             requested = {"card_index": selected, "side": side}
             if pitch_field:
-                contours = _pitch_metrics(
-                    surface, settings["pitch_count"] * (2 if side == "back" else 1), side=side
-                )
+                contours = _position(surface, settings, side)
                 pitch = {
                     "pitch_field": pitch_field,
                     "contours": contours,
@@ -522,17 +562,11 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                 requested.update(
                     pitch_field=pitch_field,
                     pitch_input_sha256=sha256(original.note()[pitch_field].encode()).hexdigest(),
-                    pitch_css_sha256=sha256(settings["pitch_css"].encode()).hexdigest(),
+                    composition_sha256=before,
                 )
-                assert surface.evaluate(
-                    "Boolean(document.querySelector('#qa [data-toolkit-e2e=front]'))"
-                )
-                assert surface.evaluate(
-                    "Boolean(document.querySelector('#qa [data-toolkit-e2e=back]'))"
-                ) == (side == "back")
             surface.frame_ready()
             file = reports / f"{scenario}-{settings['theme']}.png"
-            _screenshot(preview, file, surface)
+            _capture_card(preview, file, surface)
             output.append(
                 {
                     "scenario": scenario,
@@ -570,8 +604,12 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
         _aqt.gui_hooks.av_player_will_play_tags.append(mute_preview)
         try:
             hosts = _pitch_in_other_hosts(original, settings, reports)
+            hosts["ephemeral"] = _field_fixture(original, settings["source_query"])
         finally:
             _aqt.gui_hooks.av_player_will_play_tags.remove(mute_preview)
+        after = _composition(col.get_card(original.id))
+        assert before == after
+        hosts.update(before=before, after=after)
         (reports / "pitch-native-hosts.json").write_text(
             json.dumps(hosts, ensure_ascii=False, indent=2), encoding="utf-8"
         )

@@ -97,10 +97,6 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
     )
 
     assert col.db.scalar("PRAGMA integrity_check") == "ok"
-    if phase == "visual" and config["visual"].get("pitch_field"):
-        from .visual_native import connect_pitch_filter
-
-        connect_pitch_filter(col, card_ids, config["visual"])
     original = _collection_state(col)
     media = _files(Path(col.media.dir()))
     dictionary = DictionaryService(data_dir)

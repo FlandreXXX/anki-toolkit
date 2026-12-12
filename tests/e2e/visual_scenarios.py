@@ -441,7 +441,7 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
         choose(surface, "Пример предпросмотра", value)
         requested["sample"] = value
 
-    preview = '[data-testid="appearance-preview"] .contour'
+    preview = '[data-testid="appearance-preview"] .atk-contour'
     match scenario:
         case "appearance-disabled":
             sample("国際空港")
@@ -635,7 +635,7 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             query, status, mode = ANALYSIS_CASES.get(scenario, (request, "found", None))
             result = analysis(surface, query, status, mode)
             requested["analysis_mode"] = mode or ("raw" if "{" in query else "auto")
-            reveal(surface, "[data-reading] .contour" if status == "found" else result)
+            reveal(surface, "[data-reading] .atk-contour" if status == "found" else result)
         case "close":
             surface.click('button[aria-label="Тональный акцент"]')
             requested["pitch_accent_changed"] = True

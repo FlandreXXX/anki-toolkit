@@ -2,12 +2,15 @@
 
 import json
 import re
+import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from itertools import product
 from pathlib import Path
 from string import ascii_uppercase
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,9 +84,9 @@ def test_modes_order_and_fallbacks(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert partial.startswith("<section>こうば ")
     assert _payloads(partial)[0]["morae"] == ["こ", "う", "じょ", "う"]
     assert _show(renderer, "{未知語}", data) == "<section>未知語</section>"
-    assert _show(renderer, " ", data) == "<section></section>"
+    assert _show(renderer, " ", data) == "<section> </section>"
     assert _show(renderer, '誤り <img id="attack">', data) == (
-        "<section>誤り &lt;img id=&quot;attack&quot;&gt;</section>"
+        '<section>誤り <img id="attack"></section>'
     )
     disabled = default_config().to_mapping()
     disabled["pitch_accent"]["enabled"] = False
@@ -93,17 +96,19 @@ def test_modes_order_and_fallbacks(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(DictionaryService, "pitch_snapshot", unexpected)
     assert (
-        _show(renderer, QUERY, data, Config.from_mapping(disabled)) == "<section>もんく</section>"
+        _show(renderer, QUERY, data, Config.from_mapping(disabled)) == f"<section>{QUERY}</section>"
     )
 
 
 def test_lookalikes_inside_template_code_and_comments_are_untouched(tmp_path: Path) -> None:
     data = tmp_path / "dict"
     DictionaryService(data).save_user_entry("文句", "もんく", (1,))
-    field = card_pitch.pending_field(QUERY, QUERY)
-    scripted = f"<!-- {field} -->\n<script>window.example = '{field}';</script>"
-    scripted += f"<textarea>{field}</textarea>"
-    result = card_pitch.CardPitch().show(scripted + field, default_config(), data)
+    scripted = f"<!-- {QUERY} -->\n<script>window.example = '{QUERY}';</script>"
+    scripted += f'<textarea>{QUERY}</textarea><span title="{QUERY}">{QUERY}</span>'
+    token = "nonce" + QUERY + "nonce"
+    probe = scripted.replace(QUERY, token, 4) + token
+    marked = card_pitch._project(probe, scripted + QUERY, "nonce")
+    result = card_pitch.CardPitch().show(marked, default_config(), data)
     assert result.startswith(scripted)
     assert len(_payloads(result)) == 1
 
@@ -164,3 +169,99 @@ def test_snapshot_never_pairs_new_generation_with_old_tones(tmp_path: Path) -> N
             assert renderer.analyze(QUERY, data, snapshot).readings[0].tones == ("H", "L", "L")
         mutation.result(timeout=5)
     assert _payloads(_show(renderer, QUERY, data))[0]["tones"] == ["L", "H", "H"]
+
+
+def test_card_runtime() -> None:
+    node = shutil.which("node")
+    assert node
+    subprocess.run([node, str(Path(__file__).with_name("card_runtime.mjs"))], check=True)
+
+
+def test_native_hooks_project_only_real_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hooks = SimpleNamespace(
+        card_did_render=[],
+        card_will_show=[],
+        webview_will_set_content=[],
+        profile_will_close=[],
+        Reviewer=object,
+        Previewer=object,
+        CardLayout=object,
+    )
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: hooks)
+    data = tmp_path / "data"
+    DictionaryService(data).save_user_entry("文句", "もんく", (1,))
+    config = default_config().to_mapping()
+    card_pitch.register(lambda: Config.from_mapping(config), lambda _: data, "/local", tmp_path)
+    (prepare,) = hooks.card_did_render
+    (show,) = hooks.card_will_show
+    (load,) = hooks.webview_will_set_content
+    content = SimpleNamespace(css=[], js=[])
+    load(content, object())
+    assert not content.css and not content.js
+    for name in card_pitch.ASSET_NAMES:
+        (tmp_path / name).touch()
+    load(content, object())
+    assert content.js == ["/local/card-pitch.js"] and content.css == ["/local/card-pitch.css"]
+    raw = QUERY
+    fields = {
+        "Произвольное": raw,
+        "Слово": QUERY,
+        "Без тона": "{未知語}",
+        "Код": "<img>{事故}",
+        "Формат": "<b>{勘弁}</b>",
+        "Ошибка": "a{b}",
+    }
+    assert set(card_pitch._requests(fields)) == {"Произвольное", "Слово", "Без тона"}
+    template = {
+        "qfmt": "<i>{{Произвольное}}</i>" + QUERY,
+        "afmt": "{{FrontSide}}<hr>{{text:Произвольное}} {{Слово}} {{Без тона}}",
+    }
+    card = SimpleNamespace(template=lambda: template)
+    backend = SimpleNamespace(extract_av_tags=lambda **kw: SimpleNamespace(text=kw["text"]))
+
+    class Context:
+        _template: dict[str, str] | None = None
+
+        def note(self):
+            return fields
+
+        def card(self):
+            return card
+
+        def col(self):
+            return SimpleNamespace(_backend=backend)
+
+        def _partially_render(self):
+            assert self._template is not None and self._template is not template
+
+            def render(text: str) -> str:
+                return re.sub(r"{{(?:text:)?([^{}]+)}}", lambda m: fields[m[1]], text)
+
+            return SimpleNamespace(
+                qnodes=[render(self._template["qfmt"])],
+                anodes=[
+                    SimpleNamespace(field_name="FrontSide", filters=[]),
+                    render(self._template["afmt"].removeprefix("{{FrontSide}}")),
+                ],
+            )
+
+    q = f"<i>{raw}</i>{QUERY}"
+    a = q + f"<hr>{QUERY} {QUERY} {{未知語}}"
+    output = SimpleNamespace(question_text=q, answer_text=a)
+    prepare(output, Context())
+    assert output.question_text == q and output.answer_text == a
+    assert "{{Произвольное}}" in template["qfmt"] and fields["Произвольное"] == raw
+    front = show(q, card, "reviewQuestion")
+    assert front.startswith('<i><span class="anki-toolkit-pitch"') and front.endswith(
+        "</i>" + QUERY
+    )
+    back = show("<style></style>" + a, card, "previewAnswer")
+    assert len(_payloads(back)) == 3 and back.endswith(" 未知語")
+    config["pitch_accent"]["enabled"] = False
+    assert show(a, card, "clayoutAnswer") == a
+    fields.clear()
+    prepare(output, Context())
+    assert show(q, card, "reviewQuestion") == q
+    hooks.profile_will_close[0]()

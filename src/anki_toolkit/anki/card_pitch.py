@@ -5,14 +5,16 @@ import logging
 import re
 from collections import OrderedDict
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass
 from html import escape, unescape
 from html.parser import HTMLParser
 from importlib import import_module
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from anki_toolkit.core.config import Config, DisplayConfig
+from anki_toolkit.core.config import Config, DisplayConfig, default_config
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.service import PitchSnapshot
@@ -24,10 +26,11 @@ from anki_toolkit.modules.pitch_accent import (
 from anki_toolkit.modules.pitch_accent.reading import parse_request
 from anki_toolkit.modules.pitch_accent.tones import Tone
 
-FILTER = "toolkit-pitch"
+_SLOT = re.compile(r"{{\s*(?:text:)?([^{}:]+?)\s*}}")
 ASSET_NAMES = ("card-pitch.css", "card-pitch.js")
 _FIELD = re.compile(r'<span data-atk-pitch-field="([^"]*)">([^<]*)</span>')
 _LOG = logging.getLogger(__name__)
+_DEFAULT_DISPLAY = default_config().display
 _CACHE_SIZE = 256
 _CACHE_TEXT_LIMIT = 4096
 
@@ -89,48 +92,129 @@ def _fallback(field: str, readable: str) -> tuple[CardReading, ...]:
     )
 
 
-def pending_field(field: str, readable: str) -> str:
-    """Оставить данные поля в HTML, который Anki может сохранить для обеих сторон."""
-    if not field.strip() or not readable.strip():
-        return ""
-    return f'<span data-atk-pitch-field="{escape(field)}">{escape(readable)}</span>'
+def pending_field(field: str, original: str) -> str:
+    """Размечать только полные запросы. Второе значение сохраняет исходный HTML."""
+    try:
+        parse_request(field)
+    except ValueError:
+        return original
+    return f'<span data-atk-pitch-field="{escape(field)}">{escape(original)}</span>'
 
 
-class _PendingFields(HTMLParser):
-    """Найти собственные элементы, сохраняя исходные байты остальной разметки."""
+class _Slots(HTMLParser):
+    """Отмечать только текстовые позиции в результате штатной обработки секций Anki."""
 
-    def __init__(self, html: str) -> None:
+    def __init__(self, html: str, token: str) -> None:
         super().__init__(convert_charrefs=False)
-        self._html = html
-        self._lines = [0, *(match.end() for match in re.finditer("\n", html))]
-        self._text_tag: str | None = None
-        self.matches: list[re.Match[str]] = []
+        self.token = token
+        self.lines = [0, *(match.end() for match in re.finditer("\\n", html))]
+        self.blocked: list[str] = []
+        self.positions: set[int] = set()
         self.feed(html)
         self.close()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if self._text_tag is not None:
-            return
-        if tag in {"textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"}:
-            self._text_tag = tag
-            return
-        if tag == "span" and any(name == "data-atk-pitch-field" for name, _ in attrs):
-            line, column = self.getpos()
-            match = _FIELD.match(self._html, self._lines[line - 1] + column)
-            if match is not None:
-                self.matches.append(match)
+        if tag in {
+            "script",
+            "style",
+            "textarea",
+            "title",
+            "xmp",
+            "iframe",
+            "template",
+            "noembed",
+            "noframes",
+            "plaintext",
+            "noscript",
+            "select",
+            "svg",
+            "math",
+        }:
+            self.blocked.append(tag)
 
     def handle_endtag(self, tag: str) -> None:
-        if self._text_tag == tag and tag != "plaintext":
-            self._text_tag = None
+        if self.blocked and self.blocked[-1] == tag and tag != "plaintext":
+            self.blocked.pop()
 
-    def replace(self, render: Callable[[re.Match[str]], str]) -> str:
-        parts: list[str] = []
-        start = 0
-        for match in self.matches:
-            parts.extend((self._html[start : match.start()], render(match)))
-            start = match.end()
-        return "".join((*parts, self._html[start:]))
+    def handle_data(self, data: str) -> None:
+        if self.blocked or self.token not in data:
+            return
+        line, column = self.getpos()
+        self.positions.update(
+            self.lines[line - 1] + column + m.start() for m in re.finditer(self.token, data)
+        )
+
+
+def _project(html: str, expected: str, token: str) -> str:
+    if token not in html or "data-atk-pitch-field" in expected:
+        return expected
+    if html.replace(token, "") != expected:
+        return expected
+    slots = _Slots(html, token)
+
+    def expand(match: re.Match[str]) -> str:
+        value = match[1]
+        if match.start() in slots.positions:
+            return pending_field(value, value)
+        return value
+
+    return re.sub(token + "(.*?)" + token, expand, html, flags=re.DOTALL)
+
+
+def _requests(note: Any) -> set[str]:
+    result = set()
+    for name, raw in note.items():
+        if "{" not in raw:
+            continue
+        try:
+            parse_request(raw)
+        except ValueError:
+            continue
+        result.add(name)
+    return result
+
+
+def _prepare(output: Any, context: Any) -> None:
+    card = context.card()
+    card._atk_fields = {}
+    requests = _requests(context.note())
+    if not requests:
+        return
+    token = uuid4().hex
+
+    def slot(match: re.Match[str]) -> str:
+        if match[1] not in requests:
+            return match[0]
+        return token + match[0] + token
+
+    probe = copy(context)
+    probe._template = dict(context._template or context.card().template())
+    for key in ("qfmt", "afmt"):
+        probe._template[key] = _SLOT.sub(slot, probe._template[key])
+    if not any(token in probe._template[key] for key in ("qfmt", "afmt")):
+        return
+    # Повторный запуск чужих фильтров мог бы иметь побочные эффекты.
+    partial = probe._partially_render()
+    front = ""
+    for key, nodes in (("question_text", partial.qnodes), ("answer_text", partial.anodes)):
+        parts = []
+        for node in nodes:
+            if isinstance(node, str):
+                parts.append(node)
+            elif node.field_name == "FrontSide" and not node.filters:
+                parts.append(front)
+            else:
+                return
+        text = (
+            context.col()
+            ._backend.extract_av_tags(text="".join(parts), question_side=key == "question_text")
+            .text
+        )
+        raw = getattr(output, key)
+        marked = _project(text, raw, token)
+        if marked != raw:
+            card._atk_fields[key == "answer_text"] = (raw, marked)
+        front = text
 
 
 def _readings_html(readings: tuple[CardReading, ...], display: DisplayConfig | None) -> str:
@@ -151,6 +235,15 @@ def _readings_html(readings: tuple[CardReading, ...], display: DisplayConfig | N
                             "radius": display.corner_radius,
                             "padding": display.padding,
                             "fontScale": display.font_scale,
+                            "adaptive": [
+                                key
+                                for key, name in (
+                                    ("width", "outline_width"),
+                                    ("radius", "corner_radius"),
+                                    ("padding", "padding"),
+                                )
+                                if getattr(display, name) == getattr(_DEFAULT_DISPLAY, name)
+                            ],
                         },
                     },
                     ensure_ascii=False,
@@ -196,17 +289,12 @@ class CardPitch:
     def show(self, html: str, config: Config, path: Path) -> str:
         if not _FIELD.search(html):
             return html
-        return self._show(_PendingFields(html), config, path)
-
-    def _show(self, fields: _PendingFields, config: Config, path: Path) -> str:
-        if not fields.matches:
-            return fields.replace(lambda match: match[0])
 
         def display_plain(match: re.Match[str]) -> str:
             return _readings_html(_fallback(*map(unescape, match.groups())), None)
 
         if not config.pitch_accent.enabled:
-            return fields.replace(display_plain)
+            return _FIELD.sub(lambda m: unescape(m[2]), html)
 
         try:
             with DictionaryService(path).pitch_snapshot() as snapshot:
@@ -220,12 +308,12 @@ class CardPitch:
                         result.readings or _fallback(field, readable), config.display
                     )
 
-                return fields.replace(render)
+                return _FIELD.sub(render, html)
         except DictionaryError as error:
             self.clear()
             if error.kind != ErrorKind.STORAGE_MISSING:
                 _LOG.warning("Недоступен словарь для карточки (%s): %s", error.kind, error.message)
-            return fields.replace(display_plain)
+            return _FIELD.sub(display_plain, html)
 
 
 def register(
@@ -235,7 +323,6 @@ def register(
     assets: Path,
 ) -> None:
     hooks = import_module("anki.hooks")
-    strip_html = import_module("anki.utils").strip_html
     gui = import_module("aqt.gui_hooks")
     contexts = (
         import_module("aqt.reviewer").Reviewer,
@@ -244,21 +331,28 @@ def register(
     )
     renderer = CardPitch()
 
-    def filter_field(field: str, _name: str, filter_name: str, _context: Any) -> str:
-        return pending_field(field, strip_html(field)) if filter_name == FILTER else field
+    def prepare(output: Any, context: Any) -> None:
+        try:
+            _prepare(output, context)
+        except Exception:
+            _LOG.exception("Не удалось определить позиции полей Anki.")
 
-    def show(html: str, _card: Any, _context: str) -> str:
-        if not _FIELD.search(html):
+    def show(html: str, card: Any, context: str) -> str:
+        side = getattr(card, "_atk_fields", {}).get(context.endswith("Answer"))
+        if not side:
             return html
-        fields = _PendingFields(html)
-        if not fields.matches:
-            return html
+        raw, marked = side
+        if not html.endswith(raw):
+            prepare_text = import_module("aqt").mw.prepare_card_text_for_display
+            raw, marked = prepare_text(raw), prepare_text(marked)
+            if not html.endswith(raw):
+                return html
         try:
             config = get_config()
         except (ConfigError, ValueError):
             _LOG.exception("Не удалось прочитать настройки рендера карточки.")
-            return fields.replace(lambda match: match[2])
-        return renderer._show(fields, config, get_path(config))
+            return html
+        return html.removesuffix(raw) + renderer.show(marked, config, get_path(config))
 
     def load_assets(content: Any, context: Any) -> None:
         if isinstance(context, contexts) and all((assets / name).is_file() for name in ASSET_NAMES):
@@ -266,7 +360,7 @@ def register(
             content.css.append(f"{asset_url}/{css}")
             content.js.append(f"{asset_url}/{js}")
 
-    hooks.field_filter.append(filter_field)
+    hooks.card_did_render.append(prepare)
     gui.card_will_show.append(show)
     gui.webview_will_set_content.append(load_assets)
     gui.profile_will_close.append(renderer.clear)

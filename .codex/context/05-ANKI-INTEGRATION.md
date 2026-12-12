@@ -20,7 +20,7 @@
 
 The two products served by Anki are `resources_dir()/configuration` and `resources_dir()/card-pitch`. [Vite config](../../frontend/vite.config.ts) and [frontend context](06-FRONTEND.md) own generation. The wheel packages both, and the adapter exports the specific JS and CSS files.
 
-[card_pitch.py](../../src/anki_toolkit/anki/card_pitch.py) registers `toolkit-pitch` and leaves an escaped field marker in the reusable Anki template render. `card_will_show` resolves those markers with the current configuration and storage snapshot for reviewer, browser preview and card layout. A bounded analysis cache carries only the prepared reading data for the current storage generation. The card WebViews load the local renderer without the configuration bridge. Profile close clears analysis state.
+[card_pitch.py](../../src/anki_toolkit/anki/card_pitch.py) uses `card_did_render` to locate complete requests in ordinary and text field slots. A marked template copy goes through Anki partial rendering and must reproduce the original output exactly. Only text positions are eligible. The card retains both versions without changing the original render. `card_will_show` resolves the confirmed slots with the current configuration and storage snapshot for reviewer, browser preview and card layout. A bounded analysis cache carries only the prepared reading data for the current storage generation. The card WebViews load the local renderer without the configuration bridge. Profile close clears analysis state.
 
 ## Verification route
 

@@ -27,7 +27,7 @@ The app owns UI drafts and lifecycle; it is not the persistent source of truth. 
 
 ## Build and checks
 
-[card-pitch.svelte.ts](../../frontend/src/card-pitch.svelte.ts) mounts the same component on the Toolkit elements of the current card. It resolves the published CSS properties against saved settings and releases mounts when the host replaces the card. [contour-cache.ts](../../frontend/src/lib/pitch/contour-cache.ts) bounds reuse of glyph metrics and paths. Font loading invalidates measurements and colors are applied independently of the geometry.
+[card-pitch.svelte.ts](../../frontend/src/card-pitch.svelte.ts) mounts the same component on the Toolkit elements of the current card. [card.ts](../../frontend/src/lib/pitch/card.ts) resolves local CSS over saved settings and adaptive defaults, and releases mounts when the host replaces the card. The inline component scales default geometry with the effective font size and scrolls locally. [contour-cache.ts](../../frontend/src/lib/pitch/contour-cache.ts) bounds reuse of glyph metrics and paths. Font loading invalidates measurements and colors are applied independently of the geometry.
 
 Vite emits the configuration bundle and a separate card bundle with scoped CSS. Both resource directories are ignored build output and are packaged in distributions. See [08](08-DEVELOPMENT-ENVIRONMENT.md) and [visual testing](../../docs/visual-testing.md) for the exact commands.
 

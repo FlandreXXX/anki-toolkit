@@ -290,8 +290,8 @@ def _capture(args: argparse.Namespace) -> None:
             "card_index": inputs.get("card_index", 0),
             "pitch_field": inputs.get("pitch_field"),
             "pitch_count": inputs.get("pitch_count", 1),
-            "pitch_css": inputs.get("pitch_css", ""),
-            "pitch_query": inputs.get("pitch_query"),
+            "pitch_front_count": inputs.get("pitch_front_count", 0),
+            "pitch_selector": inputs.get("pitch_selector", ".reading-box > .reading-content"),
             "pitch_mutations": inputs.get("pitch_mutations", False),
             "anki_dark": args.anki_dark,
         }
@@ -576,8 +576,12 @@ def _card_batch(args: argparse.Namespace) -> None:
                 {key: value for key, value in json.loads(unescape(match)).items() if key != "style"}
                 for match in re.findall(r'data-atk-pitch="([^"]*)"', html)
             ]
-            observed_text = unescape(re.sub(r"<[^>]*>", "", html))
-            observed_status = renderer.status or "empty_input"
+            observed_text = (
+                html if renderer.status is None else unescape(re.sub(r"<[^>]*>", "", html))
+            )
+            observed_status = renderer.status or (
+                "invalid_input" if field.strip() else "empty_input"
+            )
             if (observed_status, observed_text, actual) != (status, text, contours):
                 raise ValueError(f"Представление карточки расходится с эталоном у GUID {guid}.")
             registry.append(

@@ -14,7 +14,7 @@
 Проверяйте чтения и акценты японских слов, настраивайте вид контуров
 и дополняйте локальные словари собственными вариантами.
 
-Настройки доступны в окне дополнения Anki Desktop. Для вывода контура на выбранной стороне карточки добавьте [фильтр `toolkit-pitch`](../../docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) в шаблон.
+Настройки доступны в окне дополнения Anki Desktop. Введите [запрос тонального акцента](../../docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) в обычное поле. Контур появится на месте поля там, где его выводит шаблон.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
@@ -88,7 +88,7 @@
 </picture>
 </p>
 
-<p align="center"><sub>Одно и то же состояние настроек в светлой и тёмной теме. Сохранённое оформление используется и в карточках с фильтром Toolkit. Светлый кадр — Anki Desktop, тёмный — Chromium.</sub></p>
+<p align="center"><sub>Одно и то же состояние настроек в светлой и тёмной теме. Сохранённое оформление используется и на карточках. Светлый кадр — Anki Desktop, тёмный — Chromium.</sub></p>
 
 ### Словари и собственные записи
 
@@ -122,7 +122,7 @@ Anki Toolkit — расширяемый инструментарий для Anki
 
 | Уже доступно | Пока не реализовано |
 | --- | --- |
-| Окно настройки, фильтр шаблона Anki Desktop, автономный CLI и общее локальное ядро | Готовый `.ankiaddon`, опубликованные релизы и мобильная поддержка |
+| Окно настройки, автоматический рендер полей Anki Desktop, автономный CLI и общее локальное ядро | Готовый `.ankiaddon`, опубликованные релизы и мобильная поддержка |
 | Анализ чтений и акцентов, оформление, словари и собственные записи | Пользовательский импорт и экспорт записей |
 
 Ядро и CLI входят в матрицу CI Windows, Linux и macOS; нативный Anki проверяется отдельным Linux-стендом. Совместимость с конкретной версией Anki зависит от встроенного Python и Qt. Для ядра требуется Python 3.13 или новее. Сеть необходима при загрузке и проверке обновлений словарей.

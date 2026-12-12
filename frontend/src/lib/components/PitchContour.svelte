@@ -170,11 +170,11 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Прокрутка длинного чтения с клавиатуры в WebEngine.) -->
-<div class="contour {className}" data-size={size} data-scroll-y={scrollsVertically ? '' : undefined}
+<span class="atk-contour {className}" data-size={size} data-scroll-y={scrollsVertically ? '' : undefined}
   role={scrollable ? 'region' : undefined}
   aria-label={scrollable ? 'Тональный контур' : undefined} tabindex={scrollable ? 0 : undefined}
   bind:clientWidth bind:clientHeight>
-  <div
+  <span
     class="contour-frame"
     bind:offsetWidth bind:offsetHeight
     style:padding-top={`${above}px`}
@@ -209,8 +209,8 @@
         />
       </svg>
     {/if}
-    <div
-      class="contour-row"
+    <span
+      class="atk-contour-row"
       bind:this={row}
       style:--reading-size={fontSize}
       style:--controls-gap={`${below + 8}px`}
@@ -220,10 +220,10 @@
       aria-label={`${label ?? morae.join('')}. ${describeContour({ morae, tones, following })}`}
     >
       {#each morae as mora, index (index)}
-        <div class="contour-mora" data-mora style:padding-inline={`${spacing[index] ?? 0}px`}>
-          <span class="contour-glyph" lang="ja">{mora}<span class="baseline" aria-hidden="true"></span></span>
+        <span class="contour-mora" data-mora style:padding-inline={`${spacing[index] ?? 0}px`}>
+          <span class="contour-glyph" lang="ja">{mora}<span class="atk-baseline" aria-hidden="true"></span></span>
           {#if interactive && onTone}
-            <div class="contour-mora-control" role="group" aria-label={`Мора ${index + 1}: ${mora}`}>
+            <span class="contour-mora-control" role="group" aria-label={`Мора ${index + 1}: ${mora}`}>
               {#each options as option (option.tone)}
                 <button
                   type="button"
@@ -235,16 +235,17 @@
                   onclick={() => onTone?.(index, option.tone)}
                 >{option.tone}</button>
               {/each}
-            </div>
+            </span>
           {/if}
-        </div>
+        </span>
       {/each}
-    </div>
-  </div>
-</div>
+    </span>
+  </span>
+</span>
 
 <style>
-  .contour {
+  .atk-contour {
+    display: block;
     min-width: 0;
     max-width: 100%;
     overflow-x: auto;
@@ -252,12 +253,13 @@
     scrollbar-width: thin;
   }
 
-  .contour:focus-visible {
+  .atk-contour:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: -2px;
   }
 
   .contour-frame {
+    display: block;
     position: relative;
     width: max-content;
     margin-inline: auto;
@@ -270,7 +272,7 @@
     pointer-events: none;
   }
 
-  .contour-row {
+  .atk-contour-row {
     display: flex;
     width: max-content;
     white-space: nowrap;
@@ -287,7 +289,7 @@
     line-height: 1.14;
   }
 
-  .baseline {
+  .atk-baseline {
     display: inline-block;
     vertical-align: baseline;
     width: 0;
