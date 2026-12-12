@@ -303,6 +303,41 @@ def test_unconfirmed_slots_leave_anki_output_untouched() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "replacement",
+    ("<center><input type=text id=typeans></center>", "<div>совпало</div>"),
+)
+def test_confirmed_side_matches_anki_type_answer_filter(
+    monkeypatch: pytest.MonkeyPatch, replacement: str
+) -> None:
+    host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+    raw = "<p>текст</p> [[type:Front]]<hr>"
+    marked = '<p class="pitch">текст</p> [[type:Front]]<hr>'
+    html = f"<style>card</style><p>текст</p> {replacement}<hr>"
+
+    assert card_pitch._confirmed_side(html, raw, marked) == (
+        f"<p>текст</p> {replacement}<hr>",
+        f'<p class="pitch">текст</p> {replacement}<hr>',
+    )
+
+
+def test_confirmed_side_rejects_ambiguous_type_answer_anchor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+
+    assert (
+        card_pitch._confirmed_side(
+            "префикс замена префикс другое окончание",
+            "префикс [[type:Front]] окончание",
+            "пометка [[type:Front]] окончание",
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize("filename", [ARCHIVES_NAME, INDEX_NAME])
 def test_busy_snapshot_never_serves_cached_tones(tmp_path: Path, filename: str) -> None:
     service = DictionaryService(tmp_path)

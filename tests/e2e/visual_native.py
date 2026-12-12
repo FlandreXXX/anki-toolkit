@@ -16,6 +16,7 @@ from threading import Event
 from time import perf_counter
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 from zipfile import ZipFile
 
 from anki_toolkit import Config, __version__
@@ -296,7 +297,7 @@ def _pitch_metrics(surface: QtSurface, count: int) -> list[dict[str, Any]]:
 
 
 def _pitch_mutations(
-    reviewer: Any, surface: QtSurface, query: str, viewport: list[int]
+    reviewer: Any, surface: QtSurface, query: str, viewport: list[int], expected: int
 ) -> dict[str, Any]:
     pair = parse_input(query)
     manager = _aqt.mw.addonManager
@@ -337,7 +338,7 @@ def _pitch_mutations(
             )
             reviewer._showAnswer()
             surface.wait("document.documentElement.dataset.toolkitSide === 'reviewAnswer'")
-            cli = _pitch_metrics(surface, 1)
+            cli = _pitch_metrics(surface, expected)
             assert all(item["data"]["tones"][0] == "H" for item in cli)
 
             def edit(window: QtSurface, dialog: Any, _ready: float) -> None:
@@ -353,8 +354,8 @@ def _pitch_mutations(
             surface.wait("document.documentElement.dataset.toolkitSide === 'reviewQuestion'")
             reviewer._showAnswer()
             surface.wait("document.documentElement.dataset.toolkitSide === 'reviewAnswer'")
-            gui = _pitch_metrics(surface, 1)
-            assert gui[0]["data"]["tones"][0] == "L"
+            gui = _pitch_metrics(surface, expected)
+            assert all(item["data"]["tones"][0] == "L" for item in gui)
             assert reviewer.card.render_output() is cached
             return {"cli": cli, "gui": gui}
         finally:
@@ -511,18 +512,32 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
     finally:
         layout.reject()
 
-    # Выбранная карта может находиться в колоде без доступных повторений.
-    mw.col.decks.select(original.did)
-    if not mw.col.sched.get_queued_cards().cards:
-        for deck in mw.col.decks.all_names_and_ids():
-            mw.col.decks.select(deck.id)
-            if mw.col.sched.get_queued_cards().cards:
-                break
-    mw.resize(*settings["viewport"])
-    mw.raise_()
-    mw.activateWindow()
-    mw.moveToState("review")
+    temporary_note_id = None
+    temporary_deck_id = None
     try:
+        # Выбранная карта может находиться в колоде без доступных повторений.
+        mw.col.decks.select(original.did)
+        if not mw.col.sched.get_queued_cards().cards:
+            for deck in mw.col.decks.all_names_and_ids():
+                mw.col.decks.select(deck.id)
+                if mw.col.sched.get_queued_cards().cards:
+                    break
+        if not mw.col.sched.get_queued_cards().cards:
+            temporary_deck_id = mw.col.decks.add_normal_deck_with_name(
+                f"Anki Toolkit E2E {uuid4().hex}"
+            ).id
+            note_type = mw.col.models.current()
+            note = mw.col.new_note(note_type)
+            for field in note_type["flds"]:
+                note[field["name"]] = uuid4().hex
+            mw.col.add_note(note, temporary_deck_id)
+            temporary_note_id = note.id
+            mw.col.decks.select(temporary_deck_id)
+            assert mw.col.sched.get_queued_cards().cards, "Временная карта не попала в очередь."
+        mw.resize(*settings["viewport"])
+        mw.raise_()
+        mw.activateWindow()
+        mw.moveToState("review")
         reviewer = mw.reviewer
         # Очередь может начать с другой карты. Та же реальная карта нужна для проверки кэша.
         assert mw.state == "review", (mw.state, original.did, mw.col.decks.selected())
@@ -575,10 +590,18 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
                 review_surface,
                 original.note()[settings["pitch_field"]],
                 settings["viewport"],
+                expected,
             )
         result["ephemeral"] = _field_fixture(review_surface, reports)
     finally:
-        mw.moveToState("deckBrowser")
+        try:
+            mw.moveToState("deckBrowser")
+        finally:
+            if temporary_note_id is not None:
+                mw.col.remove_notes([temporary_note_id])
+            if temporary_deck_id is not None:
+                mw.col.decks.remove([temporary_deck_id])
+            mw.col.decks.select(original.did)
 
     return result
 

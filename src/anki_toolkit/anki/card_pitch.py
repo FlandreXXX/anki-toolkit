@@ -28,6 +28,7 @@ from anki_toolkit.modules.pitch_accent.reading import ReadingRequest, parse_requ
 from anki_toolkit.modules.pitch_accent.tones import Tone
 
 _SLOT = re.compile(r"{{([^{}]+)}}")
+_TYPE_ANSWER = re.compile(r"\[\[type:.+?\]\]")
 ASSET_NAMES = ("card-pitch.css", "card-pitch.js")
 _FIELD = re.compile(r'<span data-atk-pitch-field="([^"]*)">([^<]*)</span>')
 _LOG = logging.getLogger(__name__)
@@ -395,6 +396,21 @@ def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
     except Exception:
         _LOG.exception("Не удалось сопоставить HTML карточки Anki.")
         return None
+    if not html.endswith(raw):
+        match = _TYPE_ANSWER.search(raw)
+        marked_match = _TYPE_ANSWER.search(marked)
+        if match is None or marked_match is None or marked_match.group() != match.group():
+            return None
+        before, after = raw[: match.start()], raw[match.end() :]
+        if not before or not html.endswith(after):
+            return None
+        end = len(html) - len(after) if after else len(html)
+        start = html.find(before, 0, end)
+        if start < 0 or html.find(before, start + len(before), end) >= 0:
+            return None
+        replacement = html[start + len(before) : end]
+        raw = before + replacement + after
+        marked = marked[: marked_match.start()] + replacement + marked[marked_match.end() :]
     return (raw, marked) if html.endswith(raw) else None
 
 
