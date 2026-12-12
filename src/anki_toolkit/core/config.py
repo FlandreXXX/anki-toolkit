@@ -307,7 +307,7 @@ def save_config_file(path: Path, config: Config) -> None:
         Path(temp_path).replace(path)
         temp_path = None
         _sync_directory(parent)
-    except (OSError, UnicodeEncodeError, ValueError) as error:
+    except (OSError, ValueError) as error:
         raise ConfigFileError(
             f"не удалось сохранить конфигурацию ({error})",
             kind="file_unreadable",

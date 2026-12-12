@@ -1,4 +1,4 @@
-"""Тесты CLI: команды, коды выхода, JSON-режим и отсутствие traceback."""
+"""Тесты CLI: команды, коды выхода, JSON-режим и отсутствие трассировки стека."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from anki_toolkit import __version__, default_config
-from anki_toolkit.cli.main import main
+from anki_toolkit.cli.main import _localize_usage_message, main
 
 from .helpers import DEFAULT_JSON, unsupported_version, write_json
 
@@ -70,7 +70,7 @@ def test_error_output_survives_cp1252_console(tmp_path: Path) -> None:
 
 
 def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
-    """--version печатает имя и версию без traceback."""
+    """--version печатает имя и версию без трассировки стека."""
     code = main(["--version"])
 
     captured = capsys.readouterr()
@@ -239,7 +239,7 @@ def test_validate_error_json_document(capsys: pytest.CaptureFixture[str], tmp_pa
 def test_duplicate_key_error_survives_json_mode(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """Повторяющийся ключ даёт один документ ошибки, а не traceback."""
+    """Повторяющийся ключ даёт один документ ошибки, а не трассировку стека."""
     path = tmp_path / "config.json"
     path.write_text('{"display": {"padding": 2, "padding": 1}}', encoding="utf-8")
 
@@ -255,7 +255,7 @@ def test_duplicate_key_error_survives_json_mode(
 def test_deeply_nested_error_survives_json_mode(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """Чрезмерная вложенность даёт документ ошибки, а не traceback."""
+    """Чрезмерная вложенность даёт документ ошибки, а не трассировку стека."""
     path = tmp_path / "config.json"
     # Глубина с запасом выше предела декодера любой поддерживаемой версии: 3.15
     # разбирает документ, который прежние версии отвергали по пределу рекурсии.
@@ -294,7 +294,7 @@ def test_error_message_does_not_repeat_parameter(
 
 
 def test_unknown_command_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
-    """Неизвестная команда даёт код 2, русское содержание ошибки и не падает traceback."""
+    """Неизвестная команда даёт код 2, русское содержание ошибки и не печатает стек."""
     code = main([UNKNOWN_COMMAND])
 
     captured = capsys.readouterr()
@@ -370,6 +370,137 @@ def test_explicit_value_on_boolean_flag_is_localized(capsys: pytest.CaptureFixtu
     captured = capsys.readouterr()
     assert code == 2
     assert "ошибка: аргумент --json: явное значение 'false' не допускается" in captured.err
+
+
+def test_choice_value_with_separator_is_localized(capsys: pytest.CaptureFixture[str]) -> None:
+    """Значение с текстом разделителя остаётся в своём захвате."""
+    code = main(["no (choose from x)"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert (
+        "ошибка: аргумент <команда>: недопустимое значение 'no (choose from x)' (допустимо: "
+        in captured.err
+    )
+    # Кавычки вокруг вариантов зависят от версии argparse: проверяется само содержание.
+    assert "config" in captured.err.split("допустимо: ", 1)[1]
+
+
+def test_choice_value_with_structural_separator_is_localized(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Разделитель структуры внутри значения не сдвигает границы диагностики."""
+    code = main(["foo: invalid choice: bar"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert (
+        "ошибка: аргумент <команда>: недопустимое значение "
+        "'foo: invalid choice: bar' (допустимо: " in captured.err
+    )
+    assert "config" in captured.err.split("допустимо: ", 1)[1]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        pytest.param(
+            "argument <команда>: invalid choice: 'x' (choose from 'show', 'validate')",
+            "аргумент <команда>: недопустимое значение 'x' (допустимо: 'show', 'validate')",
+            id="regular",
+        ),
+        pytest.param(
+            "argument <команда>: invalid choice: 'a (choose from b' (choose from 'c')",
+            "аргумент <команда>: недопустимое значение 'a (choose from b' (допустимо: 'c')",
+            id="value-with-separator",
+        ),
+        pytest.param(
+            "argument <команда>: invalid choice: 'a: invalid choice: b' (choose from 'c')",
+            "аргумент <команда>: недопустимое значение 'a: invalid choice: b' (допустимо: 'c')",
+            id="value-with-structural-separator",
+        ),
+        pytest.param(
+            "argument <команда>: invalid choice: 'a\\'b' (choose from 'c')",
+            "аргумент <команда>: недопустимое значение 'a\\'b' (допустимо: 'c')",
+            id="value-with-escaped-quote",
+        ),
+        pytest.param(
+            "argument x: invalid choice: '' (choose from 'a')",
+            "аргумент x: недопустимое значение '' (допустимо: 'a')",
+            id="empty-value",
+        ),
+        pytest.param(
+            "argument : invalid choice: 'v' (choose from 'a')",
+            "argument : invalid choice: 'v' (choose from 'a')",
+            id="empty-argument",
+        ),
+        pytest.param(
+            "argument x: invalid choice: 'v' (choose from )",
+            "argument x: invalid choice: 'v' (choose from )",
+            id="empty-choices",
+        ),
+        pytest.param(
+            "argument x: 'v' (choose from 'a')",
+            "argument x: 'v' (choose from 'a')",
+            id="missing-separators",
+        ),
+        pytest.param(
+            "argument x: invalid choice: 'v (choose from 'a')",
+            "argument x: invalid choice: 'v (choose from 'a')",
+            id="unterminated-value",
+        ),
+        pytest.param(
+            "argument x: invalid choice: v (choose from c",
+            "argument x: invalid choice: v (choose from c",
+            id="no-closing-paren",
+        ),
+        pytest.param(
+            "argument x: invalid choice: v (choose from c)\n",
+            "argument x: invalid choice: v (choose from c)\n",
+            id="trailing-newline",
+        ),
+    ],
+)
+def test_usage_message_localization(message: str, expected: str) -> None:
+    """Разбор формата не меняет захваты, а нераспознанное сообщение возвращается как есть."""
+    assert _localize_usage_message(message) == expected
+
+
+def test_long_unrecognized_message_is_returned_unchanged() -> None:
+    """Длинный вход без закрывающей скобки не распознаётся и возвращается без изменений."""
+    message = "argument " + "a: invalid choice: b (choose from c" * 200
+
+    assert _localize_usage_message(message) == message
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param([UNKNOWN_COMMAND], id="unknown-command"),
+        pytest.param(["config", UNKNOWN_COMMAND], id="unknown-action"),
+        pytest.param(["config", "show", "--nope"], id="unknown-argument"),
+        pytest.param([], id="missing-command"),
+    ],
+)
+def test_usage_error_does_not_dispatch(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ошибка разбора завершает вызов кодом 2 и не доходит до выполнения команды."""
+    from anki_toolkit.cli import main as cli_main
+
+    def fail(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("команда выполняется после ошибки разбора")
+
+    monkeypatch.setattr(cli_main, "_run", fail)
+
+    assert main(argv) == 2
+
+
+def test_usage_error_process_exit_code(tmp_path: Path) -> None:
+    """Процесс ``python -m anki_toolkit`` завершается с кодом ошибки использования."""
+    result = run_cli_subprocess([UNKNOWN_COMMAND], cwd=tmp_path)
+
+    assert result.returncode == 2, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "ошибка: аргумент <команда>: недопустимое значение" in result.stderr
 
 
 def test_control_sequences_are_escaped_in_usage_errors(
