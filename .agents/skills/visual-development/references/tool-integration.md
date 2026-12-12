@@ -19,12 +19,12 @@ into the task notes.
 
 | Capability | What it answers | Preferred implementation here |
 | --- | --- | --- |
-| Perception of images | What does this frame actually show, and what is wrong with it? | Vision Toolkit: image glance, grounding, crops, colour reading, pixel diff, long-screenshot OCR, and its UI-restoration workflow. |
-| Design criticism and shaping | Is the design direction right, and which concrete changes follow? | Impeccable: critique and shaping playbooks, targeted refinement playbooks, technical audit, final polish. |
+| Perception of images | What does this frame actually show, and what is wrong with it? | The agent's available image-perception capability, supported by local crops, measurements and image comparisons when needed. |
+| Design criticism and shaping | Is the design direction right, and which concrete changes follow? | The visual review method of this skill; Impeccable playbooks when available and relevant. |
 | Framework documentation and component correctness | Is this component written the way the framework intends, and is the documentation current? | Svelte MCP: section listing, documentation retrieval, and the component analysis such as `svelte-autofixer`. |
 | Code navigation and impact | Where is this symbol used, and what does a change reach? | Serena for semantic questions; text search for markup, classes and custom properties. |
 | Past decisions | What was agreed earlier about this surface, and is it still valid? | Hindsight project memory, checked against the current sources. |
-| Reproducible renders and interaction | What does the built interface look like in a controlled state? | The project's visual stand: its capture CLI on top of Playwright, plus browser automation for interaction. |
+| Reproducible renders and interaction | What does the built interface look like in a controlled state? | The project's visual stand for reproducible evidence; Playwright CLI for interactive browser work when needed. |
 | Native proof | What does the real Anki window, the real dialog and the real card look like? | Anki Desktop with Qt WebEngine, in the stand's native mode inside its Linux container. |
 | Functional confirmation | Does the feature still work, and is the plot semantically correct? | The project's own checks. |
 
@@ -36,46 +36,53 @@ analysis.
 
 ## Perception of images
 
-The capability is used as ordinary work, not as something to announce or to
-credit in the report. Every finding that claims something about a frame comes from
-actually looking at that frame; which route produced the look is recorded with the
-evidence, as § "What may be sent to an external service" requires.
+Every finding about the visual appearance of a frame must come from actually
+inspecting that image. Prefer the image-perception capability available in the
+current agent environment. An equivalent permitted image-analysis tool may be
+used when the agent cannot inspect the image directly.
 
-In this project the capability is the Vision Toolkit. Its tools as named today,
-rediscovered in the running session rather than taken from this list as a
-contract:
+The capability is independent of the harness, model, provider and tool name.
+Discover and verify the actual available mechanism before relying on it. Do not
+assume that producing a screenshot, receiving its path or reading a textual
+description means that its visual contents have been inspected.
 
-- `vision_glance` — a focused analysis of one image, or of several images in one
-  call when they must be compared. Passing the reference and the current render
-  together with a specific question is a comparison; two separate general
-  descriptions compared afterwards are two hallucination surfaces.
-- `vision_ground` and `vision_detect` — locating one named element, or taking an
-  inventory of a kind of element, to get real coordinates for a crop or for a
-  measurement.
-- `vision_crop` — cutting a detail and looking at it at full resolution, which is
-  the reliable way to inspect small text, one-pixel borders and icon strokes.
-- `vision_dominant_colors` — reading a palette from a region, or choosing an
-  exact value among candidates: a described colour is not a value.
-- `vision_pixel_diff` — locating the differences between two images: this finds
-  the regions to look at, it does not judge the quality of the difference and it
-  does not prove that the two frames were comparable.
-- `vision_long_screenshot_ocr` — text that overflows the visible area.
-- `vision_html_screenshot` — rendering a local experiment; it does not replace
-  the stand.
-- The UI-restoration workflow of the vision skill when the task is to rebuild a
-  surface from a reference image, or to align an existing implementation with
-  one: inspect the existing stack and tokens first, then compare the render with
-  the reference.
+Use the following capabilities according to the current visual question:
 
-Additional rendering through the toolkit is legitimate for a local experiment,
-but it does not replace the project stand: only the real build in the real engine
-is acceptance evidence.
+- Inspect the complete frame to understand composition, hierarchy, alignment,
+  density, contrast, balance and the relationships between elements.
+- Inspect the relevant detail at an appropriate resolution. Use local image
+  cropping when the original frame does not expose small text, thin borders,
+  icon strokes or other details clearly enough.
+- Compare the current frame with the relevant baseline or approved reference.
+  Inspect comparable images together when the available capability supports it.
+- Use DOM geometry, computed styles and objective image measurements to verify
+  coordinates, dimensions, spacing, exact colours and other quantitative
+  properties. Do not treat visual estimates as measurements.
+- Use the project's comparison mechanism or an equivalent local image-difference
+  tool to locate changed regions when useful. A pixel diff is evidence of a
+  difference, not a judgement of its visual quality.
+- For reference-driven implementation, establish the existing architecture,
+  components and tokens before comparing the real implementation with the
+  reference. Do not turn the reference into a substitute implementation.
+- Use OCR only for a specific text-extraction question when necessary. OCR,
+  accessibility snapshots and DOM inspection do not replace image perception.
 
-When the perception comes from a separate model, its descriptions are evidence of
-what was seen, not measurements and not the final verdict: confirm small details
-by crops and by objective data, and never treat a description as a substitute for
-looking again at the image. A model that describes a frame is not a measurement
-of pixels, offsets or exact colours.
+Additional rendering and image processing may support local experiments, but
+do not replace the required evidence from the project stand.
+
+When perception is supplied by another model or external tool, establish that
+the image itself was passed to an authorised capability. Its descriptions are
+observations, not exact measurements or the final acceptance decision. Verify
+small details through appropriate crops and objective evidence. Do not claim
+direct visual inspection when only a textual description was available.
+
+Record the route used to inspect the images with the evidence. Follow the
+external-service restrictions below, including when a capability is integrated
+into the current agent environment.
+
+If no permitted capability can actually inspect the images, report the visual
+analysis as not performed. The mandatory visual acceptance criteria remain
+outstanding.
 
 ## What may be sent to an external service
 
@@ -102,9 +109,13 @@ wider permission into a configured endpoint.
 
 ## Design criticism
 
-The installed design skill is a critic and a shaper, not the source of truth. In
-this project that is Impeccable; its playbooks are the preferred way to obtain an
-independent judgement of direction and hierarchy.
+The visual review method of this skill is the primary design-analysis contract.
+An available external design skill is an additional critic and shaper, not the
+source of truth. Impeccable is one suitable implementation.
+
+Discover whether it is available before relying on its playbooks. Its absence
+does not block design work or change the project's acceptance criteria.
+When Impeccable is available and relevant, apply the following guidance:
 
 - Use its critique and shaping playbooks when the direction is unclear or when an
   independent judgement of the hierarchy, composition and usability is worth
@@ -183,6 +194,41 @@ itself — read them at the moment of use, never copy the current list into a
 permanent instruction. The interactive layer inside the stand is Playwright, which
 the stand already provides through its documented dependency group.
 
+For interactive browser development and investigation, prefer Playwright CLI
+when it is available and appropriate. It complements the project stand; it does
+not replace its scenario registry, capture commands or acceptance evidence.
+
+Before using Playwright CLI, load its official installed agent skill when
+available and establish the actual interface of the installed version.
+If the skill is unavailable, consult the official documentation and local
+command help. Do not duplicate its evolving command reference in this skill.
+
+Use browser automation to reach and inspect real application states, including
+interaction, focus, hover, scrolling, dialogs, theme changes and error states
+when they are relevant to the assignment. Inspect DOM geometry, computed styles,
+console output and network activity when they answer a concrete question.
+
+Use a separate task-scoped browser session and controlled inputs. Keep its
+artifacts in the appropriate local task area. Do not attach to an existing
+personal browser profile or reuse its authentication state without permission.
+Close the task-owned session when it is no longer needed; do not close unrelated
+sessions.
+
+Accessibility snapshots help navigate and understand the page. They are not
+screenshots. After a meaningful visual change, capture the affected state and
+actually inspect the resulting image through the available image-perception
+capability, even when the CLI documentation prefers snapshots for ordinary
+browser interaction.
+
+Use the project's documented local serving and rendering mechanisms. For
+isolated experiments, use a permitted loopback HTTP server when appropriate
+rather than weakening browser security restrictions.
+
+If Playwright CLI is unavailable or cannot reach the required state, use a
+permitted equivalent browser-automation mechanism that preserves the required
+build, scenario, engine and capture conditions. A missing CLI does not remove
+the visual requirement.
+
 - Use the documented capture commands with the documented scenario names.
 - For a state that the registry does not cover yet, the state must still be
   judged. A driver exposes hover, focus, disabled and error states through a
@@ -240,10 +286,13 @@ No number of attempts and no fixed list of substitutes replaces that judgement,
 and repeating an action that has already failed proves nothing new.
 
 - Perception unavailable: look for an equivalent permitted way to obtain a real
-  view of the frame — another permitted local path, a different permitted
-  provider of the same capability, the toolkit's own rendering into an inspected
-  file. If no permitted way exists, the visual analysis is not performed: record
-  it as not performed instead of substituting a description of the code.
+  view of the frame, including another available image-perception mechanism or
+  an inspected image produced through a permitted capture path. If no permitted
+  way exists, the visual analysis is not performed: record it as not performed
+  instead of substituting a description of the code.
+- Interactive browser automation unavailable: use the project stand's existing
+  capabilities or another permitted mechanism that preserves the required
+  conditions. Record any affected state that could not be reached and inspected.
 - Design skill unavailable: proceed with the method of this skill. Its absence is
   not a defect of the task and does not remove the visual requirements.
 - Framework documentation unavailable: use the current documentation of the
@@ -264,8 +313,9 @@ substitute for the search.
 
 ## Boundaries
 
-- Do not build a parallel renderer, a private copy of the vision toolkit, of the
-  design skill, of the documentation server, or of the project's visual stand.
+- Do not build a parallel renderer, a private copy of an image-analysis tool,
+  a browser-automation tool, a design skill, a documentation server, or the
+  project's visual stand.
 - Do not send personal decks, private screenshots or other protected data to
   unverified or unauthorised services, and do not treat a configured service as
   authorisation.

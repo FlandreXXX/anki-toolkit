@@ -186,10 +186,11 @@ Read the reference that the current step needs; keep this file as the contract:
   decisions and tokens live, how to establish the current surface and its
   tokens before reusing them, how to change shared properties safely, and how to
   work without an approved design system.
-- [Tool integration](references/tool-integration.md) — the division of
-  responsibilities inside the loop, the preferred implementations of each
-  capability, their permitted substitutes and the limits of what may be sent to
-  them.
+- [Tool integration](references/tool-integration.md) — read before selecting or
+  using image-perception, browser-automation or other visual-loop capabilities.
+  It owns the division of responsibilities, preferred implementations,
+  permitted substitutes and external-service restrictions. When using
+  Playwright CLI, also load its official agent skill when available.
 - [Visual acceptance](references/visual-acceptance.md) — the check matrix, the
   native acceptance contract, the state coverage, where the evidence is kept and
   what completion means.
