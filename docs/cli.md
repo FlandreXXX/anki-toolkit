@@ -51,8 +51,8 @@ schema_version = 1
 pitch_accent.enabled = true
 dictionaries.data_dir = null
 dictionaries.check_for_updates = true
-display.high_tone_color = "#f06292"
-display.low_tone_color = "#42a5f5"
+display.high_tone_color = "#d66796"
+display.low_tone_color = "#708bd4"
 display.outline_width = 2.5
 display.corner_radius = 6.0
 display.padding = 10.0
@@ -90,8 +90,8 @@ $ anki-toolkit config show --json
     "check_for_updates": true
   },
   "display": {
-    "high_tone_color": "#f06292",
-    "low_tone_color": "#42a5f5",
+    "high_tone_color": "#d66796",
+    "low_tone_color": "#708bd4",
     "outline_width": 2.5,
     "corner_radius": 6.0,
     "padding": 10.0,

@@ -14,7 +14,7 @@
 Проверяйте чтения и акценты японских слов, настраивайте вид контуров
 и дополняйте локальные словари собственными вариантами.
 
-Настройки доступны в окне дополнения Anki Desktop. Введите [запрос тонального акцента](../../docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) в обычное поле. Контур появится на месте поля там, где его выводит шаблон.
+Настройки доступны в окне дополнения Anki Desktop. Введите [запрос тонального акцента](../../docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) в обычное поле. При включённом рендере запрос должен занимать всё поле. В обычной подстановке или подстановке с фильтром `text:` Toolkit покажет установленное чтение и, если известен акцент, контур. Место задаёт шаблон.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
