@@ -10,7 +10,7 @@
   "dependencies": {
     "@internationalized/date": "^3.12.4",
     "@lucide/svelte": "1.88.0",
-    "bits-ui": "2.23.0",
+    "bits-ui": "2.24.0",
     "svelte": "5.60.2"
   },
   "devDependencies": {
