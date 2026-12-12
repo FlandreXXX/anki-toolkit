@@ -49,9 +49,9 @@ _USAGE_MESSAGES = (
     ),
 )
 
-# Сообщение о недопустимом значении разбирается без регэкспа: три жадные группы
-# с разделителями, которые могут встречаться во входных значениях, дают
-# сверхлинейный backtracking на неуспешном сопоставлении.
+# Сообщение о недопустимом значении разбирается без регулярного выражения:
+# три жадные группы с разделителями, которые могут встречаться во входных
+# значениях, дают сверхлинейный перебор с возвратом при неуспешном сопоставлении.
 _INVALID_CHOICE_TEMPLATE = "аргумент {0}: недопустимое значение {1} (допустимо: {2})"
 _ARGUMENT_PREFIX = "argument "
 _VALUE_SEPARATOR = ": invalid choice: "
@@ -114,22 +114,43 @@ def _split_invalid_choice(message: str) -> tuple[str, str, str] | None:
     # Перевод строки не пропускала точка прежнего шаблона, поэтому формат не распознан.
     if "\n" in message or not message.startswith(_ARGUMENT_PREFIX):
         return None
+    # Разделитель структуры ищется первым: недопустимое значение — это repr строки,
+    # и такая же подстрока внутри него принадлежит значению, а не структуре сообщения.
+    value_at = message.find(_VALUE_SEPARATOR, len(_ARGUMENT_PREFIX))
+    if value_at <= len(_ARGUMENT_PREFIX):
+        return None
+    value_start = value_at + len(_VALUE_SEPARATOR)
+    options_at = _quoted_literal_end(message, value_start)
+    if options_at is None or not message.startswith(_OPTIONS_SEPARATOR, options_at):
+        return None
     if not message.endswith(")"):
         return None
-    # Разделители ищутся с конца, как их находили жадные группы прежнего шаблона:
-    # значение и список вариантов с теми же подстроками остаются в своих захватах.
-    end = len(message) - 1
-    options_at = message.rfind(_OPTIONS_SEPARATOR, 0, end - 1)
-    if options_at < 0:
-        return None
-    value_at = message.rfind(_VALUE_SEPARATOR, len(_ARGUMENT_PREFIX) + 1, options_at - 1)
-    if value_at < 0:
+    choices_start = options_at + len(_OPTIONS_SEPARATOR)
+    if choices_start >= len(message) - 1:
         return None
     return (
         message[len(_ARGUMENT_PREFIX) : value_at],
-        message[value_at + len(_VALUE_SEPARATOR) : options_at],
-        message[options_at + len(_OPTIONS_SEPARATOR) : end],
+        message[value_start:options_at],
+        message[choices_start:-1],
     )
+
+
+def _quoted_literal_end(message: str, start: int) -> int | None:
+    """Позиция сразу после закрывающей кавычки repr строки, начинающегося с ``start``."""
+    if message[start : start + 1] not in {"'", '"'}:
+        return None
+    quote = message[start]
+    position = start + 1
+    while position < len(message):
+        char = message[position]
+        # Обратная косая черта экранирует следующий символ, включая саму кавычку.
+        if char == "\\":
+            position += 2
+            continue
+        if char == quote:
+            return position + 1
+        position += 1
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
