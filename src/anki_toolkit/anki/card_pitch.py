@@ -445,9 +445,15 @@ def _confirmed_side_with_moved_answer_separator(
 ) -> tuple[str, str] | None:
     separator = "<hr id=answer>"
     marked_after = marked[marked_match.end() :]
-    if not after.startswith(separator) or not marked_after.startswith(separator):
+    gap, found, rest = after.partition(separator)
+    if (
+        not found
+        or gap.strip()
+        or separator in rest
+        or not marked_after.startswith(gap + separator)
+    ):
         return None
-    tail = after[len(separator) :]
+    tail = gap + rest
     if tail and not html.endswith(tail):
         return None
     end = len(html) - len(tail) if tail else len(html)
@@ -458,13 +464,13 @@ def _confirmed_side_with_moved_answer_separator(
     else:
         start = 0
     separator_start = html.find(separator, start + len(before), end)
-    if separator_start < 0:
+    if separator_start < 0 or (before and separator_start != start + len(before)):
         return None
     if html.find(separator, separator_start + len(separator), end) >= 0:
         return None
     replacement = html[start + len(before) : end]
     raw = html[start:]
-    marked = marked[: marked_match.start()] + replacement + marked_after[len(separator) :]
+    marked = marked[: marked_match.start()] + replacement + marked_after.replace(separator, "", 1)
     return (raw, marked) if html.endswith(raw) else None
 
 

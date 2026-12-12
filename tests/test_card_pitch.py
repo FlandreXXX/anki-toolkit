@@ -205,18 +205,22 @@ def test_card_keeps_fallback_after_repeated_snapshot_conflicts(
 ) -> None:
     attempts = 0
 
-    @contextmanager
-    def conflict(service: DictionaryService, *, timeout: float = 2.0) -> Iterator[PitchSnapshot]:
+    def conflict(service: DictionaryService, *, timeout: float = 2.0) -> None:
         nonlocal attempts
         attempts += 1
-        if attempts <= 2:
-            raise DictionaryError(ErrorKind.CONFLICT, "Словарь менялся.")
-        with DictionaryService.pitch_snapshot(service, timeout=timeout) as value:
-            yield value
+        if attempts > 2:
+            pytest.fail("После двух конфликтов ожидался возврат чтения без контура.")
+        raise DictionaryError(ErrorKind.CONFLICT, "Словарь менялся.")
 
-    monkeypatch.setattr(DictionaryService, "pitch_snapshot", conflict)
-    assert _show(card_pitch.CardPitch(), QUERY, tmp_path / "dict") == "<section>もんく</section>"
-    assert attempts == 2
+    data = tmp_path / "dict"
+    DictionaryService(data).save_user_entry("文句", "もんく", (1,))
+    renderer = card_pitch.CardPitch()
+    assert _payloads(_show(renderer, QUERY, data))
+    with monkeypatch.context() as scoped:
+        scoped.setattr(DictionaryService, "pitch_snapshot", conflict)
+        assert _show(renderer, QUERY, data) == "<section>もんく</section>"
+        assert attempts == 2
+    assert len(_payloads(_show(renderer, QUERY, data))) == 1
 
 
 def test_card_runtime() -> None:
@@ -460,17 +464,18 @@ def test_confirmed_side_matches_anki_type_answer_filter(
     )
 
 
+@pytest.mark.parametrize("gap", ["", "\n", " \n  "])
 def test_confirmed_side_keeps_separator_before_type_answer_comparison(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gap: str
 ) -> None:
     host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
     monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
     separator = "<hr id=answer>"
     front = "<p>поле на лицевой стороне</p>"
-    raw = f"{front}[[type:Back]]{separator}{QUERY}"
-    marked = f"{front}[[type:Back]]{separator}{card_pitch.pending_field(QUERY, QUERY)}"
+    raw = f"{front}[[type:Back]]{gap}{separator}{QUERY}"
+    marked = f"{front}[[type:Back]]{gap}{separator}{card_pitch.pending_field(QUERY, QUERY)}"
     comparison = "<div>совпало</div>"
-    html = f"{front}{separator}{comparison}{QUERY}"
+    html = f"{front}{separator}{comparison}{gap}{QUERY}"
     DictionaryService(tmp_path).save_user_entry("文句", "もんく", (1,))
 
     confirmed = card_pitch._confirmed_side(html, raw, marked)
@@ -478,9 +483,12 @@ def test_confirmed_side_keeps_separator_before_type_answer_comparison(
     assert confirmed is not None
     assert confirmed == (
         html,
-        f"{front}{separator}{comparison}{card_pitch.pending_field(QUERY, QUERY)}",
+        f"{front}{separator}{comparison}{gap}{card_pitch.pending_field(QUERY, QUERY)}",
     )
     assert _payloads(card_pitch.CardPitch().show(confirmed[1], default_config(), tmp_path))
+
+    assert card_pitch._confirmed_side(front + html, raw, marked) is None
+    assert card_pitch._confirmed_side(html.replace(separator, separator * 2), raw, marked) is None
 
 
 def test_confirmed_side_matches_type_answer_at_side_start(

@@ -422,6 +422,88 @@ def _card_timings(note: Any, template: dict, name: str, query: str) -> dict:
     return timings
 
 
+def _template_variants(col: Any, note: Any, template: dict, query: str) -> dict:
+    legacy = "{{=<% %>=}}<b><%Произвольное%></b>"
+    card = note.ephemeral_card(0, custom_template=dict(template, qfmt=legacy, afmt=legacy))
+    cloze = next(model for model in col.models.all() if model["type"] == 1)
+    deletion = col.new_note(cloze)
+    text, extra = deletion.keys()[:2]
+    deletion[text] = "{{c1::один}} {{c2::два}}"
+    deletion[extra] = query
+    fmt = "{{cloze:" + text + "}}<b>{{" + extra + "}}</b>"
+    second = deletion.ephemeral_card(1, custom_template=dict(cloze["tmpls"][0], qfmt=fmt, afmt=fmt))
+    question = import_module("anki.utils").strip_html(second.question())
+    assert second.ord == 1 and "один" in question and "два" not in question, second.question()
+    assert "два" in second.answer()
+    counts = {}
+    for kind, sample in (("legacy", card), ("cloze", second)):
+        for side, raw in (("Question", sample.question()), ("Answer", sample.answer())):
+            shown = _aqt.gui_hooks.card_will_show(raw, sample, "clayout" + side)
+            assert raw.count(f"<b>{query}</b>") == 1, raw
+            assert shown.count("data-atk-pitch=") == 1 and query not in shown, shown
+            prefix, suffix = raw.split(query)
+            assert shown.startswith(prefix + '<span class="anki-toolkit-pitch"')
+            assert shown.endswith("</span>" + suffix)
+            counts[kind + side] = 1
+    assert deletion[extra] == query and deletion[text] == "{{c1::один}} {{c2::два}}"
+    return counts
+
+
+def _typed_fixture(surface: QtSurface, reports: Path, query: str) -> dict:
+    mw = _aqt.mw
+    reviewer = mw.reviewer
+    original = reviewer.card
+    models = mw.col.models
+    model = models.new("Ввод ответа Toolkit")
+    for name in ("Ответ", "Ударение"):
+        models.add_field(model, models.new_field(name))
+    template = models.new_template("Ввод")
+    template["qfmt"] = "<p>Вопрос</p>{{type:Ответ}}"
+    template["afmt"] = "{{FrontSide}}\n<hr id=answer>\n{{Ударение}}<p>Конец</p>"
+    models.add_template(model, template)
+    models.add(model)
+    result = {}
+    try:
+        note = mw.col.new_note(model)
+        note["Ответ"], note["Ударение"] = "test", query
+        mw.col.add_note(note, original.did)
+        card = note.cards()[0]
+        reviewer.card = card
+        reviewer._v3.states = mw.col._backend.get_scheduling_states(card.id)
+        card.start_timer()
+        for case, value in (("typed", "test"), ("empty", "")):
+            reviewer._showQuestion()
+            surface.wait("!!document.querySelector('#qa input#typeans')")
+            surface.evaluate(f"document.querySelector('#typeans').value = {literal(value)}")
+            reviewer._getTypedAnswer()
+            surface.wait("!!document.querySelector('#qa hr#answer')")
+            result[case] = _pitch_metrics(surface, 1)
+            assert reviewer.typedAnswer == value
+            assert surface.evaluate("""(() => {
+                const qa = document.querySelector('#qa');
+                const hr = qa.querySelector('hr#answer');
+                const pitch = qa.querySelector('.anki-toolkit-pitch');
+                return qa.querySelectorAll('#answer').length === 1 &&
+                    qa.querySelectorAll('#typeans').length === 1 &&
+                    hr.previousElementSibling.textContent === 'Вопрос' &&
+                    hr.nextElementSibling.querySelector('#typeans').textContent.includes('test') &&
+                    hr.nextElementSibling.nextElementSibling === pitch &&
+                    pitch.nextElementSibling.textContent === 'Конец';
+            })()""")
+            assert not surface.evaluate(
+                f"document.querySelector('#qa').innerText.includes({literal(query)})"
+            )
+            _capture_card(mw, reports / f"pitch-{case}.png", surface)
+        assert mw.col.get_note(note.id).fields == ["test", query]
+        assert card.template()["afmt"] == template["afmt"]
+        return result
+    finally:
+        reviewer.card = original
+        reviewer._v3.states = mw.col._backend.get_scheduling_states(original.id)
+        models.remove(model["id"])
+        assert models.get(model["id"]) is None
+
+
 def _field_fixture(surface: QtSurface, reports: Path) -> dict[str, Any]:
     """Отдельная несохранённая заметка для сочетаний, которых нет в исходной карточке."""
     query = "まゆげ{眉毛}"
@@ -443,6 +525,7 @@ def _field_fixture(surface: QtSurface, reports: Path) -> dict[str, Any]:
     try:
         note = col.new_note(model)
         note[first] = note[second] = query
+        variants = _template_variants(col, note, template, query)
         card = note.ephemeral_card(0, custom_template=template)
         result = {}
         for side, html, count in (("Question", card.question(), 1), ("Answer", card.answer(), 3)):
@@ -487,6 +570,7 @@ def _field_fixture(surface: QtSurface, reports: Path) -> dict[str, Any]:
             "query": query,
             "fields": [first, second, empty],
             "counts": result,
+            "variants": variants,
             "timings": _card_timings(note, template, first, query),
         }
     finally:
@@ -596,6 +680,9 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
                 expected,
             )
         result["ephemeral"] = _field_fixture(review_surface, reports)
+        result["type_answer"] = _typed_fixture(
+            review_surface, reports, result["ephemeral"]["query"]
+        )
     finally:
         try:
             mw.moveToState("deckBrowser")
