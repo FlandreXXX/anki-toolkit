@@ -203,10 +203,13 @@ def test_card_follows_local_layout_and_ignores_generic_classes(
           return [rect.left-parent.left,parent.right-rect.right,
             parseFloat(getComputedStyle(root.querySelector('.contour-glyph')).fontSize)]
         })""")
-        assert metrics[0][0] == 0 and metrics[0][2] > 16
+        assert metrics[0][0] == 0
+        assert metrics[0][2] > 16
         assert metrics[1][1] == metrics[3][1] == 0
-        assert abs(metrics[2][0] - metrics[2][1]) < 1 and metrics[2][2] == 36
-        assert metrics[3][2] == 32 and metrics[4][2] == 10.5
+        assert abs(metrics[2][0] - metrics[2][1]) < 1
+        assert metrics[2][2] == 36
+        assert metrics[3][2] == 32
+        assert metrics[4][2] == 10.5
         expect(page.locator(".custom path")).to_have_attribute("stroke-width", "3")
         page.screenshot(path=tmp_path / f"layout-{width}.png")
 

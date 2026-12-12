@@ -172,7 +172,8 @@ def test_register_card_assets_and_live_config(
     assert not re.fullmatch(pattern, "resources/card-pitch/configuration.js")
     assert not re.fullmatch(pattern, "resources/card-pitch/card-pitch.js.map")
     get_config, get_path, url, assets = register.call_args.args
-    assert url.endswith("/resources/card-pitch") and assets == tmp_path / "resources/card-pitch"
+    assert url.endswith("/resources/card-pitch")
+    assert assets == tmp_path / "resources/card-pitch"
     assert get_path(get_config()) == dialog_module.dictionary_directory(tmp_path)
     manager.getConfig.return_value["dictionaries"]["data_dir"] = str(tmp_path / "personal")
     assert get_path(get_config()) == tmp_path / "personal"

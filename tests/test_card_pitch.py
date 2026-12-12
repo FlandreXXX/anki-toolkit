@@ -199,11 +199,13 @@ def test_native_hooks_project_only_real_fields(
     (load,) = hooks.webview_will_set_content
     content = SimpleNamespace(css=[], js=[])
     load(content, object())
-    assert not content.css and not content.js
+    assert not content.css
+    assert not content.js
     for name in card_pitch.ASSET_NAMES:
         (tmp_path / name).touch()
     load(content, object())
-    assert content.js == ["/local/card-pitch.js"] and content.css == ["/local/card-pitch.css"]
+    assert content.js == ["/local/card-pitch.js"]
+    assert content.css == ["/local/card-pitch.css"]
     raw = QUERY
     fields = {
         "Произвольное": raw,
@@ -234,7 +236,8 @@ def test_native_hooks_project_only_real_fields(
             return SimpleNamespace(_backend=backend)
 
         def _partially_render(self):
-            assert self._template is not None and self._template is not template
+            assert self._template is not None
+            assert self._template is not template
 
             def render(text: str) -> str:
                 return re.sub(r"{{(?:text:)?([^{}]+)}}", lambda m: fields[m[1]], text)
@@ -251,17 +254,30 @@ def test_native_hooks_project_only_real_fields(
     a = q + f"<hr>{QUERY} {QUERY} {{未知語}}"
     output = SimpleNamespace(question_text=q, answer_text=a)
     prepare(output, Context())
-    assert output.question_text == q and output.answer_text == a
-    assert "{{Произвольное}}" in template["qfmt"] and fields["Произвольное"] == raw
+    assert output.question_text == q
+    assert output.answer_text == a
+    assert "{{Произвольное}}" in template["qfmt"]
+    assert fields["Произвольное"] == raw
     front = show(q, card, "reviewQuestion")
-    assert front.startswith('<i><span class="anki-toolkit-pitch"') and front.endswith(
-        "</i>" + QUERY
-    )
+    assert front.startswith('<i><span class="anki-toolkit-pitch"')
+    assert front.endswith("</i>" + QUERY)
     back = show("<style></style>" + a, card, "previewAnswer")
-    assert len(_payloads(back)) == 3 and back.endswith(" 未知語")
+    assert len(_payloads(back)) == 3
+    assert back.endswith(" 未知語")
     config["pitch_accent"]["enabled"] = False
     assert show(a, card, "clayoutAnswer") == a
     fields.clear()
     prepare(output, Context())
     assert show(q, card, "reviewQuestion") == q
     hooks.profile_will_close[0]()
+
+
+def test_unconfirmed_slots_leave_anki_output_untouched() -> None:
+    foreign = SimpleNamespace(field_name="Слово", filters=["custom"])
+    assert card_pitch._join_nodes(["<b>", foreign, "</b>"], "") is None
+    assert card_pitch._project("nonce" + QUERY + "nonce", "изменено", "nonce") == "изменено"
+    assert card_pitch._project("текст", "текст", "nonce") == "текст"
+    assert (
+        card_pitch._requests({"Имя": "текст", "Другое": "", "Слово": "もんく&#123;文句&#125;"})
+        == set()
+    )

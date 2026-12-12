@@ -20,7 +20,7 @@ export function effectiveStyle(root: HTMLElement, saved: ContourStyle & { adapti
   const local = number('font-scale', displayRanges.font_scale, 0, false);
   const scale = local || saved.fontScale;
   root.toggleAttribute('data-atk-manual', !!local || scale !== 1);
-  const ratio = Math.min(1.5, Math.max(0.5, parseFloat(css.fontSize) * scale / 30));
+  const ratio = Math.min(1.5, Math.max(0.5, Number.parseFloat(css.fontSize) * scale / 30));
   const size = (key: 'width' | 'radius' | 'padding') =>
     saved.adaptive?.includes(key) ? saved[key] * ratio : saved[key];
   return {

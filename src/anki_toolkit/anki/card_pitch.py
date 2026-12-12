@@ -26,7 +26,7 @@ from anki_toolkit.modules.pitch_accent import (
 from anki_toolkit.modules.pitch_accent.reading import parse_request
 from anki_toolkit.modules.pitch_accent.tones import Tone
 
-_SLOT = re.compile(r"{{\s*(?:text:)?([^{}:]+?)\s*}}")
+_SLOT = re.compile(r"{{([^{}]+)}}")
 ASSET_NAMES = ("card-pitch.css", "card-pitch.js")
 _FIELD = re.compile(r'<span data-atk-pitch-field="([^"]*)">([^<]*)</span>')
 _LOG = logging.getLogger(__name__)
@@ -174,6 +174,18 @@ def _requests(note: Any) -> set[str]:
     return result
 
 
+def _join_nodes(nodes: list[Any], front: str) -> str | None:
+    parts = []
+    for node in nodes:
+        if isinstance(node, str):
+            parts.append(node)
+        elif node.field_name == "FrontSide" and not node.filters:
+            parts.append(front)
+        else:
+            return None
+    return "".join(parts)
+
+
 def _prepare(output: Any, context: Any) -> None:
     card = context.card()
     card._atk_fields = {}
@@ -183,7 +195,8 @@ def _prepare(output: Any, context: Any) -> None:
     token = uuid4().hex
 
     def slot(match: re.Match[str]) -> str:
-        if match[1] not in requests:
+        name = match[1].strip().removeprefix("text:")
+        if name not in requests:
             return match[0]
         return token + match[0] + token
 
@@ -197,17 +210,12 @@ def _prepare(output: Any, context: Any) -> None:
     partial = probe._partially_render()
     front = ""
     for key, nodes in (("question_text", partial.qnodes), ("answer_text", partial.anodes)):
-        parts = []
-        for node in nodes:
-            if isinstance(node, str):
-                parts.append(node)
-            elif node.field_name == "FrontSide" and not node.filters:
-                parts.append(front)
-            else:
-                return
+        text = _join_nodes(nodes, front)
+        if text is None:
+            return
         text = (
             context.col()
-            ._backend.extract_av_tags(text="".join(parts), question_side=key == "question_text")
+            ._backend.extract_av_tags(text=text, question_side=key == "question_text")
             .text
         )
         raw = getattr(output, key)
