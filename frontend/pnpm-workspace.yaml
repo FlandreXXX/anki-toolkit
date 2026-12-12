@@ -22,5 +22,5 @@ minimumReleaseAgeExclude:
 # отчёта: `c8 report --all` на сохранённом наборе V8-покрытия строит корректный
 # LCOV. После выхода исправленных test-exclude/c8 правку следует снять.
 overrides:
-  test-exclude>glob: ^14.0.6
+  test-exclude>glob: ^15.0.0
   test-exclude>minimatch: ^11.0.8
