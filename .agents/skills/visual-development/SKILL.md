@@ -7,7 +7,7 @@ description: >-
   significant ones and prove the final state in the fast browser loop and in the
   real Anki window.
   Apply it when creating, changing or reviewing layout, navigation, components, CSS,
-  typography, colour, icons, dialogs, tone accent graphics, card rendering,
+  typography, colour, icons, dialogs, pitch accent graphics, card rendering,
   interactive states, themes, zoom, Qt geometry, or any refactor with a possible
   visual effect — small tweaks included. A review without edit rights stays a
   review; internal logic with no visual effect does not need this loop.
@@ -51,7 +51,7 @@ findings, not edits.
 
 Apply the loop when a change can alter what a user sees or how they perceive it:
 composition, navigation, components, CSS, typography, colour and surface,
-icons, dialogs, tone accent graphics, card rendering, interactive states,
+icons, dialogs, pitch accent graphics, card rendering, interactive states,
 themes, scaling and DPI, Qt window geometry, and refactors with a possible
 visual side effect. It applies to a one-line colour change and to a full
 redesign alike; only the grouping and the depth of the checks differ.
@@ -186,10 +186,11 @@ Read the reference that the current step needs; keep this file as the contract:
   decisions and tokens live, how to establish the current surface and its
   tokens before reusing them, how to change shared properties safely, and how to
   work without an approved design system.
-- [Tool integration](references/tool-integration.md) — the division of
-  responsibilities inside the loop, the preferred implementations of each
-  capability, their permitted substitutes and the limits of what may be sent to
-  them.
+- [Tool integration](references/tool-integration.md) — read before selecting or
+  using image-perception, browser-automation or other visual-loop capabilities.
+  It owns the division of responsibilities, preferred implementations,
+  permitted substitutes and external-service restrictions, including how to
+  discover and load the relevant external tool instructions.
 - [Visual acceptance](references/visual-acceptance.md) — the check matrix, the
   native acceptance contract, the state coverage, where the evidence is kept and
   what completion means.
