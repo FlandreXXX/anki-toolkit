@@ -30,10 +30,6 @@ _USAGE_MESSAGES = (
     ),
     (re.compile(r"expected at most one argument"), "ожидается не более одного значения"),
     (
-        re.compile(r"argument (.+): invalid choice: (.+) \(choose from (.+)\)"),
-        "аргумент {0}: недопустимое значение {1} (допустимо: {2})",
-    ),
-    (
         re.compile(r"the following arguments are required: (.+)"),
         "не указаны обязательные аргументы: {0}",
     ),
@@ -52,6 +48,14 @@ _USAGE_MESSAGES = (
         "аргумент {0}: явное значение {1} не допускается",
     ),
 )
+
+# Сообщение о недопустимом значении разбирается без регулярного выражения:
+# три жадные группы с разделителями, которые могут встречаться во входных
+# значениях, дают сверхлинейный перебор с возвратом при неуспешном сопоставлении.
+_INVALID_CHOICE_TEMPLATE = "аргумент {0}: недопустимое значение {1} (допустимо: {2})"
+_ARGUMENT_PREFIX = "argument "
+_VALUE_SEPARATOR = ": invalid choice: "
+_OPTIONS_SEPARATOR = " (choose from "
 
 
 def _printable(text: str) -> str:
@@ -95,11 +99,58 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 def _localize_usage_message(message: str) -> str:
     """Перевести стандартное сообщение argparse, сохранив машинные значения внутри него."""
+    invalid_choice = _split_invalid_choice(message)
+    if invalid_choice is not None:
+        return _INVALID_CHOICE_TEMPLATE.format(*invalid_choice)
     for pattern, template in _USAGE_MESSAGES:
         matched = pattern.fullmatch(message)
         if matched:
             return template.format(*matched.groups())
     return message
+
+
+def _split_invalid_choice(message: str) -> tuple[str, str, str] | None:
+    """Разделить ``argument X: invalid choice: V (choose from C)`` на три захвата."""
+    # Перевод строки не пропускала точка прежнего шаблона, поэтому формат не распознан.
+    if "\n" in message or not message.startswith(_ARGUMENT_PREFIX):
+        return None
+    # Разделитель структуры ищется первым: недопустимое значение — это repr строки,
+    # и такая же подстрока внутри него принадлежит значению, а не структуре сообщения.
+    value_at = message.find(_VALUE_SEPARATOR, len(_ARGUMENT_PREFIX))
+    if value_at <= len(_ARGUMENT_PREFIX):
+        return None
+    value_start = value_at + len(_VALUE_SEPARATOR)
+    options_at = _quoted_literal_end(message, value_start)
+    if options_at is None or not message.startswith(_OPTIONS_SEPARATOR, options_at):
+        return None
+    if not message.endswith(")"):
+        return None
+    choices_start = options_at + len(_OPTIONS_SEPARATOR)
+    if choices_start >= len(message) - 1:
+        return None
+    return (
+        message[len(_ARGUMENT_PREFIX) : value_at],
+        message[value_start:options_at],
+        message[choices_start:-1],
+    )
+
+
+def _quoted_literal_end(message: str, start: int) -> int | None:
+    """Позиция сразу после закрывающей кавычки repr строки, начинающегося с ``start``."""
+    if message[start : start + 1] not in {"'", '"'}:
+        return None
+    quote = message[start]
+    position = start + 1
+    while position < len(message):
+        char = message[position]
+        # Обратная косая черта экранирует следующий символ, включая саму кавычку.
+        if char == "\\":
+            position += 2
+            continue
+        if char == quote:
+            return position + 1
+        position += 1
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
