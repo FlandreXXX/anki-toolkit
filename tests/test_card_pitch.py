@@ -206,7 +206,8 @@ def test_native_hooks_project_only_real_fields(
     for name in card_pitch.ASSET_NAMES:
         (tmp_path / name).touch()
     load(content, object())
-    assert not content.js and not content.css
+    assert not content.js
+    assert not content.css
     for host in (hooks.Reviewer, hooks.Previewer, hooks.CardLayout):
         content = SimpleNamespace(css=[], js=[])
         load(content, host())
@@ -267,6 +268,10 @@ def test_native_hooks_project_only_real_fields(
     front = show(q, card, "reviewQuestion")
     assert front.startswith('<i><span class="anki-toolkit-pitch"')
     assert front.endswith("</i>" + QUERY)
+    assert show("чужая карточка", card, "reviewQuestion") == "чужая карточка"
+    hooks.mw = SimpleNamespace(prepare_card_text_for_display=lambda html: "Anki " + html)
+    assert show("Anki " + q, card, "reviewQuestion") == "Anki " + front
+    assert show("чужая карточка", card, "reviewQuestion") == "чужая карточка"
     back = show("<style></style>" + a, card, "previewAnswer")
     assert len(_payloads(back)) == 3
     assert back.endswith(" 未知語")

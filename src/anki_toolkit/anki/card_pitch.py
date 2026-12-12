@@ -386,6 +386,18 @@ class CardPitch:
             return _FIELD.sub(display_plain, html)
 
 
+def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
+    if html.endswith(raw):
+        return raw, marked
+    try:
+        prepare_text = import_module("aqt").mw.prepare_card_text_for_display
+        raw, marked = prepare_text(raw), prepare_text(marked)
+    except Exception:
+        _LOG.exception("Не удалось сопоставить HTML карточки Anki.")
+        return None
+    return (raw, marked) if html.endswith(raw) else None
+
+
 def register(
     get_config: Callable[[], Config],
     get_path: Callable[[Config], Path],
@@ -411,16 +423,10 @@ def register(
         side = getattr(card, "_atk_fields", {}).get(context.endswith("Answer"))
         if not side:
             return html
-        raw, marked = side
-        if not html.endswith(raw):
-            try:
-                prepare_text = import_module("aqt").mw.prepare_card_text_for_display
-                raw, marked = prepare_text(raw), prepare_text(marked)
-            except Exception:
-                _LOG.exception("Не удалось сопоставить HTML карточки Anki.")
-                return html
-            if not html.endswith(raw):
-                return html
+        confirmed = _confirmed_side(html, *side)
+        if confirmed is None:
+            return html
+        raw, marked = confirmed
         try:
             config = get_config()
         except (ConfigError, ValueError):
