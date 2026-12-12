@@ -30,10 +30,6 @@ _USAGE_MESSAGES = (
     ),
     (re.compile(r"expected at most one argument"), "ожидается не более одного значения"),
     (
-        re.compile(r"argument (.+): invalid choice: (.+) \(choose from (.+)\)"),
-        "аргумент {0}: недопустимое значение {1} (допустимо: {2})",
-    ),
-    (
         re.compile(r"the following arguments are required: (.+)"),
         "не указаны обязательные аргументы: {0}",
     ),
@@ -52,6 +48,14 @@ _USAGE_MESSAGES = (
         "аргумент {0}: явное значение {1} не допускается",
     ),
 )
+
+# Сообщение о недопустимом значении разбирается без регэкспа: три жадные группы
+# с разделителями, которые могут встречаться во входных значениях, дают
+# сверхлинейный backtracking на неуспешном сопоставлении.
+_INVALID_CHOICE_TEMPLATE = "аргумент {0}: недопустимое значение {1} (допустимо: {2})"
+_ARGUMENT_PREFIX = "argument "
+_VALUE_SEPARATOR = ": invalid choice: "
+_OPTIONS_SEPARATOR = " (choose from "
 
 
 def _printable(text: str) -> str:
@@ -95,11 +99,37 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 def _localize_usage_message(message: str) -> str:
     """Перевести стандартное сообщение argparse, сохранив машинные значения внутри него."""
+    invalid_choice = _split_invalid_choice(message)
+    if invalid_choice is not None:
+        return _INVALID_CHOICE_TEMPLATE.format(*invalid_choice)
     for pattern, template in _USAGE_MESSAGES:
         matched = pattern.fullmatch(message)
         if matched:
             return template.format(*matched.groups())
     return message
+
+
+def _split_invalid_choice(message: str) -> tuple[str, str, str] | None:
+    """Разделить ``argument X: invalid choice: V (choose from C)`` на три захвата."""
+    # Перевод строки не пропускала точка прежнего шаблона, поэтому формат не распознан.
+    if "\n" in message or not message.startswith(_ARGUMENT_PREFIX):
+        return None
+    if not message.endswith(")"):
+        return None
+    # Разделители ищутся с конца, как их находили жадные группы прежнего шаблона:
+    # значение и список вариантов с теми же подстроками остаются в своих захватах.
+    end = len(message) - 1
+    options_at = message.rfind(_OPTIONS_SEPARATOR, 0, end - 1)
+    if options_at < 0:
+        return None
+    value_at = message.rfind(_VALUE_SEPARATOR, len(_ARGUMENT_PREFIX) + 1, options_at - 1)
+    if value_at < 0:
+        return None
+    return (
+        message[len(_ARGUMENT_PREFIX) : value_at],
+        message[value_at + len(_VALUE_SEPARATOR) : options_at],
+        message[options_at + len(_OPTIONS_SEPARATOR) : end],
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

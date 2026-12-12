@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from anki_toolkit import __version__, default_config
-from anki_toolkit.cli.main import main
+from anki_toolkit.cli.main import _localize_usage_message, main
 
 from .helpers import DEFAULT_JSON, unsupported_version, write_json
 
@@ -370,6 +370,87 @@ def test_explicit_value_on_boolean_flag_is_localized(capsys: pytest.CaptureFixtu
     captured = capsys.readouterr()
     assert code == 2
     assert "ошибка: аргумент --json: явное значение 'false' не допускается" in captured.err
+
+
+def test_choice_value_with_separator_is_localized(capsys: pytest.CaptureFixture[str]) -> None:
+    """Значение с текстом разделителя остаётся в своём захвате."""
+    code = main(["no (choose from x)"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert (
+        "ошибка: аргумент <команда>: недопустимое значение 'no (choose from x)' (допустимо: "
+        in captured.err
+    )
+    # Кавычки вокруг вариантов зависят от версии argparse: проверяется само содержание.
+    assert "config" in captured.err.split("допустимо: ", 1)[1]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        pytest.param(
+            "argument <команда>: invalid choice: 'x' (choose from 'show', 'validate')",
+            "аргумент <команда>: недопустимое значение 'x' (допустимо: 'show', 'validate')",
+            id="regular",
+        ),
+        pytest.param(
+            "argument <команда>: invalid choice: 'a (choose from b' (choose from 'c')",
+            "аргумент <команда>: недопустимое значение 'a (choose from b' (допустимо: 'c')",
+            id="value-with-separator",
+        ),
+        pytest.param(
+            "argument x: invalid choice: v (choose from c",
+            "argument x: invalid choice: v (choose from c",
+            id="no-closing-paren",
+        ),
+        pytest.param(
+            "argument x: invalid choice: v (choose from c)\n",
+            "argument x: invalid choice: v (choose from c)\n",
+            id="trailing-newline",
+        ),
+    ],
+)
+def test_usage_message_localization(message: str, expected: str) -> None:
+    """Разбор формата не меняет захваты, а нераспознанное сообщение возвращается как есть."""
+    assert _localize_usage_message(message) == expected
+
+
+def test_long_unrecognized_message_is_returned_unchanged() -> None:
+    """Длинный вход без закрывающей скобки не распознаётся и не замедляет разбор."""
+    message = "argument " + "a: invalid choice: b (choose from c" * 200
+
+    assert _localize_usage_message(message) == message
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param([UNKNOWN_COMMAND], id="unknown-command"),
+        pytest.param(["config", UNKNOWN_COMMAND], id="unknown-action"),
+        pytest.param(["config", "show", "--nope"], id="unknown-argument"),
+        pytest.param([], id="missing-command"),
+    ],
+)
+def test_usage_error_does_not_dispatch(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ошибка разбора завершает вызов кодом 2 и не доходит до выполнения команды."""
+    from anki_toolkit.cli import main as cli_main
+
+    def fail(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("команда выполняется после ошибки разбора")
+
+    monkeypatch.setattr(cli_main, "_run", fail)
+
+    assert main(argv) == 2
+
+
+def test_usage_error_process_exit_code(tmp_path: Path) -> None:
+    """Процесс ``python -m anki_toolkit`` завершается с кодом ошибки использования."""
+    result = run_cli_subprocess([UNKNOWN_COMMAND], cwd=tmp_path)
+
+    assert result.returncode == 2, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "ошибка: аргумент <команда>: недопустимое значение" in result.stderr
 
 
 def test_control_sequences_are_escaped_in_usage_errors(
