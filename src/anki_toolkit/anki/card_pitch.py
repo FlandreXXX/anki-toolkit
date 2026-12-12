@@ -258,6 +258,7 @@ def _prepare(output: Any, context: Any) -> None:
 
     probe = copy(context)
     probe._template = dict(context._template or context.card().template())
+    probe._template["ord"] = card.ord
     for key in ("qfmt", "afmt"):
         probe._template[key] = _SLOT.sub(slot, probe._template[key])
     counts = [probe._template[key].count(token) for key in ("qfmt", "afmt")]

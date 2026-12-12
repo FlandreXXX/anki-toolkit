@@ -227,7 +227,7 @@ def test_native_hooks_project_only_real_fields(
         "qfmt": "<i>{{Произвольное}}</i>" + QUERY,
         "afmt": "{{FrontSide}}<hr>{{text:Произвольное}} {{Слово}} {{Без тона}}",
     }
-    card = SimpleNamespace(template=lambda: template)
+    card = SimpleNamespace(ord=0, template=lambda: template)
     backend = SimpleNamespace(extract_av_tags=lambda **kw: SimpleNamespace(text=kw["text"]))
 
     class Context:
@@ -290,6 +290,53 @@ def test_native_hooks_project_only_real_fields(
     prepare(output, Context())
     assert show(q, card, "reviewQuestion") == q
     hooks.profile_will_close[0]()
+
+
+def test_prepare_uses_cloze_card_ordinal() -> None:
+    fields = {"Текст": "{{c1::一}} {{c2::二}}", "Ударение": QUERY}
+    template = {
+        "ord": 0,
+        "qfmt": "{{cloze:Текст}} {{Ударение}}",
+        "afmt": "{{cloze:Текст}} {{Ударение}}",
+    }
+    card = SimpleNamespace(ord=1, template=lambda: template)
+    backend = SimpleNamespace(extract_av_tags=lambda **kw: SimpleNamespace(text=kw["text"]))
+
+    class Context:
+        _template: dict[str, str | int] | None = None
+
+        def note(self):
+            return fields
+
+        def card(self):
+            return card
+
+        def col(self):
+            return SimpleNamespace(_backend=backend)
+
+        def _partially_render(self):
+            assert self._template is not None
+            cloze = "一" if self._template["ord"] == 0 else "二"
+            qfmt = self._template["qfmt"]
+            afmt = self._template["afmt"]
+            assert isinstance(qfmt, str) and isinstance(afmt, str)
+
+            def render(text: str) -> str:
+                return text.replace("{{cloze:Текст}}", cloze).replace(
+                    "{{Ударение}}", fields["Ударение"]
+                )
+
+            return SimpleNamespace(
+                qnodes=[render(qfmt)],
+                anodes=[render(afmt)],
+            )
+
+    expected = f"二 {QUERY}"
+    output = SimpleNamespace(question_text=expected, answer_text=expected)
+    card_pitch._prepare(output, Context())
+
+    assert card._atk_fields[False][0] == expected
+    assert card._atk_fields[True][0] == expected
 
 
 def test_unconfirmed_slots_leave_anki_output_untouched() -> None:

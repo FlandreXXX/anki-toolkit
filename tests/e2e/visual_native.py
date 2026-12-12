@@ -611,6 +611,9 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
     assert type(selected) is int and 0 <= selected < len(card_ids)
     original = col.get_card(sorted(card_ids)[selected])
     before = _composition(original)
+    cached = original.render_output()
+    question_audio = cached.question_av_tags.copy()
+    answer_audio = cached.answer_av_tags.copy()
     module = import_module("aqt.browser.previewer")
 
     class Preview(module.MultiCardPreviewer):
@@ -626,10 +629,6 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
     if pitch_field:
         settings["source_query"] = original.note()[pitch_field]
         assert settings["source_query"]
-
-    def mute_preview(tags: list[Any], _side: str, context: Any) -> None:
-        if context is preview or pitch_field:
-            tags.clear()
 
     def mark_rendered(html: str, card: Any, context: str) -> str:
         if (
@@ -650,7 +649,6 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
             )
         return html
 
-    _aqt.gui_hooks.av_player_will_play_tags.append(mute_preview)
     _aqt.gui_hooks.card_will_show.append(mark_rendered)
     try:
         started = perf_counter()
@@ -724,24 +722,22 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
             )
     finally:
         _aqt.gui_hooks.card_will_show.remove(mark_rendered)
-        _aqt.gui_hooks.av_player_will_play_tags.remove(mute_preview)
         preview.close()
     if pitch_field:
-        _aqt.gui_hooks.av_player_will_play_tags.append(mute_preview)
+        _aqt.gui_hooks.card_will_show.append(mark_rendered)
         try:
-            _aqt.gui_hooks.card_will_show.append(mark_rendered)
-            try:
-                hosts = _pitch_in_other_hosts(original, settings, reports)
-            finally:
-                _aqt.gui_hooks.card_will_show.remove(mark_rendered)
+            hosts = _pitch_in_other_hosts(original, settings, reports)
         finally:
-            _aqt.gui_hooks.av_player_will_play_tags.remove(mute_preview)
+            _aqt.gui_hooks.card_will_show.remove(mark_rendered)
         after = _composition(col.get_card(original.id))
         assert before == after
         hosts.update(before=before, after=after)
         (reports / "pitch-native-hosts.json").write_text(
             json.dumps(hosts, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+    assert original.render_output() is cached
+    assert cached.question_av_tags == question_audio
+    assert cached.answer_av_tags == answer_audio
     return output
 
 
@@ -760,7 +756,8 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
     results = []
     try:
         if set(settings["scenarios"]) & {"card-front", "card-back"}:
-            results.extend(_card(col, card_ids, settings, reports))
+            with patch.object(import_module("aqt.sound").av_player, "play_tags"):
+                results.extend(_card(col, card_ids, settings, reports))
         for scenario in settings["scenarios"]:
             if scenario in {"card-front", "card-back"}:
                 continue

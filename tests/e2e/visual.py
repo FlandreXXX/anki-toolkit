@@ -50,6 +50,12 @@ def _sha(path: Path) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
+def _snapshot_file(path: Path, target: Path) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copyfile(path, target)
+    return target
+
+
 def _wheel_assets(
     path: Path, names: tuple[str, ...], group: str = "configuration"
 ) -> dict[str, str]:
@@ -541,36 +547,53 @@ def _card_batch(args: argparse.Namespace) -> None:
             return result
 
     inputs = _inputs(args.inputs)
-    reference = _read(args.reference)
-    for name in ("kanjium", "jmdict", "user"):
-        path = inputs.get("words" if name == "user" else name)
-        if (reference["sources"].get(name)) != (_sha(path) if path else None):
-            raise ValueError(f"Вход {name} отличается от эталона.")
+    reference_bytes = args.reference.read_bytes()
+    reference = json.loads(reference_bytes.decode("utf-8-sig"))
+    if not isinstance(reference, dict):
+        raise ValueError(f"В файле ожидается объект JSON: {args.reference}")
+    reference_sha256 = sha256(reference_bytes).hexdigest()
     if _sha(inputs["package"]) != reference["apkg_sha256"]:
         raise ValueError("APKG отличается от эталона.")
     deck = inputs["crowdanki"]
     if _sha(deck / "deck.json" if deck.is_dir() else deck) != reference["crowdanki_sha256"]:
         raise ValueError("CrowdAnki отличается от эталона.")
 
-    entries = reference["notes"]
-    raw = _load_raw(
-        inputs["kanjium"], {_width_key(item["term"]) for item in entries.values() if item["term"]}
-    )
-    user = {}
-    if "words" in inputs:
-        user = {
-            (_width_key(item["term"]), _reading_key(item["reading"])): item["positions"]
-            for item in users(inputs["words"])
-        }
-
-    args.output.mkdir(parents=True, exist_ok=False)
     with TemporaryDirectory() as work:
+        source_dir = Path(work) / "sources"
+        source_paths = {
+            "kanjium": inputs.get("kanjium"),
+            "jmdict": inputs.get("jmdict"),
+            "user": inputs.get("words"),
+        }
+        snapshots = {
+            name: _snapshot_file(path, source_dir / name / path.name)
+            for name, path in source_paths.items()
+            if path is not None
+        }
+        for name in ("kanjium", "jmdict", "user"):
+            path = snapshots.get(name)
+            if reference["sources"].get(name) != (_sha(path) if path else None):
+                raise ValueError(f"Вход {name} отличается от эталона.")
+
+        entries = reference["notes"]
+        raw = _load_raw(
+            snapshots["kanjium"],
+            {_width_key(item["term"]) for item in entries.values() if item["term"]},
+        )
+        user = {}
+        if "user" in snapshots:
+            user = {
+                (_width_key(item["term"]), _reading_key(item["reading"])): item["positions"]
+                for item in users(snapshots["user"])
+            }
+
+        args.output.mkdir(parents=True, exist_ok=False)
         data = Path(work) / "dict"
         service = DictionaryService(data)
         for name in ("kanjium", "jmdict"):
-            service.import_archive(inputs[name])
-        if "words" in inputs:
-            load_words(inputs["words"], data)
+            service.import_archive(snapshots[name])
+        if "user" in snapshots:
+            load_words(snapshots["user"], data)
         renderer = ObservedCard()
         config = default_config()
         registry = []
@@ -617,7 +640,7 @@ def _card_batch(args: argparse.Namespace) -> None:
             "prepare_seconds": seconds,
             "product": __version__,
             "apkg_sha256": reference["apkg_sha256"],
-            "reference_sha256": _sha(args.reference),
+            "reference_sha256": reference_sha256,
             "sources": reference["sources"],
             "source": _source_state(),
         },
