@@ -5,6 +5,7 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
 from hashlib import file_digest
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,16 @@ def _reading_key(text: str) -> str:
         for char in decomposed
     )
     return unicodedata.normalize("NFC", hira)
+
+
+def _user_pairs(entries: Iterable[Mapping[str, Any]]) -> UserPairs:
+    return {
+        (
+            _width_key(entry["term"].strip(" \u3000")),
+            _reading_key(entry["reading"].strip(" \u3000")),
+        ): entry["positions"]
+        for entry in entries
+    }
 
 
 def _load_raw(path: Path, terms: set[str], *, raw_readings: bool = False) -> RawRows:
@@ -134,7 +145,7 @@ def expected_card(
 ) -> tuple[str, str, list[dict[str, Any]], list[str]]:
     mode, term, readings = expected["mode"], expected["term"], expected["readings"]
     if mode == "empty_input":
-        return mode, "", [], []
+        return mode, expected["value"], [], []
     if mode == "invalid_input":
         return mode, expected["value"], [], []
     if not readings:

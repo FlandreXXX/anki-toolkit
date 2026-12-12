@@ -529,7 +529,7 @@ def _card_batch(args: argparse.Namespace) -> None:
         _check_coverage,
         _coverage,
         _load_raw,
-        _reading_key,
+        _user_pairs,
         _width_key,
         expected_card,
     )
@@ -582,10 +582,7 @@ def _card_batch(args: argparse.Namespace) -> None:
         )
         user = {}
         if "user" in snapshots:
-            user = {
-                (_width_key(item["term"]), _reading_key(item["reading"])): item["positions"]
-                for item in users(snapshots["user"])
-            }
+            user = _user_pairs(users(snapshots["user"]))
 
         args.output.mkdir(parents=True, exist_ok=False)
         data = Path(work) / "dict"

@@ -340,6 +340,50 @@ def test_prepare_uses_cloze_card_ordinal() -> None:
     assert card._atk_fields[True][0] == expected
 
 
+def test_prepare_supports_legacy_template_delimiters() -> None:
+    fields = {"Ударение": QUERY}
+    template = {
+        "ord": 0,
+        "qfmt": "{{=<% %>=}}<%Ударение%>",
+        "afmt": "{{=<% %>=}}<%Ударение%>",
+    }
+    card = SimpleNamespace(ord=0, template=lambda: template)
+    backend = SimpleNamespace(extract_av_tags=lambda **kw: SimpleNamespace(text=kw["text"]))
+
+    class Context:
+        _template: dict[str, str | int] | None = None
+
+        def note(self):
+            return fields
+
+        def card(self):
+            return card
+
+        def col(self):
+            return SimpleNamespace(_backend=backend)
+
+        def _partially_render(self):
+            assert self._template is not None
+            qfmt = self._template["qfmt"]
+            afmt = self._template["afmt"]
+            assert isinstance(qfmt, str)
+            assert isinstance(afmt, str)
+
+            def render(text: str) -> str:
+                return text.replace("{{=<% %>=}}", "").replace("<%Ударение%>", fields["Ударение"])
+
+            return SimpleNamespace(
+                qnodes=[render(qfmt)],
+                anodes=[render(afmt)],
+            )
+
+    output = SimpleNamespace(question_text=QUERY, answer_text=QUERY)
+    card_pitch._prepare(output, Context())
+
+    marked = card_pitch.pending_field(QUERY, QUERY)
+    assert card._atk_fields == {False: (QUERY, marked), True: (QUERY, marked)}
+
+
 def test_unconfirmed_slots_leave_anki_output_untouched() -> None:
     foreign = SimpleNamespace(field_name="Слово", filters=["custom"])
     assert card_pitch._join_nodes(["<b>", foreign, "</b>"], "") is None
@@ -368,6 +412,29 @@ def test_confirmed_side_matches_anki_type_answer_filter(
         f"<p>текст</p> {replacement}<hr>",
         f'<p class="pitch">текст</p> {replacement}<hr>',
     )
+
+
+def test_confirmed_side_keeps_separator_before_type_answer_comparison(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+    separator = "<hr id=answer>"
+    front = "<p>поле на лицевой стороне</p>"
+    raw = f"{front}[[type:Back]]{separator}{QUERY}"
+    marked = f"{front}[[type:Back]]{separator}{card_pitch.pending_field(QUERY, QUERY)}"
+    comparison = "<div>совпало</div>"
+    html = f"{front}{separator}{comparison}{QUERY}"
+    DictionaryService(tmp_path).save_user_entry("文句", "もんく", (1,))
+
+    confirmed = card_pitch._confirmed_side(html, raw, marked)
+
+    assert confirmed is not None
+    assert confirmed == (
+        html,
+        f"{front}{separator}{comparison}{card_pitch.pending_field(QUERY, QUERY)}",
+    )
+    assert _payloads(card_pitch.CardPitch().show(confirmed[1], default_config(), tmp_path))
 
 
 def test_confirmed_side_matches_type_answer_at_side_start(

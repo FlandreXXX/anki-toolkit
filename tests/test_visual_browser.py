@@ -218,6 +218,38 @@ def test_card_follows_local_layout_and_ignores_generic_classes(
         page.screenshot(path=tmp_path / f"layout-{width}.png")
 
 
+def test_card_contour_alignment_is_independent_of_host_direction(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    data = tmp_path / "rtl"
+    DictionaryService(data).save_user_entry("眉毛", "まゆげ", (1,))
+    html = CardPitch().show(pending_field("まゆげ{眉毛}", "まゆげ{眉毛}"), default_config(), data)
+    page = visual_page[0].context.new_page()
+    page.set_content(f"""<main id="qa" style="font:32px sans-serif">
+        <div class="case" dir="ltr">{html}</div>
+        <div class="case" dir="rtl">{html}</div>
+        </main>""")
+    assets = resources_dir() / "card-pitch"
+    page.add_style_tag(path=assets / "card-pitch.css")
+    page.add_script_tag(path=assets / "card-pitch.js")
+    expect(page.locator(".anki-toolkit-pitch path")).to_have_count(2)
+    ready_frame(page)
+
+    offsets = []
+    for index, case in enumerate(page.locator(".case").all()):
+        case.locator(".atk-contour-frame").screenshot(path=tmp_path / f"direction-{index}.png")
+        offsets.append(
+            case.locator(".anki-toolkit-pitch").evaluate("""root => {
+              const row = root.querySelector('.atk-contour-row').getBoundingClientRect();
+              const path = root.querySelector('path');
+              const start = path.getPointAtLength(0);
+              return path.ownerSVGElement.getBoundingClientRect().left + start.x - row.left;
+            }""")
+        )
+
+    assert offsets[1] == pytest.approx(offsets[0], abs=1)
+
+
 def test_card_scrolls_long_reading_inside_its_container(
     visual_page: tuple[Page, Transport], tmp_path: Path
 ) -> None:

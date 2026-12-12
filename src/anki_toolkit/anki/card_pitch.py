@@ -27,7 +27,7 @@ from anki_toolkit.modules.pitch_accent import (
 from anki_toolkit.modules.pitch_accent.reading import ReadingRequest, parse_request
 from anki_toolkit.modules.pitch_accent.tones import Tone
 
-_SLOT = re.compile(r"{{([^{}]+)}}")
+_SLOT = re.compile(r"{{([^{}]+)}}|<%([^%]+)%>")
 _TYPE_ANSWER = re.compile(r"\[\[type:.+?\]\]")
 ASSET_NAMES = ("card-pitch.css", "card-pitch.js")
 _FIELD = re.compile(r'<span data-atk-pitch-field="([^"]*)">([^<]*)</span>')
@@ -251,7 +251,7 @@ def _prepare(output: Any, context: Any) -> None:
     token = uuid4().hex
 
     def slot(match: re.Match[str]) -> str:
-        name = match[1].strip().removeprefix("text:")
+        name = (match[1] or match[2] or "").strip().removeprefix("text:")
         if name not in requests:
             return match[0]
         return token + match[0] + token
@@ -405,7 +405,29 @@ def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
         return None
     before, after = raw[: match.start()], raw[match.end() :]
     if not html.endswith(after):
-        return None
+        separator = "<hr id=answer>"
+        marked_after = marked[marked_match.end() :]
+        if not after.startswith(separator) or not marked_after.startswith(separator):
+            return None
+        tail = after[len(separator) :]
+        if tail and not html.endswith(tail):
+            return None
+        end = len(html) - len(tail) if tail else len(html)
+        if before:
+            start = html.find(before, 0, end)
+            if start < 0 or html.find(before, start + len(before), end) >= 0:
+                return None
+        else:
+            start = 0
+        separator_start = html.find(separator, start + len(before), end)
+        if separator_start < 0:
+            return None
+        if html.find(separator, separator_start + len(separator), end) >= 0:
+            return None
+        replacement = html[start + len(before) : end]
+        raw = html[start:]
+        marked = marked[: marked_match.start()] + replacement + marked_after[len(separator) :]
+        return (raw, marked) if html.endswith(raw) else None
     end = len(html) - len(after) if after else len(html)
     if before:
         start = html.find(before, 0, end)

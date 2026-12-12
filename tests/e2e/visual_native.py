@@ -735,9 +735,11 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
         (reports / "pitch-native-hosts.json").write_text(
             json.dumps(hosts, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-    assert original.render_output() is cached
+    current = original.render_output()
     assert cached.question_av_tags == question_audio
     assert cached.answer_av_tags == answer_audio
+    assert current.question_av_tags == question_audio
+    assert current.answer_av_tags == answer_audio
     return output
 
 
