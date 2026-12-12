@@ -620,10 +620,8 @@ class DictionaryService:
             raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
         for key in replacements:
             del indexed[key]
-        if previous is not None:
-            if indexed.get(previous.key) != previous:
-                raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
-            del indexed[previous.key]
+        if previous is not None and indexed.pop(previous.key, None) != previous:
+            raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
         for entry in additions:
             if entry.key in indexed:
                 raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")

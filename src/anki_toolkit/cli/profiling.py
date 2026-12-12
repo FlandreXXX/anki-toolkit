@@ -10,6 +10,8 @@ from time import perf_counter_ns, process_time_ns
 
 from anki_toolkit.core.diagnostics import Trace, current, operation
 
+from .arguments import local_path
+
 
 def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) -> int:
     if not 1 <= args.trace_limit <= 1000000 or not 1 <= args.trace_bytes <= 67108864:
@@ -30,7 +32,7 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
     if args.profile:
         if tracemalloc.is_tracing() or sys.getprofile():
             raise ValueError
-        args.profile.mkdir()
+        local_path(args.profile).mkdir()
         profiler = cProfile.Profile(timer=process_time_ns, timeunit=1e-9)
     token = current.set(trace)
     started = perf_counter_ns()
@@ -52,7 +54,7 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
             finally:
                 tracemalloc.stop()
         if trace:
-            trace.save(args.trace_output)
+            trace.save(local_path(args.trace_output))
     if profiler:
         profiler.dump_stats(str(args.profile / "profile.prof"))
         rows = sorted(profiler.getstats(), key=lambda row: row.inlinetime, reverse=True)

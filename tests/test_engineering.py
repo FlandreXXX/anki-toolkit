@@ -189,3 +189,27 @@ def test_path_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not (tmp_path / "outside.json").exists()
     assert main([*args, "settings.json"]) == 0
     assert (folder / "settings.json").is_file()
+
+
+def test_path_redirect_after_parsing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from argparse import ArgumentTypeError
+
+    from anki_toolkit.cli.engineering import change
+    from anki_toolkit.cli.main import build_parser
+    from anki_toolkit.core.config import default_config
+
+    path = tmp_path / "settings.json"
+    args = build_parser().parse_args(
+        ["config", "reset", "display.corner_radius", "--config", str(path)]
+    )
+    original = Path.resolve
+
+    def redirect(file: Path, *args, **kwargs) -> Path:
+        return tmp_path / "other.json" if file == path else original(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", redirect)
+    config = default_config()
+    with pytest.raises(ArgumentTypeError):
+        change(args, config)
+    assert not path.exists()
+    assert not (tmp_path / "other.json").exists()

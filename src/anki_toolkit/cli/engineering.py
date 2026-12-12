@@ -19,6 +19,7 @@ from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 from anki_toolkit.dictionaries.user import UserEntry, validated
 
 from . import pitch
+from .arguments import local_path
 
 
 def change(args: argparse.Namespace, config: Config) -> dict[str, Any]:
@@ -32,7 +33,7 @@ def change(args: argparse.Namespace, config: Config) -> dict[str, Any]:
         else default_config().to_mapping()[group][key]
     )
     updated = Config.from_mapping(data)
-    save_config_file(args.config, updated)
+    save_config_file(local_path(args.config), updated)
     return {"version": 1, "applied": True, "config": updated.to_mapping()}
 
 
@@ -44,7 +45,7 @@ def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _load_entries(path: Path) -> list[UserEntry]:
-    with path.open("rb") as file:
+    with local_path(path).open("rb") as file:
         raw = file.read(16777217)
     if len(raw) > 16777216:
         raise ValueError
@@ -79,7 +80,7 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
         "previous_semantics": stored.user_contours if stored else None,
     }
     if args.user_command == "export":
-        with args.output.open("x", encoding="utf-8") as file:
+        with local_path(args.output).open("x", encoding="utf-8") as file:
             json.dump(
                 {"version": 1, "semantics": "current", "entries": [asdict(e) for e in entries]},
                 file,
@@ -120,7 +121,7 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
 
 
 def requests(path: Path):
-    with path.open("rb") as file:
+    with local_path(path).open("rb") as file:
         while line := file.readline(1048577):
             if len(line) > 1048576:
                 raise ValueError
@@ -142,7 +143,7 @@ def batch(args: argparse.Namespace, config: Config) -> tuple[int, dict[str, Any]
     code = 0
     summary: dict[str, Any] = {"version": 1, "counts": counts, "complete": False}
     try:
-        with args.output.open("x", encoding="utf-8") as file:
+        with local_path(args.output).open("x", encoding="utf-8") as file:
             for index, (key, value) in enumerate(requests(args.input)):
                 with operation("cli", "row", key):
                     status, result = pitch.run(value, config.dictionaries)

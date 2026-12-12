@@ -374,6 +374,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             return observe(args, _run)
         return _run(args)
+    except argparse.ArgumentTypeError as error:
+        sys.stderr.write(f"{error}\n")
+        return EXIT_USAGE_ERROR
     except (ValueError, RecursionError, OverflowError):
         _print_json({"version": 1, "error": "invalid_input"})
         return 5
