@@ -322,6 +322,26 @@ def test_confirmed_side_matches_anki_type_answer_filter(
     )
 
 
+def test_confirmed_side_matches_type_answer_at_side_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+    replacement = "<center><input type=text id=typeans></center>"
+    raw = f"[[type:Front]]{QUERY}"
+    marked = f"[[type:Front]]{card_pitch.pending_field(QUERY, QUERY)}"
+    html = f"{replacement}{QUERY}"
+    DictionaryService(tmp_path).save_user_entry("文句", "もんく", (1,))
+
+    confirmed = card_pitch._confirmed_side(html, raw, marked)
+
+    assert confirmed is not None
+    assert confirmed[0] == html
+    rendered = card_pitch.CardPitch().show(confirmed[1], default_config(), tmp_path)
+    assert rendered.startswith(replacement)
+    assert len(_payloads(rendered)) == 1
+
+
 def test_confirmed_side_rejects_ambiguous_type_answer_anchor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

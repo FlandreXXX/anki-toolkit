@@ -402,13 +402,16 @@ def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
         if match is None or marked_match is None or marked_match.group() != match.group():
             return None
         before, after = raw[: match.start()], raw[match.end() :]
-        if not before or not html.endswith(after):
+        if not html.endswith(after):
             return None
         end = len(html) - len(after) if after else len(html)
-        start = html.find(before, 0, end)
-        if start < 0 or html.find(before, start + len(before), end) >= 0:
-            return None
-        replacement = html[start + len(before) : end]
+        if before:
+            start = html.find(before, 0, end)
+            if start < 0 or html.find(before, start + len(before), end) >= 0:
+                return None
+            replacement = html[start + len(before) : end]
+        else:
+            replacement = html[:end]
         raw = before + replacement + after
         marked = marked[: marked_match.start()] + replacement + marked[marked_match.end() :]
     return (raw, marked) if html.endswith(raw) else None
