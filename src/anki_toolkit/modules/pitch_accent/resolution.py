@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field
 from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
 from anki_toolkit.dictionaries.model import DictionaryError, ErrorKind
@@ -248,7 +249,11 @@ def _readings(
     base = RequestAnalysis("reading_not_found", original, request.mode, request.term)
     try:
         lookup = dictionary.lookup_readings(request.term)
+        if trace := active_trace.get():
+            trace.event("dictionary", "readings", lookup.status)
     except DictionaryError as error:
+        if trace := active_trace.get():
+            trace.event("dictionary", "readings", error.kind)
         status = (
             "no_reading_dictionary"
             if error.kind in {ErrorKind.NOT_CONFIGURED, ErrorKind.STORAGE_MISSING}
@@ -268,6 +273,15 @@ def _readings(
             base, diagnostic=Diagnostic("reading_not_found", "Чтение написания не найдено.")
         )
     candidates, reason = _candidates(lookup, all_readings=request.mode == "all")
+    if trace := active_trace.get():
+        trace.event(
+            "pitch",
+            "candidates",
+            reason,
+            count=len(candidates),
+            decisions=[item.decision for item in candidates],
+            values=candidates if trace.detailed else None,
+        )
     base = replace(base, candidates=candidates, reason=reason)
     if reason == "no_usable_reading":
         return replace(
@@ -315,7 +329,13 @@ def analyze_request(value: object, dictionary: ReadingDictionary) -> Analysis | 
     original = value if isinstance(value, str) else None
     try:
         request = parse_request(value)
+        if trace := active_trace.get():
+            trace.event("pitch", "parse", request.mode, query=original if trace.detailed else None)
     except ValueError as error:
+        if trace := active_trace.get():
+            trace.event(
+                "pitch", "parse", "invalid_input", reason=str(error) if trace.detailed else None
+            )
         return RequestAnalysis(
             "invalid_input", original, diagnostic=Diagnostic("invalid_input", str(error))
         )

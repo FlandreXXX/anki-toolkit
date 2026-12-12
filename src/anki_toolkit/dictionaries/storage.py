@@ -9,8 +9,10 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryFile
+from time import perf_counter_ns
 from typing import IO, Any, Literal, cast
 
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key, term_pattern
 from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
@@ -242,6 +244,12 @@ class Storage:
                 autocommit=True,
             )
             with closing(connection) as db:
+                if trace := active_trace.get():
+                    db.set_trace_callback(
+                        lambda sql: trace.event(
+                            "sql", "statement", sql.split()[0], text=sql if trace.detailed else None
+                        )
+                    )
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA foreign_keys = ON")
                 db.execute("PRAGMA trusted_schema = OFF")
@@ -296,7 +304,23 @@ def transaction(
     index: str | None = None,
     initialize_index: bool = False,
 ) -> Iterator[None]:
-    db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+
+    trace = active_trace.get()
+    start = perf_counter_ns() if trace else 0
+    committed = False
+    try:
+        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+    except sqlite3.Error as error:
+        if trace:
+            trace.event(
+                "sql",
+                "begin",
+                getattr(error, "sqlite_errorname", "error"),
+                duration=perf_counter_ns() - start,
+                unit="ns",
+                boundary="begin",
+            )
+        raise
     try:
         if index is not None:
             if index_name(db) != index:
@@ -309,9 +333,20 @@ def transaction(
             )
         yield
         db.execute("COMMIT")
+        committed = True
     finally:
         if db.in_transaction:
             db.execute("ROLLBACK")
+        if trace:
+            trace.event(
+                "sql",
+                "transaction",
+                "commit" if committed else "rollback",
+                duration=perf_counter_ns() - start,
+                unit="ns",
+                boundary="begin_to_end",
+                write=write,
+            )
 
 
 def prepare_index(db: sqlite3.Connection) -> None:
@@ -684,6 +719,17 @@ def check_markers(db: sqlite3.Connection) -> None:
     """Сверка маркеров в обе стороны: индекс не должен удерживать удалённые источники."""
     installed = dict(db.execute("SELECT id, token FROM main.sources"))
     indexed = markers(db)
+    if trace := active_trace.get():
+        from hashlib import sha256
+
+        trace.event(
+            "dictionary",
+            "markers",
+            "match" if indexed == installed else "conflict",
+            generation=sha256(repr(sorted(installed.items())).encode()).hexdigest(),
+            sources=len(installed),
+            tokens=installed if trace.detailed else None,
+        )
     if any(indexed.get(source_id) != token for source_id, token in installed.items()) or set(
         indexed
     ) != set(installed):
@@ -752,6 +798,35 @@ _TERM_QUERIES = {
 }
 
 
+def _query(db: sqlite3.Connection, sql: str, values: tuple[object, ...]) -> sqlite3.Cursor:
+    trace = active_trace.get()
+    if not trace:
+        return db.execute(sql, values)
+
+    try:
+        plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, values)]
+    except sqlite3.Error:
+        plan = None
+    trace.event(
+        "sql", "plan", "ok" if plan else "unavailable", sqlite=sqlite3.sqlite_version, plan=plan
+    )
+    start = perf_counter_ns()
+    try:
+        result = db.execute(sql, values)
+    except sqlite3.Error as error:
+        trace.event(
+            "sql",
+            "execute",
+            getattr(error, "sqlite_errorname", "error"),
+            duration=perf_counter_ns() - start,
+            unit="ns",
+            boundary="execute",
+        )
+        raise
+    trace.event("sql", "execute", duration=perf_counter_ns() - start, unit="ns", boundary="execute")
+    return result
+
+
 def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupResult:
     # Обе стороны: и отсутствующий маркер источника, и лишний маркер удалённого.
     check_markers(db)
@@ -761,7 +836,8 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
     condition, search_term = _term_search(db, term_key, index_version(db))
     match_query, exists_query, _ = _TERM_QUERIES[condition]
     try:
-        for term, reading, pitch, source_id, manifest, priority, ordinal, variant in db.execute(
+        for term, reading, pitch, source_id, manifest, priority, ordinal, variant in _query(
+            db,
             match_query,
             (search_term, reading_key, USER_SOURCE.id, USER_SOURCE.format),
         ):
@@ -802,7 +878,7 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные поиска.") from error
     if matches:
         return LookupResult("match", tuple(matches))
-    if db.execute(exists_query, (search_term,)).fetchone():
+    if _query(db, exists_query, (search_term,)).fetchone():
         return LookupResult("reading_mismatch")
     if not any(
         "pitch" in item.installation.source.capabilities
@@ -842,7 +918,8 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
     condition, search_term = _term_search(db, term_key, version)
     try:
         if version != 1:
-            rows = db.execute(
+            rows = _query(
+                db,
                 """SELECT e.source, e.document FROM indexed.lexical_keys k
                        JOIN indexed.lexical_entries e ON e.id = k.entry
                        JOIN main.sources s ON s.id = e.source
@@ -860,7 +937,7 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
                     )
                 )
         _, _, pitch_query = _TERM_QUERIES[condition]
-        rows = db.execute(pitch_query, (search_term,))
+        rows = _query(db, pitch_query, (search_term,))
         for source_id, reading, variants in rows:
             if not variants:
                 raise DictionaryError(

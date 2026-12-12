@@ -26,6 +26,7 @@ _DESKTOP_FILES = (
     "desktop_addon.py",
     "deck_reference.py",
     "visual_native.py",
+    "visual_inspection.py",
     "visual_scenarios.py",
     "historical-storage.zip",
     "user_reference.py",
@@ -302,10 +303,40 @@ def _capture(args: argparse.Namespace) -> None:
         and inputs.get("pitch_count", 1) == 0
     ):
         raise ValueError("Для pitch_mutations укажите положительный pitch_count.")
+    replay = None
+    if getattr(args, "inspect", False) or getattr(args, "verify", None):
+        replay = dict(
+            version=1,
+            mode=args.mode,
+            scenarios=names,
+            theme=args.theme,
+            dpi=args.dpi,
+            viewport=[width, height],
+            dark=args.anki_dark,
+            image=args.image,
+            configuration={
+                name: _sha(args.bundle / name)
+                for name in ("index.html", "configuration.js", "configuration.css")
+            }
+            if args.mode == "chromium"
+            else None,
+            font=_sha(args.font) if args.font else None,
+            inputs={
+                k: (_sha(v / "deck.json" if v.is_dir() else v) if isinstance(v, Path) else v)
+                for k, v in inputs.items()
+                if k != "wheelhouse"
+            },
+        )
+        if args.verify and _read(args.verify).get("replay") != replay:
+            raise ValueError("Входы или условия повторения отличаются.")
     source = _source_state()
     args.output.mkdir(parents=True, exist_ok=True)
     if any(args.output.iterdir()):
         raise ValueError("Выберите пустой каталог для нового прогона.")
+    if getattr(args, "inspect", False):
+        (args.output / "summary.json").write_text(
+            json.dumps(dict(version=1, complete=False, mode=args.mode, requested=names)), "utf-8"
+        )
     if args.mode == "native":
         settings = {
             "scenarios": names,
@@ -320,12 +351,14 @@ def _capture(args: argparse.Namespace) -> None:
             "pitch_selector": inputs.get("pitch_selector", "*"),
             "pitch_template": inputs.get("pitch_template"),
             "pitch_mutations": inputs.get("pitch_mutations", False),
+            "inspect": getattr(args, "inspect", False),
             "anki_dark": args.anki_dark,
         }
         details = _native(args, settings, inputs)
     else:
         from .visual_browser import capture
 
+        inputs["inspect"] = getattr(args, "inspect", False)
         wheel = inputs["wheel"].read_bytes() if "wheel" in inputs else None
         details = capture(
             args.bundle, names, args.theme, (width, height), args.dpi, inputs, args.output
@@ -341,6 +374,30 @@ def _capture(args: argparse.Namespace) -> None:
                     ):
                         raise ValueError(f"Файл {name} не совпадает с ресурсом указанного колеса.")
             details["wheel_sha256"] = sha256(wheel).hexdigest()
+    if getattr(args, "inspect", False):
+        details["replay"] = replay
+        details["evidence"] = {
+            p.name: _sha(p)
+            for p in args.output.iterdir()
+            if p.suffix in {".jsonl", ".zip", ".html"}
+            or p.name.endswith("-assertions.json")
+            or "geometry" in p.name
+            or "overlay" in p.name
+        }
+        expected = {"trace.jsonl"} if args.mode == "native" else {name + ".zip" for name in names}
+        if args.mode == "chromium":
+            for name in names:
+                expected.update(
+                    name + s
+                    for s in ("-assertions.json", "-console.jsonl", ".html", "-geometry.json")
+                )
+        if args.mode == "native":
+            for scenario in set(names) & {"card-front", "card-back"}:
+                expected.update(
+                    scenario + suffix for suffix in (".html", "-geometry.json", "-overlay.png")
+                )
+        if not expected <= details["evidence"].keys():
+            raise ValueError("Нет диагностических материалов.")
     report_path = args.output / "capture.json"
     frames = details.get("frames", details.get("scenarios", ()))
     if len(frames) != len(names) or {frame["scenario"] for frame in frames} != set(names):
@@ -378,7 +435,24 @@ def _capture(args: argparse.Namespace) -> None:
         pending.replace(report_path)
     finally:
         pending.unlink(missing_ok=True)
-    print(serialized)
+    if getattr(args, "inspect", False):
+        (args.output / "summary.json").write_text(
+            json.dumps(
+                dict(
+                    version=1,
+                    complete=True,
+                    mode=args.mode,
+                    manifest="capture.json",
+                    frames=len(frames),
+                )
+            ),
+            "utf-8",
+        )
+    print(
+        json.dumps(dict(version=1, complete=True, frames=len(frames)))
+        if getattr(args, "inspect", False)
+        else serialized
+    )
 
 
 def _digest(value: object, size: int = 64) -> bool:
@@ -667,9 +741,64 @@ def _card_batch(args: argparse.Namespace) -> None:
     )
 
 
+def _doctor(args: argparse.Namespace) -> None:
+    from shutil import which
+
+    report: dict[str, Any] = dict(version=1, mode=args.mode, node=bool(which("node")), ready=False)
+    if args.mode == "chromium":
+        try:
+            from playwright.sync_api import Error, sync_playwright
+        except ImportError:
+            print(json.dumps(report | dict(reason="playwright_missing")))
+            raise SystemExit(1) from None
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                report.update(chromium=browser.version, ready=True)
+                browser.close()
+        except (Error, OSError):
+            report["reason"] = "launch_failed"
+    else:
+        inputs = _inputs(args.inputs)
+        required = ("anki", "wheel", "wheelhouse", "requirements", "kanjium", "jmdict", "package")
+        missing = [key for key in required if key not in inputs or not inputs[key].exists()]
+        docker = ["wsl.exe", "-d", args.wsl, "--exec", "docker"] if args.wsl else ["docker"]
+        report.update(missing=missing, anki="unverified", wsl=bool(args.wsl))
+        try:
+            check = subprocess.run(
+                [*docker, "image", "inspect", args.image or ""], capture_output=True, timeout=15
+            )
+            report.update(image=check.returncode == 0, ready=not missing and check.returncode == 0)
+        except (OSError, subprocess.TimeoutExpired):
+            report["reason"] = "docker_unavailable"
+    print(json.dumps(report))
+    if not report["ready"]:
+        raise SystemExit(1)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    doctor = commands.add_parser("doctor", help="проверить предпосылки стенда")
+    doctor.add_argument("--mode", choices=("chromium", "native"), required=True)
+    doctor.add_argument("--image")
+    doctor.add_argument("--inputs", type=Path)
+    doctor.add_argument("--wsl")
+    for mode in ("render", "render-batch"):
+        render = commands.add_parser(mode, help="автономная карточка в Chromium")
+        if mode == "render":
+            render.add_argument("query")
+        else:
+            render.add_argument("--input", type=Path, required=True)
+            render.add_argument("--select", action="append", default=[])
+        render.add_argument("--config", type=Path)
+        render.add_argument("--data-dir", type=Path)
+        render.add_argument("--css", type=Path)
+        render.add_argument("--output", type=Path, required=True)
+        render.add_argument("--viewport", type=int, nargs=2, default=[900, 500])
+        render.add_argument("--dpi", type=int, default=96)
+        render.add_argument("--inspect", action="store_true")
+        render.add_argument("--verify", type=Path)
     commands.add_parser("list-scenarios", help="показать режимы и сценарии")
     for name, count in (("capture", 1), ("capture-batch", "+")):
         capture_parser = commands.add_parser(name, help="захватить PNG из видимого интерфейса")
@@ -685,6 +814,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             type=Path,
             default=resources_dir() / "configuration",
             help="каталог собранных ресурсов для Chromium",
+        )
+        capture_parser.add_argument(
+            "--inspect", action="store_true", help="подробные локальные данные"
+        )
+        capture_parser.add_argument(
+            "--verify", type=Path, help="сверить параметры предыдущего захвата"
         )
         capture_parser.add_argument("--image", help="образ Docker для native")
         capture_parser.add_argument("--wsl", help="дистрибутив Docker при запуске из Windows")
@@ -703,6 +838,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         match args.command:
+            case "doctor":
+                _doctor(args)
+            case "render" | "render-batch":
+                from .visual_render import render_queries
+
+                render_queries(args)
             case "list-scenarios":
                 print(
                     json.dumps(

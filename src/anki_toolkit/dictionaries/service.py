@@ -597,7 +597,12 @@ class DictionaryService:
         return self.save_user_entries((draft,), previous=previous)[0]
 
     def save_user_entries(
-        self, drafts: Iterable[user.UserEntry], *, previous: user.UserEntry | None = None
+        self,
+        drafts: Iterable[user.UserEntry],
+        *,
+        previous: user.UserEntry | None = None,
+        expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None,
+        replacements: frozenset[tuple[str, str]] = frozenset(),
     ) -> tuple[user.UserEntry, ...]:
         """Сохранить набор записей одной публикацией; при правке заменить одну пару."""
         try:
@@ -611,7 +616,18 @@ class DictionaryService:
         if not additions:
             return ()
         current, entries = self.user_entries_snapshot()
+        if expected is not None and (current, entries) != expected:
+            raise DictionaryError(ErrorKind.CONFLICT, "Снимок изменился.")
         indexed = {item.key: item for item in entries}
+        if replacements:
+            if (
+                expected is None
+                or previous
+                or not replacements <= indexed.keys() & {item.key for item in additions}
+            ):
+                raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
+            for key in replacements:
+                del indexed[key]
         if previous is not None:
             if indexed.get(previous.key) != previous:
                 raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")

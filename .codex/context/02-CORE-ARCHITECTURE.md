@@ -34,3 +34,7 @@ The installed script is declared in [pyproject.toml](../../pyproject.toml); [__m
 ## Verification route
 
 Use [test_config_model.py](../../tests/test_config_model.py), [test_config_io.py](../../tests/test_config_io.py), [test_cli.py](../../tests/test_cli.py), [test_version_and_paths.py](../../tests/test_version_and_paths.py) and the affected dictionary/pitch tests. The package import boundary, version consistency, paths outside the checkout, validation before writing and stable CLI diagnostics are separate guarantees. Use [07](07-VERIFICATION.md) for cross-layer and installed-package checks and [08](08-DEVELOPMENT-ENVIRONMENT.md) for Python requirements.
+
+## Engineering commands
+
+[Engineering operations](../../src/anki_toolkit/cli/engineering.py) own JSONL transport, import planning, doctor and explicit config edits. [Diagnostics](../../src/anki_toolkit/core/diagnostics.py) buffers bounded events per context. [Profiling](../../src/anki_toolkit/cli/profiling.py) owns the opt-in CLI lifetime. Do not write reports during dictionary transactions or infer host state from CLI defaults. See the [Russian command reference](../../docs/cli.md).

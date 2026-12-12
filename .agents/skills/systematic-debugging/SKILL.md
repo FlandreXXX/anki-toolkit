@@ -30,3 +30,18 @@ A language map for diagnosis is needed only where there is independently useful 
 ## Working materials
 
 Keep significant actions and results in the current context and, where needed, in the local area provided by the project — `AGENTS.md`, section "Local workspace"; the specifics are in [`pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 2. A mandatory log and new tools are not needed. A helper does not replace the implementation under test or a mandatory check.
+
+## Engineering diagnostics
+
+Run only the relevant probe. Use new private output paths and isolated data. Commands assume the configured development environment and inputs from [CLI](../../../docs/cli.md) and [visual testing](../../../docs/visual-testing.md).
+
+| Symptom | Probe | Read |
+| --- | --- | --- |
+| Missing reading or pitch | `anki-toolkit pitch analyze 'まゆげ{眉毛}' --data-dir "$data" --trace-output trace.jsonl --json` | parse, candidates, exact, variant, diagnostic, SQL plan and transaction |
+| Wrong substitution or stale card | `python -m tests.e2e.visual capture-batch --mode native --scenarios card-front card-back analysis --theme inherit --viewport 1152 832 --dpi 96 --inputs native.json --image "$image" --inspect --output native` | frame.show_id → show span → fields, projection, generation, cache and HTML |
+| Late bridge reply | Same native probe | Group bridge events by window and rid, inspect cancellation and close |
+| Geometry or font | `python -m tests.e2e.visual render 'まゆげ{眉毛}' --data-dir "$data" --inspect --output one` | instance, measurement, CSS, SVG, clean and overlay frames |
+| Latency or memory | Add `--profile profile` to the pitch probe | CPU top and Python peak in summary.json, native memory.rss separately |
+| Environment | `anki-toolkit doctor --data-dir "$data" --json`, `python -m tests.e2e.visual doctor --mode chromium` | package, origins, source states, browser launch |
+
+Reject incomplete manifests and truncated evidence. Keep detailed traces and browser archives local.

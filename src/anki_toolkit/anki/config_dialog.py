@@ -18,6 +18,7 @@ from urllib.parse import quote
 
 from anki_toolkit import __version__
 from anki_toolkit.core.config import Config, default_config
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError
@@ -210,6 +211,8 @@ class ConfigDialog(_qt.QDialog):
 
     def done(self, result: int) -> None:
         self.alive = False
+        if trace := active_trace.get():
+            trace.event("bridge", "close", source="anki", window=id(self), pending=list(self.jobs))
         for _, cancelled in self.jobs.values():
             cancelled.set()
         self._dismiss_import()
@@ -241,6 +244,10 @@ class ConfigDialog(_qt.QDialog):
             ):
                 raise ValueError("Неверный идентификатор или аргументы запроса.")
             self.last_id = rid
+            if trace := active_trace.get():
+                trace.event(
+                    "bridge", "request", source="anki", window=id(self), rid=rid, action=action[:80]
+                )
             if action in _BACKGROUND:
                 self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
                 return None
@@ -317,6 +324,8 @@ class ConfigDialog(_qt.QDialog):
                     raise ValueError("Недопустимый идентификатор отмены.")
                 if item := self.jobs.get(rid):
                     item[1].set()
+                    if trace := active_trace.get():
+                        trace.event("bridge", "cancel", source="anki", window=id(self), rid=rid)
                     if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                         self._dismiss_import()
                 return None
@@ -335,6 +344,8 @@ class ConfigDialog(_qt.QDialog):
             raise ValueError("Дождитесь завершения текущей операции.")
         cancelled = Event()
         self.jobs[rid] = (group, cancelled)
+        if trace := active_trace.get():
+            trace.event("bridge", "start", source="anki", window=id(self), rid=rid, group=group)
         taskman = _aqt.mw.taskman
         last_report = 0.0
 
@@ -351,6 +362,17 @@ class ConfigDialog(_qt.QDialog):
                 reply = {"ok": True, "value": task.result()}
             except Exception as error:
                 reply = _failure(error)
+            if trace:
+                trace.event(
+                    "bridge",
+                    "finish",
+                    "reply" if self.alive else "closed",
+                    source="anki",
+                    window=id(self),
+                    rid=rid,
+                    cancelled=cancelled.is_set(),
+                    ok=reply["ok"],
+                )
             self._send("reply", {"id": rid, **reply})
 
         try:

@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 
 registerHooks({
   resolve(specifier, context, next) {
-    return next(specifier === './contour' ? './contour.ts' : specifier, context);
+    return next(['./contour', './contour-cache'].includes(specifier) ? specifier + '.ts' : specifier, context);
   },
 });
 const { effectiveStyle, start } = await import('../frontend/src/lib/pitch/card.ts');
