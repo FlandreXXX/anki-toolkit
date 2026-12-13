@@ -208,8 +208,8 @@ def expected_contour_label(code: str, data: dict[str, Any]) -> str:
     """Доступная подпись контура по независимой таблице для заданной локали."""
     words = EXPECTED[code]
     following = data["following"]
-    name = "toneUnknown" if following is None else f"tone{following}"
-    assert name in {"toneHigh", "toneLow", "toneUnknown"}, following
+    # Машинный контракт следующих тонов: H, L или None.
+    name = {None: "toneUnknown", "H": "toneHigh", "L": "toneLow"}[following]
     return f"{''.join(data['morae'])}. " + words["moraPitches"].format(
         tones=" ".join(data["tones"]), following=words[name]
     )

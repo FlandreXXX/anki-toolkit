@@ -79,9 +79,11 @@ def _source(value: dict[str, Any], locale: str) -> None:
             if value.get(field) in _KEYS:
                 value[field] = translate(value[field], locale)
     issue = value.get("issue")
-    if issue is not None:
-        # Машинное значение причины остаётся исходным, рядом появляется описание.
-        value["issueMessage"] = label(issue if issue in MESSAGES else "unknown", locale)
+    # Машинное значение причины остаётся исходным, описание живёт рядом и всегда
+    # присутствует в ответе, чтобы тип моста не расходился с фактом.
+    value["issueMessage"] = (
+        None if issue is None else label(issue if issue in MESSAGES else "unknown", locale)
+    )
 
 
 def _project(value: Any, locale: str) -> None:

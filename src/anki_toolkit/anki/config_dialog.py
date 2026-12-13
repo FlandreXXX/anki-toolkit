@@ -8,6 +8,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import suppress
 from contextvars import copy_context
+from copy import deepcopy
 from dataclasses import asdict
 from functools import partial
 from importlib import import_module
@@ -335,9 +336,9 @@ class ConfigDialog(_qt.QDialog):
             return self._localized(_failure(error))
 
     def _localized(self, reply: dict[str, Any]) -> dict[str, Any]:
-        """Отдать ответ даже при сбое перевода: живое окно не должно ждать вечно."""
+        """Перевести копию ответа: исходный остаётся резервом при сбое проекции."""
         try:
-            return localize(reply, self.locale)
+            return localize(deepcopy(reply), self.locale)
         except Exception:
             _LOG.exception("Не удалось перевести ответ окна конфигурации.")
             return reply

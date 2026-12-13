@@ -249,11 +249,14 @@ def _exercise_theme(surface: QtSurface) -> None:
     finally:
         pm.set_theme(previous)
         theme.theme_manager.apply_style()
-        manager.writeConfig(_module, stored)
+        target = "dark" if dark else "light"
+        surface.wait(f"document.documentElement.dataset.theme === {literal(target)}")
+        # Возврат штатным сохранением: конфигурация Anki и снимок внутри Svelte
+        # обновляются вместе, поэтому состояние снова становится чистым.
         numeric(surface, "width", str(saved_width))
+        button(surface, ui(surface, "save"))
         surface.wait(f"{footer} === {literal(ui(surface, 'clean'))}")
-    target = "dark" if dark else "light"
-    surface.wait(f"document.documentElement.dataset.theme === {literal(target)}")
+        assert manager.getConfig(_module) == stored
     surface.frame_ready()
 
 
@@ -1057,8 +1060,11 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                     "card_index": selected,
                     "card_id": original.id,
                     "side": preview.state(),
-                    # Ожидаемая локаль хоста отдельно от наблюдаемой в payload.
-                    "locale": pitch["contours"][0]["data"]["locale"] if pitch else None,
+                    # Ожидаемая локаль хоста отдельно от наблюдаемой в payload:
+                    # у стороны без контура наблюдаемой локали нет.
+                    "locale": next(
+                        (item["data"]["locale"] for item in pitch.get("contours", [])), None
+                    ),
                     "locale_expected": host_locale(),
                     "effective_theme": surface.evaluate(
                         "document.documentElement.classList.contains('night-mode')"

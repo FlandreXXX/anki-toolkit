@@ -163,14 +163,25 @@ def test_projection_failure_still_answers_the_window(
     dialog.jobs = {}
     dialog.last_id = 0
 
-    def broken(_reply: dict, _locale: str) -> dict:
+    def broken(reply: dict, _locale: str) -> dict:
+        # Сбой посреди проекции: часть полей уже заменена.
+        reply["value"]["sources"][0]["title"] = "Переведено"
         raise ValueError("Каталог недоступен")
 
     monkeypatch.setattr(module, "localize", broken)
     done: Future = Future()
-    done.set_result(None)
+    done.set_result({"sources": [{"id": "user", "title": "Пользовательский словарь"}]})
     dialog._finish(7, Event(), None, done)
-    assert replies == [("reply", {"id": 7, "ok": True, "value": None})]
+    assert replies == [
+        (
+            "reply",
+            {
+                "id": 7,
+                "ok": True,
+                "value": {"sources": [{"id": "user", "title": "Пользовательский словарь"}]},
+            },
+        )
+    ]
     assert dialog._bridge('anki-toolkit:{"id":1,"action":"nope","args":{}}') == {
         "ok": False,
         "error": {"kind": "invalid_input", "message": "Неизвестная операция."},

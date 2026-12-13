@@ -149,7 +149,8 @@ def test_issue_stays_machine_value_and_is_described_separately() -> None:
             None,
         ]
         assert tuple(row["issueMessage"] for row in projected[:3]) == expected
-        assert "issueMessage" not in projected[3]
+        # Поле присутствует всегда, чтобы тип моста совпадал с фактическим ответом.
+        assert projected[3]["issueMessage"] is None
 
 
 def test_messages_of_one_kind_keep_distinct_reasons() -> None:
