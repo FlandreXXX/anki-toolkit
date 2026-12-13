@@ -14,8 +14,9 @@ from anki_toolkit.anki.localization import MESSAGES, label, locale_for, localize
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.errors import ConfigValueError, Message
 
-# Та же грамматика имени параметра, что и `\{(\w+)\}` в format.ts.
-PLACEHOLDERS = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# Та же грамматика имени параметра, что и `\{([A-Za-z_]\w*)\}` в format.ts:
+# первая буква ASCII, дальше ASCII-слово; `re.ASCII` не даёт кириллице совпасть.
+PLACEHOLDERS = re.compile(r"\{([A-Za-z_]\w*)\}", re.ASCII)
 # Скобки в примерах запроса — часть текста, а не подстановка.
 ILLUSTRATIVE = {"syntax", "pair"}
 

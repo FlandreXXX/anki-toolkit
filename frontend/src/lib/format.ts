@@ -7,7 +7,7 @@ export function formatter(language: string) {
   return (item: Message, args: Parameters = {}) => {
     const template = item[locale] || item.en || item.ru;
     // Та же грамматика имени параметра, что в Python-проверке каталогов.
-    return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (literal, name: string) => {
+    return template.replace(/\{([A-Za-z_]\w*)\}/g, (literal, name: string) => {
       const value = args[name];
       // Пропущенный аргумент оставляет исходный литерал: `undefined` не показывается.
       if (value === undefined) return literal;

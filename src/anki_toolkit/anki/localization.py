@@ -81,9 +81,11 @@ def _source(value: dict[str, Any], locale: str) -> None:
     issue = value.get("issue")
     # Машинное значение причины остаётся исходным, описание живёт рядом и всегда
     # присутствует в ответе, чтобы тип моста не расходился с фактом.
-    value["issueMessage"] = (
-        None if issue is None else label(issue if issue in MESSAGES else "unknown", locale)
-    )
+    issue_message = None
+    if issue is not None:
+        key = issue if issue in MESSAGES else "unknown"
+        issue_message = label(key, locale)
+    value["issueMessage"] = issue_message
 
 
 def _project(value: Any, locale: str) -> None:
