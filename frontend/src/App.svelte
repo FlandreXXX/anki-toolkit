@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { locale, t } from '$lib/i18n';
+  import { locale, plural, t } from '$lib/i18n';
   import { onMount, tick } from 'svelte';
   import {
     BookOpen,
@@ -40,7 +40,14 @@
     download: t('download'), validate: t('validate'), import: t('index'),
     verify: t('verify'), rebuild: t('reindex'),
   };
-  const units: Record<Unit, string> = { bytes: t('bytes'), banks: t('banks'), records: t('records') };
+  function progressUnit(unit: Unit, total: number) {
+    if (!['bytes', 'banks', 'records'].includes(unit)) return t('unknownUnit');
+    switch (plural.select(total)) {
+      case 'one': return t(`${unit}One`);
+      case 'few': return t(`${unit}Few`);
+      default: return t(unit);
+    }
+  }
 
   let current = $state<Page>('appearance');
   let initial = $state<Initial | null>(null);
@@ -409,7 +416,7 @@
                   {progress ? stages[progress.phase] ?? t('unknownPhase') : operation.label}
                 </strong>
                 {#if progress?.total !== null && progress?.total !== undefined && progress.total > 0}
-                  <small>{progress.completed.toLocaleString(locale)} / {progress.total.toLocaleString(locale)} {units[progress.unit] ?? t('unknownUnit')}</small>
+                  <small>{progress.completed.toLocaleString(locale)} / {progress.total.toLocaleString(locale)} {progressUnit(progress.unit, progress.total)}</small>
                   <progress value={progress.completed} max={progress.total} aria-label={t('progress')}></progress>
                 {:else}<progress aria-label={t('progress')}></progress>{/if}
               </div>

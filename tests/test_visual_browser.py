@@ -739,6 +739,22 @@ def test_late_automatic_claim_does_not_start_a_check(
     assert page.evaluate("window.checks") == 0
 
 
+def test_import_progress_units(visual_page: tuple[Page, Transport]) -> None:
+    page, _ = visual_page
+    delay_bridge(page, "import")
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    page.get_by_role("button", name="Импортировать файл…").click()
+    for total, unit in [(1, "запись"), (2, "записи"), (11, "записей"), (21, "запись")]:
+        page.evaluate(
+            """total => window.dispatchEvent(new CustomEvent('anki-toolkit:progress', {
+          detail: {id: window.heldRequests[0].request.id, phase: 'import',
+                   unit: 'records', completed: 1, total}
+        }))""",
+            total,
+        )
+        expect(page.locator(".operation small")).to_have_text(f"1 / {total} {unit}")
+
+
 def test_import_waits_for_matching_decision_and_late_reply(
     visual_page: tuple[Page, Transport],
 ) -> None:
