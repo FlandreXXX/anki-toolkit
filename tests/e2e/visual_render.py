@@ -17,6 +17,7 @@ from anki_toolkit import __version__, default_config
 from anki_toolkit.anki.card_pitch import (
     ASSET_NAMES,
     CardPitch,
+    _analyze,
     _check_size,
     _fallback,
     _reading,
@@ -37,11 +38,30 @@ def _write(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2), "utf-8")
 
 
+def _same_text(expected: str, actual: str) -> bool:
+    """Сверить текст, сохранив обязательные пробелы между чтениями."""
+    position = 0
+    for char in expected:
+        if char == " ":
+            start = position
+            while position < len(actual) and actual[position].isspace():
+                position += 1
+            if position == start:
+                return False
+            continue
+        while position < len(actual) and actual[position].isspace():
+            position += 1
+        if position == len(actual) or actual[position] != char:
+            return False
+        position += 1
+    return not actual[position:].strip()
+
+
 def _expected(
-    result: Analysis | RequestAnalysis, value: str, enabled: bool
+    result: Analysis | RequestAnalysis, value: str, enabled: bool, *, limited: bool = False
 ) -> tuple[list[dict], str]:
     """Ожидаемые контуры и видимый текст подстановки по предметному результату."""
-    if not enabled:
+    if not enabled or limited:
         return [], value
     try:
         _check_size(value)
@@ -94,7 +114,7 @@ def _frame(
             or page.locator("[data-atk-pitch-field]").count()
         ):
             raise ValueError("Число подстановок расходится с результатом анализа.")
-        if "".join(geometry["text"].split()) != "".join(text.split()):
+        if not _same_text(text, geometry["text"]):
             raise ValueError("Текст подстановки расходится с результатом анализа.")
         for item, wanted in zip(actual, expected, strict=True):
             if (
@@ -215,6 +235,8 @@ def render_queries(args: argparse.Namespace) -> None:
                 if len(report["frames"]) >= 64:
                     raise ValueError("Лимит кадров.")
                 body = renderer.show(pending_field(value, escape(value)), config, path)
+                with service.pitch_snapshot() as snapshot:
+                    limited = _analyze(value, snapshot).status == "limit"
                 html = (
                     '<!doctype html><meta charset="utf-8">'
                     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
@@ -225,7 +247,9 @@ def render_queries(args: argparse.Namespace) -> None:
                     + body
                     + "</main>"
                 )
-                expected, text = _expected(result, value, config.pitch_accent.enabled)
+                expected, text = _expected(
+                    result, value, config.pitch_accent.enabled, limited=limited
+                )
                 files = _frame(context, output / str(i), html, args.inspect, expected, text)
                 report["frames"][str(i)] = dict(
                     id=key,

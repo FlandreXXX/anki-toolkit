@@ -350,6 +350,42 @@ def test_unexpected_error_is_not_input(
         assert not capsys.readouterr().out
 
 
+def test_user_entry_validation_does_not_build_contours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anki_toolkit.dictionaries.user import validated
+    from anki_toolkit.modules.pitch_accent import tones
+
+    calls = []
+    original = tones.interpret
+
+    def counted(*args):
+        calls.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(tones, "interpret", counted)
+    entry = validated("字", "あ" * 32, tuple(range(32)))
+    assert entry.positions == tuple(range(32))
+    assert not calls
+
+
+def test_trace_failure_keeps_primary_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from anki_toolkit.cli import pitch
+    from anki_toolkit.core.diagnostics import Trace
+
+    def defect(*args):
+        raise ValueError("дефект")
+
+    def broken_save(*args, **kwargs):
+        raise OSError("диск")
+
+    monkeypatch.setattr(pitch, "run", defect)
+    monkeypatch.setattr(Trace, "save", broken_save)
+    with pytest.raises(ValueError, match="дефект") as info:
+        main(["pitch", "analyze", "?", "--json", "--trace-output", str(tmp_path / "events")])
+    assert any("диск" in note for note in getattr(info.value, "__notes__", ()))
+
+
 def test_observation_limits_and_pending(tmp_path: Path) -> None:
     from anki_toolkit.core.diagnostics import Trace
     from tests.e2e.visual_inspection import Messages, check_geometry

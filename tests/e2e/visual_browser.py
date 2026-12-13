@@ -2,6 +2,7 @@
 
 import json
 import platform
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from hashlib import file_digest, sha256
@@ -193,6 +194,59 @@ def ready_frame(page: Page) -> None:
     page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
 
+def _require_contour(scenario: str, geometry: dict) -> None:
+    """Сценарий с найденным акцентом обязан содержать хотя бы один контур."""
+    if scenario in {"analysis", "analysis-partial"} and not geometry["contours"]:
+        raise ValueError("Не найден контур результата анализа.")
+
+
+def _save_materials(
+    output: Path,
+    scenario: str,
+    context: Any,
+    console: Any,
+    failures: Any,
+    geometry: dict,
+    *,
+    passed: bool,
+    complete: bool,
+) -> None:
+    """Сохранить материалы кадра, отметив полноту только после их записи."""
+    failure = sys.exc_info()[1]
+    try:
+        context.tracing.stop(path=output / f"{scenario}.zip")
+        (output / f"{scenario}-console.jsonl").write_text(
+            "".join(json.dumps(line) + "\n" for line in console.lines + failures.lines),
+            "utf-8",
+        )
+    except OSError as error:
+        complete = False
+        if failure is None:
+            failure = error
+        else:
+            failure.add_note(f"Не удалось сохранить материалы кадра: {error}")
+    try:
+        (output / f"{scenario}-assertions.json").write_text(
+            json.dumps(
+                dict(
+                    version=1,
+                    passed=passed,
+                    complete=complete,
+                    truncated=console.truncated
+                    or failures.truncated
+                    or geometry.get("truncated", False),
+                )
+            ),
+            "utf-8",
+        )
+    except OSError as error:
+        if failure is None:
+            raise
+        failure.add_note(f"Не удалось записать состояние кадра: {error}")
+    if failure is not None and sys.exc_info()[1] is None:
+        raise failure
+
+
 def capture(
     bundle: Path,
     scenarios: list[str],
@@ -290,6 +344,7 @@ def capture(
                 passed = True
                 if inspect:
                     check_geometry(geometry)
+                    _require_contour(scenario, geometry)
                     if console.truncated or failures.truncated or errors:
                         raise ValueError("Усечён журнал Chromium или произошла ошибка страницы.")
                 complete = True
@@ -311,23 +366,15 @@ def capture(
             finally:
                 try:
                     if inspect:
-                        (output / f"{scenario}-assertions.json").write_text(
-                            json.dumps(
-                                dict(
-                                    version=1,
-                                    passed=passed,
-                                    complete=complete,
-                                    truncated=console.truncated
-                                    or failures.truncated
-                                    or geometry.get("truncated", False),
-                                )
-                            ),
-                            "utf-8",
-                        )
-                        context.tracing.stop(path=output / f"{scenario}.zip")
-                        (output / f"{scenario}-console.jsonl").write_text(
-                            "".join(json.dumps(line) + "\n" for line in console.lines + errors),
-                            "utf-8",
+                        _save_materials(
+                            output,
+                            scenario,
+                            context,
+                            console,
+                            failures,
+                            geometry,
+                            passed=passed,
+                            complete=complete,
                         )
                 finally:
                     page.close()

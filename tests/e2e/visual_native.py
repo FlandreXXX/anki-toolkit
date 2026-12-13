@@ -270,7 +270,7 @@ def _inspect(
         surface.evaluate("document.documentElement.outerHTML"), "utf-8"
     )
     assert geometry["show_id"] == show
-    if name == "analysis":
+    if name.removeprefix("style-") == "analysis":
         assert geometry["contours"], "Не найден контур результата анализа."
     check_geometry(geometry)
     trace.event(
@@ -740,6 +740,11 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
                             == latest[1]
                         )
                         assert not review_surface.evaluate("window.atkOverflow")
+                        failures = review_surface.evaluate(
+                            "window.atkEvents.filter(e => e.name === 'error'"
+                            " || e.name === 'unhandledrejection')"
+                        )
+                        assert not failures, failures
                         trace.event(
                             "reviewer",
                             "shown",
@@ -1229,7 +1234,7 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                     assert case not in NATIVE_SCENARIOS, case
                     requested = perform(surface, case, theme, settings["query"])
                     surface.frame_ready()
-                    if case.startswith("analysis"):
+                    if case.removeprefix("style-").startswith("analysis"):
                         accepted = surface.evaluate(
                             "document.querySelector('[data-testid=analysis-result]')"
                             "?.dataset.request"

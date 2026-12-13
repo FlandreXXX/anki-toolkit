@@ -96,14 +96,24 @@ _UNKNOWN_SEMANTICS = (
 )
 
 
-def validate_stored(
-    position: int | str, morae: tuple[Mora, ...], semantics: ContourSemantics
+def _valid(position: int | str, count: int) -> bool:
+    """Проверить допустимость позиции без построения контура."""
+    if isinstance(position, str):
+        return len(position) in (count, count + 1) and not set(position) - {"H", "L"}
+    return type(position) is int and 0 <= position <= count
+
+
+def validate_positions(
+    positions: tuple[int | str, ...], morae: tuple[Mora, ...], semantics: ContourSemantics
 ) -> None:
-    if semantics != "unknown":
-        interpret_stored(position, morae, semantics)
+    """Проверить позиции записи, не строя контур для каждой из них."""
+    current = len(morae)
+    legacy = sum(_legacy_widths(morae))
+    allowed = {
+        "current": (current,),
+        "legacy": (legacy,),
+        "unknown": (current, legacy),
+    }[semantics]
+    if all(any(_valid(position, count) for count in allowed) for position in positions):
         return
-    # Для проверки целостности достаточно допустимости хотя бы в одном формате.
-    try:
-        interpret(position, len(morae))
-    except ValueError:
-        interpret(position, sum(_legacy_widths(morae)))
+    raise ValueError("Позиция акцента недопустима для этой семантики.")

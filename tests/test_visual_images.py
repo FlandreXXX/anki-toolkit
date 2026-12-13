@@ -56,7 +56,6 @@ def test_rejects_empty_and_incompatible_frames(tmp_path: Path) -> None:
     ("scenario", "changes", "comparable", "rejection"),
     [
         ("appearance", {}, True, None),
-        ("analysis", {"request": "first/2"}, True, None),
         ("appearance", {"scenario": "words"}, False, "scenario"),
         ("appearance", {"viewport": [5, 3]}, False, "viewport"),
         ("appearance", {"dpr": 1.5}, False, "dpr"),
@@ -116,6 +115,8 @@ def test_compare_verifies_conditions_of_selected_images(
             "request_sha256": "a" * 64,
             "requested": {},
         }
+        if scenario == "analysis":
+            record["request"] = f"{('first', 'second')[index]}/{index + 1}"
         if scenario in ("card-front", "card-back"):
             front = scenario == "card-front"
             record.update(
@@ -215,6 +216,21 @@ def test_compare_preserves_input_aliases(
         _compare(Namespace(before=before, after=before, output=output))
     assert before.read_bytes() == original
     assert len(list(output.iterdir())) == 1
+
+
+def test_compare_limits_output_to_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.e2e.visual import main
+
+    work = tmp_path / "work"
+    work.mkdir()
+    frame = work / "frame.png"
+    Image.new("RGB", (2, 2)).save(frame)
+    monkeypatch.chdir(work)
+    with pytest.raises(SystemExit):
+        main(["compare", "--before", "frame.png", "--after", "frame.png", "--output", "../escape"])
+    assert not (tmp_path / "escape").exists()
 
 
 @pytest.mark.parametrize("failure", [None, "wheel", "source", "frames"])

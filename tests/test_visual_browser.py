@@ -1393,6 +1393,89 @@ def test_long_editor_scrolls_text_and_controls_together(
     assert_window_width(surface)
 
 
+def test_render_respects_expansion_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.e2e.visual import main
+
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    for reading in "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむ":
+        service.save_user_entry("字", reading, ("H",))
+    out = tmp_path / "render"
+    main(["render", "{字}", "--inspect", "--data-dir", str(data), "--output", str(out)])
+    capsys.readouterr()
+    geometry = json.loads((out / "0" / "geometry.json").read_bytes())
+    assert not geometry["contours"]
+    assert geometry["text"].strip() == "{字}"
+
+
+def test_render_text_keeps_reading_boundaries() -> None:
+    from tests.e2e.visual_render import _same_text
+
+    assert _same_text("きゃく", "きゃ\nく")
+    assert _same_text("まゆげ ぬ", "まゆげ\nぬ")
+    assert not _same_text("まゆげ ぬ", "まゆげぬ")
+    assert not _same_text("a b", "ab")
+
+
+def test_partial_analysis_requires_a_contour() -> None:
+    from tests.e2e.visual_browser import _require_contour
+
+    _require_contour("analysis-partial", {"contours": [{"data": {}}]})
+    _require_contour("analysis-missing", {"contours": []})
+    _require_contour("appearance-disabled", {"contours": []})
+    for scenario in ("analysis", "analysis-partial"):
+        with pytest.raises(ValueError, match="контур"):
+            _require_contour(scenario, {"contours": []})
+
+
+def test_frame_materials_complete_only_after_saving(tmp_path: Path) -> None:
+    from tests.e2e.visual_browser import _save_materials
+    from tests.e2e.visual_inspection import Messages
+
+    class Tracing:
+        @staticmethod
+        def stop(**kwargs):
+            raise OSError("диск")
+
+    class Context:
+        tracing = Tracing()
+
+    console, failures = Messages(), Messages()
+    with pytest.raises(OSError, match="диск"):
+        _save_materials(
+            tmp_path,
+            "analysis",
+            Context(),
+            console,
+            failures,
+            {"contours": []},
+            passed=True,
+            complete=True,
+        )
+    record = json.loads((tmp_path / "analysis-assertions.json").read_bytes())
+    assert record["passed"] is True
+    assert record["complete"] is False
+
+    with pytest.raises(ValueError, match="дефект") as info:
+        try:
+            raise ValueError("дефект")
+        finally:
+            _save_materials(
+                tmp_path,
+                "analysis",
+                Context(),
+                console,
+                failures,
+                {"contours": []},
+                passed=False,
+                complete=False,
+            )
+    assert any("диск" in note for note in info.value.__notes__)
+    assert json.loads((tmp_path / "analysis-assertions.json").read_bytes())["complete"] is False
+
+
 def test_inspect_render(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from tests.e2e.visual import main
 

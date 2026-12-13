@@ -1057,7 +1057,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     batch.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command in {"render", "render-batch", "capture", "capture-batch", "card-batch"}:
+        if args.command in {
+            "render",
+            "render-batch",
+            "capture",
+            "capture-batch",
+            "card-batch",
+            "compare",
+        }:
             args.output = local_path(args.output, directory=True)
         if args.command in {"render", "render-batch"}:
             for key in ("config", "input", "css", "verify", "data_dir"):

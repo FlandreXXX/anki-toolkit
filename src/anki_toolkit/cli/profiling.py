@@ -55,7 +55,13 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
             finally:
                 tracemalloc.stop()
         if trace:
-            trace.save(local_path(args.trace_output))
+            primary = sys.exc_info()[1]
+            try:
+                trace.save(local_path(args.trace_output))
+            except OSError as error:
+                if primary is None:
+                    raise
+                primary.add_note(f"Не удалось сохранить трассу: {error}")
     if profiler:
         with open(local_path(args.profile / "profile.prof"), "xb", opener=private_opener) as file:
             profiler.create_stats()
