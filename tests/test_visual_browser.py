@@ -1442,12 +1442,13 @@ def test_frame_materials_complete_only_after_saving(tmp_path: Path) -> None:
     class Context:
         tracing = Tracing()
 
+    context = Context()
     console, failures = Messages(), Messages()
     with pytest.raises(OSError, match="диск"):
         _save_materials(
             tmp_path,
             "analysis",
-            Context(),
+            context,
             console,
             failures,
             {"contours": []},
@@ -1458,20 +1459,23 @@ def test_frame_materials_complete_only_after_saving(tmp_path: Path) -> None:
     assert record["passed"] is True
     assert record["complete"] is False
 
-    with pytest.raises(ValueError, match="дефект") as info:
+    def broken() -> None:
         try:
             raise ValueError("дефект")
         finally:
             _save_materials(
                 tmp_path,
                 "analysis",
-                Context(),
+                context,
                 console,
                 failures,
                 {"contours": []},
                 passed=False,
                 complete=False,
             )
+
+    with pytest.raises(ValueError, match="дефект") as info:
+        broken()
     assert any("диск" in note for note in info.value.__notes__)
     assert json.loads((tmp_path / "analysis-assertions.json").read_bytes())["complete"] is False
 

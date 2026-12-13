@@ -14,6 +14,17 @@ from anki_toolkit.core.diagnostics import Trace, current, operation, private_ope
 from .arguments import InvalidInput, local_path
 
 
+def _save_trace(trace: Trace, args: argparse.Namespace) -> None:
+    """Сохранить трассу, не вытесняя первичное исключение отказом записи."""
+    primary = sys.exc_info()[1]
+    try:
+        trace.save(local_path(args.trace_output))
+    except OSError as error:
+        if primary is None:
+            raise
+        primary.add_note(f"Не удалось сохранить трассу: {error}")
+
+
 def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) -> int:
     if not 1 <= args.trace_limit <= 1000000 or not 1 <= args.trace_bytes <= 64 * 1024**2:
         raise InvalidInput
@@ -55,13 +66,7 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
             finally:
                 tracemalloc.stop()
         if trace:
-            primary = sys.exc_info()[1]
-            try:
-                trace.save(local_path(args.trace_output))
-            except OSError as error:
-                if primary is None:
-                    raise
-                primary.add_note(f"Не удалось сохранить трассу: {error}")
+            _save_trace(trace, args)
     if profiler:
         with open(local_path(args.profile / "profile.prof"), "xb", opener=private_opener) as file:
             profiler.create_stats()
