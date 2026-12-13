@@ -156,11 +156,12 @@ the framework's code.
 
 ## Code navigation and impact
 
-Serena is the preferred implementation for semantic questions: where a symbol is
-defined, who references it, what implements an interface, what a change reaches.
-Use text search for literals, comments, configuration, styles and resource names.
-When the semantic server is unavailable, say so and use text search; an empty
-semantic answer does not prove that nothing references the code.
+The semantic tool selected by the "Code navigation" rules of `AGENTS.md` answers
+where a symbol is defined, who references it, what implements an interface and what
+a change reaches. Use text search for literals, comments, configuration, styles and
+resource names. Fall back to text search only after that tool actually failed —
+absent from the tool set, rejecting the operation, or empty at a corrected position
+— and say so; an empty semantic answer does not prove that nothing references the code.
 
 Semantic navigation covers the languages the server actually understands. For the
 markup and styles of the interface — component templates, class names, CSS custom

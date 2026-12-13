@@ -4,7 +4,7 @@ Use this reference when choosing between the code you already have, the Python s
 
 ## Find the owner of the current contract
 
-- Before writing a new mechanism, find the definitions, the calling code, the tests, the external formats and the project rules. Establish on your own who owns the behaviour and which consumers depend on it. For semantics use symbol navigation (Serena), not just text search.
+- Before writing a new mechanism, find the definitions, the calling code, the tests, the external formats and the project rules. Establish on your own who owns the behaviour and which consumers depend on it. For semantics use symbol navigation through the tool that the "Code navigation" rules of `AGENTS.md` select for this machine, not just text search.
 - Reuse an existing function or type if the semantics match, including exception handling and edge cases. Extend the canonical owner of the rule if that is what should be responsible for the new behaviour.
 - Do not merge outwardly similar rules with different contracts just to reduce lines or the number of functions. Keep separate implementations while their meaning really differs.
 - If the shared mechanism does not support the required case, fix or extend it at the correct boundary. Do not add a parallel implementation, a local workaround or a special condition for one example.

@@ -63,8 +63,8 @@ Apply Ponytail, Ponytail-review and environment-specific language instructions w
 
 ## Code navigation
 
-Before semantic navigation over Python, follow the mandatory [code navigation rules](.codex/context/08-DEVELOPMENT-ENVIRONMENT.md#code-navigation): prefer Serena through MCP Manager, use the defined fallback and report its limitations. The absence of Serena is not proof of missing symbols or errors.
+Before semantic navigation over Python, follow the mandatory [code navigation rules](.codex/context/08-DEVELOPMENT-ENVIRONMENT.md#code-navigation): prefer Serena through MCP Manager when the tool set provides it; otherwise use the Harness-native `lsp` tool, and fall back to text search only after the semantic tool actually failed. The absence of Serena is not proof of missing symbols, and an empty result at a keyword or literal position is not an LSP failure.
 
 ## Python: LSP and checks
 
-Before Python design, implementation, refactoring, code review, dependency decisions or checks, read and apply the mandatory [Python: LSP and checks rules](.codex/context/08-DEVELOPMENT-ENVIRONMENT.md#python-lsp-and-checks). Do not start a separate LSP, reconfigure Serena, weaken checks, or change linter/type-checker configuration or `requires-python` without direct assignment where specified. LSP never replaces project checks.
+Before Python design, implementation, refactoring, code review, dependency decisions or checks, read and apply the mandatory [Python: LSP and checks rules](.codex/context/08-DEVELOPMENT-ENVIRONMENT.md#python-lsp-and-checks). Do not launch a language server by hand (the Harness-provided `lsp` tool is not such a server), reconfigure Serena, weaken checks, or change linter/type-checker configuration or `requires-python` without direct assignment where specified. LSP never replaces project checks.
