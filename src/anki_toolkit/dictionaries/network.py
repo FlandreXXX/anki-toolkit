@@ -18,6 +18,8 @@ from threading import BoundedSemaphore
 from typing import IO, Protocol, cast
 from urllib.parse import quote, urljoin, urlsplit
 
+from anki_toolkit.core.errors import Message
+
 from .archive import CHUNK
 from .model import DictionaryError, ErrorKind, Operation, Progress
 
@@ -325,7 +327,10 @@ class PublicTransport:
                             continue
                         if response.status != 200:
                             raise DictionaryError(
-                                ErrorKind.NETWORK, f"Сервер вернул HTTP {response.status}."
+                                ErrorKind.NETWORK,
+                                Message(
+                                    "Сервер вернул HTTP {status}.", {"status": response.status}
+                                ),
                             )
                         _receive(response, target, limit, started, operation)
                 break

@@ -30,6 +30,7 @@ from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import card_pitch, dictionary_directory
+from .localization import host_locale, localize, translate
 from .ui_model import UiModel, segmentation, source_id
 
 _aqt = import_module("aqt")
@@ -139,10 +140,17 @@ def register(module: str) -> None:
         try:
             config = get_config()
         except (ConfigError, ValueError) as error:
-            _utils.showWarning(str(error), parent=_aqt.mw)
+            reason = error.message if isinstance(error, ConfigError) else str(error)
+            warning = translate(reason, host_locale(), "config")
+            if isinstance(error, ConfigError) and error.parameter:
+                warning = f"{error.parameter}: {warning}"
+            _utils.showWarning(warning, parent=_aqt.mw)
             return
         if not all((_ASSETS / name).is_file() for name in _ASSET_NAMES):
-            _utils.showWarning("В установленной сборке отсутствуют ресурсы окна.", parent=_aqt.mw)
+            _utils.showWarning(
+                translate("В установленной сборке отсутствуют ресурсы окна.", host_locale()),
+                parent=_aqt.mw,
+            )
             return
         active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
         try:
@@ -151,6 +159,15 @@ def register(module: str) -> None:
             active.deleteLater()
             active = None
 
+    def from_toolbar() -> None:
+        # WebEngine завершает вызов моста до входа в модальный цикл окна.
+        _qt.QTimer.singleShot(0, open_config)
+
+    def add_link(links: list[str], toolbar: Any) -> None:
+        command = "anki-toolkit-config"
+        links.append(toolbar.create_link(command, "Anki Toolkit", from_toolbar, id=command))
+
+    _aqt.gui_hooks.top_toolbar_did_init_links.append(add_link)
     manager.setConfigAction(addon, open_config)
 
 
@@ -180,6 +197,7 @@ class ConfigDialog(_qt.QDialog):
         self.path = path
         self.config = config
         self.claim_check = claim_check
+        self.locale = host_locale()
         self.model = UiModel(path)
         self.window_id = uuid4().hex
         self.jobs: dict[int, tuple[str, Event]] = {}
@@ -202,12 +220,18 @@ class ConfigDialog(_qt.QDialog):
             '<div id="app"></div>',
             head=(
                 '<meta name="anki-toolkit-host" content="anki">'
+                f'<meta name="anki-toolkit-locale" content="{self.locale}">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
                 f'<link rel="stylesheet" href="{prefix}/{css}">'
                 f'<script type="module" src="{prefix}/{script}"></script>'
             ),
             default_css=False,
         )
+
+        _aqt.gui_hooks.theme_did_change.append(self._theme_changed)
+
+    def _theme_changed(self) -> None:
+        self._send("theme", bool(_theme.theme_manager.night_mode))
 
     def reject(self) -> None:
         if self.ready:
@@ -216,6 +240,9 @@ class ConfigDialog(_qt.QDialog):
             self.done(0)
 
     def done(self, result: int) -> None:
+        if not self.alive:
+            return
+        _aqt.gui_hooks.theme_did_change.remove(self._theme_changed)
         self.alive = False
         if trace := active_trace.get():
             trace.event(
@@ -284,9 +311,9 @@ class ConfigDialog(_qt.QDialog):
                 identifier = source_id(args["id"]) if "id" in args else None
                 selected, _ = _qt.QFileDialog.getOpenFileName(
                     self,
-                    "Выберите архив словаря или XML JMdict",
+                    translate("Выберите архив словаря или XML JMdict", self.locale),
                     "",
-                    "Словари (*.zip *.xml *.gz *.jmdict);;Все файлы (*)",
+                    translate("Словари (*.zip *.xml *.gz *.jmdict);;Все файлы (*)", self.locale),
                 )
                 if selected:
                     self._start(
@@ -298,7 +325,7 @@ class ConfigDialog(_qt.QDialog):
                 return {"ok": True, "value": None}
             return {"ok": True, "value": self._local(action, args)}
         except Exception as error:
-            return _failure(error)
+            return localize(_failure(error), self.locale)
 
     def _local(self, action: str, args: dict[str, Any]) -> Any:
         match action:
@@ -440,7 +467,7 @@ class ConfigDialog(_qt.QDialog):
                 cancelled=cancelled.is_set(),
                 ok=reply["ok"],
             )
-        self._send("reply", {"id": rid, **reply})
+        self._send("reply", {"id": rid, **localize(reply, self.locale)})
 
     def _dismiss_import(self, answer: bool = False) -> None:
         if self.import_confirmation is not None:

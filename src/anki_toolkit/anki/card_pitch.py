@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from anki_toolkit.anki.localization import host_locale
 from anki_toolkit.core.config import Config, DisplayConfig, default_config
 from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.diagnostics import operation
@@ -321,6 +322,7 @@ def _readings_html(readings: tuple[CardReading, ...], display: DisplayConfig | N
                 json.dumps(
                     {
                         "morae": row.morae,
+                        "locale": host_locale(),
                         "tones": row.tones,
                         "following": row.following,
                         "style": {

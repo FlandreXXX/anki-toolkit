@@ -21,7 +21,7 @@ from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
 
 from .visual_images import compare, contact_sheet, open_frame
-from .visual_scenarios import NATIVE_SCENARIOS, SCENARIOS
+from .visual_scenarios import BROWSER_SCENARIOS, NATIVE_SCENARIOS, SCENARIOS
 
 _HARNESS = Path(__file__).parent
 _INPUT_FILES = ("anki", "wheel", "requirements", "kanjium", "jmdict", "package", "words")
@@ -454,7 +454,7 @@ def _image_id(args: argparse.Namespace) -> str:
 
 
 def _capture(args: argparse.Namespace) -> None:
-    available = SCENARIOS | (NATIVE_SCENARIOS if args.mode == "native" else {})
+    available = SCENARIOS | (NATIVE_SCENARIOS if args.mode == "native" else BROWSER_SCENARIOS)
     names = list(available) if args.scenarios == ["all"] else args.scenarios
     if len(set(names)) != len(names) or set(names) - available.keys():
         raise ValueError(f"Выберите уникальные доступные сценарии: {', '.join(available)}")
@@ -464,6 +464,8 @@ def _capture(args: argparse.Namespace) -> None:
     if args.mode != "native" and (args.font or args.anki_dark):
         raise ValueError("Параметры --font и --anki-dark применяются в режиме native.")
     inputs = _inputs(args.inputs)
+    language = getattr(args, "language", "ru_RU")
+    dark = args.theme == "dark" or (args.theme == "inherit" and args.anki_dark)
     if (
         args.mode == "native"
         and inputs.get("pitch_mutations")
@@ -495,7 +497,8 @@ def _capture(args: argparse.Namespace) -> None:
             theme=args.theme,
             dpi=args.dpi,
             viewport=[width, height],
-            dark=args.anki_dark,
+            dark=dark,
+            language=language,
             image=_image_id(args) if args.mode == "native" else None,
             configuration={
                 name: _sha(args.bundle / name)
@@ -542,12 +545,14 @@ def _capture(args: argparse.Namespace) -> None:
             "pitch_template": inputs.get("pitch_template"),
             "pitch_mutations": inputs.get("pitch_mutations", False),
             "inspect": getattr(args, "inspect", False),
-            "anki_dark": args.anki_dark,
+            "anki_dark": dark,
+            "language": language,
         }
         details = _native(args, settings, inputs)
     else:
         from .visual_browser import capture
 
+        inputs["language"] = language
         inputs["inspect"] = getattr(args, "inspect", False)
         wheel = inputs["wheel"].read_bytes() if "wheel" in inputs else None
         details = capture(
@@ -564,6 +569,7 @@ def _capture(args: argparse.Namespace) -> None:
                     ):
                         raise ValueError(f"Файл {name} не совпадает с ресурсом указанного колеса.")
             details["wheel_sha256"] = sha256(wheel).hexdigest()
+    details["language"] = language
     if reference:
         host = (
             "os",
@@ -574,6 +580,8 @@ def _capture(args: argparse.Namespace) -> None:
             "python",
             "webengine",
             "host_theme",
+            "host_language",
+            "locale",
             "playwright",
             "input_sha256",
             "bundle",
@@ -593,6 +601,7 @@ def _capture(args: argparse.Namespace) -> None:
                         "dpr",
                         "dpi",
                         "effective_theme",
+                        "locale",
                         "glyph_family",
                         "font",
                         "request_sha256",
@@ -695,7 +704,19 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     mode = data.get("mode")
     if mode not in ("native", "chromium"):
         return {}, build, False
-    required = ("mode", "os", "chromium", "theme", "host_theme", "font_sha256", "viewport", "dpi")
+    required = (
+        "language",
+        "host_language",
+        "locale",
+        "mode",
+        "os",
+        "chromium",
+        "theme",
+        "host_theme",
+        "font_sha256",
+        "viewport",
+        "dpi",
+    )
     if mode == "native":
         required += ("anki", "qt", "webengine", "host_theme")
     frames = data.get("frames", data.get("scenarios"))
@@ -716,11 +737,15 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     conditions = {key: data[key] for key in required if data.get(key) is not None}
     scenario = frame.get("scenario")
     valid_scenario = isinstance(scenario, str) and (
-        scenario in SCENARIOS or (mode == "native" and scenario in NATIVE_SCENARIOS)
+        scenario in SCENARIOS
+        or (mode == "native" and scenario in NATIVE_SCENARIOS)
+        or (mode == "chromium" and scenario in BROWSER_SCENARIOS)
     )
     if valid_scenario:
         conditions["scenario"] = scenario
-    actual = {"actual_viewport", "dpr", "actual_dpi"}
+    if frame.get("locale"):
+        conditions["actual_locale"] = frame["locale"]
+    actual = {"actual_locale", "actual_viewport", "dpr", "actual_dpi"}
     viewport = frame.get("viewport")
     if (
         isinstance(viewport, list)
@@ -933,7 +958,13 @@ def _card_batch(args: argparse.Namespace) -> None:
             _check_card(
                 guid,
                 (observed_status, observed_text, actual, mode, observed_pairs),
-                (status, text, contours, expected["mode"], pairs),
+                (
+                    status,
+                    text,
+                    [dict(item, locale="en") for item in contours],
+                    expected["mode"],
+                    pairs,
+                ),
             )
             registry.append(
                 {
@@ -1024,6 +1055,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         capture_parser = commands.add_parser(name, help="захватить PNG из видимого интерфейса")
         capture_parser.add_argument("--mode", choices=("chromium", "native"), required=True)
         capture_parser.add_argument("--scenarios", nargs=count, required=True)
+        capture_parser.add_argument("--language", default="ru_RU", help="язык Anki")
         capture_parser.add_argument("--theme", choices=("inherit", "light", "dark"), required=True)
         capture_parser.add_argument("--viewport", nargs=2, type=int, required=True)
         capture_parser.add_argument("--dpi", type=int, required=True)
@@ -1080,7 +1112,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             case "list-scenarios":
                 print(
                     json.dumps(
-                        {"chromium": SCENARIOS, "native": SCENARIOS | NATIVE_SCENARIOS},
+                        {
+                            "chromium": SCENARIOS | BROWSER_SCENARIOS,
+                            "native": SCENARIOS | NATIVE_SCENARIOS,
+                        },
                         ensure_ascii=False,
                         indent=2,
                     )

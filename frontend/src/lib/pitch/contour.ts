@@ -217,12 +217,3 @@ function towards(from: Point, to: Point, by: number): Point {
   const length = distance(from, to);
   return { x: from.x + ((to.x - from.x) / length) * by, y: from.y + ((to.y - from.y) / length) * by };
 }
-
-/** Доступное описание контура для экранных дикторов. */
-export function describeContour(input: ContourInput): string {
-  const tones = input.tones.map((tone) => (tone === null ? '—' : tone)).join(' ');
-  const following = input.following === null
-    ? 'неизвестен'
-    : input.following === 'H' ? 'высокий' : 'низкий';
-  return `Тоны мор: ${tones || '—'}. Тон после слова: ${following}.`;
-}

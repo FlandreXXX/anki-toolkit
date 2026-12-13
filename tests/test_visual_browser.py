@@ -17,7 +17,7 @@ from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect, sync_playwright
 
 from anki_toolkit.anki.card_pitch import CardPitch, pending_field
-from anki_toolkit.core.config import default_config
+from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.storage import INDEX_NAME
@@ -25,6 +25,7 @@ from tests.e2e import visual_browser
 from tests.e2e.visual_browser import URL, ChromiumSurface, Transport, provide_bundle, ready_frame
 from tests.e2e.visual_scenarios import (
     CUSTOM_COLORS,
+    analysis,
     assert_window_width,
     choose,
     contour_metrics,
@@ -281,7 +282,7 @@ def test_card_scrolls_long_reading_inside_its_container(
 
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
-    choose(ChromiumSurface(page), "Тема оформления", "Тёмная")
+    page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: true}))")
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     preview = page.get_by_test_id("appearance-preview")
     expect(preview.locator(".atk-contour-line path")).to_have_count(1)
@@ -468,7 +469,7 @@ def test_removing_last_entry_refreshes_reopened_words_and_personal_preview(
     preview = page.get_by_test_id("appearance-preview")
     choose(ChromiumSurface(page), "Пример предпросмотра", "Из моих слов")
     expect(preview.get_by_role("img")).to_be_visible()
-    numeric(ChromiumSurface(page), "Толщина", "4.125")
+    numeric(ChromiumSurface(page), "width", "4.125")
     analysis.click()
     page.locator("label[data-mode=raw]").click()
     query = page.locator("#analysis-input")
@@ -534,7 +535,7 @@ def test_priority_change_refreshes_only_the_submitted_query(
     else:
         nav.get_by_role("button", name="Оформление").click()
         choose(ChromiumSurface(page), "Пример предпросмотра", "Свой запрос")
-        numeric(ChromiumSurface(page), "Толщина", "4.125")
+        numeric(ChromiumSurface(page), "width", "4.125")
         field = page.get_by_label("Запрос для предпросмотра")
         submit = page.get_by_role("button", name="Показать")
         panel = page.get_by_test_id("appearance-preview")
@@ -849,9 +850,9 @@ def test_capture_serves_the_bundle_bytes_it_hashed(
     css = bundle / "configuration.css"
     expected = sha256(css.read_bytes()).hexdigest()
 
-    def replace_before_serving(context, assets, send):
+    def replace_before_serving(context, assets, send, language):
         css.write_bytes(b"body { display: none !important }")
-        provide_bundle(context, assets, send)
+        provide_bundle(context, assets, send, language)
 
     monkeypatch.setattr(visual_browser, "provide_bundle", replace_before_serving)
     report = visual_browser.capture(
@@ -957,7 +958,7 @@ def test_escape_leaves_composition_and_local_layers_in_control(
     visual_page: tuple[Page, Transport],
 ) -> None:
     page, _ = visual_page
-    numeric(ChromiumSurface(page), "Толщина", "4.125")
+    numeric(ChromiumSurface(page), "width", "4.125")
     page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
     search = page.get_by_label("Поиск по написанию или чтению")
     search.dispatch_event("compositionstart")
@@ -971,11 +972,13 @@ def test_escape_leaves_composition_and_local_layers_in_control(
     expect(dialog).to_contain_text("Закрыть окно?")
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
-    themes = page.locator('button[aria-label="Тема оформления"]')
-    themes.click()
-    expect(themes).to_have_attribute("aria-expanded", "true")
+    expect(page.locator('button[aria-label="Тема оформления"]')).to_have_count(0)
+    page.locator("nav button").first.click()
+    examples = page.get_by_role("combobox", name="Пример предпросмотра")
+    examples.click()
+    expect(examples).to_have_attribute("aria-expanded", "true")
     page.keyboard.press("Escape")
-    expect(themes).to_have_attribute("aria-expanded", "false")
+    expect(examples).to_have_attribute("aria-expanded", "false")
     expect(dialog).to_have_count(0)
 
 
@@ -1049,10 +1052,10 @@ def test_small_light_contour_keeps_accessible_colors_and_dialog_focus(
     page.emulate_media(reduced_motion="reduce")
     surface = ChromiumSurface(page)
     colors = ("#a23864", "#2759bd")
-    choose(surface, "Тема оформления", "Светлая")
+    page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: false}))")
     for label, color in zip(("Высокий тон", "Низкий тон"), colors, strict=True):
         page.get_by_role("button", name=f"{label}: {color}", exact=True).click()
-    numeric(surface, "Масштаб", "50")
+    numeric(surface, "scale", "50")
     assert contour_metrics(surface, PREVIEW, "HLL")["stops"] == list(colors)
     background = page.get_by_role("region", name="Предпросмотр").evaluate(
         "node => getComputedStyle(node).backgroundColor"
@@ -1072,7 +1075,7 @@ def test_small_light_contour_keeps_accessible_colors_and_dialog_focus(
     for color in colors:
         ink = luminance([int(color[index : index + 2], 16) for index in (1, 3, 5)])
         assert (light + 0.05) / (ink + 0.05) >= 3
-    choose(surface, "Тема оформления", "Тёмная")
+    page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: true}))")
     assert contour_metrics(surface, PREVIEW, "HLL")["stops"] == list(colors)
 
     close = page.get_by_role("button", name="Закрыть", exact=True)
@@ -1179,23 +1182,23 @@ def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Trans
         return contour_metrics(surface, PREVIEW, tones)
 
     default = geometry()
-    numeric(surface, "Отступ", "20")
+    numeric(surface, "padding", "20")
     padding = geometry()
     assert padding["width"] == pytest.approx(default["width"])
     assert padding["bottom"] - padding["top"] == pytest.approx(
         default["bottom"] - default["top"] + 20, abs=0.1
     )
-    numeric(surface, "Отступ", "10")
-    numeric(surface, "Скругление", "0")
+    numeric(surface, "padding", "10")
+    numeric(surface, "radius", "0")
     assert geometry()["shape"] != default["shape"]
-    numeric(surface, "Скругление", "6")
-    numeric(surface, "Толщина", "8")
+    numeric(surface, "radius", "6")
+    numeric(surface, "width", "8")
     assert geometry()["paint"] == 8
-    numeric(surface, "Толщина", "0")
+    numeric(surface, "width", "0")
     expect(page.locator(PREVIEW).locator(".atk-contour-line")).to_have_count(0)
     expect(page.locator(PREVIEW).locator(".atk-contour-glyph").first).to_be_visible()
-    numeric(surface, "Толщина", "8")
-    numeric(surface, "Отступ", "0")
+    numeric(surface, "width", "8")
+    numeric(surface, "padding", "0")
     assert_ink_clear(page)
     hidden = page.add_style_tag(content=f"{PREVIEW} .atk-contour-line {{ visibility: hidden }}")
     try:
@@ -1203,14 +1206,14 @@ def test_screen_geometry_and_independent_controls(visual_page: tuple[Page, Trans
             assert_ink_clear(page)
     finally:
         hidden.evaluate("(sheet) => sheet.remove()")
-    numeric(surface, "Масштаб", "50")
+    numeric(surface, "scale", "50")
     assert geometry()["font"] == pytest.approx(default["font"] * 0.5)
     assert_ink_clear(page)
-    numeric(surface, "Масштаб", "150")
+    numeric(surface, "scale", "150")
     assert geometry()["font"] == pytest.approx(default["font"] * 1.5)
-    numeric(surface, "Толщина", "2.5")
-    numeric(surface, "Масштаб", "100")
-    numeric(surface, "Отступ", "10")
+    numeric(surface, "width", "2.5")
+    numeric(surface, "scale", "100")
+    numeric(surface, "padding", "10")
     choose(surface, "Пример предпросмотра", "星空")
     assert geometry("LHHH")["beyondWord"] == pytest.approx(0, abs=0.05)
     choose(surface, "Пример предпросмотра", "物理学")
@@ -1253,14 +1256,14 @@ def test_six_style_parameters_reach_all_four_surfaces(
         navigate("Оформление")
         return {"предпросмотр": preview, "слова": words, "редактор": editor, "проверка": result}
 
-    numeric(surface, "Скругление", "0")
+    numeric(surface, "radius", "0")
     default = all_surfaces()
-    numeric(surface, "Скругление", "1.25")
+    numeric(surface, "radius", "1.25")
     rounded = all_surfaces()
     assert all(not frame["turns"] for frame in default.values())
     assert all(len(frame["turns"]) == 2 and min(frame["turns"]) > 0.5 for frame in rounded.values())
 
-    numeric(surface, "Отступ", "20")
+    numeric(surface, "padding", "20")
     padded = all_surfaces()
     for name, frame in padded.items():
         original = rounded[name]
@@ -1365,7 +1368,7 @@ def test_long_editor_scrolls_text_and_controls_together(
     page, _ = visual_page
     page.set_viewport_size({"width": 430, "height": 390})
     surface = ChromiumSurface(page)
-    numeric(surface, "Масштаб", "300")
+    numeric(surface, "scale", "300")
     page.locator('nav [aria-label="Мои слова"]').click()
     page.get_by_role("button", name="Добавить слово").first.click()
     page.get_by_label("Написание").fill("国際空港")
@@ -1778,3 +1781,70 @@ def test_capture_reference(tmp_path: Path) -> None:
     (root / "analysis.html").unlink()
     with pytest.raises(SystemExit):
         main([*args, str(tmp_path / "missing"), "--verify", str(manifest)])
+
+
+@pytest.mark.parametrize(
+    ("language", "locale", "theme", "title", "pitch", "save", "error"),
+    [
+        (
+            "ru_RU",
+            "ru",
+            "light",
+            "Оформление",
+            "Тональный акцент",
+            "Сохранить",
+            "Укажите запрос в формате",
+        ),
+        ("en_GB", "en", "dark", "Appearance", "Pitch Accent", "Save", "Use {spelling}"),
+        ("zh_CN", "zh-Hans", "inherit", "外观", "音高重音", "保存", "请使用 {写法}"),
+        ("zh_TW", "en", "light", "Appearance", "Pitch Accent", "Save", "Use {spelling}"),
+    ],
+)
+def test_host_settings(
+    tmp_path: Path,
+    language: str,
+    locale: str,
+    theme: str,
+    title: str,
+    pitch: str,
+    save: str,
+    error: str,
+) -> None:
+    transport = Transport(tmp_path / "dict", {"language": language, "dark": theme != "dark"})
+    transport.config = Config.from_mapping({"appearance": {"theme": theme}})
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(locale="de-DE")
+        provide_bundle(context, resources_dir() / "configuration", transport.send, language)
+        page = context.new_page()
+        page.goto(URL)
+        expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+        expect(page.locator("html")).to_have_attribute("lang", locale)
+        expect(page.locator("html")).to_have_attribute(
+            "data-theme", "light" if theme == "dark" else "dark"
+        )
+        expect(page.get_by_role("switch", name=pitch)).to_be_visible()
+        expect(page.locator("header button")).to_have_count(0)
+        surface = ChromiumSurface(page)
+        perform(surface, "analysis", "inherit", "まゆげ{眉毛}")
+        result = page.get_by_test_id("analysis-result")
+        before = result.get_attribute("data-request")
+        page.evaluate(
+            "dark => window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: dark}))",
+            theme == "dark",
+        )
+        expect(page.locator("html")).to_have_attribute(
+            "data-theme", "dark" if theme == "dark" else "light"
+        )
+        assert before and result.get_attribute("data-request") == before
+        expect(page.locator("#analysis-input")).to_have_value("まゆげ{眉毛}")
+        expect(page.locator("footer .discard-long")).to_have_count(0)
+        analysis(surface, "語", "invalid_input", "raw")
+        expect(result).to_contain_text(error)
+        page.get_by_role("navigation").get_by_role("button", name=title).click()
+        numeric(surface, "width", "4.125")
+        page.get_by_role("button", name=save, exact=True).click()
+        expect(page.locator("footer .discard-long")).to_have_count(0)
+        assert transport.config.appearance.theme == theme
+        assert transport.config.display.outline_width == 4.125
+        browser.close()

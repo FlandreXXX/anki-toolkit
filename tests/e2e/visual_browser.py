@@ -17,6 +17,7 @@ from zipfile import ZipFile, ZipInfo
 from playwright.sync_api import BrowserContext, Page, Route, sync_playwright
 
 from anki_toolkit import __version__, default_config
+from anki_toolkit.anki.localization import locale_for, localize
 from anki_toolkit.anki.ui_model import UiModel, segmentation
 from anki_toolkit.core.config import Config
 from anki_toolkit.dictionaries import DictionaryError
@@ -32,6 +33,8 @@ from .visual_scenarios import (
     perform,
     prepare_isolated,
     request_sha256,
+    section,
+    ui,
 )
 
 URL = "http://anki-toolkit.test/"
@@ -111,6 +114,9 @@ class Transport:
         return sha(dictionary)
 
     def send(self, request: dict[str, Any]) -> dict[str, Any]:
+        return localize(self._reply(request), locale_for(self.inputs.get("language", "ru_RU")))
+
+    def _reply(self, request: dict[str, Any]) -> dict[str, Any]:
         action, args = request["action"], request["args"]
         try:
             match action:
@@ -162,6 +168,7 @@ def provide_bundle(
     context: BrowserContext,
     bundle: Path | Mapping[str, bytes],
     send: Callable[[dict[str, Any]], dict[str, Any]],
+    language: str = "ru_RU",
 ) -> None:
     assets = (
         {name: (bundle / name).read_bytes() for name in ASSETS}
@@ -177,12 +184,38 @@ def provide_bundle(
         else:
             route.abort()
 
+    context.add_init_script(f"""document.addEventListener('readystatechange', () => {{
+        const meta = document.createElement('meta');
+        meta.name = 'anki-toolkit-locale';
+        meta.content = '{locale_for(language)}';
+        document.head.append(meta);
+    }}, {{once: true}})""")
     context.route("**/*", serve)
     context.expose_function("visualRequest", send)
     context.add_init_script(
         "window.ankiToolkitTransport = (request, receive) => "
         "window.visualRequest(request).then(receive)"
     )
+
+
+def _progress(page: Page, surface: ChromiumSurface) -> None:
+    # В автономном хосте загрузка остаётся активной до снятия кадра.
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action !== 'install') return send(request, receive);
+            queueMicrotask(() => window.dispatchEvent(new CustomEvent('anki-toolkit:progress', {
+                detail: {id: request.id, phase: 'download', unit: 'bytes',
+                         completed: 4096, total: 8192}
+            })));
+        };
+    }""")
+    section(surface, "dictionaries")
+    page.get_by_role("button", name=ui(surface, "install"), exact=True).first.click()
+    progress = page.get_by_role("progressbar", name=ui(surface, "progress"))
+    progress.wait_for()
+    assert progress.get_attribute("value") == "4096"
+    assert page.get_by_role("button", name=ui(surface, "stop"), exact=True).is_visible()
 
 
 def ready_frame(page: Page) -> None:
@@ -259,11 +292,16 @@ def capture(
     assets = {name: (bundle / name).read_bytes() for name in ASSETS}
     hashes = {name: sha256(data).hexdigest() for name, data in assets.items()}
     output.mkdir(parents=True, exist_ok=True)
+    language = inputs.get("language", "ru_RU")
+    if theme != "inherit":
+        inputs = {**inputs, "dark": theme == "dark"}
     request = inputs.get("query", "まゆげ{眉毛}")
     results = []
     with TemporaryDirectory() as work, sync_playwright() as playwright:
         base = (
-            inputs if any(case not in ISOLATED_SCENARIOS for case in scenarios) else {"empty": True}
+            inputs
+            if any(case not in ISOLATED_SCENARIOS for case in scenarios)
+            else {"empty": True, "language": language}
         )
         transport = Transport(Path(work) / "dictionaries", base)
         active = transport
@@ -273,13 +311,15 @@ def capture(
             device_scale_factor=dpi / 96,
             reduced_motion="reduce",
         )
-        provide_bundle(context, assets, lambda request: active.send(request))
+        provide_bundle(context, assets, lambda request: active.send(request), language)
         for scenario in scenarios:
             active = transport
             if scenario in ISOLATED_SCENARIOS:
                 root = Path(work) / scenario
                 digest = prepare_isolated(scenario, root)
-                active = Transport(root, {"dark": inputs.get("dark", False), "empty": True})
+                active = Transport(
+                    root, {"dark": inputs.get("dark", False), "empty": True, "language": language}
+                )
                 active.input_hashes[scenario] = digest
                 active.origins[scenario] = "synthetic"
             page = context.new_page()
@@ -325,7 +365,11 @@ def capture(
                 assert loaded == ASSETS.keys(), f"Не загружены ресурсы: {ASSETS.keys() - loaded}"
                 ready = perf_counter() - started
                 started = perf_counter()
-                requested = perform(surface, scenario, theme, request)
+                if scenario == "progress":
+                    _progress(page, surface)
+                    requested = {"phase": "download", "completed": 4096, "total": 8192}
+                else:
+                    requested = perform(surface, scenario, theme, request)
                 ready_frame(page)
                 assert not errors, errors
                 assert_window_width(surface)
@@ -333,6 +377,8 @@ def capture(
                     scenario == "words" and page.locator("tbody tr").count() > 0
                 )
                 metrics = frame_metrics(surface, japanese=japanese)
+                assert metrics["locale"] == locale_for(language)
+                assert metrics["effective_theme"] == ("dark" if inputs.get("dark") else "light")
                 frame = output / f"{scenario}-{theme}.png"
                 page.screenshot(path=frame, animations="disabled")
                 if inspect:
@@ -384,6 +430,8 @@ def capture(
         origins = {key: value for frame in results for key, value in frame["input_origins"].items()}
         report = {
             "mode": "chromium",
+            "host_language": language,
+            "locale": locale_for(language),
             "data": data_mode(origins),
             "os": platform.platform(),
             "bundle_sha256": hashes,

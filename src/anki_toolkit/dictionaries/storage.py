@@ -13,6 +13,7 @@ from time import perf_counter_ns
 from typing import IO, Any, Literal, cast
 
 from anki_toolkit.core.diagnostics import current as active_trace
+from anki_toolkit.core.errors import Message
 from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key, term_pattern
 from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
@@ -189,7 +190,10 @@ def _check_schema(
             raise DictionaryError(ErrorKind.STORAGE_CORRUPT, "Файл индекса пуст или повреждён.")
         raise DictionaryError(
             ErrorKind.SCHEMA_UNSUPPORTED,
-            f"Неподдерживаемая схема SQLite ({schema}, версия {version}).",
+            Message(
+                "Неподдерживаемая схема SQLite ({schema}, версия {version}).",
+                {"schema": schema, "version": version},
+            ),
         )
 
 
@@ -199,7 +203,7 @@ def _rollback_journal(db: sqlite3.Connection, schema: _SchemaName) -> None:
     if mode != "delete":
         raise DictionaryError(
             ErrorKind.SCHEMA_UNSUPPORTED,
-            f"Для {schema} требуется журнал отката в режиме DELETE.",
+            Message("Для {schema} требуется журнал отката в режиме DELETE.", {"schema": schema}),
         )
     db.execute(queries.set_synchronous)
 

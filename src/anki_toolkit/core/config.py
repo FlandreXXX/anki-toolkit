@@ -21,6 +21,7 @@ from anki_toolkit.core.errors import (
     ConfigSchemaVersionError,
     ConfigUnknownKeyError,
     ConfigValueError,
+    Message,
 )
 
 SCHEMA_VERSION: int = 1
@@ -115,7 +116,11 @@ class Config:
     def from_mapping(cls, data: Mapping[str, Any], *, source: str = "<memory>") -> Config:
         """Собрать конфигурацию: версия схемы, значения по умолчанию, переопределения, проверка."""
         if not isinstance(data, Mapping):
-            raise ConfigValueError(f"корневое значение источника {source} должно быть объектом")
+            raise ConfigValueError(
+                Message(
+                    "корневое значение источника {source} должно быть объектом", {"source": source}
+                )
+            )
         # Версия проверяется первой: файл чужой схемы почти наверняка несёт новые ключи.
         version = _schema_version(data)
         merged = _merge(DEFAULT_MAPPING, data)
@@ -438,7 +443,10 @@ def _schema_version(data: Mapping[str, Any]) -> int:
         raise ConfigValueError("версия схемы должна быть целым числом", parameter="schema_version")
     if version != SCHEMA_VERSION:
         raise ConfigSchemaVersionError(
-            f"версия схемы {_safe_text(version)} не поддерживается, ожидается {SCHEMA_VERSION}",
+            Message(
+                "версия схемы {actual} не поддерживается, ожидается {expected}",
+                {"actual": _safe_text(version), "expected": SCHEMA_VERSION},
+            ),
             parameter="schema_version",
         )
     return version
@@ -479,7 +487,9 @@ def _number(value: Any, parameter: str, low: float, high: float) -> float:
         raise ConfigValueError("число должно быть конечным", parameter=parameter)
     if not low <= number <= high:
         raise ConfigValueError(
-            f"значение должно быть в диапазоне от {low} до {high}",
+            Message(
+                "значение должно быть в диапазоне от {low} до {high}", {"low": low, "high": high}
+            ),
             parameter=parameter,
         )
     return number

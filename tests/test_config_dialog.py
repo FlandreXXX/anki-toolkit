@@ -92,6 +92,7 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
     dialog._send = lambda event, data: replies.append((event, data))
     dialog.model = model
     dialog.alive = True
+    dialog.locale = "ru"
     dialog.jobs = {}
     dialog.import_confirmation = None
 
@@ -164,7 +165,25 @@ def test_register_card_assets_and_live_config(
     monkeypatch.setattr(dialog_module, "resources_dir", lambda: tmp_path / "resources")
     register = Mock()
     monkeypatch.setattr(dialog_module.card_pitch, "register", register)
+    links: list[str] = []
+    hooks = SimpleNamespace(top_toolbar_did_init_links=[])
+    monkeypatch.setattr(dialog_module._aqt, "gui_hooks", hooks, raising=False)
     dialog_module.register("test")
+    toolbar = Mock()
+    toolbar.create_link.return_value = "link"
+    hooks.top_toolbar_did_init_links[0](links, toolbar)
+    assert links == ["link"]
+    timer = Mock()
+    monkeypatch.setattr(dialog_module._qt, "QTimer", timer, raising=False)
+    callback = toolbar.create_link.call_args.args[2]
+    callback()
+    timer.singleShot.assert_called_once_with(0, manager.setConfigAction.call_args.args[1])
+    toolbar.create_link.assert_called_once_with(
+        "anki-toolkit-config",
+        "Anki Toolkit",
+        callback,
+        id="anki-toolkit-config",
+    )
     addon, pattern = manager.setWebExports.call_args.args
     assert addon == "пакет"
     assert re.fullmatch(pattern, "resources/card-pitch/card-pitch.js")

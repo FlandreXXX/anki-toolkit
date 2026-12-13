@@ -95,13 +95,14 @@ manager = ProfileManager(Path(sys.argv[1]))
 manager.setupMeta()
 manager.set_update_check(False)
 manager.set_check_for_addon_updates(False)
-manager.setLang("en")
-manager.create(sys.argv[2])
 with open(os.environ["ANKI_PITCH_E2E_CONFIG"], encoding="utf-8") as file:
-    if json.load(file).get("visual", {}).get("anki_dark"):
-        manager.load(sys.argv[2])
-        manager.set_theme(Theme.DARK)
-        manager.save()
+    visual = json.load(file).get("visual", {})
+manager.setLang(visual.get("language", "ru_RU"))
+manager.create(sys.argv[2])
+if visual.get("anki_dark"):
+    manager.load(sys.argv[2])
+    manager.set_theme(Theme.DARK)
+    manager.save()
 manager.db.close()
 PY
 
@@ -140,7 +141,7 @@ for phase in $phases; do
         echo "Отчёт запуска уже существует: $output" >&2
         exit 1
     fi
-    timeout 480 xvfb-run -a -s "-screen 0 $screen" "$scratch/anki/anki" -b "$scratch/profile" -p "$profile" -l en \
+    timeout 480 xvfb-run -a -s "-screen 0 $screen" "$scratch/anki/anki" -b "$scratch/profile" -p "$profile" \
         > "$reports/desktop-$phase.log" 2>&1
     python -c 'import json,sys; from pathlib import Path; d=json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")); assert d["ok"], d.get("error")' "$output"
 done

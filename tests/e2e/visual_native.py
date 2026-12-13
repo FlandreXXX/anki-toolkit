@@ -22,6 +22,7 @@ from zipfile import ZipFile
 from anki_toolkit import Config, __version__
 from anki_toolkit.anki.card_pitch import ASSET_NAMES
 from anki_toolkit.anki.config_dialog import ConfigDialog
+from anki_toolkit.anki.localization import host_locale, locale_for
 from anki_toolkit.core.diagnostics import Trace, operation
 from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.paths import resources_dir
@@ -35,7 +36,6 @@ from .visual_scenarios import (
     analysis,
     assert_window_width,
     button,
-    choose,
     contains,
     draft,
     element,
@@ -43,11 +43,13 @@ from .visual_scenarios import (
     has_japanese,
     literal,
     menu,
+    numeric,
     perform,
     prepare_isolated,
     request_sha256,
     section,
     shown,
+    ui,
     write,
 )
 
@@ -124,7 +126,11 @@ def _hash(path: Path) -> str:
         return file_digest(stream, "sha256").hexdigest()
 
 
-def _open(exercise: Callable[[QtSurface, Any, float], None], viewport: list[int]) -> None:
+def _open(
+    exercise: Callable[[QtSurface, Any, float], None],
+    viewport: list[int],
+    toolbar_frame: Path | None = None,
+) -> None:
     manager = _aqt.mw.addonManager
     action = manager.configAction(_module)
     assert action is not None
@@ -141,12 +147,18 @@ def _open(exercise: Callable[[QtSurface, Any, float], None], viewport: list[int]
             return
         timer.stop()
         try:
+            if toolbar_frame:
+                action()
+                assert _qt.QApplication.activeModalWidget() is dialog
             dialog.resize(*viewport)
             dialog.raise_()
             surface = QtSurface(dialog.web)
             shown(surface, "[data-ready]")
             surface.frame_ready()
-            exercise(surface, dialog, perf_counter() - started)
+            ready = perf_counter() - started
+            if toolbar_frame:
+                _exercise_theme(surface)
+            exercise(surface, dialog, ready)
             completed = True
         except Exception:
             failure.append(traceback.format_exc())
@@ -154,14 +166,58 @@ def _open(exercise: Callable[[QtSurface, Any, float], None], viewport: list[int]
             if dialog.isVisible():
                 dialog.done(0)
 
+    if toolbar_frame:
+        toolbar = _aqt.mw.toolbar
+        bar = QtSurface(toolbar.web)
+        for attempt in range(2):
+            bar.wait("""(() => {
+                const link = document.querySelector('#anki-toolkit-config');
+                const sync = document.querySelector('#sync-spinner')?.closest('a');
+                return link && sync && link.textContent.trim() === 'Anki Toolkit'
+                    && document.querySelectorAll('#anki-toolkit-config').length === 1
+                    && sync.nextElementSibling === link
+                    && link.getBoundingClientRect().left >= sync.getBoundingClientRect().right;
+            })()""")
+            assert callable(toolbar.link_handlers["anki-toolkit-config"])
+            assert callable(toolbar.link_handlers["sync"])
+            if attempt == 0:
+                toolbar.draw()
+        bar.frame_ready()
+        _screenshot(_aqt.mw, toolbar_frame)
+
     timer.timeout.connect(visible)
     timer.start(20)
     try:
-        action()
+        if toolbar_frame:
+            _aqt.mw.toolbar.web.eval("document.querySelector('#anki-toolkit-config').click()")
+            deadline = perf_counter() + 15
+            while not completed and not failure and perf_counter() < deadline:
+                _qtest.qWait(20)
+        else:
+            action()
     finally:
         timer.stop()
     assert not failure, "\n".join(failure)
     assert completed, "Действие конфигурации не завершило сценарий в окне Anki Toolkit."
+
+
+def _exercise_theme(surface: QtSurface) -> None:
+    theme = import_module("aqt.theme")
+    pm = _aqt.mw.pm
+    previous = pm.theme()
+    dark = theme.theme_manager.night_mode
+    try:
+        pm.set_theme(theme.Theme.LIGHT if dark else theme.Theme.DARK)
+        theme.theme_manager.apply_style()
+        target = "light" if dark else "dark"
+        surface.wait(f"document.documentElement.dataset.theme === {literal(target)}")
+        assert surface.evaluate("!document.querySelector('.discard-long')")
+    finally:
+        pm.set_theme(previous)
+        theme.theme_manager.apply_style()
+    target = "dark" if dark else "light"
+    surface.wait(f"document.documentElement.dataset.theme === {literal(target)}")
+    surface.frame_ready()
 
 
 def _native_pixmap(widget: Any) -> Any:
@@ -240,7 +296,7 @@ def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = Non
     timer.timeout.connect(act)
     timer.start(20)
     try:
-        button(surface, "Импортировать файл…")
+        button(surface, ui(surface, "importFile"))
         deadline = perf_counter() + 10
         while not captured and not failures and perf_counter() < deadline:
             _qtest.qWait(20)
@@ -920,6 +976,7 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                     "card_index": selected,
                     "card_id": original.id,
                     "side": preview.state(),
+                    "locale": host_locale(),
                     "effective_theme": surface.evaluate(
                         "document.documentElement.classList.contains('night-mode')"
                         " ? 'dark' : 'light'"
@@ -979,20 +1036,20 @@ def _cancel_request(surface: QtSurface, dialog: Any, _ready: float) -> None:
         window.addEventListener('anki-toolkit:reply', ({detail:r}) =>
             window.atkReplies[r.id] = r.ok ? 'ok' : r.error.kind);
     })()""")
-    section(surface, "Проверка слов")
+    section(surface, "analysis")
     surface.click('label[data-mode="raw"]')
     shown(surface, "#analysis-input")
     write(surface, "#analysis-input", "まゆげ{眉毛}")
     with patch.object(dialog.model, "run", delayed):
         try:
-            button(surface, "Проверить")
+            button(surface, ui(surface, "check"))
             deadline = perf_counter() + 5
             while not entered.is_set() and perf_counter() < deadline:
                 _qtest.qWait(20)
             assert entered.is_set()
             old = dialog.last_id
             write(surface, "#analysis-input", "?")
-            button(surface, "Проверить")
+            button(surface, ui(surface, "check"))
             result = element("[data-testid=analysis-result]")
             invalid = f"{result}?.dataset.status === 'invalid_input'"
             surface.wait(invalid)
@@ -1194,11 +1251,15 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
     reports = Path(config["reports"])
     manager = _aqt.mw.addonManager
     dark = bool(import_module("aqt.theme").theme_manager.night_mode)
-    if settings.get("anki_dark"):
-        assert dark, "В изолированном профиле не включилась тёмная тема Anki."
+    language = import_module("anki.lang").current_lang
+    assert host_locale() == locale_for(settings.get("language", "ru_RU")), language
+    assert dark == bool(settings.get("anki_dark")), "Тема Anki не совпала с заданной."
+    if "language" in settings:
+        assert language == import_module("anki.lang").lang_to_disk_lang(settings["language"])
     previous = Config.from_mapping(manager.getConfig(_module)).to_mapping()
     assert not previous["dictionaries"]["data_dir"]
     isolated_config = json.loads(json.dumps(previous))
+    isolated_config["appearance"]["theme"] = "light" if dark else "dark"
     isolated_config["dictionaries"]["check_for_updates"] = False
     manager.writeConfig(_module, isolated_config)
     results = []
@@ -1227,7 +1288,7 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                 native_metrics: dict = {}
                 request = None
                 if case == "file-dialog":
-                    section(surface, "Словари")
+                    section(surface, "dictionaries")
                     native_metrics = _file_dialog(surface, None, file)
                     requested = {}
                 else:
@@ -1257,8 +1318,8 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                     and surface.evaluate("Boolean(document.querySelector('tbody tr'))")
                 )
                 metrics = frame_metrics(surface, japanese=japanese)
-                if theme == "inherit":
-                    assert metrics["effective_theme"] == ("dark" if dark else "light")
+                assert metrics["locale"] == host_locale()
+                assert metrics["effective_theme"] == ("dark" if dark else "light")
                 if case == "file-dialog":
                     metrics.update(native_metrics, effective_theme="dark" if dark else "light")
                 results.append(
@@ -1289,7 +1350,11 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                         isolated_config["dictionaries"]["data_dir"] = None
                         manager.writeConfig(_module, isolated_config)
             else:
-                _open(exercise, settings["viewport"])
+                _open(
+                    exercise,
+                    settings["viewport"],
+                    reports / "toolbar.png" if scenario == "appearance" else None,
+                )
         if settings.get("inspect") and "analysis" in settings["scenarios"]:
             _open(_cancel_request, settings["viewport"])
         if set(settings["scenarios"]) & {"card-front", "card-back"}:
@@ -1314,6 +1379,8 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
         "card_bundle": {name: _hash(card_bundle / name) for name in ASSET_NAMES},
         "product": __version__,
         "os": platform.platform(),
+        "locale": host_locale(),
+        "host_language": language,
         "host_theme": "dark" if dark else "light",
         "anki": _aqt.appVersion,
         "python": sys.version,
@@ -1382,18 +1449,20 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
 
     def exercise(surface: QtSurface, dialog: Any, ready: float) -> None:
         saved.append(ready)
-        choose(surface, "Тема оформления", "Тёмная")
+        numeric(surface, "width", "4.125")
         button(surface, "Сохранить")
         contains(surface, ".notice", "Настройки сохранены")
-        assert manager.getConfig(_module)["appearance"]["theme"] == "dark"
+        assert manager.getConfig(_module)["display"]["outline_width"] == 4.125
         button(surface, "По умолчанию")
         button(surface, "По умолчанию", "[role=alertdialog] button")
         surface.click('footer button[aria-label="Отменить правки"]')
         shown(surface, "[role=alertdialog]")
         button(surface, "Отменить правки")
-        assert surface.evaluate("document.documentElement.dataset.theme === 'dark'")
+        assert surface.evaluate("document.documentElement.dataset.theme") == (
+            "dark" if import_module("aqt.theme").theme_manager.night_mode else "light"
+        )
         rows = service.list()
-        section(surface, "Словари")
+        section(surface, "dictionaries")
         shown(surface, ".sources")
         source = root / "source.xml"
         source.write_text(
@@ -1490,7 +1559,7 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
 
         with patch.object(dialog.model.service, "remove", delayed_remove):
             try:
-                section(surface, "Словари")
+                section(surface, "dictionaries")
                 menu(surface, f"Действия: {close_title}")
                 button(surface, "Удалить…", '[role="menuitem"]')
                 button(surface, "Удалить", "[role=alertdialog] button")
@@ -1517,7 +1586,9 @@ def _exercise(service: DictionaryService, root: Path, historical: Path) -> dict[
 
     def reopen(surface: QtSurface, dialog: Any, ready: float) -> None:
         saved.append(ready)
-        assert surface.evaluate("document.documentElement.dataset.theme === 'dark'")
+        assert surface.evaluate("document.documentElement.dataset.theme") == (
+            "dark" if import_module("aqt.theme").theme_manager.night_mode else "light"
+        )
         button(surface, "Закрыть", "footer button")
 
     resources = []

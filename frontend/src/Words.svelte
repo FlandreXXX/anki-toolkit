@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { plural, t } from '$lib/i18n';
   import { ArrowLeft, ArrowRight, Ellipsis, Pencil, Plus, Search, Trash2 } from '@lucide/svelte';
   import { call, message, type Entry, type EntryPage, type EntryView, type Tone } from './bridge';
   import Confirm from './Confirm.svelte';
@@ -64,7 +65,7 @@
     try {
       await onRemove(entry);
     } catch (reason) {
-      actionError = { message: message(reason), label: 'Повторить удаление…',
+      actionError = { message: message(reason), label: t('retryDelete'),
         retry: () => toRemove = entry };
     } finally {
       removing = false;
@@ -80,7 +81,7 @@
       if (current === editRequest && revision === dictionaryRevision) onEdit(item);
     } catch (reason) {
       if (current === editRequest && revision === dictionaryRevision) actionError = { message: message(reason),
-        label: 'Повторить открытие', retry: () => void edit(row) };
+        label: t('retryOpen'), retry: () => void edit(row) };
     }
   }
 
@@ -99,17 +100,17 @@
 <div class="grid gap-4">
   <header class="flex flex-wrap items-start justify-between gap-3">
     <div class="min-w-0">
-      <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">Мои слова</h1>
-      <p class="text-meta mt-1">Собственные чтения и варианты акцента. Изменения применяются сразу.</p>
+      <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">{t('words')}</h1>
+      <p class="text-meta mt-1">{t('wordsIntro')}</p>
     </div>
-    <Button size="sm" onclick={add}><Plus size={15} /> Добавить слово</Button>
+    <Button size="sm" onclick={add}><Plus size={15} /> {t('addWord')}</Button>
   </header>
 
   <label class="relative block">
     <Search size={16} class="text-muted-foreground pointer-events-none absolute top-1/2 left-3 -translate-y-1/2" aria-hidden="true" />
-    <span class="sr-only">Поиск по написанию или чтению</span>
-    <Input class="h-9 pl-9" aria-label="Поиск по написанию или чтению"
-      placeholder="Поиск по написанию или чтению…"
+    <span class="sr-only">{t('search')}</span>
+    <Input class="h-9 pl-9" aria-label={t('search')}
+      placeholder={t('searchHint')}
       value={query}
       oncompositionstart={() => composing = true}
       oninput={(event) => {
@@ -131,38 +132,38 @@
   {#if searchError}
     <div class="notice error flex flex-wrap items-center justify-between gap-2" role="alert">
       <span class="min-w-0 wrap-anywhere">{searchError}</span>
-      <Button variant="outline" size="sm" onclick={() => { first = true; reload++; }}>Обновить список</Button>
+      <Button variant="outline" size="sm" onclick={() => { first = true; reload++; }}>{t('refresh')}</Button>
     </div>
   {/if}
 
   {#if loading && !result}
-    <p class="text-meta" role="status">Загружаем записи…</p>
+    <p class="text-meta" role="status">{t('loadingWords')}</p>
   {:else if result}
     <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <p class="text-meta tabular-nums" data-testid="word-count" aria-live="polite">
-        {query.trim() ? `Найдено ${result.matched} из ${result.total}` : `Записей: ${result.total}`}
+      <p class="text-meta tabular-nums" data-testid="word-count" data-total={result.total} aria-live="polite">
+        {query.trim() ? t('matched', { matched: result.matched, total: result.total }) : t('total', { total: result.total })}
       </p>
     </div>
 
     {#if !result.total}
       <div class="border-border bg-card rounded-xl border px-4 py-10 text-center">
-        <p class="text-[13.5px]">Ваш словарь пока пуст.</p>
-        <p class="text-meta mt-1">Добавьте слово или откройте редактор из проверки.</p>
-        <Button class="mt-3" size="sm" onclick={add}><Plus size={15} /> Добавить слово</Button>
+        <p class="text-[13.5px]">{t('empty')}</p>
+        <p class="text-meta mt-1">{t('emptyHelp')}</p>
+        <Button class="mt-3" size="sm" onclick={add}><Plus size={15} /> {t('addWord')}</Button>
       </div>
     {:else if !result.matched}
       <div class="border-border bg-card rounded-xl border px-4 py-10 text-center empty">
-        <p class="text-[13.5px]">По этому запросу ничего не найдено.</p>
-        <Button class="mt-3" variant="outline" size="sm" onclick={() => { query = ''; page = 0; }}>Очистить поиск</Button>
+        <p class="text-[13.5px]">{t('noMatches')}</p>
+        <Button class="mt-3" variant="outline" size="sm" onclick={() => { query = ''; page = 0; }}>{t('clearSearch')}</Button>
       </div>
     {:else}
       <div class="border-border rounded-xl border" aria-busy={loading}>
         <table class="w-full table-fixed border-collapse text-[13.5px]">
           <thead>
             <tr class="bg-card text-muted-foreground text-left text-[12px] uppercase tracking-wide">
-              <th class="w-[30%] px-3 py-2 font-medium">Написание</th>
-              <th class="px-2 py-2 font-medium">Чтение и акцент</th>
-              <th class="w-[72px] px-2 py-2"><span class="sr-only">Действия</span></th>
+              <th class="w-[30%] px-3 py-2 font-medium">{t('spelling')}</th>
+              <th class="px-2 py-2 font-medium">{t('readingPitch')}</th>
+              <th class="w-[72px] px-2 py-2"><span class="sr-only">{t('actions')}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -190,22 +191,22 @@
                     {/if}
                     {#if row.entry.positions.length > 1}
                       <span class="bg-muted text-muted-foreground flex-none rounded-full px-1.5 py-0.5 text-[11px] tabular-nums">
-                        {row.entry.positions.length} вар.
+                        {t(plural.select(row.entry.positions.length) === 'one' ? 'variantOne' : 'variants', { count: row.entry.positions.length })}
                       </span>
                     {/if}
                   </div>
                 </td>
                 <td class="px-2 py-2">
                   <div class="flex items-center justify-end">
-                    <Button variant="ghost" size="icon-sm" aria-label={`Изменить ${row.entry.term} — ${row.entry.reading}`}
-                      title="Изменить" disabled={busy || removing} onclick={() => void edit(row)}>
+                    <Button variant="ghost" size="icon-sm" aria-label={t('editEntry', { term: row.entry.term, reading: row.entry.reading })}
+                      title={t('edit')} disabled={busy || removing} onclick={() => void edit(row)}>
                       <Pencil size={14} />
                     </Button>
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger>
                         {#snippet child({ props })}
                           <Button {...props} variant="ghost" size="icon-sm"
-                            aria-label={`Действия: ${row.entry.term} — ${row.entry.reading}`} title="Другие действия">
+                            aria-label={t('entryActions', { term: row.entry.term, reading: row.entry.reading })} title={t('more')}>
                             <Ellipsis size={15} />
                           </Button>
                         {/snippet}
@@ -213,7 +214,7 @@
                       <DropdownMenu.Content align="end">
                         <DropdownMenu.Item disabled={busy || removing}
                           onSelect={() => toRemove = row.entry}>
-                          <Trash2 size={14} /> Удалить запись…
+                          <Trash2 size={14} /> {t('removeEntry')}
                         </DropdownMenu.Item>
                       </DropdownMenu.Content>
                     </DropdownMenu.Root>
@@ -227,10 +228,10 @@
 
       {#if result.matched > result.page_size}
         <div class="flex items-center justify-center gap-3">
-          <Button variant="outline" size="icon-sm" aria-label="Предыдущая страница"
+          <Button variant="outline" size="icon-sm" aria-label={t('prev')}
             disabled={!page || loading} onclick={() => page--}><ArrowLeft size={15} /></Button>
-          <span class="text-meta tabular-nums">{result.page + 1} из {Math.ceil(result.matched / result.page_size)}</span>
-          <Button variant="outline" size="icon-sm" aria-label="Следующая страница"
+          <span class="text-meta tabular-nums">{t('page', { page: result.page + 1, pages: Math.ceil(result.matched / result.page_size) })}</span>
+          <Button variant="outline" size="icon-sm" aria-label={t('next')}
             disabled={(page + 1) * result.page_size >= result.matched || loading}
             onclick={() => page++}><ArrowRight size={15} /></Button>
         </div>
@@ -240,6 +241,6 @@
 </div>
 
 {#if toRemove}
-  <Confirm title="Удалить слово?" description={`Запись «${toRemove.term} — ${toRemove.reading}» будет удалена из ваших слов.`}
-    label="Удалить" onAnswer={(confirmed) => { if (confirmed && toRemove) void remove(toRemove); toRemove = null; }} />
+  <Confirm title={t('deleteTitle')} description={t('deleteBody', { term: toRemove.term, reading: toRemove.reading })}
+    label={t('delete')} onAnswer={(confirmed) => { if (confirmed && toRemove) void remove(toRemove); toRemove = null; }} />
 {/if}

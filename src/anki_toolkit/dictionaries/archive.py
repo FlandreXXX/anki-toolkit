@@ -20,6 +20,8 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 from jsonschema import Draft7Validator, validators
 
+from anki_toolkit.core.errors import Message
+
 from .model import (
     ArchiveIndex,
     ArchiveReport,
@@ -172,7 +174,7 @@ def _validate(name: str, value: Any, location: str) -> None:
         # Сообщение jsonschema содержит само недоверенное значение: в диагностику идут
         # только правило, путь и технический код, а исходная причина остаётся в цепочке.
         raise _invalid(
-            f"Нарушена схема Yomitan: {_plain(str(error.validator))}.",
+            Message("Нарушена схема Yomitan: {rule}.", {"rule": _plain(str(error.validator))}),
             f"{location}/{path}" if path else location,
         ) from error
 

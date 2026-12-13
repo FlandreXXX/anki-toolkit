@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '$lib/i18n';
   import { onMount, tick } from 'svelte';
   import {
     AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -6,7 +7,7 @@
   } from '$lib/components/ui/alert-dialog/index.js';
   import { buttonVariants } from '$lib/components/ui/button/index.js';
 
-  let { title, description, label = 'Подтвердить', onAnswer }: {
+  let { title, description, label = t('confirm'), onAnswer }: {
     title: string;
     description: string;
     label?: string;
@@ -35,7 +36,7 @@
       <AlertDialogDescription class="text-[13px]">{description}</AlertDialogDescription>
     </AlertDialogHeader>
     <AlertDialogFooter class="shrink-0">
-      <button class={buttonVariants({ variant: 'outline', size: 'sm' })} onclick={() => onAnswer(false)}>Отмена</button>
+      <button class={buttonVariants({ variant: 'outline', size: 'sm' })} onclick={() => onAnswer(false)}>{t('cancel')}</button>
       <button class={buttonVariants({ variant: 'default', size: 'sm' })} onclick={() => onAnswer(true)}>{label}</button>
     </AlertDialogFooter>
   </AlertDialogContent>
