@@ -1,8 +1,9 @@
 <script lang="ts">
+  import copy from '../../../../src/anki_toolkit/anki/contour.json';
+  import { formatter } from '$lib/format';
   import { onMount, untrack } from 'svelte';
   import {
     CORNER_CLEARANCE,
-    describeContour,
     type ContourStyle,
     type MoraBox,
     type Tone,
@@ -11,12 +12,9 @@
 
   const gradientId = $props.id();
   export const contourId = gradientId;
-  const options = [
-    { tone: 'H', text: 'высокий' },
-    { tone: 'L', text: 'низкий' },
-  ] as const;
 
   let {
+    locale = document.documentElement.lang,
     morae,
     tones,
     following,
@@ -31,6 +29,7 @@
     onTone,
     class: className = '',
   }: {
+    locale?: string;
     morae: readonly string[];
     tones: readonly (Tone | null)[];
     following: Tone | null;
@@ -45,6 +44,16 @@
     onTone?: (index: number, tone: Tone) => void;
     class?: string;
   } = $props();
+
+  const format = $derived(formatter(locale));
+  const options = $derived([
+    { tone: 'H', text: format(copy.toneHigh) },
+    { tone: 'L', text: format(copy.toneLow) },
+  ] as const);
+  const description = $derived(format(copy.contourDescription, {
+    tones: tones.map((tone) => tone ?? '—').join(' ') || '—',
+    following: format(following === null ? copy.toneUnknown : following === 'H' ? copy.toneHigh : copy.toneLow),
+  }));
 
   const fontSize = $derived(inheritedSize
     ? `${style.fontScale}em`
@@ -173,7 +182,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Прокрутка длинного чтения с клавиатуры в WebEngine.) -->
 <span class="atk-contour {className}" data-size={size} data-scroll-y={scrollsVertically ? '' : undefined}
   role={scrollable ? 'region' : undefined}
-  aria-label={scrollable ? 'Тональный контур' : undefined} tabindex={scrollable ? 0 : undefined}
+  aria-label={scrollable ? format(copy.contourTitle) : undefined} tabindex={scrollable ? 0 : undefined}
   bind:clientWidth bind:clientHeight>
   <span
     class="atk-contour-frame"
@@ -219,13 +228,13 @@
       style:--high-tone={style.highColor}
       style:--low-tone={style.lowColor}
       role={interactive ? 'group' : 'img'}
-      aria-label={`${label ?? morae.join('')}. ${describeContour({ morae, tones, following })}`}
+      aria-label={`${label ?? morae.join('')}. ${description}`}
     >
       {#each morae as mora, index (index)}
         <span class="atk-contour-mora" data-mora style:padding-inline={`${spacing[index] ?? 0}px`}>
           <span class="atk-contour-glyph" lang="ja">{mora}<span class="atk-baseline" aria-hidden="true"></span></span>
           {#if interactive && onTone}
-            <span class="atk-contour-mora-control" role="group" aria-label={`Мора ${index + 1}: ${mora}`}>
+            <span class="atk-contour-mora-control" role="group" aria-label={format(copy.moraLabel, { number: index + 1, mora })}>
               {#each options as option (option.tone)}
                 <button
                   type="button"

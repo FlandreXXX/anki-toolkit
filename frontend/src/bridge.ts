@@ -1,3 +1,4 @@
+import { t } from './lib/i18n';
 export type Theme = 'inherit' | 'light' | 'dark';
 export type Tone = 'H' | 'L';
 export type Position = number | string;
@@ -45,7 +46,7 @@ export type Source = {
   id: string; title: string; channel: string; capabilities: string[];
   origin: string | null; license: string | null; attribution: string | null;
   format: number | 'user' | 'jmdict'; state: string; revision: string | null;
-  issue: string | null;
+  issue: string | null; issueMessage: string | null;
   archive: { sha256: string; size: number } | null;
 };
 export type Sources = { sources: Source[]; priority: string[] };
@@ -113,7 +114,7 @@ export async function connect() {
   while (native && !host.pycmd && performance.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  if (!native || !host.pycmd) throw new Error('Не удалось подключиться к Anki.');
+  if (!native || !host.pycmd) throw new BridgeError({ kind: 'host_missing', message: t('connectFailed') });
 }
 
 export function start<K extends keyof Contract>(action: K, args: Contract[K][0]) {
@@ -129,7 +130,7 @@ export function start<K extends keyof Contract>(action: K, args: Contract[K][0])
     try {
       if (host.pycmd) host.pycmd('anki-toolkit:' + JSON.stringify(request), receive);
       else if (host.ankiToolkitTransport) host.ankiToolkitTransport(request, receive);
-      else receive({ ok: false, error: { kind: 'host_missing', message: 'Нет связи с Anki.' } });
+      else receive({ ok: false, error: { kind: 'host_missing', message: t('offline') } });
     } catch (reason) {
       pending.delete(id);
       reject(reason);
@@ -143,5 +144,7 @@ export function call<K extends keyof Contract>(action: K, args: Contract[K][0]) 
 }
 
 export function message(error: unknown): string {
-  return error instanceof Error ? error.message : 'Не удалось выполнить операцию.';
+  if (error instanceof BridgeError) return error.message;
+  console.error('Ошибка окна конфигурации.', error);
+  return t('unexpected');
 }

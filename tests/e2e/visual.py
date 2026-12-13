@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Sequence
 from hashlib import file_digest, sha256
 from io import BytesIO
@@ -21,7 +22,7 @@ from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
 
 from .visual_images import compare, contact_sheet, open_frame
-from .visual_scenarios import NATIVE_SCENARIOS, SCENARIOS
+from .visual_scenarios import BROWSER_SCENARIOS, NATIVE_SCENARIOS, SCENARIOS
 
 _HARNESS = Path(__file__).parent
 _INPUT_FILES = ("anki", "wheel", "requirements", "kanjium", "jmdict", "package", "words")
@@ -122,6 +123,18 @@ def _inputs(file: Path | None) -> dict[str, Any]:
     return values
 
 
+def _mount_path(path: Path, root: str | None) -> str:
+    """Путь, видимый движку: префикс диска для удалённого Docker или исходный путь."""
+    resolved = path.resolve()
+    if not root:
+        return str(resolved)
+    drive = resolved.drive.rstrip(":")
+    if len(drive) != 1:
+        raise ValueError(f"Путь не виден удалённому движку без диска Windows: {resolved}")
+    rest = resolved.as_posix().split(":/", 1)[1]
+    return f"{root.rstrip('/')}/{drive.lower()}/{rest}"
+
+
 def _native(
     args: argparse.Namespace, settings: dict[str, Any], inputs: dict[str, Any]
 ) -> dict[str, Any]:
@@ -132,16 +145,11 @@ def _native(
     if missing:
         raise ValueError("В JSON входов не заданы: " + ", ".join(missing))
     output = args.output.resolve()
-    docker = ["docker"] if not args.wsl else ["wsl.exe", "-d", args.wsl, "--exec", "docker"]
+    docker = ["docker"]
     run_id = f"anki-toolkit-visual-{uuid4().hex[:12]}"
 
     def translate(path: Path) -> str:
-        if not args.wsl:
-            return str(path.resolve())
-        result = subprocess.check_output(
-            ["wsl.exe", "-d", args.wsl, "--exec", "wslpath", "-a", str(path.resolve())]
-        )
-        return result.decode("utf-8").strip()
+        return _mount_path(path, args.mount_root)
 
     reference = None
     if "crowdanki" in inputs:
@@ -442,9 +450,8 @@ def render_files(inspect: bool, instances: int) -> set[str]:
 
 
 def _image_id(args: argparse.Namespace) -> str:
-    docker = ["wsl.exe", "-d", args.wsl, "--exec", "docker"] if args.wsl else ["docker"]
     image = subprocess.check_output(
-        [*docker, "image", "inspect", "--format", "{{.Id}}", args.image or ""],
+        ["docker", "image", "inspect", "--format", "{{.Id}}", args.image or ""],
         timeout=15,
         text=True,
     ).strip()
@@ -454,7 +461,7 @@ def _image_id(args: argparse.Namespace) -> str:
 
 
 def _capture(args: argparse.Namespace) -> None:
-    available = SCENARIOS | (NATIVE_SCENARIOS if args.mode == "native" else {})
+    available = SCENARIOS | (NATIVE_SCENARIOS if args.mode == "native" else BROWSER_SCENARIOS)
     names = list(available) if args.scenarios == ["all"] else args.scenarios
     if len(set(names)) != len(names) or set(names) - available.keys():
         raise ValueError(f"Выберите уникальные доступные сценарии: {', '.join(available)}")
@@ -464,6 +471,8 @@ def _capture(args: argparse.Namespace) -> None:
     if args.mode != "native" and (args.font or args.anki_dark):
         raise ValueError("Параметры --font и --anki-dark применяются в режиме native.")
     inputs = _inputs(args.inputs)
+    language = getattr(args, "language", "ru_RU")
+    dark = args.theme == "dark" or (args.theme == "inherit" and args.anki_dark)
     if (
         args.mode == "native"
         and inputs.get("pitch_mutations")
@@ -495,7 +504,8 @@ def _capture(args: argparse.Namespace) -> None:
             theme=args.theme,
             dpi=args.dpi,
             viewport=[width, height],
-            dark=args.anki_dark,
+            dark=dark,
+            language=language,
             image=_image_id(args) if args.mode == "native" else None,
             configuration={
                 name: _sha(args.bundle / name)
@@ -542,12 +552,14 @@ def _capture(args: argparse.Namespace) -> None:
             "pitch_template": inputs.get("pitch_template"),
             "pitch_mutations": inputs.get("pitch_mutations", False),
             "inspect": getattr(args, "inspect", False),
-            "anki_dark": args.anki_dark,
+            "anki_dark": dark,
+            "language": language,
         }
         details = _native(args, settings, inputs)
     else:
         from .visual_browser import capture
 
+        inputs["language"] = language
         inputs["inspect"] = getattr(args, "inspect", False)
         wheel = inputs["wheel"].read_bytes() if "wheel" in inputs else None
         details = capture(
@@ -564,6 +576,7 @@ def _capture(args: argparse.Namespace) -> None:
                     ):
                         raise ValueError(f"Файл {name} не совпадает с ресурсом указанного колеса.")
             details["wheel_sha256"] = sha256(wheel).hexdigest()
+    details["language"] = language
     if reference:
         host = (
             "os",
@@ -574,6 +587,8 @@ def _capture(args: argparse.Namespace) -> None:
             "python",
             "webengine",
             "host_theme",
+            "host_language",
+            "locale",
             "playwright",
             "input_sha256",
             "bundle",
@@ -593,6 +608,7 @@ def _capture(args: argparse.Namespace) -> None:
                         "dpr",
                         "dpi",
                         "effective_theme",
+                        "locale",
                         "glyph_family",
                         "font",
                         "request_sha256",
@@ -695,7 +711,19 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     mode = data.get("mode")
     if mode not in ("native", "chromium"):
         return {}, build, False
-    required = ("mode", "os", "chromium", "theme", "host_theme", "font_sha256", "viewport", "dpi")
+    required = (
+        "language",
+        "host_language",
+        "locale",
+        "mode",
+        "os",
+        "chromium",
+        "theme",
+        "host_theme",
+        "font_sha256",
+        "viewport",
+        "dpi",
+    )
     if mode == "native":
         required += ("anki", "qt", "webengine", "host_theme")
     frames = data.get("frames", data.get("scenarios"))
@@ -716,11 +744,15 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     conditions = {key: data[key] for key in required if data.get(key) is not None}
     scenario = frame.get("scenario")
     valid_scenario = isinstance(scenario, str) and (
-        scenario in SCENARIOS or (mode == "native" and scenario in NATIVE_SCENARIOS)
+        scenario in SCENARIOS
+        or (mode == "native" and scenario in NATIVE_SCENARIOS)
+        or (mode == "chromium" and scenario in BROWSER_SCENARIOS)
     )
     if valid_scenario:
         conditions["scenario"] = scenario
-    actual = {"actual_viewport", "dpr", "actual_dpi"}
+    if frame.get("locale"):
+        conditions["actual_locale"] = frame["locale"]
+    actual = {"actual_locale", "actual_viewport", "dpr", "actual_dpi"}
     viewport = frame.get("viewport")
     if (
         isinstance(viewport, list)
@@ -833,6 +865,7 @@ def _card_batch(args: argparse.Namespace) -> None:
 
     from anki_toolkit import __version__
     from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+    from anki_toolkit.anki.localization import host_locale
     from anki_toolkit.core.config import default_config
     from anki_toolkit.dictionaries import DictionaryService
     from anki_toolkit.dictionaries.service import PitchSnapshot
@@ -861,6 +894,13 @@ def _card_batch(args: argparse.Namespace) -> None:
             return result
 
     inputs = _inputs(args.inputs)
+    # Автономный прогон без Anki ожидает английскую карточку. Предусловие
+    # проверяется явно, а не выводится из случайного состояния процесса.
+    language = getattr(sys.modules.get("anki.lang"), "current_lang", None)
+    if language is not None or host_locale() != "en":
+        raise ValueError(
+            f"Автономная карточка ожидает отсутствие языка хоста Anki, получено {language!r}."
+        )
     reference_bytes = args.reference.read_bytes()
     reference = json.loads(reference_bytes.decode("utf-8-sig"))
     if not isinstance(reference, dict):
@@ -933,7 +973,13 @@ def _card_batch(args: argparse.Namespace) -> None:
             _check_card(
                 guid,
                 (observed_status, observed_text, actual, mode, observed_pairs),
-                (status, text, contours, expected["mode"], pairs),
+                (
+                    status,
+                    text,
+                    [dict(item, locale="en") for item in contours],
+                    expected["mode"],
+                    pairs,
+                ),
             )
             registry.append(
                 {
@@ -982,8 +1028,10 @@ def _doctor(args: argparse.Namespace) -> None:
         inputs = _inputs(args.inputs)
         required = ("anki", "wheel", "wheelhouse", "requirements", "kanjium", "jmdict", "package")
         missing = [key for key in required if key not in inputs or not inputs[key].exists()]
-        docker = ["wsl.exe", "-d", args.wsl, "--exec", "docker"] if args.wsl else ["docker"]
-        report.update(missing=missing, anki="unverified", wsl=bool(args.wsl))
+        docker = ["docker"]
+        report.update(
+            missing=missing, anki="unverified", mount_root=getattr(args, "mount_root", None)
+        )
         try:
             check = subprocess.run(
                 [*docker, "image", "inspect", args.image or ""], capture_output=True, timeout=15
@@ -1003,7 +1051,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     doctor.add_argument("--mode", choices=("chromium", "native"), required=True)
     doctor.add_argument("--image")
     doctor.add_argument("--inputs", type=Path)
-    doctor.add_argument("--wsl")
+    doctor.add_argument("--mount-root", help="префикс видимости диска Windows на движке")
     for mode in ("render", "render-batch"):
         render = commands.add_parser(mode, help="автономная карточка в Chromium")
         if mode == "render":
@@ -1024,6 +1072,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         capture_parser = commands.add_parser(name, help="захватить PNG из видимого интерфейса")
         capture_parser.add_argument("--mode", choices=("chromium", "native"), required=True)
         capture_parser.add_argument("--scenarios", nargs=count, required=True)
+        capture_parser.add_argument("--language", default="ru_RU", help="язык Anki")
         capture_parser.add_argument("--theme", choices=("inherit", "light", "dark"), required=True)
         capture_parser.add_argument("--viewport", nargs=2, type=int, required=True)
         capture_parser.add_argument("--dpi", type=int, required=True)
@@ -1042,7 +1091,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             "--verify", type=Path, help="сверить параметры предыдущего захвата"
         )
         capture_parser.add_argument("--image", help="образ Docker для native")
-        capture_parser.add_argument("--wsl", help="дистрибутив Docker при запуске из Windows")
+        capture_parser.add_argument(
+            "--mount-root", help="префикс видимости диска Windows на движке"
+        )
         capture_parser.add_argument("--font", type=Path, help="локальный файл шрифта для Xvfb")
         capture_parser.add_argument(
             "--anki-dark", action="store_true", help="тёмная тема Anki в чистом профиле native"
@@ -1080,7 +1131,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             case "list-scenarios":
                 print(
                     json.dumps(
-                        {"chromium": SCENARIOS, "native": SCENARIOS | NATIVE_SCENARIOS},
+                        {
+                            "chromium": SCENARIOS | BROWSER_SCENARIOS,
+                            "native": SCENARIOS | NATIVE_SCENARIOS,
+                        },
                         ensure_ascii=False,
                         indent=2,
                     )

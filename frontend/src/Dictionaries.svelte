@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t, unit } from '$lib/i18n';
   import {
     ArrowDown, ArrowUp, BookOpen, ChevronDown, Download, Ellipsis, FileUp, Library,
     RefreshCw, ShieldCheck, Trash2,
@@ -27,27 +28,27 @@
   let advanced = $state(false);
 
   const capabilities: Record<string, string> = {
-    pitch: 'Тональный акцент', readings: 'Чтения', meanings: 'Значения',
+    pitch: t('pitch'), readings: t('readings'), meanings: t('meanings'),
   };
   const states: Record<string, { label: string; tone: 'ok' | 'wait' | 'bad' }> = {
-    installed: { label: 'Установлен', tone: 'ok' },
-    absent: { label: 'Не установлен', tone: 'wait' },
-    archive_missing: { label: 'Архив отсутствует', tone: 'bad' },
-    index_missing: { label: 'Индекс отсутствует', tone: 'bad' },
-    index_mismatch: { label: 'Индекс не совпадает с архивом', tone: 'bad' },
-    index_unavailable: { label: 'Индекс недоступен', tone: 'bad' },
+    installed: { label: t('installed'), tone: 'ok' },
+    absent: { label: t('absent'), tone: 'wait' },
+    archive_missing: { label: t('archiveMissing'), tone: 'bad' },
+    index_missing: { label: t('indexMissing'), tone: 'bad' },
+    index_mismatch: { label: t('indexMismatch'), tone: 'bad' },
+    index_unavailable: { label: t('indexUnavailable'), tone: 'bad' },
   };
   const updateLabels: Record<Update['status'], string> = {
-    available: 'Есть обновление', current: 'Актуальная ревизия',
-    unsupported: 'Обновляется из файла', unknown: 'Обновление проверить не удалось',
+    available: t('available'), current: t('current'),
+    unsupported: t('local'), unknown: t('checkFailed'),
   };
 
   const humanSize = (bytes: number) => {
-    const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+    const units = [t('b'), t('kb'), t('mb'), t('gb')];
     let value = bytes;
     let index = 0;
     while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
-    return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+    return `${value.toLocaleString(locale, { minimumFractionDigits: index ? 1 : 0, maximumFractionDigits: index ? 1 : 0 })} ${units[index]}`;
   };
 
   function move(index: number, offset: number) {
@@ -59,18 +60,18 @@
 
   function remove(source: Source) {
     confirm = {
-      title: 'Удалить словарь?',
-      description: `«${source.title}» и его данные будут удалены из Anki Toolkit.`,
-      label: 'Удалить',
+      title: t('removeTitle'),
+      description: t('removeBody', { title: source.title }),
+      label: t('delete'),
       run: () => onAction('removeSource', source.id),
     };
   }
 
   function replace(source: Source) {
     confirm = {
-      title: 'Заменить текущую ревизию?',
-      description: `«${source.title}» будет заново загружен и проверен перед заменой.`,
-      label: 'Заменить',
+      title: t('revisionTitle'),
+      description: t('revisionBody', { title: source.title }),
+      label: t('replace'),
       run: () => onAction('update', source.id, true),
     };
   }
@@ -79,18 +80,18 @@
 <div class="grid gap-4">
   <header class="flex flex-wrap items-start justify-between gap-3">
     <div class="min-w-0">
-      <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">Словари</h1>
-      <p class="text-meta mt-1">Источники чтений и тонального акцента. Операции применяются сразу.</p>
+      <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">{t('dictionaries')}</h1>
+      <p class="text-meta mt-1">{t('dictionaryIntro')}</p>
     </div>
     <Button variant="outline" size="sm" disabled={busy} onclick={() => onImport()}>
-      <FileUp size={15} /> Импортировать файл…
+      <FileUp size={15} /> {t('importFile')}
     </Button>
   </header>
 
   {#if data}
     {#if !data.priority.length}
       <p class="border-border bg-card text-meta rounded-xl border px-4 py-8 text-center">
-        Словари ещё не установлены. Выберите источник или импортируйте файл.
+        {t('noSources')}
       </p>
     {/if}
 
@@ -98,7 +99,7 @@
       {#each data.sources as source (source.id)}
         {@const update = updates[source.id]}
         {@const local = source.format === 'user'}
-        {@const state = states[source.state] ?? { label: 'Требуется проверка', tone: 'wait' as const }}
+        {@const state = states[source.state] ?? { label: t('needsCheck'), tone: 'wait' as const }}
         <li class="source-row border-border bg-card rounded-xl border px-3 py-2.5">
           <div class="source-heading flex flex-wrap items-start gap-2.5">
             <span class="bg-muted text-muted-foreground grid size-8 flex-none place-items-center rounded-lg">
@@ -120,7 +121,7 @@
                   <span class="text-meta font-mono">{source.revision}</span>
                 {/if}
                 {#if checking === source.id || checking === '*'}
-                  <span class="text-muted-foreground">· Проверяем обновления…</span>
+                  <span class="text-muted-foreground">· {t('checkingUpdates')}</span>
                 {:else if update}
                   <span class="text-muted-foreground">· {updateLabels[update.status]}{update.status === 'available' && update.external_revision ? ` (${update.external_revision})` : ''}</span>
                 {/if}
@@ -130,51 +131,51 @@
 
             <div class="source-actions flex flex-none flex-wrap items-center gap-1.5">
               {#if local}
-                <Button variant="outline" size="sm" onclick={onWords}>Мои слова</Button>
+                <Button variant="outline" size="sm" onclick={onWords}>{t('words')}</Button>
                 {#if ['index_missing', 'index_mismatch', 'index_unavailable'].includes(source.state)}
                   <Button variant="outline" size="sm" disabled={busy} onclick={() => onAction('rebuild', source.id)}>
-                    Восстановить
+                    {t('repair')}
                   </Button>
                 {/if}
               {:else if source.state === 'absent'}
                 <Button size="sm" disabled={busy} onclick={() => onAction('install', source.id)}>
-                  <Download size={14} /> Установить
+                  <Download size={14} /> {t('install')}
                 </Button>
               {:else}
                 {#if update?.status === 'available'}
                   <Button size="sm" disabled={busy} onclick={() => onAction('update', source.id)}>
-                    <RefreshCw size={14} /> Обновить
+                    <RefreshCw size={14} /> {t('update')}
                   </Button>
                 {:else if source.state !== 'installed' && source.state !== 'archive_missing'}
                   <Button variant="outline" size="sm" disabled={busy} onclick={() => onAction('rebuild', source.id)}>
-                    Восстановить
+                    {t('repair')}
                   </Button>
                 {:else}
                   <Button variant="outline" size="sm" disabled={busy} onclick={() => onAction('verify', source.id)}>
-                    <ShieldCheck size={14} /> Проверить
+                    <ShieldCheck size={14} /> {t('check')}
                   </Button>
                 {/if}
                 <DropdownMenu.Root>
                   <DropdownMenu.Trigger>
                     {#snippet child({ props })}
                       <Button {...props} variant="ghost" size="icon-sm"
-                        aria-label={`Действия: ${source.title}`} title="Другие действия">
+                        aria-label={t('sourceActions', { title: source.title })} title={t('more')}>
                         <Ellipsis size={16} />
                       </Button>
                     {/snippet}
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Content align="end" class="w-56">
                     <DropdownMenu.Item disabled={busy || checkBusy}
-                      onSelect={() => onCheck(source.id)}>Проверить обновления</DropdownMenu.Item>
+                      onSelect={() => onCheck(source.id)}>{t('checkUpdates')}</DropdownMenu.Item>
                     <DropdownMenu.Item disabled={busy}
-                      onSelect={() => onAction('verify', source.id)}>Проверить целостность</DropdownMenu.Item>
+                      onSelect={() => onAction('verify', source.id)}>{t('checkIntegrity')}</DropdownMenu.Item>
                     <DropdownMenu.Item disabled={busy || source.state === 'archive_missing'}
-                      onSelect={() => onAction('rebuild', source.id)}>Восстановить словарь</DropdownMenu.Item>
+                      onSelect={() => onAction('rebuild', source.id)}>{t('repairDictionary')}</DropdownMenu.Item>
                     <DropdownMenu.Item disabled={busy || source.channel === 'local'}
-                      onSelect={() => replace(source)}>Заменить ту же ревизию…</DropdownMenu.Item>
+                      onSelect={() => replace(source)}>{t('sameRevision')}</DropdownMenu.Item>
                     <DropdownMenu.Separator />
                     <DropdownMenu.Item disabled={busy} class="text-destructive" onSelect={() => remove(source)}>
-                      <Trash2 size={14} /> Удалить…
+                      <Trash2 size={14} /> {t('remove')}
                     </DropdownMenu.Item>
                   </DropdownMenu.Content>
                 </DropdownMenu.Root>
@@ -185,18 +186,18 @@
           {#if source.archive || source.attribution || source.origin || source.license}
             <details class="source-details border-border mt-1.5 open:border-t open:pt-1.5">
               <summary class="text-muted-foreground hover:text-foreground flex w-fit cursor-pointer items-center gap-1 text-[12.5px]">
-                <ChevronDown size={13} aria-hidden="true" /> Сведения
+                <ChevronDown size={13} aria-hidden="true" /> {t('details')}
               </summary>
               <div class="grid wrap-anywhere gap-1.5 pt-2 text-[12.5px]">
                 {#if source.attribution}<p class="text-muted-foreground">{source.attribution}</p>{/if}
                 <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
-                  <dt class="text-muted-foreground">Идентификатор</dt><dd class="font-mono break-all">{source.id}</dd>
-                  {#if source.origin}<dt class="text-muted-foreground">Происхождение</dt><dd class="break-all">{source.origin}</dd>{/if}
-                  {#if source.license}<dt class="text-muted-foreground">Лицензия</dt><dd class="break-all">{source.license}</dd>{/if}
-                  {#if source.issue}<dt class="text-muted-foreground">Диагностика</dt><dd class="break-all">{source.issue}</dd>{/if}
+                  <dt class="text-muted-foreground">{t('id')}</dt><dd class="font-mono break-all">{source.id}</dd>
+                  {#if source.origin}<dt class="text-muted-foreground">{t('origin')}</dt><dd class="break-all">{source.origin}</dd>{/if}
+                  {#if source.license}<dt class="text-muted-foreground">{t('license')}</dt><dd class="break-all">{source.license}</dd>{/if}
+                  {#if source.issueMessage}<dt class="text-muted-foreground">{t('diagnostics')}</dt><dd class="break-all">{source.issueMessage}</dd>{/if}
                   {#if source.archive}
-                    <dt class="text-muted-foreground">Размер архива</dt>
-                    <dd class="tabular-nums">{humanSize(source.archive.size)} · {new Intl.NumberFormat('ru').format(source.archive.size)} байт</dd>
+                    <dt class="text-muted-foreground">{t('archiveSize')}</dt>
+                    <dd class="tabular-nums">{humanSize(source.archive.size)} · {new Intl.NumberFormat(locale).format(source.archive.size)} {unit('bytes', source.archive.size)}</dd>
                     <dt class="text-muted-foreground">SHA-256</dt><dd><code class="font-mono break-all">{source.archive.sha256}</code></dd>
                   {/if}
                 </dl>
@@ -210,9 +211,9 @@
     {#if data.priority.length}
       <details class="priority border-border bg-card rounded-xl border px-4 py-3">
         <summary class="text-muted-foreground hover:text-foreground flex w-fit cursor-pointer items-center gap-1.5 text-[13px] font-medium">
-          <ChevronDown size={14} aria-hidden="true" /> Приоритет источников
+          <ChevronDown size={14} aria-hidden="true" /> {t('priority')}
         </summary>
-        <p class="text-meta mt-1.5">Чем выше источник, тем раньше берётся его вариант акцента.</p>
+        <p class="text-meta mt-1.5">{t('priorityHelp')}</p>
         <ol class="mt-2 grid gap-1">
           {#each data.priority as id, i (id)}
             {@const source = data.sources.find((item) => item.id === id)}
@@ -222,9 +223,9 @@
                 <span class="truncate">{source?.title ?? id}</span>
               </span>
               <div class="flex flex-none items-center gap-1">
-                <Button variant="ghost" size="icon-sm" aria-label={`Выше: ${source?.title ?? id}`}
+                <Button variant="ghost" size="icon-sm" aria-label={t('up', { title: source?.title ?? id })}
                   disabled={!i || busy} onclick={() => move(i, -1)}><ArrowUp size={14} /></Button>
-                <Button variant="ghost" size="icon-sm" aria-label={`Ниже: ${source?.title ?? id}`}
+                <Button variant="ghost" size="icon-sm" aria-label={t('down', { title: source?.title ?? id })}
                   disabled={i === data.priority.length - 1 || busy} onclick={() => move(i, 1)}><ArrowDown size={14} /></Button>
               </div>
             </li>
@@ -233,30 +234,30 @@
       </details>
     {/if}
   {:else}
-    <p class="text-meta" role="status">Загружаем источники…</p>
+    <p class="text-meta" role="status">{t('loadingSources')}</p>
   {/if}
 
   <div class="border-border bg-card flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3">
     <div class="min-w-0">
-      <p class="text-[13.5px] font-medium">Проверять обновления автоматически</p>
-      <p class="text-meta mt-0.5">При открытии раздела сверяются ревизии уже установленных словарей.</p>
+      <p class="text-[13.5px] font-medium">{t('autoCheck')}</p>
+      <p class="text-meta mt-0.5">{t('autoHelp')}</p>
     </div>
-    <Switch aria-label="Проверять обновления автоматически" bind:checked={config.dictionaries.check_for_updates} />
+    <Switch aria-label={t('autoCheck')} bind:checked={config.dictionaries.check_for_updates} />
   </div>
 
   <details class="advanced-import border-border rounded-xl border px-4 py-3" bind:open={advanced}>
     <summary class="text-muted-foreground hover:text-foreground flex w-fit cursor-pointer items-center gap-1.5 text-[13px]">
-      <ChevronDown size={14} aria-hidden="true" /> Импорт с собственным идентификатором
+      <ChevronDown size={14} aria-hidden="true" /> {t('importId')}
     </summary>
     <form class="mt-3 flex flex-wrap items-end gap-2" onsubmit={(event) => {
       event.preventDefault();
       if (importId.trim()) onImport(importId.trim());
     }}>
       <label class="grid min-w-[200px] flex-1 gap-1.5">
-        <span class="text-meta">Идентификатор источника</span>
-        <Input placeholder="Например, local-accent" bind:value={importId} required />
+        <span class="text-meta">{t('sourceId')}</span>
+        <Input placeholder={t('idHint')} bind:value={importId} required />
       </label>
-      <Button type="submit" variant="outline" disabled={busy}>Выбрать файл…</Button>
+      <Button type="submit" variant="outline" disabled={busy}>{t('chooseFile')}</Button>
     </form>
   </details>
 </div>

@@ -3,6 +3,22 @@
 from typing import Any
 
 
+class Message(str):
+    """Текст диагностики с исходными параметрами для других представлений."""
+
+    template: str
+    parameters: dict[str, object]
+
+    def __new__(cls, template: str, parameters: dict[str, object]) -> "Message":
+        value = super().__new__(cls, template.format_map(parameters))
+        value.template = template
+        value.parameters = parameters
+        return value
+
+    def __reduce__(self) -> tuple[type, tuple[str, dict[str, object]]]:
+        return type(self), (self.template, self.parameters)
+
+
 class ConfigError(Exception):
     """Базовая ошибка конфигурации."""
 

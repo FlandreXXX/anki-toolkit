@@ -6,6 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from queue import Queue
+from threading import Event
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -21,7 +22,18 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     for name in ("aqt", "aqt.qt", "aqt.webview", "aqt.theme", "aqt.utils"):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
     qt = sys.modules["aqt.qt"]
-    monkeypatch.setattr(qt, "QDialog", object, raising=False)
+
+    class Dialog:
+        def __init__(self, parent: Any) -> None:
+            self.parent = parent
+            self.setWindowTitle = Mock()
+            self.setMinimumSize = Mock()
+            self.resize = Mock()
+
+        def done(self, result: int) -> None:
+            self.result = result
+
+    monkeypatch.setattr(qt, "QDialog", Dialog, raising=False)
     spec = spec_from_file_location(
         "anki_toolkit.anki.config_dialog",
         Path(__file__).parents[1] / "src/anki_toolkit/anki/config_dialog.py",
@@ -30,6 +42,74 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_native_language_and_theme_lifetime(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = dialog_module
+    hooks = SimpleNamespace(theme_did_change=[])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    monkeypatch.setattr(module._aqt, "mw", Mock(), raising=False)
+    monkeypatch.setattr(module._qt, "QVBoxLayout", Mock(), raising=False)
+    monkeypatch.setattr(module._webview, "AnkiWebView", Mock(), raising=False)
+    monkeypatch.setattr(module._theme, "theme_manager", Mock(night_mode=True), raising=False)
+    language = ModuleType("anki.lang")
+    monkeypatch.setattr(language, "current_lang", "zh_CN", raising=False)
+    monkeypatch.setitem(sys.modules, "anki.lang", language)
+    picker = Mock()
+    picker.getOpenFileName.return_value = ("", "")
+    monkeypatch.setattr(module._qt, "QFileDialog", picker, raising=False)
+    dialog = module.ConfigDialog("addon", "assets", tmp_path, default_config(), lambda: False)
+    head = dialog.web.stdHtml.call_args.kwargs["head"]
+    assert 'name="anki-toolkit-locale" content="zh-Hans"' in head
+    assert hooks.theme_did_change == [dialog._theme_changed]
+    hooks.theme_did_change[0]()
+    script = dialog.web.eval.call_args.args[0]
+    assert "anki-toolkit:theme" in script
+    assert "detail:true" in script
+    result = dialog._bridge('anki-toolkit:{"id":1,"action":"import","args":{}}')
+    assert result == {"ok": True, "value": None}
+    picker.getOpenFileName.assert_called_once_with(
+        dialog,
+        "选择词典压缩包或 JMdict XML 文件",
+        "",
+        "词典 (*.zip *.xml *.gz *.jmdict);;所有文件 (*)",
+    )
+    dialog.done(0)
+    dialog.done(1)
+    assert dialog.result == 0
+    assert not hooks.theme_did_change
+    dialog.web.cleanup.assert_called_once()
+
+
+def test_localized_open_warnings(
+    dialog_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    warning = Mock()
+    monkeypatch.setattr(module._aqt, "mw", Mock(), raising=False)
+    monkeypatch.setattr(module._utils, "showWarning", warning, raising=False)
+    monkeypatch.setattr(module, "_ASSETS", tmp_path)
+    monkeypatch.setattr(module, "host_locale", lambda: "en")
+    assert module._config_for_window(default_config) is None
+    warning.assert_called_once_with(
+        "The installed package is missing window resources.", parent=module._aqt.mw
+    )
+    assert module._config_for_window(Mock(side_effect=ValueError("ошибка"))) is None
+    warning.assert_called_with("Anki could not read the add-on settings.", parent=module._aqt.mw)
+    assert (
+        module._config_for_window(
+            lambda: module.Config.from_mapping({"display": {"outline_width": -1}})
+        )
+        is None
+    )
+    warning.assert_called_with(
+        "display.outline_width: The value must be between 0.0 and 8.0.", parent=module._aqt.mw
+    )
+    for name in module._ASSET_NAMES:
+        (tmp_path / name).touch()
+    assert module._config_for_window(default_config) == default_config()
 
 
 @pytest.mark.parametrize("stage", ["write", "publish", "concurrent"])
@@ -71,6 +151,44 @@ def test_initial_config_is_published_once(
     assert list(tmp_path.iterdir()) == [destination]
 
 
+def test_projection_failure_still_answers_the_window(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    replies: list[tuple[str, dict]] = []
+    dialog._send = lambda event, data: replies.append((event, data))
+    dialog.alive = True
+    dialog.locale = "en"
+    dialog.jobs = {}
+    dialog.last_id = 0
+
+    def broken(reply: dict, _locale: str) -> dict:
+        # Сбой посреди проекции: часть полей уже заменена.
+        reply["value"]["sources"][0]["title"] = "Переведено"
+        raise ValueError("Каталог недоступен")
+
+    monkeypatch.setattr(module, "localize", broken)
+    done: Future = Future()
+    done.set_result({"sources": [{"id": "user", "title": "Пользовательский словарь"}]})
+    dialog._finish(7, Event(), None, done)
+    assert replies == [
+        (
+            "reply",
+            {
+                "id": 7,
+                "ok": True,
+                "value": {"sources": [{"id": "user", "title": "Пользовательский словарь"}]},
+            },
+        )
+    ]
+    assert dialog._bridge('anki-toolkit:{"id":1,"action":"nope","args":{}}') == {
+        "ok": False,
+        "error": {"kind": "invalid_input", "message": "Неизвестная операция."},
+    }
+    assert not dialog.jobs
+
+
 def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
     dialog_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -92,6 +210,7 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
     dialog._send = lambda event, data: replies.append((event, data))
     dialog.model = model
     dialog.alive = True
+    dialog.locale = "ru"
     dialog.jobs = {}
     dialog.import_confirmation = None
 
@@ -164,7 +283,25 @@ def test_register_card_assets_and_live_config(
     monkeypatch.setattr(dialog_module, "resources_dir", lambda: tmp_path / "resources")
     register = Mock()
     monkeypatch.setattr(dialog_module.card_pitch, "register", register)
+    links: list[str] = []
+    hooks = SimpleNamespace(top_toolbar_did_init_links=[])
+    monkeypatch.setattr(dialog_module._aqt, "gui_hooks", hooks, raising=False)
     dialog_module.register("test")
+    toolbar = Mock()
+    toolbar.create_link.return_value = "link"
+    hooks.top_toolbar_did_init_links[0](links, toolbar)
+    assert links == ["link"]
+    timer = Mock()
+    monkeypatch.setattr(dialog_module._qt, "QTimer", timer, raising=False)
+    callback = toolbar.create_link.call_args.args[2]
+    callback()
+    timer.singleShot.assert_called_once_with(0, manager.setConfigAction.call_args.args[1])
+    toolbar.create_link.assert_called_once_with(
+        "anki-toolkit-config",
+        "Anki Toolkit",
+        callback,
+        id="anki-toolkit-config",
+    )
     addon, pattern = manager.setWebExports.call_args.args
     assert addon == "пакет"
     assert re.fullmatch(pattern, "resources/card-pitch/card-pitch.js")

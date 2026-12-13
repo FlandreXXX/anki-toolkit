@@ -10,6 +10,8 @@ from typing import IO
 from xml.etree.ElementTree import Element, TreeBuilder
 from xml.parsers import expat
 
+from anki_toolkit.core.errors import Message
+
 from .archive import CHUNK, MAX_UNPACKED, archive_hash
 from .lexical import Gloss, LexicalEntry, Qualifiers, Reading, Sense, Spelling, spelling_keys
 from .model import (
@@ -52,7 +54,7 @@ def _invalid(message: str) -> DictionaryError:
 def _required(parent: Element, key: str) -> str:
     value = parent.findtext(key, "")
     if not usable_text(value):
-        raise _invalid(f"Пустое или некорректное поле {key}.")
+        raise _invalid(Message("Пустое или некорректное поле {field}.", {"field": key}))
     return value
 
 

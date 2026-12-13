@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { locale, t, unit } from '$lib/i18n';
   import { onMount, tick } from 'svelte';
   import {
     BookOpen,
@@ -9,7 +10,6 @@
     Palette,
     RotateCcw,
     Search,
-    SunMoon,
     Waves,
   } from '@lucide/svelte';
   import AnalysisPanel, { type AnalysisForm } from './Analysis.svelte';
@@ -22,31 +22,24 @@
   import {
     BridgeError, call, connect, message, start,
     type Config, type Entry, type EntryView, type Initial, type Phase,
-    type Progress, type Sources, type Unit, type Update,
+    type Progress, type Sources, type Update,
   } from './bridge';
   import { Button } from '$lib/components/ui/button/index.js';
-  import * as Select from '$lib/components/ui/select/index.js';
   import { cn, validHex } from '$lib/utils';
 
   type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'about';
   type SourceAction = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
 
   const pages = [
-    { id: 'appearance', title: 'Оформление', icon: Palette },
-    { id: 'dictionaries', title: 'Словари', icon: BookOpen },
-    { id: 'words', title: 'Мои слова', icon: Waves },
-    { id: 'analysis', title: 'Проверка слов', icon: Search },
-  ] as const;
-  const themes = [
-    { value: 'inherit', label: 'Как в Anki' },
-    { value: 'light', label: 'Светлая' },
-    { value: 'dark', label: 'Тёмная' },
+    { id: 'appearance', title: t('appearance'), icon: Palette },
+    { id: 'dictionaries', title: t('dictionaries'), icon: BookOpen },
+    { id: 'words', title: t('words'), icon: Waves },
+    { id: 'analysis', title: t('analysis'), icon: Search },
   ] as const;
   const stages: Record<Phase, string> = {
-    download: 'Загрузка', validate: 'Проверка архива', import: 'Индексация',
-    verify: 'Проверка целостности', rebuild: 'Восстановление индекса',
+    download: t('download'), validate: t('validate'), import: t('index'),
+    verify: t('verify'), rebuild: t('reindex'),
   };
-  const units: Record<Unit, string> = { bytes: 'байт', banks: 'разделов', records: 'записей' };
 
   let current = $state<Page>('appearance');
   let initial = $state<Initial | null>(null);
@@ -89,13 +82,10 @@
   const dirty = $derived(config !== null && JSON.stringify(config) !== saved);
   const valid = $derived(config !== null && Object.values(config.display).every((value) =>
     typeof value === 'string' ? validHex(value) : Number.isFinite(value)));
-  const theme = $derived(config?.appearance.theme ?? 'inherit');
   const immediate = $derived(current === 'words' || current === 'dictionaries' || Boolean(editor));
 
   $effect(() => {
-    document.documentElement.dataset.theme = config?.appearance.theme === 'inherit'
-      ? (initial?.dark ? 'dark' : 'light') : (config?.appearance.theme ?? 'light');
-    document.documentElement.lang = 'ru';
+    document.documentElement.dataset.theme = initial?.dark ? 'dark' : 'light';
   });
 
   onMount(() => {
@@ -112,6 +102,10 @@
       }
     }
     void initialize();
+    function onTheme(event: Event) {
+      if (initial) initial.dark = (event as CustomEvent<boolean>).detail;
+    }
+    window.addEventListener('anki-toolkit:theme', onTheme);
     function onProgress(event: Event) {
       const item = (event as CustomEvent<Progress>).detail;
       if (item.id === operation?.id) progress = item;
@@ -131,6 +125,7 @@
     window.addEventListener('anki-toolkit:progress', onProgress);
     window.addEventListener('anki-toolkit:confirmImport', onReplacement);
     return () => {
+      window.removeEventListener('anki-toolkit:theme', onTheme);
       analysis.clear();
       previewAnalysis.clear();
       window.removeEventListener('keydown', onKeydown, true);
@@ -173,7 +168,7 @@
       const stored = await call('saveConfig', { config: requested });
       saved = JSON.stringify(stored);
       if (JSON.stringify(config) === JSON.stringify(requested)) config = stored;
-      notice = 'Настройки сохранены.';
+      notice = t('saved');
     } catch (reason) {
       error = message(reason);
     } finally {
@@ -185,6 +180,7 @@
     if (!initial || !config) return;
     config = {
       ...$state.snapshot(initial.defaults),
+      appearance: config.appearance,
       dictionaries: { ...initial.defaults.dictionaries, data_dir: config.dictionaries.data_dir },
     };
     error = notice = '';
@@ -215,11 +211,11 @@
     if (action === 'discard-settings') {
       config = JSON.parse(saved) as Config;
       error = '';
-      notice = 'Несохранённые настройки отменены.';
+      notice = t('discarded');
     }
     if (action === 'reset') {
       reset();
-      notice = 'Настройки возвращены к значениям по умолчанию. Сохраните их, чтобы применить.';
+      notice = t('resetDone');
     }
   }
 
@@ -264,7 +260,7 @@
 
   async function runOperation<T>(
     label: string, task: { id: number; result: Promise<T> }, cancellable: boolean,
-    success: (value: T) => string | null = () => 'Изменения применены.',
+    success: (value: T) => string | null = () => t('applied'),
   ) {
     sourceRequest++;
     operation = { id: task.id, label, cancellable };
@@ -279,7 +275,7 @@
       }
       if (!closing) await reloadSources();
     } catch (reason) {
-      if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = 'Операция отменена.';
+      if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
       else error = message(reason);
     } finally {
       finishOperation(task.id);
@@ -289,23 +285,23 @@
   function sourceAction(action: SourceAction, id: string, replace = false) {
     if (operation) return;
     if (action === 'update') {
-      void runOperation('Обновление словаря', start('update', { id, replace }), true, (value) => {
+      void runOperation(t('updating'), start('update', { id, replace }), true, (value) => {
         if (value.result) {
           delete updates[id];
-          return 'Словарь обновлён.';
+          return t('updated');
         }
         updates[id] = value.check;
-        if (value.check.error) throw new Error(value.check.error.message);
-        notice = 'Обновление недоступно.';
+        if (value.check.error) throw new BridgeError(value.check.error);
+        notice = t('noUpdate');
         return null;
       });
       return;
     }
     const labels = {
-      install: ['Установка словаря', 'Словарь установлен.'],
-      verify: ['Проверка целостности', 'Целостность словаря подтверждена.'],
-      rebuild: ['Восстановление словаря', 'Словарь восстановлен.'],
-      removeSource: ['Удаление словаря', 'Словарь удалён.'],
+      install: [t('installing'), t('installedNotice')],
+      verify: [t('verify'), t('verified')],
+      rebuild: [t('rebuilding'), t('rebuilt')],
+      removeSource: [t('removing'), t('removed')],
     } as const;
     void runOperation(labels[action][0], start(action, { id }), action !== 'removeSource', () => {
       if (action === 'removeSource' || action === 'install') delete updates[id];
@@ -314,10 +310,10 @@
   }
 
   async function removeEntry(entry: Entry) {
-    if (operation) throw new Error('Дождитесь завершения текущего изменения словаря.');
+    if (operation) throw new BridgeError({ kind: 'busy', message: t('waitChange') });
     sourceRequest++;
     const task = start('removeEntry', { entry });
-    operation = { id: task.id, label: 'Удаление записи', cancellable: false };
+    operation = { id: task.id, label: t('deletingEntry'), cancellable: false };
     try {
       await task.result;
       dictionaryChanged();
@@ -340,7 +336,7 @@
     editorDirty = false;
     if (written) dictionaryChanged();
     navigate(returnTo);
-    if (written) notice = 'Запись сохранена.';
+    if (written) notice = t('entrySaved');
   }
 </script>
 
@@ -360,27 +356,11 @@
         </span>
         <strong class="truncate text-[15px] font-semibold tracking-[-0.01em]">Anki Toolkit</strong>
       </div>
-      <Select.Root type="single" value={theme} onValueChange={(next) => {
-        if (next) config!.appearance.theme = next as Config['appearance']['theme'];
-      }}>
-        <Select.Trigger
-          class="h-8 gap-1.5 border-transparent bg-transparent px-2 text-[13px] text-muted-foreground hover:bg-accent"
-          aria-label="Тема оформления"
-        >
-          <SunMoon size={15} aria-hidden="true" />
-          <span>{themes.find((item) => item.value === theme)?.label}</span>
-        </Select.Trigger>
-        <Select.Content>
-          {#each themes as option (option.value)}
-            <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
-          {/each}
-        </Select.Content>
-      </Select.Root>
     </header>
 
     <div class="workspace">
-      <nav class="bg-sidebar border-sidebar-border flex flex-col gap-1 border-r px-2.5 py-3" aria-label="Разделы настроек">
-        {#each pages as item}
+      <nav class="bg-sidebar border-sidebar-border flex flex-col gap-1 border-r px-2.5 py-3" aria-label={t('sections')}>
+        {#each pages as item (item.id)}
           <button
             class={cn(
               'flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] whitespace-nowrap transition-colors',
@@ -388,6 +368,7 @@
                 ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold'
                 : 'text-sidebar-foreground hover:bg-accent hover:text-foreground',
             )}
+            data-section={item.id}
             aria-current={current === item.id ? 'page' : undefined}
             aria-label={item.title}
             title={item.title}
@@ -404,13 +385,14 @@
               ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold'
               : 'text-sidebar-foreground hover:bg-accent hover:text-foreground',
           )}
+          data-section="about"
           aria-current={current === 'about' ? 'page' : undefined}
-          aria-label="О дополнении"
-          title="О дополнении"
+          aria-label={t('about')}
+          title={t('about')}
           disabled={Boolean(editor)}
           onclick={() => navigate('about')}
         >
-          <CircleHelp size={17} strokeWidth={1.8} class="flex-none" /><span class="nav-label">О дополнении</span>
+          <CircleHelp size={17} strokeWidth={1.8} class="flex-none" /><span class="nav-label">{t('about')}</span>
         </button>
       </nav>
 
@@ -423,17 +405,17 @@
               <div class="min-w-0">
                 <strong class="flex items-center gap-2 text-[13.5px]">
                   <Loader2 size={14} class="animate-spin" aria-hidden="true" />
-                  {progress ? stages[progress.phase] ?? 'Неизвестный этап операции' : operation.label}
+                  {progress ? stages[progress.phase] ?? t('unknownPhase') : operation.label}
                 </strong>
                 {#if progress?.total !== null && progress?.total !== undefined && progress.total > 0}
-                  <small>{progress.completed} / {progress.total} {units[progress.unit] ?? 'единица неизвестна'}</small>
-                  <progress value={progress.completed} max={progress.total} aria-label="Ход операции"></progress>
-                {:else}<progress aria-label="Ход операции"></progress>{/if}
+                  <small>{progress.completed.toLocaleString(locale)} / {progress.total.toLocaleString(locale)} {unit(progress.unit, progress.total)}</small>
+                  <progress value={progress.completed} max={progress.total} aria-label={t('progress')}></progress>
+                {:else}<progress aria-label={t('progress')}></progress>{/if}
               </div>
               {#if operation.cancellable}
                 <Button variant="outline" size="sm" disabled={closing}
                   onclick={() => operation && void cancelOperation(operation.id)}>
-                  Прервать
+                  {t('stop')}
                 </Button>
               {/if}
             </div>
@@ -457,19 +439,19 @@
               checkBusy={checking !== null}
               onAction={sourceAction} onCheck={(id) => void checkUpdates(id)}
               onOrder={(order) => {
-                if (!operation) void runOperation('Изменение приоритета', start('priority', { order }), false);
+                if (!operation) void runOperation(t('changingPriority'), start('priority', { order }), false);
               }}
               onImport={(id) => {
-                if (!operation) void runOperation('Импорт словаря', start('import', id ? { id } : {}),
+                if (!operation) void runOperation(t('importing'), start('import', id ? { id } : {}),
                   true, (value) => {
-                    if (value) { updates = {}; return 'Словарь импортирован.'; }
-                    notice = 'Импорт отменён.';
+                    if (value) { updates = {}; return t('imported'); }
+                    notice = t('importCancelled');
                     return null;
                   });
               }}
               onWords={() => navigate('words')} />
             {#if !sourceData && error}
-              <Button variant="outline" onclick={() => void reloadSources(true)}>Повторить</Button>
+              <Button variant="outline" onclick={() => void reloadSources(true)}>{t('retry')}</Button>
             {/if}
           {:else if current === 'words'}
             <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
@@ -479,8 +461,8 @@
           {:else}
             <div class="grid max-w-[640px] gap-5">
               <header>
-                <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">О дополнении</h1>
-                <p class="text-meta mt-1">Сведения о продукте и окружении.</p>
+                <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">{t('about')}</h1>
+                <p class="text-meta mt-1">{t('aboutIntro')}</p>
               </header>
               <div class="border-border bg-card rounded-xl border p-5">
                 <div class="flex items-center gap-3">
@@ -489,14 +471,14 @@
                   </span>
                   <div>
                     <h2 class="text-[17px] font-semibold">Anki Toolkit</h2>
-                    <p class="text-meta">Версия {initial.version}</p>
+                    <p class="text-meta">{t('version', { version: initial.version })}</p>
                   </div>
                 </div>
                 <p class="mt-4 text-[13.5px]">
-                  Настройка тонального акцента японских слов и управление локальными словарями.
-                  Оформление действует только внутри дополнения.
+                  {t('summary')}
+                  {t('scope')}
                 </p>
-                <p class="text-meta mt-2">Лицензия GNU AGPL v3 или более поздняя.</p>
+                <p class="text-meta mt-2">{t('licenseText')}</p>
                 <div class="mt-4 flex flex-wrap gap-2">
                   <Button variant="outline" size="sm" onclick={() => {
                     window.open('https://github.com/FlandreXXX/anki-toolkit', '_blank', 'noreferrer');
@@ -506,13 +488,13 @@
                   <Button variant="outline" size="sm" onclick={async () => {
                     try { await call('openDirectory', {}); } catch (reason) { error = message(reason); }
                   }}>
-                    <FolderOpen size={14} /> Открыть каталог
+                    <FolderOpen size={14} /> {t('openFolder')}
                   </Button>
                 </div>
               </div>
               <dl class="border-border grid gap-2 rounded-xl border px-4 py-3 text-[13px]">
                 <div class="flex flex-wrap justify-between gap-2">
-                  <dt class="text-muted-foreground">Каталог словарей</dt>
+                  <dt class="text-muted-foreground">{t('folder')}</dt>
                   <dd class="max-w-full wrap-anywhere min-w-0 font-mono text-[12px]">{initial.directory}</dd>
                 </div>
               </dl>
@@ -525,26 +507,26 @@
     {#if !editor}
       <footer class="border-border bg-background action-bar flex min-h-[52px] flex-none items-center gap-2 border-t px-4 py-1.5">
         <span class="footer-note text-meta flex min-w-0 items-center gap-1.5 truncate" aria-live="polite">
-          {#if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> Есть несохранённые настройки
-          {:else if immediate}Операции этого раздела применяются сразу
-          {:else}Настройки сохранены{/if}
+          {#if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> {t('dirty')}
+          {:else if immediate}{t('immediate')}
+          {:else}{t('clean')}{/if}
         </span>
         <div class="footer-actions ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {#if dirty}
             <Button variant="ghost" size="sm" disabled={saving}
-              onclick={() => confirmation = 'reset'}>По умолчанию</Button>
+              onclick={() => confirmation = 'reset'}>{t('defaults')}</Button>
             <Button variant="outline" size="sm" disabled={saving}
-              aria-label="Отменить правки" onclick={() => confirmation = 'discard-settings'}>
-              <span class="discard-long">Отменить правки</span><span class="discard-short">Отменить</span>
+              aria-label={t('discard')} onclick={() => confirmation = 'discard-settings'}>
+              <span class="discard-long">{t('discard')}</span><span class="discard-short">{t('discardShort')}</span>
             </Button>
             <Button size="sm" disabled={!valid || saving} onclick={() => void save()}>
-              {saving ? 'Сохранение…' : 'Сохранить'}
+              {saving ? t('saving') : t('save')}
             </Button>
           {:else}
             <Button variant="outline" size="sm" disabled={saving}
-              onclick={() => confirmation = 'reset'}>По умолчанию</Button>
+              onclick={() => confirmation = 'reset'}>{t('defaults')}</Button>
           {/if}
-          <Button variant="ghost" size="sm" disabled={saving || closing} onclick={requestClose}>Закрыть</Button>
+          <Button variant="ghost" size="sm" disabled={saving || closing} onclick={requestClose}>{t('close')}</Button>
         </div>
       </footer>
     {/if}
@@ -552,30 +534,30 @@
 {:else}
   <div class="boot" role={error ? 'alert' : 'status'}>
     {#if !error}<Loader2 size={18} class="animate-spin" aria-hidden="true" />{/if}
-    {error || 'Загружаем настройки…'}
+    {error || t('loading')}
   </div>
 {/if}
 
 {#if confirmation === 'close'}
-  <Confirm title="Закрыть окно?" label="Закрыть"
+  <Confirm title={t('closeTitle')} label={t('close')}
     description={operation
       ? operation.cancellable
-        ? 'Окно закроется после завершения операции. Отменить можно только ещё не применённые изменения. Несохранённые правки будут потеряны.'
-        : 'Окно закроется после завершения операции. Несохранённые правки будут потеряны.'
+        ? t('closePending')
+        : t('closeBusy')
       : editorDirty
-        ? 'Несохранённая запись будет потеряна.'
-        : 'Несохранённые правки будут потеряны.'} onAnswer={handleConfirmation} />
+        ? t('loseEntry')
+        : t('loseChanges')} onAnswer={handleConfirmation} />
 {:else if confirmation === 'discard-settings'}
-  <Confirm title="Отменить правки настроек?" label="Отменить правки"
-    description="Будут восстановлены последние сохранённые настройки. Записи слов и установленные словари не затрагиваются."
+  <Confirm title={t('discardTitle')} label={t('discard')}
+    description={t('discardBody')}
     onAnswer={handleConfirmation} />
 {:else if confirmation === 'reset'}
-  <Confirm title="Вернуть настройки по умолчанию?" label="По умолчанию"
-    description="Будут сброшены цвета и метрики контура, тема и авто­проверка обновлений. Каталог словарей и записи слов останутся. Изменения вступят в силу после сохранения."
+  <Confirm title={t('resetTitle')} label={t('defaults')}
+    description={t('resetBody')}
     onAnswer={handleConfirmation} />
 {:else if importReplacement}
-  <Confirm title="Заменить установленный словарь?" label="Заменить"
-    description={`Файл заменит данные источника «${importReplacement.source}» после успешной проверки.`}
+  <Confirm title={t('replaceTitle')} label={t('replace')}
+    description={t('replaceBody', { source: importReplacement.source })}
     onAnswer={async (confirmed) => {
       const id = importReplacement?.id;
       if (id === undefined) return;

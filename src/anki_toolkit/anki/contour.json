@@ -1,0 +1,8 @@
+{
+  "contourDescription": {"ru":"Тоны мор: {tones}. Тон после слова: {following}.","en":"Mora pitches: {tones}. Following pitch: {following}.","zh-Hans":"各拍音高：{tones}。词后音高：{following}。"},
+  "contourTitle": {"ru":"Тональный контур","en":"Pitch contour","zh-Hans":"音高轮廓"},
+  "moraLabel": {"ru":"Мора {number}: {mora}","en":"Mora {number}: {mora}","zh-Hans":"第 {number} 拍：{mora}"},
+  "toneHigh": {"ru":"высокий","en":"high","zh-Hans":"高"},
+  "toneLow": {"ru":"низкий","en":"low","zh-Hans":"低"},
+  "toneUnknown": {"ru":"неизвестен","en":"unknown","zh-Hans":"未知"}
+}

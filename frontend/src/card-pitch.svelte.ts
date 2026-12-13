@@ -5,7 +5,7 @@ import { effectiveStyle, start } from '$lib/pitch/card';
 import type { ContourInput, ContourStyle } from '$lib/pitch/contour';
 import './card-pitch.css';
 
-type Payload = ContourInput & { style: ContourStyle };
+type Payload = ContourInput & { style: ContourStyle; locale?: string };
 function mountReading(root: HTMLElement) {
   const { style: saved, ...input } = JSON.parse(root.dataset.atkPitch!) as Payload;
   const fallback = [...root.childNodes];

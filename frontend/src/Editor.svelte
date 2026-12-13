@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '$lib/i18n';
   import { untrack } from 'svelte';
   import { ArrowLeft, Plus, Trash2, ArrowUp, ArrowDown } from '@lucide/svelte';
   import { call, message, type Entry, type EntryView, type Position, type Tone } from './bridge';
@@ -22,8 +23,8 @@
   } = $props();
 
   const backLabels: Record<string, string> = {
-    words: 'Мои слова', analysis: 'Проверка слов', dictionaries: 'Словари',
-    appearance: 'Оформление', about: 'О дополнении',
+    words: t('words'), analysis: t('analysis'), dictionaries: t('dictionaries'),
+    appearance: t('appearance'), about: t('about'),
   };
 
   const starting = untrack(() => initial);
@@ -81,7 +82,7 @@
     error = readingError = '';
     if (!value.trim()) {
       segmenting = false;
-      readingError = 'Введите чтение.';
+      readingError = t('enterReading');
       return;
     }
     segmenting = true;
@@ -144,27 +145,27 @@
 <div class="grid max-w-3xl grid-cols-[minmax(0,1fr)] gap-4">
   <button class="text-muted-foreground hover:text-foreground inline-flex w-fit items-center gap-1.5 text-[13px]"
     onclick={leave} disabled={busy}>
-    <ArrowLeft size={15} /> {backLabels[returnTo] ?? 'Мои слова'}
+    <ArrowLeft size={15} /> {backLabels[returnTo] ?? t('words')}
   </button>
 
   <header>
     <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">
-      {previous ? 'Редактирование записи' : 'Новое слово'}
+      {previous ? t('editing') : t('newWord')}
     </h1>
-    <p class="text-meta mt-1">Написание, чтение и тон каждой моры. Запись сохраняется отдельной кнопкой.</p>
+    <p class="text-meta mt-1">{t('editorIntro')}</p>
   </header>
 
   <form class="grid grid-cols-[minmax(0,1fr)] gap-4" onsubmit={(event) => { event.preventDefault(); void save(); }}
     oncompositionstart={() => composing = true} oncompositionend={() => composing = false}>
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="grid gap-1.5">
-        <span class="text-[13px] font-medium">Написание</span>
+        <span class="text-[13px] font-medium">{t('spelling')}</span>
         <Input bind:ref={termNode} bind:value={term} lang="ja" disabled={busy}
           class="h-10 text-[16px]" aria-invalid={attempted && !term.trim()} />
-        {#if attempted && !term.trim()}<small class="text-destructive text-[12px]">Введите написание.</small>{/if}
+        {#if attempted && !term.trim()}<small class="text-destructive text-[12px]">{t('enterTerm')}</small>{/if}
       </label>
       <label class="grid gap-1.5">
-        <span class="text-[13px] font-medium">Чтение</span>
+        <span class="text-[13px] font-medium">{t('reading')}</span>
         <Input value={reading} lang="ja" disabled={busy}
           class="h-10 text-[16px]" aria-invalid={Boolean(readingError) || (attempted && !reading.trim())}
           oncompositionend={(event) => {
@@ -179,33 +180,33 @@
             }
           }} />
         {#if readingError}<small class="text-destructive text-[12px]">{readingError}</small>
-        {:else if attempted && !reading.trim()}<small class="text-destructive text-[12px]">Введите чтение.</small>{/if}
+        {:else if attempted && !reading.trim()}<small class="text-destructive text-[12px]">{t('enterReading')}</small>{/if}
       </label>
     </div>
 
     {#if !morae.length && !readingError}
-      <p class="text-meta">Введите чтение, чтобы задать тоны мор.</p>
+      <p class="text-meta">{t('needReading')}</p>
     {/if}
     {#if !rows.length && morae.length}
-      <p class="text-meta">Добавьте хотя бы один вариант.</p>
+      <p class="text-meta">{t('needVariant')}</p>
     {/if}
 
     {#each rows as row, index (row.id)}
       <section class="border-border bg-card rounded-xl border" data-variant>
         <header class="border-border flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
           <div class="flex items-center gap-2">
-            <h2 class="text-[14px] font-semibold">Вариант {index + 1}</h2>
+            <h2 class="text-[14px] font-semibold">{t('variant', { number: index + 1 })}</h2>
             <span class={cn('rounded-full px-2 py-0.5 text-[11px] font-medium',
               index === 0 ? 'bg-selected text-primary' : 'bg-muted text-muted-foreground')}>
-              {index === 0 ? 'Предпочтительный' : 'Альтернативный'}
+              {index === 0 ? t('preferred') : t('alternative')}
             </span>
           </div>
           <div class="flex items-center gap-1">
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Поднять вариант" title="Поднять вариант"
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t('raiseVariant')} title={t('raiseVariant')}
               onclick={() => move(index, -1)} disabled={index === 0 || busy}><ArrowUp size={14} /></Button>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Опустить вариант" title="Опустить вариант"
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t('lowerVariant')} title={t('lowerVariant')}
               onclick={() => move(index, 1)} disabled={index === rows.length - 1 || busy}><ArrowDown size={14} /></Button>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Удалить вариант" title="Удалить вариант"
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t('deleteVariant')} title={t('deleteVariant')}
               onclick={() => rows = rows.filter((item) => item.id !== row.id)} disabled={busy}><Trash2 size={14} /></Button>
           </div>
         </header>
@@ -219,7 +220,7 @@
               style={contourStyle}
               interactive
               disabled={busy}
-              label={`Вариант ${index + 1}`}
+              label={t('variant', { number: index + 1 })}
               onTone={(position, tone) => {
                 if (row.tones[position] !== tone) row.original = undefined;
                 row.tones[position] = tone;
@@ -228,10 +229,10 @@
           </div>
 
           <div class="grid min-w-0 gap-1.5">
-            <span class="text-meta">Тон после слова</span>
-            <div class="flex flex-wrap gap-1.5" role="group" aria-label={`Тон после слова, вариант ${index + 1}`}>
-              {#each [{ value: 'H' as Tone, label: 'Высокий' }, { value: 'L' as Tone, label: 'Низкий' },
-                { value: null, label: 'Неизвестен' }] as tone}
+            <span class="text-meta">{t('following')}</span>
+            <div class="flex flex-wrap gap-1.5" role="group" aria-label={t('followingVariant', { number: index + 1 })}>
+              {#each [{ value: 'H' as Tone, label: t('high') }, { value: 'L' as Tone, label: t('low') },
+                { value: null, label: t('unknown') }] as tone (tone.value)}
                 <button type="button"
                   class={cn('h-7 rounded-md border px-2 text-[12px] transition-colors',
                     row.following === tone.value
@@ -245,7 +246,7 @@
           </div>
         </div>
         {#if attempted && row.tones.includes(null)}
-          <p class="text-destructive px-4 pb-3 text-[12px]" role="alert">Задайте тон каждой моры этого варианта.</p>
+          <p class="text-destructive px-4 pb-3 text-[12px]" role="alert">{t('needPitch')}</p>
         {/if}
       </section>
     {/each}
@@ -255,19 +256,19 @@
     <div class="editor-footer flex flex-wrap items-center justify-between gap-3">
       <Button type="button" variant="outline" size="sm"
         disabled={!morae.length || reading !== acceptedReading || busy}
-        onclick={() => rows.push(blank())}><Plus size={15} /> Добавить вариант</Button>
+        onclick={() => rows.push(blank())}><Plus size={15} /> {t('addVariant')}</Button>
       <div class="editor-actions flex flex-wrap items-center justify-end gap-2">
-        {#if dirty}<span class="editor-dirty text-meta">Есть несохранённые изменения</span>{/if}
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onclick={leave}>Отмена</Button>
-        <Button type="submit" disabled={segmenting || busy || composing}>{busy ? 'Сохранение…' : 'Сохранить запись'}</Button>
+        {#if dirty}<span class="editor-dirty text-meta">{t('unsaved')}</span>{/if}
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onclick={leave}>{t('cancel')}</Button>
+        <Button type="submit" disabled={segmenting || busy || composing}>{busy ? t('saving') : t('saveEntry')}</Button>
       </div>
     </div>
   </form>
 </div>
 
 {#if pendingMorae}
-  <Confirm title="Сбросить тоны мор?" label="Сбросить тоны"
-    description="Новое чтение меняет состав мор. Варианты останутся, их тоны нужно будет задать заново."
+  <Confirm title={t('resetTonesTitle')} label={t('resetTones')}
+    description={t('resetTonesBody')}
     onAnswer={(confirmed) => {
       if (confirmed && pendingMorae) applyMorae(pendingMorae.morae, pendingMorae.reading);
       else reading = acceptedReading;
@@ -276,8 +277,8 @@
 {/if}
 
 {#if confirmLeave}
-  <Confirm title="Уйти без сохранения?" label="Уйти без сохранения"
-    description="Введённые написание, чтение и тоны мор будут потеряны."
+  <Confirm title={t('leaveTitle')} label={t('leave')}
+    description={t('leaveBody')}
     onAnswer={(confirmed) => { confirmLeave = false; if (confirmed) onDone(false); }} />
 {/if}
 

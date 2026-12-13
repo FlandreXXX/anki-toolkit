@@ -1,13 +1,62 @@
 """Действия пользователя, общие для Chromium и AnkiWebView."""
 
 import json
+import re
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol
 from zipfile import ZipFile, ZipInfo
 
+from anki_toolkit.anki.localization import label as translated
 from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
+
+# Независимые ожидания контрольных точек. Они не выводятся из поставляемого
+# каталога: иначе неверный перевод подтверждал бы сам себя.
+EXPECTED = {
+    "ru": {
+        "appearance": "Оформление",
+        "dictionaries": "Словари",
+        "words": "Мои слова",
+        "analysis": "Проверка слов",
+        "about": "О дополнении",
+        "closeTitle": "Закрыть окно?",
+        "indexMissing": "Индекс отсутствует",
+        "total": "Записей: {total}",
+        "moraPitches": "Тоны мор: {tones}. Тон после слова: {following}.",
+        "toneHigh": "высокий",
+        "toneLow": "низкий",
+        "toneUnknown": "неизвестен",
+    },
+    "en": {
+        "appearance": "Appearance",
+        "dictionaries": "Dictionaries",
+        "words": "My Words",
+        "analysis": "Word Analysis",
+        "about": "About",
+        "closeTitle": "Close window?",
+        "indexMissing": "Index missing",
+        "total": "Entries: {total}",
+        "moraPitches": "Mora pitches: {tones}. Following pitch: {following}.",
+        "toneHigh": "high",
+        "toneLow": "low",
+        "toneUnknown": "unknown",
+    },
+    "zh-Hans": {
+        "appearance": "外观",
+        "dictionaries": "词典",
+        "words": "我的词条",
+        "analysis": "词语分析",
+        "about": "关于插件",
+        "closeTitle": "关闭窗口？",
+        "indexMissing": "缺少索引",
+        "total": "共 {total} 条",
+        "moraPitches": "各拍音高：{tones}。词后音高：{following}。",
+        "toneHigh": "高",
+        "toneLow": "低",
+        "toneUnknown": "未知",
+    },
+}
 
 ISOLATED_SCENARIOS = {
     "word-remove-long": "Подтверждение удаления длинной записи",
@@ -51,6 +100,7 @@ SCENARIOS = {
     "about": "О дополнении",
     **ISOLATED_SCENARIOS,
 }
+BROWSER_SCENARIOS = {"progress": "Загрузка словаря с известным объёмом"}
 NATIVE_SCENARIOS = {
     "card-front": "Лицевая сторона исходной карточки",
     "card-back": "Оборотная сторона исходной карточки",
@@ -124,6 +174,47 @@ def element(selector: str) -> str:
     return f"document.querySelector({literal(selector)})"
 
 
+def ui(surface: Surface, key: str) -> str:
+    return translated(key, surface.evaluate("document.documentElement.lang"))
+
+
+def language(surface: Surface) -> str:
+    code = surface.evaluate("document.documentElement.lang")
+    assert code in EXPECTED, f"Неожиданная локаль интерфейса: {code!r}"
+    return code
+
+
+def oracle(surface: Surface, key: str, **params: object) -> str:
+    """Ожидаемое значение из независимой таблицы, а не из каталога продукта."""
+    text = EXPECTED[language(surface)][key]
+    return text.format(**params) if params else text
+
+
+def byte_unit(count: int, code: str) -> str:
+    """Независимые правила формы единицы размера для проверки вывода."""
+    if code == "zh-Hans":
+        return "字节"
+    if code == "en":
+        return "byte" if count == 1 else "bytes"
+    rest100, rest10 = count % 100, count % 10
+    if rest10 == 1 and rest100 != 11:
+        return "байт"
+    if 2 <= rest10 <= 4 and not 12 <= rest100 <= 14:
+        return "байта"
+    return "байт"
+
+
+def expected_contour_label(code: str, data: dict[str, Any]) -> str:
+    """Доступная подпись контура по независимой таблице для заданной локали."""
+    words = EXPECTED[code]
+    following = data["following"]
+    # Машинный контракт следующих тонов: H, L или None.
+    name = {None: "toneUnknown", "H": "toneHigh", "L": "toneLow"}[following]
+    return f"{''.join(data['morae'])}. " + words["moraPitches"].format(
+        tones=" ".join(data["tones"]), following=words[name]
+    )
+
+
 def button(surface: Surface, label: str, scope: str = "button") -> None:
     code = (
         f"Array.from(document.querySelectorAll({literal(scope)})).find(e => "
@@ -191,13 +282,29 @@ def write(surface: Surface, selector: str, value: str) -> None:
 
 
 def section(surface: Surface, name: str) -> None:
-    surface.click(f'nav button[aria-label="{name}"]')
-    contains(surface, "h1", name)
+    selector = f'nav button[data-section="{name}"]'
+    expected = oracle(surface, name)
+    assert surface.evaluate(f"{element(selector)}.getAttribute('aria-label')") == expected
+    surface.click(selector)
+    contains(surface, "h1", expected)
+
+
+def archive_size_unit(surface: Surface) -> None:
+    """Проверить единицу размера архива по независимым правилам локали."""
+    text = surface.evaluate(
+        "(() => {const rows = [...document.querySelectorAll('.source-details dd.tabular-nums')]"
+        ".filter(node => node.textContent.includes('·'));"
+        "return rows.length ? rows[0].textContent : null;})()"
+    )
+    assert text, "В сведениях об источнике нет размера архива."
+    exact, _, unit = text.partition("·")[2].strip().partition(" ")
+    count = int(re.sub(r"\D", "", exact))
+    assert unit == byte_unit(count, language(surface)), (count, unit)
 
 
 def draft(surface: Surface, term: str = "来客") -> None:
-    section(surface, "Мои слова")
-    button(surface, "Добавить слово")
+    section(surface, "words")
+    button(surface, ui(surface, "addWord"))
     shown(surface, "form input[lang=ja]")
     surface.evaluate(
         "(() => { const fields = document.querySelectorAll('form input[lang=ja]');"
@@ -219,15 +326,15 @@ def analysis(
     readings: str = "",
 ) -> str:
     result = '[data-testid="analysis-result"]'
-    section(surface, "Проверка слов")
+    section(surface, "analysis")
     chosen = mode or ("raw" if "{" in query else "auto")
     # Программное нажатие подписи переключает скрытый переключатель режима.
     surface.click(f'label[data-mode="{chosen}"]')
     surface.wait(f"{element(f'label[data-mode="{chosen}"] input')}.checked")
     write(surface, "#analysis-input" if chosen == "raw" else "#analysis-term", query)
     if chosen == "single":
-        write(surface, '[aria-label="Чтения через запятую"]', readings)
-    button(surface, "Проверить")
+        write(surface, "form input[lang=ja]:not(#analysis-term)", readings)
+    button(surface, ui(surface, "check"))
     surface.wait(f"Boolean({element(result)}?.dataset.status)")
     actual = surface.evaluate(f"{element(result)}.dataset.status")
     expected = (status,) if isinstance(status, str) else status
@@ -271,6 +378,7 @@ def frame_metrics(surface: Surface, *, japanese: bool = False) -> dict[str, Any]
         viewport: [innerWidth, innerHeight],
         dpr: devicePixelRatio,
         dpi: devicePixelRatio * 96,
+        locale: document.documentElement.lang,
         effective_theme: document.documentElement.dataset.theme,
         font: getComputedStyle(document.body).fontFamily,
         japanese_glyphs: glyphs,
@@ -308,7 +416,8 @@ def has_japanese(scenario: str) -> bool:
 
 
 def numeric(surface: Surface, label: str, value: str) -> None:
-    surface.fill(f'input[aria-label="{label}, точное значение"]', value)
+    name = ui(surface, "exact").format(label=ui(surface, label))
+    surface.fill(f'input[aria-label="{name}"]', value)
 
 
 CUSTOM_COLORS = ("#ad416e", "#2759bd")
@@ -316,11 +425,11 @@ CUSTOM_COLORS = ("#ad416e", "#2759bd")
 
 def custom_style(surface: Surface, *, extreme: bool = False) -> dict[str, str]:
     style = {}
-    for label, color in zip(("Высокий тон", "Низкий тон"), CUSTOM_COLORS, strict=True):
-        surface.fill(f'input[aria-label="HEX: {label}"]', color)
+    for label, color in zip(("highPitch", "lowPitch"), CUSTOM_COLORS, strict=True):
+        surface.fill(f'input[aria-label="HEX: {ui(surface, label)}"]', color)
         style[label] = color
     for label, value in zip(
-        ("Толщина", "Скругление", "Отступ", "Масштаб"),
+        ("width", "radius", "padding", "scale"),
         ("8", "24", "32", "300") if extreme else ("4", "12", "16", "125"),
         strict=True,
     ):
@@ -408,6 +517,19 @@ def contour_metrics(surface: Surface, selector: str, tones: str) -> dict[str, An
     return metrics
 
 
+def check_contour_label(surface: Surface, selector: str) -> str:
+    """Доступная подпись контура содержит независимо заданные слова локали."""
+    label = surface.evaluate(
+        f"{element(selector)}.querySelector('[role=\"img\"]')?.getAttribute('aria-label')"
+    )
+    assert label, f"У контура {selector} нет доступной подписи."
+    words = EXPECTED[language(surface)]
+    prefix = words["moraPitches"].partition("{")[0]
+    assert prefix in label, (label, prefix)
+    assert any(words[key] in label for key in ("toneHigh", "toneLow", "toneUnknown")), label
+    return label
+
+
 def reveal(surface: Surface, selector: str) -> None:
     surface.evaluate(f"{element(selector)}?.scrollIntoView({{block: 'nearest'}})")
 
@@ -416,15 +538,7 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
     if scenario not in SCENARIOS:
         raise ValueError(f"Неизвестный сценарий: {scenario}")
     shown(surface, '[data-ready="true"]')
-    choose(
-        surface,
-        "Тема оформления",
-        {
-            "inherit": "Как в Anki",
-            "light": "Светлая",
-            "dark": "Тёмная",
-        }[theme],
-    )
+    assert surface.evaluate("!document.querySelector('.shell > header button')")
     if theme != "inherit":
         surface.wait(f"document.documentElement.dataset.theme === {literal(theme)}")
     requested: dict[str, Any] = {}
@@ -439,14 +553,14 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
         settings[label] = value
 
     def sample(value: str) -> None:
-        choose(surface, "Пример предпросмотра", value)
+        choose(surface, ui(surface, "sample"), value)
         requested["sample"] = value
 
     preview = '[data-testid="appearance-preview"] .atk-contour'
     match scenario:
         case "appearance-disabled":
             sample("国際空港")
-            surface.click('button[aria-label="Тональный акцент"]')
+            surface.click('main button[role="switch"]')
             requested["pitch_accent"] = False
             surface.wait("!document.querySelector('.atk-contour-line')")
             shown(surface, ".atk-contour-mora")
@@ -462,11 +576,11 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             }})()""")
             reveal(surface, preview)
         case "appearance-repeat":
-            sample("Свой запрос")
-            field = 'input[aria-label="Запрос для предпросмотра"]'
+            sample(ui(surface, "custom"))
+            field = ".preview input[lang=ja]"
             for query, found in ((PREVIEW_MISSING, False), (request, True)):
                 write(surface, field, query)
-                button(surface, "Показать")
+                button(surface, ui(surface, "show"))
                 if found:
                     shown(surface, ".atk-contour-line path")
                 else:
@@ -499,34 +613,34 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             if example != "眉毛":
                 sample(example)
             colors = {
-                "appearance-high": ("Высокий тон", CUSTOM_COLORS[0]),
-                "appearance-low": ("Низкий тон", CUSTOM_COLORS[1]),
+                "appearance-high": ("highPitch", CUSTOM_COLORS[0]),
+                "appearance-low": ("lowPitch", CUSTOM_COLORS[1]),
             }
             if name in colors:
                 label, color = colors[name]
-                surface.fill(f'input[aria-label="HEX: {label}"]', color)
+                surface.fill(f'input[aria-label="HEX: {ui(surface, label)}"]', color)
                 settings[label] = color
             fields = {
-                "appearance-sharp": ("Скругление", "0"),
-                "appearance-width": ("Толщина", "8"),
-                "appearance-padding": ("Отступ", "32"),
-                "appearance-scale": ("Масштаб", "300"),
+                "appearance-sharp": ("radius", "0"),
+                "appearance-width": ("width", "8"),
+                "appearance-padding": ("padding", "32"),
+                "appearance-scale": ("scale", "300"),
             }
             if name in fields:
                 set_number(*fields[name])
             if name in {"appearance-custom", "appearance-long"}:
                 settings.update(custom_style(surface, extreme=True))
             if name == "appearance-contrast":
-                surface.click('button[aria-label="Высокий тон: #a23864"]')
-                surface.click('button[aria-label="Низкий тон: #2759bd"]')
-                settings.update({"Высокий тон": "#a23864", "Низкий тон": "#2759bd"})
-                set_number("Масштаб", "50")
+                surface.click(f'button[aria-label="{ui(surface, "highPitch")}: #a23864"]')
+                surface.click(f'button[aria-label="{ui(surface, "lowPitch")}: #2759bd"]')
+                settings.update({"highPitch": "#a23864", "lowPitch": "#2759bd"})
+                set_number("scale", "50")
             if name == "appearance-radius-tight":
-                set_number("Отступ", "0")
-                set_number("Масштаб", "250")
-                set_number("Скругление", "24")
+                set_number("padding", "0")
+                set_number("scale", "250")
+                set_number("radius", "24")
             if name == "appearance-edit":
-                set_number("Толщина", "4.125")
+                set_number("width", "4.125")
             shown(surface, ".atk-contour-line path")
             if name in {"appearance-scale", "appearance-custom", "appearance-long"}:
                 surface.evaluate(
@@ -548,33 +662,38 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
                 }})()""")
             surface.wait("!document.querySelector('[data-slot=select-content]')")
             metrics = contour_metrics(surface, preview, tones)
+            check_contour_label(surface, preview)
             if name == "appearance-edit":
                 assert metrics["paint"] == 4.125, metrics
             if name != "appearance-edit":
                 reveal(surface, preview)
         case "dictionaries" | "dictionaries-menu":
-            section(surface, "Словари")
+            section(surface, "dictionaries")
             shown(surface, ".source-row")
             if scenario == "dictionaries":
                 surface.click(".source-details summary")
+                archive_size_unit(surface)
             else:
                 target = element('.source-row button[aria-haspopup="menu"]')
                 menu(surface, surface.evaluate(f"{target}.getAttribute('aria-label')"))
         case "recover-user":
-            section(surface, "Словари")
+            section(surface, "dictionaries")
             row = '.source-row:has([data-state="index_missing"])'
-            contains(surface, row, "Пользовательский словарь")
-            contains(surface, row, "Восстановить")
+            contains(surface, row, oracle(surface, "indexMissing"))
+            contains(surface, row, ui(surface, "userDictionary"))
+            contains(surface, row, ui(surface, "repair"))
             reveal(surface, f"{row} button:last-of-type")
         case "dictionary-remove-long" | "word-remove-long":
-            section(surface, "Словари" if scenario == "dictionary-remove-long" else "Мои слова")
+            section(surface, "dictionaries" if scenario == "dictionary-remove-long" else "words")
             target = ".source-row" if scenario == "dictionary-remove-long" else "tbody tr"
             action = f'{target} button[aria-haspopup="menu"]'
             shown(surface, action)
             menu(surface, surface.evaluate(f"{element(action)}.getAttribute('aria-label')"))
             button(
                 surface,
-                "Удалить…" if scenario == "dictionary-remove-long" else "Удалить запись…",
+                ui(surface, "remove")
+                if scenario == "dictionary-remove-long"
+                else ui(surface, "removeEntry"),
                 '[role="menuitem"]',
             )
             shown(surface, '[role="alertdialog"]')
@@ -588,62 +707,63 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
                     });
             })()""")
         case "words-error":
-            section(surface, "Мои слова")
+            section(surface, "words")
             shown(surface, 'main [role="alert"]')
-            contains(surface, 'main [role="alert"]', "Обновить список")
+            contains(surface, 'main [role="alert"]', ui(surface, "refresh"))
             reveal(surface, 'main [role="alert"]')
         case "words" | "search-empty":
-            section(surface, "Мои слова")
+            section(surface, "words")
             shown(surface, '[data-testid="word-count"]')
-            empty = surface.evaluate(
-                f'{element("[data-testid=word-count]")}.textContent.trim() === "Записей: 0"'
-            )
+            empty = surface.evaluate(f'{element("[data-testid=word-count]")}.dataset.total === "0"')
             if scenario == "search-empty":
                 if empty:
                     raise ValueError("Для поиска без совпадений нужна хотя бы одна личная запись.")
                 requested["search"] = "見つからない項目Q"
                 write(
                     surface,
-                    'input[aria-label="Поиск по написанию или чтению"]',
+                    "main input",
                     requested["search"],
                 )
-                contains(surface, ".empty", "По этому запросу ничего не найдено")
+                contains(surface, ".empty", ui(surface, "noMatches"))
                 reveal(surface, ".empty")
             elif empty:
                 if styled:
                     raise ValueError("Для проверки стиля списка нужна хотя бы одна личная запись.")
-                contains(surface, "main", "Ваш словарь пока пуст.")
+                contains(surface, "main", ui(surface, "empty"))
             else:
                 shown(surface, "tbody tr [lang=ja]")
                 reveal(surface, "tbody tr")
         case "editor" | "editor-variants":
             draft(surface)
-            surface.click('.tone-point[aria-label^="1. きゃ — высокий"]')
+            surface.click('.atk-contour-mora:nth-child(1) .tone-point[data-tone="H"]')
             if scenario == "editor":
-                button(surface, "Сохранить запись")
-                contains(surface, "[data-variant] .text-destructive", "Задайте тон")
+                button(surface, ui(surface, "saveEntry"))
+                contains(surface, "[data-variant] .text-destructive", ui(surface, "needPitch"))
             else:
-                surface.click('.tone-point[aria-label^="2. く — низкий"]')
-                button(surface, "Добавить вариант")
+                surface.click('.atk-contour-mora:nth-child(2) .tone-point[data-tone="L"]')
+                button(surface, ui(surface, "addVariant"))
                 surface.click(
-                    '[data-variant]:nth-of-type(2) .tone-point[aria-label^="1. きゃ — низкий"]'
+                    "[data-variant]:nth-of-type(2) "
+                    '.atk-contour-mora:nth-child(1) .tone-point[data-tone="L"]'
                 )
                 surface.click(
-                    '[data-variant]:nth-of-type(2) .tone-point[aria-label^="2. く — высокий"]'
+                    "[data-variant]:nth-of-type(2) "
+                    '.atk-contour-mora:nth-child(2) .tone-point[data-tone="H"]'
                 )
-                button(surface, "Высокий", "[data-variant]:nth-of-type(2) button")
+                button(surface, ui(surface, "high"), "[data-variant]:nth-of-type(2) button")
         case "analysis" | "analysis-invalid" | "analysis-missing" | "analysis-partial":
             query, status, mode = ANALYSIS_CASES.get(scenario, (request, "found", None))
             result = analysis(surface, query, status, mode)
             requested["analysis_mode"] = mode or ("raw" if "{" in query else "auto")
             reveal(surface, "[data-reading] .atk-contour" if status == "found" else result)
         case "close":
-            surface.click('button[aria-label="Тональный акцент"]')
+            surface.click('main button[role="switch"]')
             requested["pitch_accent_changed"] = True
             surface.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:closeRequested'))")
             shown(surface, '[role="alertdialog"]')
+            contains(surface, '[role="alertdialog"]', oracle(surface, "closeTitle"))
         case "about":
-            section(surface, "О дополнении")
+            section(surface, "about")
             reveal(surface, "main dd")
         case _:
             raise ValueError(f"Неизвестный сценарий: {scenario}")

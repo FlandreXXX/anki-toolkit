@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '$lib/i18n';
   /** Готовые цвета, произвольный цвет и ввод HEX. */
   import { Input } from '$lib/components/ui/input/index.js';
   import { cn, validHex } from '$lib/utils';
@@ -33,7 +34,7 @@
         )}
         style:background={preset}
         aria-label={`${label}: ${preset}`}
-        title={preset === contrast ? 'Контрастный цвет для светлого фона' : undefined}
+        title={preset === contrast ? t('contrast') : undefined}
         aria-pressed={preset.toLowerCase() === value.toLowerCase()}
         onclick={() => { value = preset; }}
       ></button>
@@ -43,14 +44,14 @@
         'border-border relative grid size-7 cursor-pointer place-items-center overflow-hidden rounded-lg border-2 border-dashed outline-offset-2 focus-within:outline-2 focus-within:outline-ring',
         selected && 'opacity-60',
       )}
-      title="Произвольный цвет"
+      title={t('customColor')}
     >
-      <span class="sr-only">{label}: произвольный цвет</span>
+      <span class="sr-only">{t('colorLabel', { label })}</span>
       <span class="from-primary to-muted-foreground size-3 rounded-full bg-gradient-to-br"></span>
       <input
         class="absolute inset-0 cursor-pointer opacity-0"
         type="color"
-        aria-label={`${label}: выбрать произвольный цвет`}
+        aria-label={t('chooseColor', { label })}
         value={safe}
         oninput={(event) => { value = event.currentTarget.value; }}
       />
@@ -67,5 +68,5 @@
       }}
     />
   </div>
-  {#if !valid}<p class="text-[12px] text-destructive">Введите цвет в формате #RRGGBB.</p>{/if}
+  {#if !valid}<p class="text-[12px] text-destructive">{t('hex')}</p>{/if}
 </div>

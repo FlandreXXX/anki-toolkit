@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '$lib/i18n';
   /** Ползунок и поле точного ввода с единицей измерения. */
   import { Slider } from '$lib/components/ui/slider/index.js';
 
@@ -53,10 +54,10 @@
     />
   </div>
   <label class="border-input bg-background focus-within:ring-ring/40 flex h-9 flex-none items-center rounded-lg border px-2 focus-within:ring-2">
-    <span class="sr-only">{label}, точное значение</span>
+    <span class="sr-only">{t('exact', { label })}</span>
     <input
       class="w-16 border-0 bg-transparent p-0 text-right text-[13px] tabular-nums outline-none"
-      aria-label={`${label}, точное значение`}
+      aria-label={t('exact', { label })}
       type="number"
       min={low}
       max={high}
@@ -78,7 +79,7 @@
   </label>
   {#if invalid}
     <p id={`${id}-input-error`} class="bg-popover text-destructive border-border absolute right-0 bottom-full z-10 rounded border px-2 py-1 text-[12px]" role="status">
-      Введите число от {low} до {high}. При выходе из поля восстановится предыдущее значение.
+      {t('range', { low, high })}
     </p>
   {/if}
 </div>
