@@ -10,7 +10,7 @@ from anki_toolkit.modules.pitch_accent.tones import (
     ContourSemantics,
     interpret,
     interpret_stored,
-    validate_stored,
+    validate_positions,
 )
 
 from .archive import Record, archive_hash, read_json
@@ -60,8 +60,7 @@ def _validate(
     moras = segment_morae(pair.display_reading)
     if not positions:
         raise ValueError("Укажите хотя бы один тональный вариант.")
-    for position in positions:
-        validate_stored(position, moras, semantics)
+    validate_positions(positions, moras, semantics)
     return UserEntry(pair.term, pair.reading, positions)
 
 

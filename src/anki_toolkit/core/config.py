@@ -187,7 +187,9 @@ def default_config() -> Config:
     return Config.from_mapping({})
 
 
-def load_config_file(path: Path, *, overrides: Mapping[str, Any] | None = None) -> Config:
+def load_config_file(
+    path: Path, *, overrides: Mapping[str, Any] | None = None, explicit: set[str] | None = None
+) -> Config:
     """Прочитать конфигурацию из файла. Ничего не создаёт и не изменяет.
 
     ``overrides`` — значения с более высоким приоритетом, чем файл (явные флаги CLI).
@@ -258,6 +260,13 @@ def load_config_file(path: Path, *, overrides: Mapping[str, Any] | None = None) 
     if not isinstance(data, dict):
         raise ConfigValueError(
             "корневое значение файла должно быть JSON-объектом", parameter=str(path)
+        )
+    if explicit is not None:
+        explicit.update(
+            f"{group}.{key}"
+            for group, values in data.items()
+            if isinstance(values, dict)
+            for key in values
         )
     if overrides is not None:
         data = _merge(data, overrides)

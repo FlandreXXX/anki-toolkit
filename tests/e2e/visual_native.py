@@ -22,10 +22,13 @@ from zipfile import ZipFile
 from anki_toolkit import Config, __version__
 from anki_toolkit.anki.card_pitch import ASSET_NAMES
 from anki_toolkit.anki.config_dialog import ConfigDialog
+from anki_toolkit.core.diagnostics import Trace, operation
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.modules.pitch_accent.reading import parse_input
 
+from .visual_inspection import GEOMETRY, OBSERVE, OVERLAY, check_geometry
 from .visual_scenarios import (
     ISOLATED_SCENARIOS,
     NATIVE_SCENARIOS,
@@ -45,6 +48,7 @@ from .visual_scenarios import (
     request_sha256,
     section,
     shown,
+    write,
 )
 
 _aqt = import_module("aqt")
@@ -87,7 +91,7 @@ class QtSurface:
             assert perf_counter() < deadline, (
                 f"WebView не показал ожидаемое состояние: {expression}"
             )
-            _qtest.qWait(20)
+            _qtest.qWait(5)
 
     def click(self, selector: str) -> None:
         target = element(selector)
@@ -255,8 +259,68 @@ def _composition(card: Any) -> str:
     return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
+def _inspect(
+    widget: Any, file: Path, surface: QtSurface, name: str, show: str, request: str | None = None
+) -> None:
+    trace = active_trace.get()
+    assert trace and show
+    geometry = surface.evaluate(GEOMETRY)
+    (file.parent / f"{name}-geometry.json").write_text(json.dumps(geometry), "utf-8")
+    (file.parent / f"{name}.html").write_text(
+        surface.evaluate("document.documentElement.outerHTML"), "utf-8"
+    )
+    assert geometry["show_id"] == show
+    if name.removeprefix("style-") == "analysis":
+        assert geometry["contours"], "Не найден контур результата анализа."
+    check_geometry(geometry)
+    trace.event(
+        "frame",
+        "capture",
+        source="webview",
+        file=file.name,
+        sha256=_hash(file),
+        show_id=show,
+        request=request,
+        geometry=f"{name}-geometry.json",
+        count=len(geometry["contours"]),
+    )
+    for event in geometry["events"]:
+        trace.event(
+            "contour",
+            "observe",
+            source="webview",
+            event=event,
+            frame=file.name,
+            show_id=event.get("show") or show,
+        )
+    if geometry["contours"]:
+        surface.evaluate(OVERLAY)
+        try:
+            surface.frame_ready()
+            _screenshot(widget, file.with_stem(name + "-overlay"), surface)
+        finally:
+            surface.evaluate("document.getElementById('atk-inspection')?.remove()")
+    assert surface.evaluate("document.documentElement.dataset.toolkitShow") == show
+    surface.evaluate("window.atkEvents.length=0")
+
+
 def _capture_card(widget: Any, file: Path, surface: QtSurface) -> None:
+    trace = active_trace.get()
+    show = ""
+    if trace:
+        surface.frame_ready()
+        show = surface.evaluate("document.documentElement.dataset.toolkitShow")
+        latest = trace.show.get()
+        assert latest and latest[1] == show, (file, show, latest and latest[1])
     _screenshot(widget, file, surface)
+    if trace:
+        _inspect(
+            widget,
+            file,
+            surface,
+            file.stem.rsplit("-", 1)[0] if file.stem.startswith("card-") else file.stem,
+            show,
+        )
     height, total = surface.evaluate("[innerHeight,document.scrollingElement.scrollHeight]")
     for top in range(0, total, height):
         if not top and not surface.evaluate("scrollY"):
@@ -562,6 +626,10 @@ def _field_fixture(surface: QtSurface, reports: Path) -> dict[str, Any]:
         sample = dict(template, qfmt="<p>Чтения</p>" + field + "<p>Без акцента</p>" + another)
         card = note.ephemeral_card(0, custom_template=sample)
         shown = _aqt.gui_hooks.card_will_show(card.question(), card, "clayoutQuestion")
+        if trace := active_trace.get():
+            latest = trace.show.get()
+            assert latest
+            surface.evaluate(f"document.documentElement.dataset.toolkitShow={literal(latest[1])}")
         surface.evaluate(f"document.querySelector('#qa').innerHTML = {literal(shown)}")
         surface.wait("!!document.querySelector('#qa .atk-contour-line path')")
         surface.wait("document.querySelector('#qa').innerText.includes('あいうえお')")
@@ -642,6 +710,54 @@ def _pitch_in_other_hosts(original: Any, settings: dict[str, Any], reports: Path
         _capture_card(mw, reports / "pitch-reviewer-back.png", review_surface)
         assert original.render_output() is cached
 
+        if repeats := settings.get("review_repeats"):
+            trace = active_trace.get()
+            assert trace
+            # При повторе не дублируем содержимое карточки и SQL каждой итерации.
+            review_surface.evaluate("window.atkEvents.length=0")
+            trace.detailed = False
+            try:
+                for number in range(repeats):
+                    with operation("reviewer", "repeat", str(number), source="anki"):
+                        reviewer._showQuestion()
+                        review_surface.wait(
+                            "document.documentElement.dataset.toolkitSide === 'reviewQuestion'"
+                        )
+                        reviewer._showAnswer()
+                        review_surface.wait(
+                            "document.documentElement.dataset.toolkitSide === 'reviewAnswer'"
+                        )
+                        shown = _pitch_metrics(review_surface, expected)
+                        assert [c["data"] for c in shown] == [
+                            c["data"] for c in result["reviewer_back"]
+                        ]
+                        latest = trace.show.get()
+                        assert (
+                            latest
+                            and review_surface.evaluate(
+                                "document.documentElement.dataset.toolkitShow"
+                            )
+                            == latest[1]
+                        )
+                        assert not review_surface.evaluate("window.atkOverflow")
+                        failures = review_surface.evaluate(
+                            "window.atkEvents.filter(e => e.name === 'error'"
+                            " || e.name === 'unhandledrejection')"
+                        )
+                        assert not failures, failures
+                        trace.event(
+                            "reviewer",
+                            "shown",
+                            source="webview",
+                            show_id=latest[1],
+                            instances=len(shown),
+                        )
+                        review_surface.evaluate("window.atkEvents.length=0")
+                        assert original.render_output() is cached
+            finally:
+                trace.detailed = True
+            result["review_repeats"] = repeats
+
         manager = mw.addonManager
         stored = manager.getConfig(_module)
         disabled = Config.from_mapping(stored).to_mapping()
@@ -721,10 +837,11 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
         assert settings["source_query"]
 
     def mark_rendered(html: str, card: Any, context: str) -> str:
-        if (
-            card.id == original.id
-            or (context.startswith("clayout") and card.note().mid == original.note().mid)
-        ) and context in {
+        trace = active_trace.get()
+        selected_card = card.id == original.id or (
+            context.startswith("clayout") and card.note().mid == original.note().mid
+        )
+        if context not in {
             "previewQuestion",
             "previewAnswer",
             "clayoutQuestion",
@@ -732,6 +849,15 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
             "reviewQuestion",
             "reviewAnswer",
         }:
+            return html
+        if trace and (selected_card or context.startswith("review")):
+            latest = trace.show.get()
+            assert latest and latest[0] == context
+            html = (
+                f"<script>{OBSERVE};document.documentElement.dataset.toolkitShow="
+                f"{literal(latest[1])}</script>" + html
+            )
+        if selected_card:
             html += (
                 "<script>onShownHook.push(() => {"
                 f"document.documentElement.dataset.toolkitSide = {literal(context)};"
@@ -746,6 +872,9 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
         preview.resize(*settings["viewport"])
         preview.move(preview.screen().availableGeometry().center() - preview.rect().center())
         surface = QtSurface(preview._web)
+        trace = active_trace.get()
+        if trace:
+            surface.evaluate(OBSERVE)
         rendered = "document.documentElement.dataset.toolkitSide"
         surface.wait(f"{rendered} === 'previewQuestion'")
         for side in ("front", "back"):
@@ -833,7 +962,234 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
     return output
 
 
+def _cancel_request(surface: QtSurface, dialog: Any, _ready: float) -> None:
+    entered, release = Event(), Event()
+    original = dialog.model.run
+
+    def delayed(action: str, *args: Any) -> Any:
+        if entered.is_set():
+            return original(action, *args)
+        entered.set()
+        assert active_trace.get() is not None
+        assert release.wait(10)
+        return original(action, *args)
+
+    surface.evaluate("""(() => {
+        window.atkReplies = {};
+        window.addEventListener('anki-toolkit:reply', ({detail:r}) =>
+            window.atkReplies[r.id] = r.ok ? 'ok' : r.error.kind);
+    })()""")
+    section(surface, "Проверка слов")
+    surface.click('label[data-mode="raw"]')
+    shown(surface, "#analysis-input")
+    write(surface, "#analysis-input", "まゆげ{眉毛}")
+    with patch.object(dialog.model, "run", delayed):
+        try:
+            button(surface, "Проверить")
+            deadline = perf_counter() + 5
+            while not entered.is_set() and perf_counter() < deadline:
+                _qtest.qWait(20)
+            assert entered.is_set()
+            old = dialog.last_id
+            write(surface, "#analysis-input", "?")
+            button(surface, "Проверить")
+            result = element("[data-testid=analysis-result]")
+            invalid = f"{result}?.dataset.status === 'invalid_input'"
+            surface.wait(invalid)
+            assert old in dialog.jobs
+        finally:
+            release.set()
+        surface.wait(f"window.atkReplies[{old}] === 'ok'")
+        surface.frame_ready()
+        assert old not in dialog.jobs and surface.evaluate(invalid)
+        accepted = surface.evaluate(
+            "document.querySelector('[data-testid=analysis-result]')?.dataset.request"
+        )
+        assert accepted and int(accepted) == old + 1, (
+            "Показан результат другого запроса.",
+            accepted,
+            old,
+        )
+        trace = active_trace.get()
+        assert trace
+        trace.event(
+            "bridge",
+            "observed",
+            "applied",
+            window=dialog.window_id,
+            rid=int(accepted),
+            source="webview",
+        )
+        trace.event(
+            "bridge",
+            "observed",
+            "stale_ignored",
+            window=dialog.window_id,
+            rid=old,
+            source="webview",
+        )
+    source = next(
+        item.source.id
+        for item in dialog.model.service.list()
+        if "pitch" in item.source.capabilities
+    )
+    before = surface.evaluate("document.body.innerText")
+    for action, args, expected in (("sources", {}, "ok"), ("verify", {"id": source}, "cancelled")):
+        entered.clear()
+        release.clear()
+        rid = dialog.last_id + 1
+        with patch.object(dialog.model, "run", delayed):
+            try:
+                for number, name, data in ((rid, action, args), (rid + 1, "cancel", {"id": rid})):
+                    payload = json.dumps(dict(id=number, action=name, args=data))
+                    surface.evaluate(f"window.pycmd({literal('anki-toolkit:' + payload)})")
+                    deadline = perf_counter() + 5
+                    signal = entered if number == rid else dialog.jobs[rid][1]
+                    while not signal.is_set() and perf_counter() < deadline:
+                        _qtest.qWait(20)
+                    assert signal.is_set() and rid in dialog.jobs
+            finally:
+                release.set()
+            surface.wait(f"window.atkReplies[{rid}] !== undefined")
+            assert surface.evaluate(f"window.atkReplies[{rid}]") == expected
+            assert rid not in dialog.jobs
+            surface.frame_ready()
+            assert surface.evaluate("document.body.innerText") == before
+            trace = active_trace.get()
+            assert trace
+            trace.event(
+                "bridge",
+                "observed",
+                expected,
+                window=dialog.window_id,
+                rid=rid,
+                source="webview",
+                unchanged=True,
+            )
+
+
+def _memory(trace: Trace) -> None:
+    # В контейнере стенда отдельное пространство PID. RSS может включать общие страницы.
+    anki = None
+    engines = []
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if process.name != str(os.getpid()) and not (process / "comm").read_text().startswith(
+                "QtWebEngine"
+            ):
+                continue
+            rows = (process / "status").read_text().splitlines()
+            rss = next(int(row.split()[1]) for row in rows if row.startswith("VmRSS:"))
+            if process.name == str(os.getpid()):
+                anki = rss
+            else:
+                engines.append(rss)
+        except (OSError, ValueError, StopIteration, IndexError):
+            continue
+    trace.event("memory", "rss", source="anki", anki=anki, webengine=engines or None, unit="KiB")
+
+
+def _check_trace(trace: Trace, settings: dict, frames: list[dict]) -> None:
+    assert not trace.dropped and not trace.pending
+    assert trace.counts["reviewer.shown"] == settings["review_repeats"]
+    if "analysis" not in settings["scenarios"]:
+        return
+    events = [json.loads(line) for line in trace.data.splitlines()]
+    frame = next(
+        row
+        for row in events
+        if row["component"] == "frame" and row["fields"]["geometry"] == "analysis-geometry.json"
+    )
+    request = frame["fields"]["request"]
+    assert request, "Кадр анализа не связан с принятым запросом."
+    start = next(
+        row
+        for row in events
+        if row["component"] == "bridge" and row["name"] == "start" and row["request_id"] == request
+    )
+    assert start["fields"]["window"] == frame["fields"]["show_id"], "Кадр относится к другому окну."
+    assert start["fields"]["group"] == "analysis", "Кадр относится к другой операции."
+    stages = {(row["component"], row["name"]) for row in events if row["request_id"] == request}
+    assert {
+        ("bridge", "request"),
+        ("bridge", "worker"),
+        ("pitch", "parse"),
+        ("sql", "execute"),
+        ("pitch", "variant"),
+        ("bridge", "finish"),
+    } <= stages, "Неполная трасса анализа."
+    shown = next(item for item in frames if item["file"] == frame["fields"]["file"])
+    assert shown.get("request") == request, "Кадр манифеста относится к другому запросу."
+    result = next(
+        row
+        for row in events
+        if row["request_id"] == request and row["component"] == "pitch" and row["name"] == "result"
+    )
+    assert result["outcome"] == shown["result"]["analysis_status"], (
+        "Кадр относится не к принятому результату.",
+        result["outcome"],
+        shown["result"]["analysis_status"],
+    )
+    observed = {
+        row["outcome"]
+        for row in events
+        if row["component"] == "bridge" and row["name"] == "observed"
+    }
+    assert {"ok", "cancelled", "stale_ignored", "applied"} <= observed
+    applied = next(
+        row
+        for row in events
+        if row["component"] == "bridge"
+        and row["name"] == "observed"
+        and row["outcome"] == "applied"
+    )
+    assert applied["request_id"] != next(
+        row["request_id"]
+        for row in events
+        if row["component"] == "bridge"
+        and row["name"] == "observed"
+        and row["outcome"] == "stale_ignored"
+    ), "Принятый и устаревший ответы не различены."
+
+
 def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, Any]:
+    if not config["visual"].get("inspect"):
+        return _capture(config, col, card_ids)
+    trace = Trace(detailed=True, size=16 * 1024**2, limit=50000)
+    timer = _qt.QTimer()
+    timer.timeout.connect(lambda: _memory(trace))
+
+    def observe(content: Any, _context: Any) -> None:
+        if 'name="anki-toolkit-host"' in content.head:
+            content.head = f"<script>{OBSERVE}</script>" + content.head
+
+    _aqt.gui_hooks.webview_will_set_content.append(observe)
+    token = active_trace.set(trace)
+    try:
+        _memory(trace)
+        timer.start(1000)
+        with operation("native", "capture", source="anki"):
+            result = _capture(config, col, card_ids)
+            _memory(trace)
+        _check_trace(trace, config["visual"], result["frames"])
+    except BaseException:
+        trace.incomplete = True
+        raise
+    finally:
+        timer.stop()
+        _aqt.gui_hooks.webview_will_set_content.remove(observe)
+        active_trace.reset(token)
+        path = Path(config["reports"]) / "trace.jsonl"
+        trace.save(path)
+        # В контейнере файл создаёт root, а проверяет владелец каталога на хосте.
+        if (
+            chown := getattr(os, "chown", None)
+        ) and path.stat().st_uid != path.parent.stat().st_uid:
+            chown(path, path.parent.stat().st_uid, -1, follow_symlinks=False)
+    return result
+
+
+def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, Any]:
     settings = config["visual"]
     reports = Path(config["reports"])
     manager = _aqt.mw.addonManager
@@ -847,9 +1203,6 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
     manager.writeConfig(_module, isolated_config)
     results = []
     try:
-        if set(settings["scenarios"]) & {"card-front", "card-back"}:
-            with patch.object(import_module("aqt.sound").av_player, "play_tags"):
-                results.extend(_card(col, card_ids, settings, reports))
         for scenario in settings["scenarios"]:
             if scenario in {"card-front", "card-back"}:
                 continue
@@ -865,7 +1218,14 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                     .some(sheet => sheet.href?.endsWith('/configuration.css')))"""), (
                     "Не загружены обязательные ресурсы окна Anki."
                 )
+                trace = active_trace.get()
+                if trace:
+                    surface.evaluate(OBSERVE)
+                    surface.evaluate(
+                        f"document.documentElement.dataset.toolkitShow={literal(dialog.window_id)}"
+                    )
                 native_metrics: dict = {}
+                request = None
                 if case == "file-dialog":
                     section(surface, "Словари")
                     native_metrics = _file_dialog(surface, None, file)
@@ -874,8 +1234,24 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                     assert case not in NATIVE_SCENARIOS, case
                     requested = perform(surface, case, theme, settings["query"])
                     surface.frame_ready()
+                    if case.removeprefix("style-").startswith("analysis"):
+                        accepted = surface.evaluate(
+                            "document.querySelector('[data-testid=analysis-result]')"
+                            "?.dataset.request"
+                        )
+                        assert accepted and str(accepted).isdigit(), (
+                            "Принятый результат анализа не связан с номером запроса."
+                        )
+                        assert int(accepted) == dialog.last_id, (
+                            "Показан результат другого запроса.",
+                            accepted,
+                            dialog.last_id,
+                        )
+                        request = f"{dialog.window_id}/{accepted}"
                     assert_window_width(surface)
                     _screenshot(dialog, file, surface)
+                    if trace:
+                        _inspect(dialog, file, surface, case, dialog.window_id, request)
                 japanese = has_japanese(case) or (
                     case == "words"
                     and surface.evaluate("Boolean(document.querySelector('tbody tr'))")
@@ -891,6 +1267,7 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                         "file": file.name,
                         "sha256": _hash(file),
                         "request_sha256": request_sha256(case, settings["query"]),
+                        "request": request,
                         "requested": requested,
                         "ready_seconds": ready,
                         "interaction_and_capture_seconds": perf_counter() - started,
@@ -913,6 +1290,12 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
                         manager.writeConfig(_module, isolated_config)
             else:
                 _open(exercise, settings["viewport"])
+        if settings.get("inspect") and "analysis" in settings["scenarios"]:
+            _open(_cancel_request, settings["viewport"])
+        if set(settings["scenarios"]) & {"card-front", "card-back"}:
+            with patch.object(import_module("aqt.sound").av_player, "play_tags"):
+                results.extend(_card(col, card_ids, settings, reports))
+
     finally:
         manager.writeConfig(_module, previous)
     bundle = resources_dir() / "configuration"

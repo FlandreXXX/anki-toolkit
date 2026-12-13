@@ -7,7 +7,9 @@ import re
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import suppress
+from contextvars import copy_context
 from dataclasses import asdict
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -15,9 +17,13 @@ from threading import Event
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
+from uuid import uuid4
 
 from anki_toolkit import __version__
 from anki_toolkit.core.config import Config, default_config
+from anki_toolkit.core.diagnostics import Trace
+from anki_toolkit.core.diagnostics import current as active_trace
+from anki_toolkit.core.diagnostics import operation as trace_operation
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError
@@ -175,6 +181,7 @@ class ConfigDialog(_qt.QDialog):
         self.config = config
         self.claim_check = claim_check
         self.model = UiModel(path)
+        self.window_id = uuid4().hex
         self.jobs: dict[int, tuple[str, Event]] = {}
         self.last_id = 0
         self.alive = True
@@ -210,6 +217,10 @@ class ConfigDialog(_qt.QDialog):
 
     def done(self, result: int) -> None:
         self.alive = False
+        if trace := active_trace.get():
+            trace.event(
+                "bridge", "close", source="anki", window=self.window_id, pending=list(self.jobs)
+            )
         for _, cancelled in self.jobs.values():
             cancelled.set()
         self._dismiss_import()
@@ -241,6 +252,29 @@ class ConfigDialog(_qt.QDialog):
             ):
                 raise ValueError("Неверный идентификатор или аргументы запроса.")
             self.last_id = rid
+            if trace := active_trace.get():
+                trace.event(
+                    "bridge",
+                    "request",
+                    source="anki",
+                    window=self.window_id,
+                    rid=rid,
+                    action=action
+                    if action in _BACKGROUND
+                    or action
+                    in {
+                        "initialize",
+                        "saveConfig",
+                        "segment",
+                        "claimCheck",
+                        "openDirectory",
+                        "importDecision",
+                        "cancel",
+                        "close",
+                        "import",
+                    }
+                    else "unknown",
+                )
             if action in _BACKGROUND:
                 self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
                 return None
@@ -317,6 +351,10 @@ class ConfigDialog(_qt.QDialog):
                     raise ValueError("Недопустимый идентификатор отмены.")
                 if item := self.jobs.get(rid):
                     item[1].set()
+                    if trace := active_trace.get():
+                        trace.event(
+                            "bridge", "cancel", source="anki", window=self.window_id, rid=rid
+                        )
                     if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                         self._dismiss_import()
                 return None
@@ -329,12 +367,7 @@ class ConfigDialog(_qt.QDialog):
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())
 
-    def _start(self, rid: int, group: str, execute: Callable[[Operation], Any]) -> None:
-        # Частые запросы чтения применяются на странице только при совпадении их номера.
-        if group in {"mutation", "updates"} and self._busy(group):
-            raise ValueError("Дождитесь завершения текущей операции.")
-        cancelled = Event()
-        self.jobs[rid] = (group, cancelled)
+    def _progress_callback(self, rid: int) -> Callable[[Progress], None]:
         taskman = _aqt.mw.taskman
         last_report = 0.0
 
@@ -345,23 +378,69 @@ class ConfigDialog(_qt.QDialog):
                 last_report = now
                 taskman.run_on_main(lambda: self._send("progress", {"id": rid, **asdict(event)}))
 
-        def finish(task: Future[Any]) -> None:
-            self.jobs.pop(rid, None)
-            try:
-                reply = {"ok": True, "value": task.result()}
-            except Exception as error:
-                reply = _failure(error)
-            self._send("reply", {"id": rid, **reply})
+        return progress
 
-        try:
-            taskman.run_in_background(
-                lambda: execute(Operation(progress, cancelled.is_set)),
-                finish,
-                uses_collection=False,
+    def _start(self, rid: int, group: str, execute: Callable[[Operation], Any]) -> None:
+        # Частые запросы чтения применяются на странице только при совпадении их номера.
+        if group in {"mutation", "updates"} and self._busy(group):
+            raise ValueError("Дождитесь завершения текущей операции.")
+        cancelled = Event()
+        self.jobs[rid] = (group, cancelled)
+        trace = active_trace.get()
+        if trace:
+            trace.event(
+                "bridge", "start", source="anki", window=self.window_id, rid=rid, group=group
             )
+        try:
+            self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
+            if trace:
+                trace.event(
+                    "bridge",
+                    "finish",
+                    "submit_error",
+                    source="anki",
+                    window=self.window_id,
+                    rid=rid,
+                )
             raise
+
+    def _submit(
+        self, rid: int, execute: Callable[[Operation], Any], cancelled: Event, trace: Trace | None
+    ) -> None:
+        taskman = _aqt.mw.taskman
+        progress = self._progress_callback(rid)
+        request = f"{self.window_id}/{rid}" if trace else ""
+
+        def work() -> Any:
+            with trace_operation("bridge", "worker", request, source="anki"):
+                return execute(Operation(progress, cancelled.is_set))
+
+        taskman.run_in_background(
+            partial(copy_context().run, work),
+            partial(self._finish, rid, cancelled, trace),
+            uses_collection=False,
+        )
+
+    def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
+        self.jobs.pop(rid, None)
+        try:
+            reply = {"ok": True, "value": task.result()}
+        except Exception as error:
+            reply = _failure(error)
+        if trace:
+            trace.event(
+                "bridge",
+                "finish",
+                "reply" if self.alive else "closed",
+                source="anki",
+                window=self.window_id,
+                rid=rid,
+                cancelled=cancelled.is_set(),
+                ok=reply["ok"],
+            )
+        self._send("reply", {"id": rid, **reply})
 
     def _dismiss_import(self, answer: bool = False) -> None:
         if self.import_confirmation is not None:

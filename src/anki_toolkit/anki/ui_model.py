@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.model import SOURCE_ID, Installation, Operation, Source
@@ -219,7 +220,10 @@ class UiModel:
                 self.invalidate_entries()
                 return None
             case "analyze":
-                return analysis_view(analyze_request(text(args.get("query"), 8192), self.service))
+                view = analysis_view(analyze_request(text(args.get("query"), 8192), self.service))
+                if trace := active_trace.get():
+                    trace.event("pitch", "result", view["status"], source="anki")
+                return view
             case "priority":
                 order = args.get("order")
                 if not isinstance(order, list):

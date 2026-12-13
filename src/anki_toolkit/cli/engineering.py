@@ -1,0 +1,267 @@
+"""Машинные операции с явными входами и локальными результатами."""
+
+import argparse
+import json
+import sqlite3
+import sys
+from collections import Counter
+from dataclasses import asdict
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+
+from anki_toolkit._version import __version__
+from anki_toolkit.anki.card_pitch import ASSET_NAMES
+from anki_toolkit.core.config import Config, default_config, save_config_file
+from anki_toolkit.core.diagnostics import operation, private_opener
+from anki_toolkit.core.paths import resources_dir
+from anki_toolkit.core.text import reading_key, term_key
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService
+from anki_toolkit.dictionaries.user import UserEntry, validated
+
+from . import pitch
+from .arguments import InvalidInput, local_path
+
+_ENTRY_BYTES = 16 * 1024**2
+_ROW_BYTES = 1024**2
+
+
+def _decode(value: str | bytes, *, unique: bool = True) -> Any:
+    """Разобрать JSON; строки JSONL декодируются только как UTF-8."""
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise InvalidInput("Некорректная кодировка JSON.") from error
+    try:
+        return json.loads(value, object_pairs_hook=_unique if unique else None)
+    except (ValueError, RecursionError, OverflowError) as error:
+        raise InvalidInput("Некорректный JSON.") from error
+
+
+def change(args: argparse.Namespace, config: Config) -> dict[str, Any]:
+    data = config.to_mapping()
+    group, _, key = args.key.partition(".")
+    if not isinstance(data.get(group), dict) or key not in data[group]:
+        raise InvalidInput("Неизвестный параметр.")
+    data[group][key] = (
+        _decode(args.value, unique=False)
+        if args.config_command == "set"
+        else default_config().to_mapping()[group][key]
+    )
+    updated = Config.from_mapping(data)
+    save_config_file(local_path(args.config), updated)
+    return {"version": 1, "applied": True, "config": updated.to_mapping()}
+
+
+def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise InvalidInput
+    return result
+
+
+def _load_entries(path: Path) -> list[UserEntry]:
+    with local_path(path).open("rb") as file:
+        raw = file.read(_ENTRY_BYTES + 1)
+    if len(raw) > _ENTRY_BYTES:
+        raise InvalidInput
+    doc = _decode(raw)
+    if (
+        not isinstance(doc, dict)
+        or set(doc) != {"version", "semantics", "entries"}
+        or type(doc["version"]) is not int
+        or doc["version"] != 1
+        or doc["semantics"] != "current"
+        or not isinstance(doc["entries"], list)
+    ):
+        raise InvalidInput
+    result = []
+    for item in doc["entries"]:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"term", "reading", "positions"}
+            or not isinstance(item["positions"], list)
+        ):
+            raise InvalidInput
+        try:
+            result.append(validated(item["term"], item["reading"], tuple(item["positions"])))
+        except (ValueError, OverflowError) as error:
+            raise InvalidInput from error
+    return result
+
+
+def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int, dict[str, Any]]:
+    snapshot = service.user_entries_snapshot()
+    stored, entries = snapshot
+    result: dict[str, Any] = {
+        "version": 1,
+        "applied": False,
+        "previous_semantics": stored.user_contours if stored else None,
+    }
+    if args.user_command == "export":
+        with open(local_path(args.output), "x", encoding="utf-8", opener=private_opener) as file:
+            json.dump(
+                {"version": 1, "semantics": "current", "entries": [asdict(e) for e in entries]},
+                file,
+            )
+        return 0, result | {"count": len(entries)}
+    drafts = _load_entries(args.input)
+    existing = {e.key: e for e in entries}
+    allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
+    seen = {entry.key for entry in drafts}
+    if len(seen) != len(drafts) or not allowed <= seen & existing.keys():
+        raise InvalidInput
+    changes: list[UserEntry] = []
+    conflicts = []
+    replace = set()
+    for i, entry in enumerate(drafts):
+        key = entry.key
+        if existing.get(key) == entry:
+            continue
+        if key in existing:
+            if key not in allowed:
+                conflicts.append(i)
+                continue
+            replace.add(key)
+        changes.append(entry)
+    result.update(
+        add=len(changes) - len(replace),
+        replace=len(replace),
+        conflicts=conflicts[:32],
+        conflict_count=len(conflicts),
+        unchanged=len(seen) - len(changes) - len(conflicts),
+    )
+    if conflicts:
+        return 5, result
+    if args.apply and changes:
+        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(replace))
+        result["applied"] = True
+    return 0, result
+
+
+def requests(path: Path):
+    with local_path(path).open("rb") as file:
+        while line := file.readline(_ROW_BYTES + 1):
+            if len(line) > _ROW_BYTES:
+                raise InvalidInput
+            row = _decode(line)
+            if (
+                not isinstance(row, dict)
+                or set(row) != {"id", "query"}
+                or not all(isinstance(s, str) for s in row.values())
+                or not 1 <= len(row["id"]) <= 128
+            ):
+                raise InvalidInput
+            try:
+                row["id"].encode()
+                row["query"].encode()
+            except UnicodeError as error:
+                raise InvalidInput("Некорректная строка запроса.") from error
+            yield row["id"], row["query"]
+
+
+def batch(args: argparse.Namespace, config: Config) -> tuple[int, dict[str, Any]]:
+    counts: Counter[str] = Counter()
+    code = 0
+    summary: dict[str, Any] = {"version": 1, "counts": counts, "complete": False}
+    try:
+        with open(local_path(args.output), "x", encoding="utf-8", opener=private_opener) as file:
+            for index, (key, value) in enumerate(requests(args.input)):
+                with operation("cli", "row", key):
+                    status, result = pitch.run(value, config.dictionaries)
+                counts[result.status] += 1
+                code = max(status, code)
+                if not args.problems or result.status != "found":
+                    file.write(
+                        json.dumps(
+                            {
+                                "version": 1,
+                                "id": key,
+                                "index": index,
+                                "code": status,
+                                "result": pitch.json_document(result),
+                            }
+                        )
+                        + "\n"
+                    )
+                if result.diagnostic and result.diagnostic.code == "cancelled":
+                    return 4, summary
+        if not counts:
+            raise InvalidInput
+    except InvalidInput:
+        return 5, summary | {"error": "invalid_input", "line": counts.total() + 1}
+    except (OSError, KeyboardInterrupt):
+        return 4, summary | {"error": "io_or_cancelled"}
+    return code, summary | {"complete": True}
+
+
+def doctor(config: Config, args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    root = resources_dir()
+    assets = [
+        "configuration/configuration.js",
+        "configuration/configuration.css",
+        "configuration/index.html",
+        *(f"card-pitch/{name}" for name in ASSET_NAMES),
+    ]
+    missing = [
+        file for file in assets if not (root / file).is_file() or not (root / file).stat().st_size
+    ]
+    path = config.dictionaries.data_dir
+    service = DictionaryService(Path(path) if path else None)
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        installed = version("anki-toolkit")
+    except PackageNotFoundError:
+        installed = None
+    effective = config.to_mapping()
+    effective["dictionaries"]["data_dir"] = None
+    origins = {
+        f"{section}.{key}": "file"
+        if f"{section}.{key}" in getattr(args, "explicit", ())
+        else "default"
+        for section, values in effective.items()
+        if isinstance(values, dict)
+        for key in values
+    }
+    if args.data_dir:
+        origins["dictionaries.data_dir"] = "override"
+    directory = "configured" if path else "unset"
+    info: dict[str, Any] = {
+        "installed": installed,
+        "origins": origins,
+        "effective": effective,
+        "version": 1,
+        "package": __version__,
+        "module": __package__,
+        "python": sys.version.split()[0],
+        "sqlite": sqlite3.sqlite_version,
+        "missing_resources": missing,
+        "configuration": "file" if args.config else "defaults",
+        "data_dir": "override" if args.data_dir else directory,
+    }
+    try:
+        info["sources"] = [
+            {
+                "id": s.source.id,
+                "revision": s.archive.index.revision,
+                "capabilities": s.source.capabilities,
+                "priority": s.priority,
+                "state": s.state,
+                "issue": s.issue,
+                "format": s.source.format,
+            }
+            for s in service.list()
+        ]
+        with service.pitch_snapshot() as snapshot:
+            info["generation"] = sha256(repr(snapshot.generation).encode()).hexdigest()
+    except DictionaryError as error:
+        return 4, info | {"ready": False, "reason": error.kind}
+    ready = (
+        bool(info["sources"])
+        and all(s["state"] == "installed" for s in info["sources"])
+        and not missing
+        and installed == __version__
+    )
+    return (0 if ready else 4), info | {"ready": ready}

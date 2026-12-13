@@ -1,5 +1,6 @@
 import { flushSync, mount, unmount } from 'svelte';
 import PitchContour from '$lib/components/PitchContour.svelte';
+import { inspectPitch } from './lib/pitch/contour-cache';
 import { effectiveStyle, start } from '$lib/pitch/card';
 import type { ContourInput, ContourStyle } from '$lib/pitch/contour';
 import './card-pitch.css';
@@ -29,9 +30,11 @@ function mountReading(root: HTMLElement) {
   }
 
   return {
+    id: instance.contourId,
     destroy() { void unmount(instance); },
     update() {
       const next = effectiveStyle(root, saved);
+      inspectPitch('css', next, instance.contourId);
       if (JSON.stringify(style) !== JSON.stringify(next)) style = next;
       const css = getComputedStyle(root);
       fontMetrics = JSON.stringify([

@@ -1,8 +1,9 @@
 """Предметный анализ с точным поиском и выбором словарного варианта."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal, Protocol
 
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.text import normalize_kana_width, strip_japanese_field
 from anki_toolkit.dictionaries.model import DictionaryError, ErrorKind, LookupResult, Match
 
@@ -94,6 +95,8 @@ def analyze(value: object, dictionary: PitchLookup) -> Analysis:
     try:
         lookup = dictionary.lookup(parsed.term, parsed.reading)
     except DictionaryError as error:
+        if trace := active_trace.get():
+            trace.event("dictionary", "exact", error.kind)
         status = (
             "invalid_input" if error.kind == ErrorKind.INVALID_INPUT else "dictionary_unavailable"
         )
@@ -104,14 +107,40 @@ def analyze(value: object, dictionary: PitchLookup) -> Analysis:
             morae,
             diagnostic=Diagnostic(error.kind, error.message, error.kind),
         )
+    if trace := active_trace.get():
+        trace.event(
+            "dictionary",
+            "exact",
+            lookup.status,
+            count=len(lookup.matches),
+            morae=len(morae),
+            pair=(parsed.term, parsed.reading) if trace.detailed else None,
+        )
     if lookup.status != "match":
         status, message = _NO_MATCH[lookup.status]
         return Analysis(
             status, original, parsed, morae, diagnostic=Diagnostic(lookup.status, message)
         )
 
+    return _choose(original, parsed, morae, lookup)
+
+
+def _choose(
+    original: str | None, parsed: PitchInput, morae: tuple[Mora, ...], lookup: LookupResult
+) -> Analysis:
     variants = tuple(_interpret_match(match, len(morae)) for match in lookup.matches)
     selected = select_variant(variants)
+    if trace := active_trace.get():
+        contour = variants[selected].contour if selected is not None else None
+        trace.event(
+            "pitch",
+            "variant",
+            "invalid" if selected is None else "first_valid",
+            index=selected,
+            priorities=[item.match.priority for item in variants],
+            sources=[item.match.source_id for item in variants] if trace.detailed else None,
+            contour=asdict(contour) if contour is not None and trace.detailed else None,
+        )
     if selected is None:
         return Analysis(
             "invalid_accent",

@@ -597,25 +597,31 @@ class DictionaryService:
         return self.save_user_entries((draft,), previous=previous)[0]
 
     def save_user_entries(
-        self, drafts: Iterable[user.UserEntry], *, previous: user.UserEntry | None = None
+        self,
+        drafts: Iterable[user.UserEntry],
+        *,
+        previous: user.UserEntry | None = None,
+        expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None,
+        replacements: frozenset[tuple[str, str]] = frozenset(),
     ) -> tuple[user.UserEntry, ...]:
         """Сохранить набор записей одной публикацией; при правке заменить одну пару."""
-        try:
-            additions = tuple(
-                user.validated(draft.term, draft.reading, draft.positions) for draft in drafts
-            )
-        except ValueError as error:
-            raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+        additions = _validated_drafts(drafts)
         if previous is not None and len(additions) != 1:
             raise DictionaryError(ErrorKind.INVALID_INPUT, "Для правки укажите одну новую запись.")
         if not additions:
             return ()
         current, entries = self.user_entries_snapshot()
+        if expected is not None and (current, entries) != expected:
+            raise DictionaryError(ErrorKind.CONFLICT, "Снимок изменился.")
         indexed = {item.key: item for item in entries}
-        if previous is not None:
-            if indexed.get(previous.key) != previous:
-                raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
-            del indexed[previous.key]
+        if replacements and (expected is None or previous is not None):
+            raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
+        if not replacements <= indexed.keys() & {item.key for item in additions}:
+            raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
+        for key in replacements:
+            del indexed[key]
+        if previous is not None and indexed.pop(previous.key, None) != previous:
+            raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
         for entry in additions:
             if entry.key in indexed:
                 raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
@@ -1227,3 +1233,10 @@ def _github_release(source: Source, document: object) -> _Release:
             raise DictionaryError(ErrorKind.INTEGRITY, "SHA-256 Kanjium расходится с проверенным.")
         digest = pinned
     return _Release(download, revision, publication, digest)
+
+
+def _validated_drafts(drafts: Iterable[user.UserEntry]) -> tuple[user.UserEntry, ...]:
+    try:
+        return tuple(user.validated(draft.term, draft.reading, draft.positions) for draft in drafts)
+    except ValueError as error:
+        raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error

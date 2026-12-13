@@ -10,6 +10,7 @@
   import { measureGlyph, measuredLayout, trackFonts } from '$lib/pitch/contour-cache';
 
   const gradientId = $props.id();
+  export const contourId = gradientId;
   const options = [
     { tone: 'H', text: 'высокий' },
     { tone: 'L', text: 'низкий' },
@@ -92,7 +93,7 @@
       canvas.font = `${css.fontStyle} ${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
       canvas.letterSpacing = css.letterSpacing === 'normal' ? '0px' : css.letterSpacing;
       canvas.fontKerning = css.fontKerning as CanvasFontKerning;
-      const ink = measureGlyph(canvas, morae[index], scale);
+      const ink = measureGlyph(canvas, morae[index], scale, gradientId);
       const glyphRect = glyph.getBoundingClientRect();
       // Маркер нулевого размера стоит на базовой линии моры.
       const baseline = (glyph.lastElementChild!.getBoundingClientRect().top - rect.top) / scale;
@@ -162,7 +163,7 @@
   });
 
   const layout = $derived(visible && measured
-    ? measuredLayout(measured, { morae, tones, following }, { width, radius, padding })
+    ? measuredLayout(measured, { morae, tones, following }, { width, radius, padding }, gradientId)
     : null);
   const top = $derived(layout && measured ? measured.top - layout.inkInset : 0);
   const above = $derived(Math.ceil(Math.max(0, -top)));
@@ -211,6 +212,7 @@
     {/if}
     <span
       class="atk-contour-row"
+      data-atk-line-hidden={visible ? undefined : ''}
       bind:this={row}
       style:--reading-size={fontSize}
       style:--controls-gap={`${below + 8}px`}
