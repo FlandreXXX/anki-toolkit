@@ -138,12 +138,11 @@ class Transport:
                 case "close" | "cancel" | "openDirectory" | "import" | "importDecision":
                     value = None
                 case "install" | "update" | "check":
+                    # Автономный стенд без сети воспроизводит настоящее сетевое
+                    # сообщение продукта, не расширяя каталог ради теста.
                     return {
                         "ok": False,
-                        "error": {
-                            "kind": "offline",
-                            "message": "Сеть отключена в автономном сценарии.",
-                        },
+                        "error": {"kind": "network", "message": "Истекло время загрузки."},
                     }
                 case _:
                     value = self.model.run(action, args, Operation())

@@ -30,8 +30,22 @@ def _catalog(name: str) -> dict[str, dict[str, str]]:
 
 
 MESSAGES = _catalog("messages.json") | _catalog("native.json")
-# Для постоянных сообщений сервисов допустимы только точные известные литералы.
-_KEYS = {item["ru"]: key for key, item in MESSAGES.items()}
+
+
+def _reverse(catalog: dict[str, dict[str, str]]) -> dict[str, str]:
+    """Обратный поиск по русским литералам каталога диагностик."""
+    found: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for key, item in catalog.items():
+        if found.setdefault(item["ru"], key) != key:
+            ambiguous.add(item["ru"])
+    return {literal: key for literal, key in found.items() if literal not in ambiguous}
+
+
+# Для постоянных сообщений сервисов допустимы только известные литералы диагностик.
+# Каталог интерфейса в обратный поиск не входит: одинаковые строки UI не должны
+# переопределять причину сообщения, а неоднозначный литерал остаётся без ключа.
+_KEYS = _reverse(_catalog("native.json"))
 
 
 def label(key: str, locale: str) -> str:
@@ -39,13 +53,22 @@ def label(key: str, locale: str) -> str:
     return item.get(locale) or item.get("en") or item["ru"]
 
 
+def _projected(key: str | None, locale: str, parameters: dict[str, object] | None = None) -> str:
+    if key is None or key not in MESSAGES:
+        key = "unexpected"
+    try:
+        text = label(key, locale)
+        return text.format_map(parameters) if parameters else text
+    except (KeyError, IndexError, ValueError):
+        # Каталог повреждён или параметры не совпали с шаблоном: пользователь
+        # получает общую диагностику, а не traceback и не обрывок шаблона.
+        return label("unexpected", locale)
+
+
 def translate(text: str, locale: str, fallback: str = "unexpected") -> str:
     if isinstance(text, Message):
-        return label(_KEYS[text.template], locale).format_map(text.parameters)
-    key = _KEYS.get(text)
-    if key is None:
-        key = fallback if fallback in MESSAGES else "unexpected"
-    return label(key, locale)
+        return _projected(_KEYS.get(text.template) or fallback, locale, text.parameters)
+    return _projected(_KEYS.get(text) or fallback, locale)
 
 
 def _source(value: dict[str, Any], locale: str) -> None:
@@ -55,8 +78,10 @@ def _source(value: dict[str, Any], locale: str) -> None:
         for field in ("attribution", "license"):
             if value.get(field) in _KEYS:
                 value[field] = translate(value[field], locale)
-    if value.get("issue") in MESSAGES:
-        value["issue"] = label(value["issue"], locale)
+    issue = value.get("issue")
+    if issue is not None:
+        # Машинное значение причины остаётся исходным, рядом появляется описание.
+        value["issueMessage"] = label(issue if issue in MESSAGES else "unknown", locale)
 
 
 def _project(value: Any, locale: str) -> None:

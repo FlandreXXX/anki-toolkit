@@ -6,9 +6,11 @@ export function formatter(language: string) {
   const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 20 });
   return (item: Message, args: Parameters = {}) => {
     const template = item[locale] || item.en || item.ru;
-    return template.replace(/\{(\w+)\}/g, (_, name: string) => {
+    return template.replace(/\{(\w+)\}/g, (literal, name: string) => {
       const value = args[name];
-      return typeof value === 'number' ? numbers.format(value) : value;
+      // Пропущенный аргумент оставляет исходный литерал: `undefined` не показывается.
+      if (value === undefined) return literal;
+      return typeof value === 'number' ? numbers.format(value) : String(value);
     });
   };
 }

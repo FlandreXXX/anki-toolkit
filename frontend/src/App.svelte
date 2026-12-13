@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { locale, plural, t } from '$lib/i18n';
+  import { locale, t, unit } from '$lib/i18n';
   import { onMount, tick } from 'svelte';
   import {
     BookOpen,
@@ -22,7 +22,7 @@
   import {
     BridgeError, call, connect, message, start,
     type Config, type Entry, type EntryView, type Initial, type Phase,
-    type Progress, type Sources, type Unit, type Update,
+    type Progress, type Sources, type Update,
   } from './bridge';
   import { Button } from '$lib/components/ui/button/index.js';
   import { cn, validHex } from '$lib/utils';
@@ -40,14 +40,6 @@
     download: t('download'), validate: t('validate'), import: t('index'),
     verify: t('verify'), rebuild: t('reindex'),
   };
-  function progressUnit(unit: Unit, total: number) {
-    if (!['bytes', 'banks', 'records'].includes(unit)) return t('unknownUnit');
-    switch (plural.select(total)) {
-      case 'one': return t(`${unit}One`);
-      case 'few': return t(`${unit}Few`);
-      default: return t(unit);
-    }
-  }
 
   let current = $state<Page>('appearance');
   let initial = $state<Initial | null>(null);
@@ -416,7 +408,7 @@
                   {progress ? stages[progress.phase] ?? t('unknownPhase') : operation.label}
                 </strong>
                 {#if progress?.total !== null && progress?.total !== undefined && progress.total > 0}
-                  <small>{progress.completed.toLocaleString(locale)} / {progress.total.toLocaleString(locale)} {progressUnit(progress.unit, progress.total)}</small>
+                  <small>{progress.completed.toLocaleString(locale)} / {progress.total.toLocaleString(locale)} {unit(progress.unit, progress.total)}</small>
                   <progress value={progress.completed} max={progress.total} aria-label={t('progress')}></progress>
                 {:else}<progress aria-label={t('progress')}></progress>{/if}
               </div>

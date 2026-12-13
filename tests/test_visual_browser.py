@@ -27,6 +27,7 @@ from tests.e2e.visual_scenarios import (
     CUSTOM_COLORS,
     analysis,
     assert_window_width,
+    byte_unit,
     choose,
     contour_metrics,
     custom_style,
@@ -744,15 +745,31 @@ def test_import_progress_units(visual_page: tuple[Page, Transport]) -> None:
     delay_bridge(page, "import")
     page.get_by_role("navigation").get_by_role("button", name="Словари").click()
     page.get_by_role("button", name="Импортировать файл…").click()
-    for total, unit in [(1, "запись"), (2, "записи"), (11, "записей"), (21, "запись")]:
+    cases = [
+        (1, "records", "запись"),
+        (2, "records", "записи"),
+        (11, "records", "записей"),
+        (21, "records", "запись"),
+        # Формы байтов заданы независимо от реализации общего механизма единиц.
+        (1, "bytes", "байт"),
+        (2, "bytes", "байта"),
+        (5, "bytes", "байт"),
+        (11, "bytes", "байт"),
+        (21, "bytes", "байт"),
+        (22, "bytes", "байта"),
+        (1024, "bytes", "байта"),
+    ]
+    for total, unit, expected in cases:
         page.evaluate(
-            """total => window.dispatchEvent(new CustomEvent('anki-toolkit:progress', {
+            """({total, unit}) => window.dispatchEvent(new CustomEvent('anki-toolkit:progress', {
           detail: {id: window.heldRequests[0].request.id, phase: 'import',
-                   unit: 'records', completed: 1, total}
+                   unit, completed: 1, total}
         }))""",
-            total,
+            {"total": total, "unit": unit},
         )
-        expect(page.locator(".operation small")).to_have_text(f"1 / {total} {unit}")
+        expect(page.locator(".operation small")).to_have_text(
+            f"1 / {total:,}".replace(",", "\u00a0") + f" {expected}"
+        )
 
 
 def test_import_waits_for_matching_decision_and_late_reply(
@@ -1865,3 +1882,114 @@ def test_host_settings(
         assert transport.config.appearance.theme == theme
         assert transport.config.display.outline_width == 4.125
         browser.close()
+
+
+def test_theme_change_keeps_the_unsaved_draft_and_saved_state(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    surface = ChromiumSurface(page)
+    draft = page.get_by_label("Толщина, точное значение")
+    stored = transport.config.display.outline_width
+    numeric(surface, "width", "4.125")
+    expect(draft).to_have_value("4.125")
+    dirty = page.get_by_text("Есть несохранённые настройки", exact=True)
+    expect(dirty).to_be_visible()
+    assert transport.config.display.outline_width == stored != 4.125
+    background = page.evaluate("getComputedStyle(document.body).backgroundColor")
+    assert contour_metrics(surface, PREVIEW, "HLL")["paint"] == pytest.approx(4.125)
+
+    page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: true}))")
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    assert page.evaluate("getComputedStyle(document.body).backgroundColor") != background
+    expect(draft).to_have_value("4.125")
+    expect(dirty).to_be_visible()
+    expect(page.get_by_role("heading", name="Оформление", exact=True)).to_be_visible()
+    assert transport.config.display.outline_width == stored
+    assert contour_metrics(surface, PREVIEW, "HLL")["paint"] == pytest.approx(4.125)
+
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
+    expect(dirty).to_have_count(0)
+    assert transport.config.display.outline_width == 4.125
+
+    numeric(surface, "width", "6.5")
+    page.get_by_role("button", name="Отменить правки").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Отменить правки").click()
+    expect(draft).to_have_value("4.125")
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    assert transport.config.display.outline_width == 4.125
+
+    # Существенное несохранённое состояние редактора личного словаря.
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    page.get_by_role("button", name="Добавить слово").first.click()
+    page.get_by_label("Написание").fill("客")
+    page.get_by_label("Чтение").fill("きゃく")
+    page.get_by_role("button", name="1. きゃ — высокий").click()
+    page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: false}))")
+    expect(page.locator("html")).to_have_attribute("data-theme", "light")
+    expect(page.get_by_label("Написание")).to_have_value("客")
+    expect(page.get_by_label("Чтение")).to_have_value("きゃく")
+    page.get_by_role("button", name="2. く — низкий").click()
+    page.get_by_role("button", name="Сохранить запись").click()
+    expect(page.get_by_test_id("word-count")).to_have_text("Записей: 1")
+    assert transport.model.service.user_entries()[0].positions == ("HL",)
+
+
+@pytest.mark.parametrize(
+    ("language", "locale"),
+    [("ru_RU", "ru"), ("en_GB", "en"), ("zh_CN", "zh-Hans")],
+)
+def test_archive_size_unit_is_selected_independently(
+    tmp_path: Path, language: str, locale: str
+) -> None:
+    transport = Transport(tmp_path / "dict", {"language": language})
+    sizes = {item.archive.size for item in transport.model.service.list()}
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context()
+        provide_bundle(context, resources_dir() / "configuration", transport.send, language)
+        page = context.new_page()
+        page.goto(URL)
+        page.wait_for_selector("[data-ready]")
+        perform(ChromiumSurface(page), "dictionaries", "light", "まゆげ{眉毛}")
+        checked = set()
+        for row in page.locator(".source-row").all():
+            if not row.locator("dd.tabular-nums").count():
+                continue
+            row.locator(".source-details").evaluate("node => { node.open = true; }")
+            text = row.locator("dd.tabular-nums").text_content() or ""
+            exact, _, unit = text.partition("·")[2].strip().partition(" ")
+            size = int(re.sub(r"\D", "", exact))
+            assert unit == byte_unit(size, locale), (size, unit)
+            checked.add(size)
+        assert checked == sizes
+        browser.close()
+
+
+def test_source_issue_keeps_the_machine_code_and_shows_a_description(
+    visual_page: tuple[Page, Transport], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, transport = visual_page
+    original = transport.model.sources
+
+    def sources() -> dict:
+        data = original()
+        data["sources"][0]["issue"] = "storage_corrupt"
+        data["sources"][1]["issue"] = "unknown_code"
+        return data
+
+    monkeypatch.setattr(transport.model, "sources", sources)
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    rows = page.locator(".source-row")
+    expect(rows.first).to_be_visible()
+    for index, expected in ((0, "Хранилище повреждено."), (1, "Неизвестен")):
+        row = rows.nth(index)
+        row.locator(".source-details").evaluate("node => { node.open = true; }")
+        expect(row).to_contain_text(expected)
+        assert "storage_corrupt" not in row.inner_text()
+        assert "unknown_code" not in row.inner_text()
+    # Машинное значение остаётся в ответе моста, а описание лежит рядом.
+    reply = transport.send({"action": "sources", "args": {}})["value"]["sources"]
+    assert [item["issue"] for item in reply[:2]] == ["storage_corrupt", "unknown_code"]
+    assert [item["issueMessage"] for item in reply[:2]] == ["Хранилище повреждено.", "Неизвестен"]

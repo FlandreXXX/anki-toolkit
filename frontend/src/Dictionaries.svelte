@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { locale, t } from '$lib/i18n';
+  import { locale, t, unit } from '$lib/i18n';
   import {
     ArrowDown, ArrowUp, BookOpen, ChevronDown, Download, Ellipsis, FileUp, Library,
     RefreshCw, ShieldCheck, Trash2,
@@ -194,10 +194,10 @@
                   <dt class="text-muted-foreground">{t('id')}</dt><dd class="font-mono break-all">{source.id}</dd>
                   {#if source.origin}<dt class="text-muted-foreground">{t('origin')}</dt><dd class="break-all">{source.origin}</dd>{/if}
                   {#if source.license}<dt class="text-muted-foreground">{t('license')}</dt><dd class="break-all">{source.license}</dd>{/if}
-                  {#if source.issue}<dt class="text-muted-foreground">{t('diagnostics')}</dt><dd class="break-all">{source.issue}</dd>{/if}
+                  {#if source.issueMessage}<dt class="text-muted-foreground">{t('diagnostics')}</dt><dd class="break-all">{source.issueMessage}</dd>{/if}
                   {#if source.archive}
                     <dt class="text-muted-foreground">{t('archiveSize')}</dt>
-                    <dd class="tabular-nums">{humanSize(source.archive.size)} · {new Intl.NumberFormat(locale).format(source.archive.size)} {t('bytes')}</dd>
+                    <dd class="tabular-nums">{humanSize(source.archive.size)} · {new Intl.NumberFormat(locale).format(source.archive.size)} {unit('bytes', source.archive.size)}</dd>
                     <dt class="text-muted-foreground">SHA-256</dt><dd><code class="font-mono break-all">{source.archive.sha256}</code></dd>
                   {/if}
                 </dl>

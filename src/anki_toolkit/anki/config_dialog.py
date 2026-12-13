@@ -332,7 +332,15 @@ class ConfigDialog(_qt.QDialog):
                 return {"ok": True, "value": None}
             return {"ok": True, "value": self._local(action, args)}
         except Exception as error:
-            return localize(_failure(error), self.locale)
+            return self._localized(_failure(error))
+
+    def _localized(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """Отдать ответ даже при сбое перевода: живое окно не должно ждать вечно."""
+        try:
+            return localize(reply, self.locale)
+        except Exception:
+            _LOG.exception("Не удалось перевести ответ окна конфигурации.")
+            return reply
 
     def _local(self, action: str, args: dict[str, Any]) -> Any:
         match action:
@@ -474,7 +482,7 @@ class ConfigDialog(_qt.QDialog):
                 cancelled=cancelled.is_set(),
                 ok=reply["ok"],
             )
-        self._send("reply", {"id": rid, **localize(reply, self.locale)})
+        self._send("reply", {"id": rid, **self._localized(reply)})
 
     def _dismiss_import(self, answer: bool = False) -> None:
         if self.import_confirmation is not None:

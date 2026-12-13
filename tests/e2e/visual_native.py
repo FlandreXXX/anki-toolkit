@@ -37,8 +37,10 @@ from .visual_scenarios import (
     assert_window_width,
     button,
     contains,
+    contour_metrics,
     draft,
     element,
+    expected_contour_label,
     frame_metrics,
     has_japanese,
     literal,
@@ -160,6 +162,8 @@ def _open(
             if toolbar_frame:
                 _exercise_theme(surface)
             exercise(surface, dialog, ready)
+            if toolbar_frame:
+                _reopen_keeps_draft(surface)
             completed = True
         except Exception:
             failure.append(traceback.format_exc())
@@ -206,22 +210,88 @@ def _open(
 
 
 def _exercise_theme(surface: QtSurface) -> None:
+    """Смена темы Anki при несохранённом черновике: настройки не теряются."""
     theme = import_module("aqt.theme")
+    manager = _aqt.mw.addonManager
     pm = _aqt.mw.pm
     previous = pm.theme()
+    stored = manager.getConfig(_module)
+    saved_width = stored["display"]["outline_width"]
     dark = theme.theme_manager.night_mode
+    name = ui(surface, "exact").format(label=ui(surface, "width"))
+    field = f"input[aria-label={literal(name)}]"
+    footer = "document.querySelector('.footer-note').textContent.trim()"
+    numeric(surface, "width", "4.125")
+    surface.wait(f"{footer} !== {literal(ui(surface, 'clean'))}")
+    dirty = surface.evaluate(footer)
+    palette = surface.evaluate("getComputedStyle(document.body).backgroundColor")
+    assert abs(contour_metrics(surface, _PREVIEW, "HLL")["paint"] - 4.125) < 0.01
     try:
         pm.set_theme(theme.Theme.LIGHT if dark else theme.Theme.DARK)
         theme.theme_manager.apply_style()
         target = "light" if dark else "dark"
         surface.wait(f"document.documentElement.dataset.theme === {literal(target)}")
-        assert surface.evaluate("!document.querySelector('.discard-long')")
+        assert surface.evaluate("getComputedStyle(document.body).backgroundColor") != palette
+        assert surface.evaluate(f"document.querySelector({literal(field)}).value") == "4.125"
+        assert surface.evaluate(footer) == dirty
+        assert surface.evaluate("Boolean(document.querySelector('h1'))")
+        assert manager.getConfig(_module)["display"]["outline_width"] == saved_width
+        # Сохранение после смены темы применяет именно черновик.
+        button(surface, ui(surface, "save"))
+        surface.wait(f"{footer} === {literal(ui(surface, 'clean'))}")
+        assert manager.getConfig(_module)["display"]["outline_width"] == 4.125
+        # Отмена после смены темы возвращает сохранённое значение.
+        numeric(surface, "width", "6")
+        surface.click(f"footer button[aria-label={literal(ui(surface, 'discard'))}]")
+        button(surface, ui(surface, "discard"), '[role="alertdialog"] button')
+        surface.wait(f"document.querySelector({literal(field)}).value === '4.125'")
+        assert manager.getConfig(_module)["display"]["outline_width"] == 4.125
     finally:
         pm.set_theme(previous)
         theme.theme_manager.apply_style()
+        manager.writeConfig(_module, stored)
+        numeric(surface, "width", str(saved_width))
+        surface.wait(f"{footer} === {literal(ui(surface, 'clean'))}")
     target = "dark" if dark else "light"
     surface.wait(f"document.documentElement.dataset.theme === {literal(target)}")
     surface.frame_ready()
+
+
+def _reopen_keeps_draft(surface: QtSurface) -> None:
+    """Обе точки входа поднимают то же окно и не трогают черновик."""
+    manager = _aqt.mw.addonManager
+    dialog = _qt.QApplication.activeModalWidget()
+    assert isinstance(dialog, ConfigDialog)
+    stored = manager.getConfig(_module)
+    saved_width = stored["display"]["outline_width"]
+    name = ui(surface, "exact").format(label=ui(surface, "width"))
+    field = f"input[aria-label={literal(name)}]"
+    footer = "document.querySelector('.footer-note').textContent.trim()"
+    numeric(surface, "width", "5.5")
+    surface.wait(f"document.querySelector({literal(field)}).value === '5.5'")
+    dirty = surface.evaluate(footer)
+
+    # Модальное окно Anki не пропускает второй пользовательский переход,
+    # поэтому обе точки входа вызываются их настоящими обработчиками.
+    for entry in (
+        manager.configAction(_module),
+        _aqt.mw.toolbar.link_handlers["anki-toolkit-config"],
+    ):
+        entry()
+        _qtest.qWait(50)
+        assert _qt.QApplication.activeModalWidget() is dialog
+        assert (
+            sum(
+                isinstance(item, ConfigDialog) and item.isVisible()
+                for item in _qt.QApplication.topLevelWidgets()
+            )
+            == 1
+        )
+        assert surface.evaluate(f"document.querySelector({literal(field)}).value") == "5.5"
+        assert surface.evaluate(footer) == dirty
+        assert manager.getConfig(_module) == stored
+    numeric(surface, "width", str(saved_width))
+    surface.wait(f"{footer} === {literal(ui(surface, 'clean'))}")
 
 
 def _native_pixmap(widget: Any) -> Any:
@@ -391,6 +461,7 @@ def _capture_card(widget: Any, file: Path, surface: QtSurface) -> None:
     surface.evaluate("window.scrollTo({top:0,behavior:'instant'})")
 
 
+_PREVIEW = '[data-testid="appearance-preview"] .atk-contour'
 _CONTOURS = """Array.from(document.querySelectorAll('#qa .anki-toolkit-pitch'), root => {
     const row = root.querySelector('.atk-contour-row');
     const svg = root.querySelector('.atk-contour-line');
@@ -400,6 +471,7 @@ _CONTOURS = """Array.from(document.querySelectorAll('#qa .anki-toolkit-pitch'), 
         text: row ? Array.from(row.querySelectorAll('.atk-contour-glyph'), g => g.textContent)
             .join('') : root.textContent,
         data: JSON.parse(root.dataset.atkPitch),
+        label: row ? row.getAttribute('aria-label') : null,
         path: path?.getAttribute('d'),
         width: path?.getAttribute('stroke-width'),
         colors: Array.from(root.querySelectorAll('stop'), stop => stop.getAttribute('stop-color')),
@@ -417,6 +489,11 @@ def _pitch_metrics(surface: QtSurface, count: int) -> list[dict[str, Any]]:
     assert len(contours) == count
     assert len({item["id"] for item in contours}) == count
     assert all(item["path"] and item["text"] == "".join(item["data"]["morae"]) for item in contours)
+    # Доступная подпись сверяется с независимой таблицей, а не с каталогом.
+    code = host_locale()
+    for item in contours:
+        assert item["data"]["locale"] == code
+        assert item["label"] == expected_contour_label(code, item["data"]), item["label"]
     return contours
 
 
@@ -980,7 +1057,9 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                     "card_index": selected,
                     "card_id": original.id,
                     "side": preview.state(),
-                    "locale": host_locale(),
+                    # Ожидаемая локаль хоста отдельно от наблюдаемой в payload.
+                    "locale": pitch["contours"][0]["data"]["locale"] if pitch else None,
+                    "locale_expected": host_locale(),
                     "effective_theme": surface.evaluate(
                         "document.documentElement.classList.contains('night-mode')"
                         " ? 'dark' : 'light'"
@@ -1242,7 +1321,7 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
         active_trace.reset(token)
         path = Path(config["reports"]) / "trace.jsonl"
         trace.save(path)
-        # В контейнере файл создаёт root, а проверяет владелец каталога на хосте.
+        # В контейнере файл создаёт пользователь root, а проверяет владелец каталога на хосте.
         if (
             chown := getattr(os, "chown", None)
         ) and path.stat().st_uid != path.parent.stat().st_uid:

@@ -14,6 +14,11 @@ from anki_toolkit.anki.localization import MESSAGES, label, locale_for, localize
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.errors import ConfigValueError, Message
 
+# Та же грамматика имени параметра, что и `\{(\w+)\}` в format.ts.
+PLACEHOLDERS = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# Скобки в примерах запроса — часть текста, а не подстановка.
+ILLUSTRATIVE = {"syntax", "pair"}
+
 
 @pytest.mark.parametrize(
     ("code", "locale"),
@@ -52,11 +57,24 @@ def test_catalogs_are_complete_and_parameters_match() -> None:
         for key, item in messages.items():
             assert item.keys() == {"ru", "en", "zh-Hans"}, key
             assert all(value.strip() for value in item.values()), key
-            # Фигурные скобки в примерах запросов содержат японское написание.
-            args = [sorted(re.findall(r"\{([a-zA-Z]+)\}", text)) for text in item.values()]
-            if key not in {"syntax", "pair"}:
+            args = [sorted(PLACEHOLDERS.findall(text)) for text in item.values()]
+            if key not in ILLUSTRATIVE:
                 assert args[0] == args[1] == args[2], key
             assert not re.search("[а-яё]", item["en"] + item["zh-Hans"], re.I), key
+
+
+def test_illustrative_braces_are_never_substituted() -> None:
+    """Скобки примеров запроса остаются текстом, а не подстановкой."""
+    for key in ILLUSTRATIVE:
+        source = label(key, "ru")
+        for locale in ("ru", "en", "zh-Hans"):
+            assert translate(source, locale) == label(key, locale)
+            assert label(key, locale).count("{") == source.count("{"), key
+        # Английский пример пишется ASCII-именем, поэтому проверяется отдельно:
+        # даже совпадающее с ключом каталога имя остаётся частью примера.
+        english = translate(source, "en")
+        assert PLACEHOLDERS.findall(english)
+        assert english == label(key, "en")
 
 
 def test_missing_translation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,7 +112,8 @@ def test_reasons_and_data_are_distinct() -> None:
     assert projected["sources"][0]["title"] == "User Dictionary"
     assert projected["sources"][1]["title"] == original
     assert projected["sources"][2]["attribution"] == "JMdict data provided by EDRDG."
-    assert projected["sources"][2]["issue"] == label("index_mismatch", "en")
+    assert projected["sources"][2]["issue"] == "index_mismatch"
+    assert projected["sources"][2]["issueMessage"] == "Index does not match the sources."
     assert projected["readings"][0]["diagnostic"]["message"] == label("kana", "en")
     assert projected["check"]["error"] == {
         "kind": "conflict",
@@ -106,6 +125,70 @@ def test_reasons_and_data_are_distinct() -> None:
         "This pair is already in the dictionary."
     )
     assert translate("Traceback", "en") == "Could not complete the operation."
+
+
+def test_issue_stays_machine_value_and_is_described_separately() -> None:
+    value = {
+        "sources": [
+            {"id": "jmdict", "state": "archive_missing", "issue": "archive_missing"},
+            {"id": "user", "state": "index_unavailable", "issue": "storage_corrupt"},
+            {"id": "other", "state": "index_mismatch", "issue": "extra_code"},
+            {"id": "mine", "state": "installed", "issue": None},
+        ]
+    }
+    for locale, expected in (
+        ("en", ("Source archive missing.", "Storage is corrupt.", "Unknown")),
+        ("ru", ("Исходный архив отсутствует.", "Хранилище повреждено.", "Неизвестен")),
+        ("zh-Hans", ("缺少原始压缩包。", "存储已损坏。", "未知")),
+    ):
+        projected = localize({"ok": True, "value": deepcopy(value)}, locale)["value"]["sources"]
+        assert [row["issue"] for row in projected] == [
+            "archive_missing",
+            "storage_corrupt",
+            "extra_code",
+            None,
+        ]
+        assert tuple(row["issueMessage"] for row in projected[:3]) == expected
+        assert "issueMessage" not in projected[3]
+
+
+def test_messages_of_one_kind_keep_distinct_reasons() -> None:
+    assert translate("Такая пара уже есть в словаре.", "en", "conflict") == (
+        "This pair is already in the dictionary."
+    )
+    assert translate("Снимок изменился.", "en", "conflict") == "The snapshot has changed."
+    assert translate("Снимок изменился.", "en") == "The snapshot has changed."
+    assert translate("Хранилище ещё не создано.", "en", "conflict") == (
+        "Storage has not been created yet."
+    )
+
+
+def test_reverse_index_is_limited_to_diagnostics() -> None:
+    """Одинаковые строки интерфейса не участвуют в разрешении причин."""
+    native = json.loads((Path(localization.__file__).parent / "native.json").read_text("utf-8"))
+    assert len(localization._KEYS) == len(native)
+    literals = [item["ru"] for item in native.values()]
+    assert len(set(literals)) == len(literals)
+    assert "байт" not in localization._KEYS
+    assert "{count} вар." not in localization._KEYS
+    assert translate("байт", "en", "conflict") == "Conflicting changes."
+
+
+def test_missing_template_and_parameters_stay_safe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unknown = Message("Неизвестный шаблон {value}.", {"value": "x"})
+    assert translate(unknown, "en", "conflict") == "Conflicting changes."
+    assert translate(unknown, "en") == "Could not complete the operation."
+    assert translate(unknown, "ru") == "Не удалось выполнить операцию."
+    monkeypatch.setitem(
+        MESSAGES,
+        "bounds",
+        {"ru": "от {low} до {high}", "en": "between {start} and {high}.", "zh-Hans": ""},
+    )
+    broken = Message("значение должно быть в диапазоне от {low} до {high}", {"low": 0, "high": 8})
+    assert translate(broken, "en") == "Could not complete the operation."
+    assert translate(broken, "ru") == "от 0 до 8"
 
 
 def test_dynamic_diagnostic_preserves_protocol() -> None:

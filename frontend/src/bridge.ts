@@ -46,7 +46,7 @@ export type Source = {
   id: string; title: string; channel: string; capabilities: string[];
   origin: string | null; license: string | null; attribution: string | null;
   format: number | 'user' | 'jmdict'; state: string; revision: string | null;
-  issue: string | null;
+  issue: string | null; issueMessage: string | null;
   archive: { sha256: string; size: number } | null;
 };
 export type Sources = { sources: Source[]; priority: string[] };

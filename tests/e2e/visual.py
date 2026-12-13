@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Sequence
 from hashlib import file_digest, sha256
 from io import BytesIO
@@ -858,6 +859,7 @@ def _card_batch(args: argparse.Namespace) -> None:
 
     from anki_toolkit import __version__
     from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+    from anki_toolkit.anki.localization import host_locale
     from anki_toolkit.core.config import default_config
     from anki_toolkit.dictionaries import DictionaryService
     from anki_toolkit.dictionaries.service import PitchSnapshot
@@ -886,6 +888,13 @@ def _card_batch(args: argparse.Namespace) -> None:
             return result
 
     inputs = _inputs(args.inputs)
+    # Автономный прогон без Anki ожидает английскую карточку. Предусловие
+    # проверяется явно, а не выводится из случайного состояния процесса.
+    language = getattr(sys.modules.get("anki.lang"), "current_lang", None)
+    if language is not None or host_locale() != "en":
+        raise ValueError(
+            f"Автономная карточка ожидает отсутствие языка хоста Anki, получено {language!r}."
+        )
     reference_bytes = args.reference.read_bytes()
     reference = json.loads(reference_bytes.decode("utf-8-sig"))
     if not isinstance(reference, dict):

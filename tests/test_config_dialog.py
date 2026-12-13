@@ -6,6 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from queue import Queue
+from threading import Event
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -148,6 +149,33 @@ def test_initial_config_is_published_once(
         dialog_module._initialize_defaults(destination)
         assert json.loads(destination.read_text("utf-8")) == default_config().to_mapping()
     assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_projection_failure_still_answers_the_window(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    replies: list[tuple[str, dict]] = []
+    dialog._send = lambda event, data: replies.append((event, data))
+    dialog.alive = True
+    dialog.locale = "en"
+    dialog.jobs = {}
+    dialog.last_id = 0
+
+    def broken(_reply: dict, _locale: str) -> dict:
+        raise ValueError("Каталог недоступен")
+
+    monkeypatch.setattr(module, "localize", broken)
+    done: Future = Future()
+    done.set_result(None)
+    dialog._finish(7, Event(), None, done)
+    assert replies == [("reply", {"id": 7, "ok": True, "value": None})]
+    assert dialog._bridge('anki-toolkit:{"id":1,"action":"nope","args":{}}') == {
+        "ok": False,
+        "error": {"kind": "invalid_input", "message": "Неизвестная операция."},
+    }
+    assert not dialog.jobs
 
 
 def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
