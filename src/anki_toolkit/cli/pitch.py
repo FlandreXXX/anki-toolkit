@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anki_toolkit.core.config import DictionariesConfig
+from anki_toolkit.core.diagnostics import TRACE_BYTES, TRACE_LIMIT
 
 from .arguments import local_path
 from .dictionary import EXIT_INVALID, EXIT_NOT_FOUND, EXIT_UNAVAILABLE, error_code, match_payload
@@ -36,8 +37,8 @@ def add_commands(
         action.add_argument("--trace-output", type=local_path)
         action.add_argument("--trace-component", action="append", default=[])
         action.add_argument("--trace-request", action="append", default=[])
-        action.add_argument("--trace-limit", type=int, default=10000)
-        action.add_argument("--trace-bytes", type=int, default=4194304)
+        action.add_argument("--trace-limit", type=int, default=TRACE_LIMIT)
+        action.add_argument("--trace-bytes", type=int, default=TRACE_BYTES)
         action.add_argument("--detailed", action="store_true")
         action.add_argument("--profile", type=local_path)
 

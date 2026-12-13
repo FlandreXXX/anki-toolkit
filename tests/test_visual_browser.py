@@ -1415,10 +1415,162 @@ def test_inspect_render(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     frame = out / "0"
     geometry = json.loads((frame / "geometry.json").read_bytes())
     assert any(e["name"] == "measurement" for e in geometry["events"])
-    assert geometry["contours"][0]["data"]["morae"] == ["きゃ", "く"]
+    contour = geometry["contours"][0]
+    assert contour["data"]["morae"] == ["きゃ", "く"]
+    assert float(contour["stroke"]) == 3
+    assert {e["name"] for e in geometry["events"] if e.get("instance") == contour["instance"]} >= {
+        "css",
+        "mount",
+        "measurement",
+        "layout.miss",
+        "glyph.miss",
+    }
+    main([*args, str(tmp_path / "same"), "--verify", str(out / "summary.json")])
+    assert (
+        json.loads((tmp_path / "same" / "summary.json").read_bytes())["verification"] == "matched"
+    )
     assert (frame / "clean.png").read_bytes() != (frame / "overlay.png").read_bytes()
     assert (frame / "playwright.zip").is_file()
     css.write_text("body{font-size:18px}", "utf-8")
     with pytest.raises(SystemExit):
         main([*args, str(tmp_path / "repeat"), "--verify", str(out / "summary.json")])
     assert not (tmp_path / "repeat").exists()
+
+
+@pytest.mark.parametrize("damage", ["field", "svg"])
+def test_missing_contour(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    from tests.e2e.visual import main
+
+    data = tmp_path / "data"
+    DictionaryService(data).save_user_entry("客", "きゃく", ("HL",))
+    if damage == "field":
+        monkeypatch.setattr(CardPitch, "show", lambda *args: "")
+    else:
+        original = Page.screenshot
+
+        def damaged(page, *args, **kwargs):
+            page.evaluate("document.querySelector('.atk-contour-line')?.remove()")
+            return original(page, *args, **kwargs)
+
+        monkeypatch.setattr(Page, "screenshot", damaged)
+    target = tmp_path / "frame"
+    with pytest.raises(SystemExit):
+        main(
+            ["render", "きゃく{客}", "--inspect", "--data-dir", str(data), "--output", str(target)]
+        )
+    assert not json.loads((target / "summary.json").read_bytes())["complete"]
+    assert (target / "0" / "clean.png").is_file()
+
+
+def test_render_selection(tmp_path: Path) -> None:
+    from anki_toolkit.dictionaries.user import UserEntry
+    from tests.e2e.visual import main
+
+    data = tmp_path / "data"
+    DictionaryService(data).save_user_entries(
+        [UserEntry("雨", "あめ", (1,)), UserEntry("雨", "う", (0,))]
+    )
+    values = ["あめ,う{雨}", "あめ{雨}", "?", "いぬ{犬}", "あめ,あま{雨}"]
+    source = tmp_path / "rows"
+    source.write_text(
+        "".join(
+            json.dumps(dict(id=key, query=q)) + "\n" for key, q in zip("abcde", values, strict=True)
+        ),
+        "utf8",
+    )
+    target = tmp_path / "batch"
+    css = tmp_path / "multi.css"
+    css.write_text(
+        ".anki-toolkit-pitch:first-child{--atk-pitch-stroke-width:2px}"
+        ".anki-toolkit-pitch:last-child{--atk-pitch-stroke-width:4px}",
+        "utf8",
+    )
+    args = ["--data-dir", str(data), "--inspect", "--css", str(css)]
+    main(
+        [
+            "render-batch",
+            "--input",
+            str(source),
+            *args,
+            "--output",
+            str(target),
+            "--select",
+            "e",
+            "--select",
+            "c",
+            "--select",
+            "a",
+            "--select",
+            "d",
+        ]
+    )
+    result = json.loads((target / "summary.json").read_bytes())
+    geometry = json.loads((target / "0" / "geometry.json").read_bytes())
+    assert [float(c["stroke"]) for c in geometry["contours"]] == [2, 4]
+    styles = {
+        event["instance"]: event["data"]["width"]
+        for event in geometry["events"]
+        if event["name"] == "css"
+    }
+    assert styles == {c["instance"]: float(c["stroke"]) for c in geometry["contours"]}
+    assert [(k, v["id"], v["instances"], v["status"]) for k, v in result["frames"].items()] == [
+        ("0", "a", 2, "found"),
+        ("2", "c", 0, "invalid_input"),
+        ("3", "d", 0, "not_found"),
+        ("4", "e", 1, "partial"),
+    ]
+    assert [
+        json.loads(row)["id"] for row in (target / "analysis.jsonl").read_bytes().splitlines()
+    ] == list("abcde")
+    config = tmp_path / "disabled.json"
+    config.write_text('{"pitch_accent":{"enabled":false}}', "utf8")
+    main(
+        [
+            "render",
+            values[1],
+            *args,
+            "--output",
+            str(tmp_path / "disabled"),
+            "--config",
+            str(config),
+        ]
+    )
+    frame = json.loads((tmp_path / "disabled" / "summary.json").read_bytes())["frames"]["0"]
+    assert frame["status"] == "found" and frame["instances"] == 0
+
+
+def test_capture_reference(tmp_path: Path) -> None:
+    from tests.e2e.visual import main
+
+    args = [
+        "capture",
+        "--mode",
+        "chromium",
+        "--scenarios",
+        "analysis",
+        "--theme",
+        "light",
+        "--viewport",
+        "900",
+        "600",
+        "--dpi",
+        "96",
+        "--inspect",
+        "--output",
+    ]
+    root = tmp_path / "first"
+    main([*args, str(root)])
+    manifest = root / "capture.json"
+    record = json.loads(manifest.read_bytes())
+    for name, change in (
+        ("bad", {}),
+        ("incomplete", dict(record, complete=False)),
+        ("other", dict(record, chromium="0")),
+    ):
+        path = root / (name + ".json")
+        path.write_text(json.dumps(change), "utf8")
+        with pytest.raises(SystemExit):
+            main([*args, str(tmp_path / name), "--verify", str(path)])
+    (root / "analysis.html").unlink()
+    with pytest.raises(SystemExit):
+        main([*args, str(tmp_path / "missing"), "--verify", str(manifest)])

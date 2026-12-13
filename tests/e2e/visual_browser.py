@@ -231,7 +231,11 @@ def capture(
             page = context.new_page()
             inspect = inputs.get("inspect", False)
             passed = False
-            console: list[str] = []
+            from .visual_inspection import Messages, check_geometry
+
+            console = Messages()
+            geometry = {}
+            complete = False
             if inspect:
                 from .visual_inspection import OBSERVE
 
@@ -239,12 +243,11 @@ def capture(
                 page.add_init_script(OBSERVE)
                 page.on(
                     "console",
-                    lambda message, logs=console: (
-                        logs.append(message.text[:1024]) if len(logs) < 128 else None
-                    ),
+                    lambda message, logs=console: logs.append(message.text),
                 )
-            errors: list[str] = []
-            page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+            failures = Messages()
+            errors = failures.lines
+            page.on("pageerror", lambda error, logs=failures: logs.append(str(error)))
             loaded: set[str] = set()
 
             def resource(
@@ -281,11 +284,15 @@ def capture(
                 if inspect:
                     from .visual_inspection import GEOMETRY
 
-                    (output / f"{scenario}-geometry.json").write_text(
-                        json.dumps(page.evaluate(GEOMETRY)), "utf-8"
-                    )
+                    geometry = page.evaluate(GEOMETRY)
+                    (output / f"{scenario}-geometry.json").write_text(json.dumps(geometry), "utf-8")
                     (output / f"{scenario}.html").write_text(page.content(), "utf-8")
                 passed = True
+                if inspect:
+                    check_geometry(geometry)
+                    if console.truncated or failures.truncated or errors:
+                        raise ValueError("Усечён журнал Chromium или произошла ошибка страницы.")
+                complete = True
                 results.append(
                     {
                         "scenario": scenario,
@@ -305,11 +312,22 @@ def capture(
                 try:
                     if inspect:
                         (output / f"{scenario}-assertions.json").write_text(
-                            json.dumps(dict(version=1, passed=passed)), "utf-8"
+                            json.dumps(
+                                dict(
+                                    version=1,
+                                    passed=passed,
+                                    complete=complete,
+                                    truncated=console.truncated
+                                    or failures.truncated
+                                    or geometry.get("truncated", False),
+                                )
+                            ),
+                            "utf-8",
                         )
                         context.tracing.stop(path=output / f"{scenario}.zip")
                         (output / f"{scenario}-console.jsonl").write_text(
-                            "".join(json.dumps(line) + "\n" for line in console + errors), "utf-8"
+                            "".join(json.dumps(line) + "\n" for line in console.lines + errors),
+                            "utf-8",
                         )
                 finally:
                     page.close()

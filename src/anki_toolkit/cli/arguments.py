@@ -4,7 +4,11 @@ import argparse
 from pathlib import Path
 
 
-def local_path(value: str | Path) -> Path:
+class InvalidInput(ValueError):
+    """Нарушение формата входных данных инженерной команды."""
+
+
+def local_path(value: str | Path, *, directory: bool = False) -> Path:
     """Относительный путь ограничен рабочим каталогом, абсолютный выбирается явно."""
     path = Path(value)
     try:
@@ -14,7 +18,7 @@ def local_path(value: str | Path) -> Path:
         target = path.resolve()
         if not target.is_relative_to(root) or target != path.absolute():
             raise ValueError
-        if target.exists() and not target.is_file():
+        if target.exists() and not (target.is_dir() if directory else target.is_file()):
             raise ValueError
     except (OSError, ValueError, RuntimeError) as error:
         raise argparse.ArgumentTypeError(

@@ -15,21 +15,21 @@ export function inspectPitch(event: string, value?: unknown, instance?: string) 
   }
 }
 
-function reuse<T>(kind: 'glyph' | 'layout', cache: Map<string, T>, key: string, limit: number, compute: () => T): T {
+function reuse<T>(kind: 'glyph' | 'layout', cache: Map<string, T>, key: string, limit: number, compute: () => T, instance?: string): T {
   const cached = cache.get(key);
   if (cached !== undefined) {
-    inspectPitch(`${kind}.hit`);
+    inspectPitch(`${kind}.hit`, null, instance);
     cache.delete(key);
     cache.set(key, cached);
     return cached;
   }
-  inspectPitch(`${kind}.miss`);
+  inspectPitch(`${kind}.miss`, null, instance);
   const value = compute();
   if (key.length <= 8192) {
     cache.set(key, value);
     if (cache.size > limit) {
       cache.delete(cache.keys().next().value!);
-      inspectPitch(`${kind}.evict`);
+      inspectPitch(`${kind}.evict`, null, instance);
     }
   }
   return value;
@@ -49,19 +49,19 @@ export function trackFonts() {
   }
 }
 
-export function measureGlyph(canvas: CanvasRenderingContext2D, text: string, zoom: number): TextMetrics {
+export function measureGlyph(canvas: CanvasRenderingContext2D, text: string, zoom: number, instance?: string): TextMetrics {
   if (document.fonts.status === 'loading') return canvas.measureText(text);
   const key = JSON.stringify([
     canvas.font, canvas.letterSpacing, canvas.fontKerning, window.devicePixelRatio, zoom, text,
   ]);
-  return reuse('glyph', glyphs, key, 512, () => canvas.measureText(text));
+  return reuse('glyph', glyphs, key, 512, () => canvas.measureText(text), instance);
 }
 
 export function measuredLayout(measured: Measurement, input: ContourInput, style: GeometryStyle, instance?: string) {
   const key = JSON.stringify([measured, input, style]);
   inspectPitch('measurement', measured, instance);
   inspectPitch('style', style, instance);
-  const layout = reuse('layout', layouts, key, 128, () => contourLayout(measured.boxes, measured, input, style));
+  const layout = reuse('layout', layouts, key, 128, () => contourLayout(measured.boxes, measured, input, style), instance);
   inspectPitch('geometry', layout, instance);
   return layout;
 }

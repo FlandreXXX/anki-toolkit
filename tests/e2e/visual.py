@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 from collections.abc import Sequence
@@ -14,6 +15,9 @@ from typing import Any
 from uuid import uuid4
 from zipfile import ZipFile
 
+from anki_toolkit.anki.card_pitch import ASSET_NAMES
+from anki_toolkit.cli.arguments import local_path
+from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
 
 from .visual_images import compare, contact_sheet, open_frame
@@ -155,9 +159,7 @@ def _native(
                 snapshots[key] = path
         hashes = {key: _sha(path) for key, path in snapshots.items()}
         bundled = _wheel_assets(snapshots["wheel"], ("configuration.css", "configuration.js"))
-        card_bundle = _wheel_assets(
-            snapshots["wheel"], ("card-pitch.css", "card-pitch.js"), "card-pitch"
-        )
+        card_bundle = _wheel_assets(snapshots["wheel"], ASSET_NAMES, "card-pitch")
         font = "system"
         font_path = None
         if args.font:
@@ -211,6 +213,8 @@ def _native(
             *docker,
             "run",
             "--rm",
+            # Буферы композиции QtWebEngine в Xvfb разделяют /dev/shm между окнами.
+            "--shm-size=512m",
             "--network",
             "none",
             "--tmpfs",
@@ -284,6 +288,141 @@ def _native(
     return report
 
 
+def _viewport(args: argparse.Namespace) -> tuple[int, int]:
+    width, height = args.viewport
+    if not (430 <= width <= 2400 and 390 <= height <= 1800 and 72 <= args.dpi <= 192):
+        raise ValueError("Допустимы размеры 430×390–2400×1800 и DPI от 72 до 192.")
+    return width, height
+
+
+def _new_directory(path: Path, *, existing: bool = False) -> None:
+    path = local_path(path, directory=True)
+    path.mkdir(mode=0o700, parents=True, exist_ok=existing)
+    if os.name == "posix" and path.stat().st_mode & 0o077:
+        raise ValueError("Выберите новый или закрытый каталог для результатов.")
+    if any(path.iterdir()):
+        raise ValueError("Выберите пустой каталог для нового прогона.")
+
+
+def _required(root: Path, mode: str, names: list[str], inputs: dict) -> set[str]:
+    expected = {"trace.jsonl"} if mode == "native" else {name + ".zip" for name in names}
+    if mode == "chromium":
+        for name in names:
+            expected.update(
+                name + s for s in ("-assertions.json", "-console.jsonl", ".html", "-geometry.json")
+            )
+    if mode == "native":
+        inspected = {name for name in names if name != "file-dialog"}
+        if inputs.get("pitch_field") and inspected & {"card-front", "card-back"}:
+            expected.add("pitch-native-hosts.json")
+            for host in (
+                "layout-front",
+                "layout-back",
+                "reviewer-front",
+                "reviewer-back",
+                "disabled",
+                "typed",
+                "empty",
+                "multiple",
+            ):
+                inspected.add("pitch-" + host)
+                expected.add("pitch-" + host + ".png")
+        for scenario in inspected:
+            expected.update({scenario + ".html", scenario + "-geometry.json"})
+            observation = _read(root / (scenario + "-geometry.json"))
+            from .visual_inspection import check_geometry
+
+            check_geometry(observation)
+            if observation["contours"]:
+                expected.add(scenario + "-overlay.png")
+    return expected
+
+
+def _reference(path: Path, key: str) -> dict[str, Any]:
+    record = _read(path)
+    evidence = record.get("evidence")
+    if (
+        record.get("complete") is not True
+        or not isinstance(record.get(key), dict)
+        or record[key].get("version") != 1
+        or not record.get("chromium")
+        or not isinstance(evidence, dict)
+        or not evidence
+    ):
+        raise ValueError("Некорректный или незавершённый эталон.")
+    frames = record.get("frames", record.get("scenarios"))
+    if key == "identity":
+        if (
+            not isinstance(frames, dict)
+            or type(record[key].get("inspect")) is not bool
+            or not record.get("counts")
+            or "analysis.jsonl" not in evidence
+        ):
+            raise ValueError("Нет результатов эталонного анализа.")
+        for index, frame in frames.items():
+            if (
+                not isinstance(frame, dict)
+                or frame.get("complete") is not True
+                or frame.get("passed") is not True
+                or type(frame.get("instances")) is not int
+                or frame["instances"] < 0
+                or not isinstance(frame.get("files"), dict)
+            ):
+                raise ValueError("Не подтверждён эталонный кадр.")
+            required = render_files(record[key]["inspect"], frame["instances"])
+            if not required <= frame["files"].keys() or any(
+                evidence.get(f"{index}/{name}") != frame["files"][name] for name in required
+            ):
+                raise ValueError("Неполный комплект файлов кадра.")
+    elif (
+        not isinstance(frames, list)
+        or not frames
+        or not all(isinstance(item, dict) for item in frames)
+    ):
+        raise ValueError("Нет подтверждённых кадров захвата.")
+    if key == "replay":
+        for frame in frames:
+            if (
+                not isinstance(frame.get("file"), str)
+                or not _digest(frame.get("sha256"))
+                or evidence.get(frame["file"]) != frame["sha256"]
+            ):
+                raise ValueError("Нет подтверждения снимка эталона.")
+    for name, digest in evidence.items():
+        target = path.parent / name
+        if (
+            Path(name).is_absolute()
+            or ".." in Path(name).parts
+            or not _digest(digest)
+            or not target.resolve().is_relative_to(path.parent.resolve())
+            or not target.is_file()
+            or _sha(target) != digest
+        ):
+            raise ValueError("Не подтверждены материалы эталона.")
+    return record
+
+
+def render_files(inspect: bool, instances: int) -> set[str]:
+    required = {"index.html", "clean.png", "console.json"}
+    if inspect:
+        required.update({"geometry.json", "dom.html", "playwright.zip"})
+        if instances:
+            required.add("overlay.png")
+    return required
+
+
+def _image_id(args: argparse.Namespace) -> str:
+    docker = ["wsl.exe", "-d", args.wsl, "--exec", "docker"] if args.wsl else ["docker"]
+    image = subprocess.check_output(
+        [*docker, "image", "inspect", "--format", "{{.Id}}", args.image or ""],
+        timeout=15,
+        text=True,
+    ).strip()
+    if not re.fullmatch("sha256:[0-9a-f]{64}", image):
+        raise ValueError("Не подтверждён идентификатор образа.")
+    return image
+
+
 def _capture(args: argparse.Namespace) -> None:
     available = SCENARIOS | (NATIVE_SCENARIOS if args.mode == "native" else {})
     names = list(available) if args.scenarios == ["all"] else args.scenarios
@@ -291,9 +430,7 @@ def _capture(args: argparse.Namespace) -> None:
         raise ValueError(f"Выберите уникальные доступные сценарии: {', '.join(available)}")
     if args.command == "capture" and len(names) != 1:
         raise ValueError("Для команды capture нужно выбрать ровно один сценарий.")
-    width, height = args.viewport
-    if not (430 <= width <= 2400 and 390 <= height <= 1800 and 72 <= args.dpi <= 192):
-        raise ValueError("Допустимы размеры 430×390–2400×1800 и DPI от 72 до 192.")
+    width, height = _viewport(args)
     if args.mode != "native" and (args.font or args.anki_dark):
         raise ValueError("Параметры --font и --anki-dark применяются в режиме native.")
     inputs = _inputs(args.inputs)
@@ -318,6 +455,7 @@ def _capture(args: argparse.Namespace) -> None:
         )
     ):
         raise ValueError("Для 1–500 повторов нужны native, --inspect, pitch_field и card-back.")
+    reference = None
     replay = None
     if getattr(args, "inspect", False) or getattr(args, "verify", None):
         replay = dict(
@@ -328,7 +466,7 @@ def _capture(args: argparse.Namespace) -> None:
             dpi=args.dpi,
             viewport=[width, height],
             dark=args.anki_dark,
-            image=args.image,
+            image=_image_id(args) if args.mode == "native" else None,
             configuration={
                 name: _sha(args.bundle / name)
                 for name in ("index.html", "configuration.js", "configuration.css")
@@ -342,12 +480,18 @@ def _capture(args: argparse.Namespace) -> None:
                 if k != "wheelhouse"
             },
         )
-        if args.verify and _read(args.verify).get("replay") != replay:
+        if args.mode == "native":
+            args.image = replay["image"]
+        reference = _reference(args.verify, "replay") if args.verify else None
+        if reference and reference["replay"] != replay:
             raise ValueError("Входы или условия повторения отличаются.")
+    if reference:
+        args.inspect = True
+        required = _required(args.verify.parent, args.mode, names, inputs)
+        if not required <= reference["evidence"].keys():
+            raise ValueError("Нет обязательных материалов эталона.")
     source = _source_state()
-    args.output.mkdir(parents=True, exist_ok=True)
-    if any(args.output.iterdir()):
-        raise ValueError("Выберите пустой каталог для нового прогона.")
+    _new_directory(args.output, existing=True)
     if getattr(args, "inspect", False):
         (args.output / "summary.json").write_text(
             json.dumps(dict(version=1, complete=False, mode=args.mode, requested=names)), "utf-8"
@@ -390,28 +534,58 @@ def _capture(args: argparse.Namespace) -> None:
                     ):
                         raise ValueError(f"Файл {name} не совпадает с ресурсом указанного колеса.")
             details["wheel_sha256"] = sha256(wheel).hexdigest()
+    if reference:
+        host = (
+            "os",
+            "chromium",
+            "anki",
+            "qt",
+            "pyqt",
+            "python",
+            "webengine",
+            "host_theme",
+            "playwright",
+            "input_sha256",
+            "bundle",
+            "card_bundle",
+            "bundle_sha256",
+            "font_sha256",
+            "query_sha256",
+        )
+
+        def observed(data: dict) -> list:
+            return [
+                [
+                    frame.get(k)
+                    for k in (
+                        "scenario",
+                        "viewport",
+                        "dpr",
+                        "dpi",
+                        "effective_theme",
+                        "glyph_family",
+                        "font",
+                        "request_sha256",
+                    )
+                ]
+                for frame in data.get("frames", data.get("scenarios", []))
+            ]
+
+        if any(reference.get(key) != details.get(key) for key in host) or observed(
+            reference
+        ) != observed(details):
+            raise ValueError("Фактические условия повторения отличаются.")
+    for frame in details.get("frames", details.get("scenarios", [])):
+        frame.update(passed=True, complete=True)
+    details["verification"] = "matched" if reference else "unchecked"
     if getattr(args, "inspect", False):
         details["replay"] = replay
         details["evidence"] = {
             p.name: _sha(p)
             for p in args.output.iterdir()
-            if p.suffix in {".jsonl", ".zip", ".html"}
-            or p.name.endswith("-assertions.json")
-            or "geometry" in p.name
-            or "overlay" in p.name
+            if p.is_file() and p.name != "summary.json"
         }
-        expected = {"trace.jsonl"} if args.mode == "native" else {name + ".zip" for name in names}
-        if args.mode == "chromium":
-            for name in names:
-                expected.update(
-                    name + s
-                    for s in ("-assertions.json", "-console.jsonl", ".html", "-geometry.json")
-                )
-        if args.mode == "native":
-            for scenario in set(names) & {"card-front", "card-back"}:
-                expected.update(
-                    scenario + suffix for suffix in (".html", "-geometry.json", "-overlay.png")
-                )
+        expected = _required(args.output, args.mode, names, inputs)
         if not expected <= details["evidence"].keys():
             raise ValueError("Нет диагностических материалов.")
     report_path = args.output / "capture.json"
@@ -853,6 +1027,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     batch.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command in {"render", "render-batch", "capture", "capture-batch", "card-batch"}:
+            args.output = local_path(args.output, directory=True)
+        if args.command in {"render", "render-batch"}:
+            for key in ("config", "input", "css", "verify", "data_dir"):
+                if value := getattr(args, key, None):
+                    setattr(args, key, local_path(value, directory=key == "data_dir"))
         match args.command:
             case "doctor":
                 _doctor(args)
@@ -874,7 +1054,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                 _card_batch(args)
             case _:
                 _capture(args)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (
+        OSError,
+        ValueError,
+        argparse.ArgumentTypeError,
+        ConfigError,
+        subprocess.SubprocessError,
+    ) as error:
         parser.exit(1, f"Ошибка визуальной проверки: {error}\n")
 
 

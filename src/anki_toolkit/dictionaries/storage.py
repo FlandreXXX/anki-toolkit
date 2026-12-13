@@ -720,8 +720,6 @@ def check_markers(db: sqlite3.Connection) -> None:
     installed = dict(db.execute("SELECT id, token FROM main.sources"))
     indexed = markers(db)
     if trace := active_trace.get():
-        from hashlib import sha256
-
         trace.event(
             "dictionary",
             "markers",

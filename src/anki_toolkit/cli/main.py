@@ -15,7 +15,7 @@ from anki_toolkit.core.config import Config, default_config, load_config_file
 from anki_toolkit.core.errors import ConfigError
 
 from . import dictionary, pitch
-from .arguments import local_path
+from .arguments import InvalidInput, local_path
 
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
@@ -377,7 +377,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except argparse.ArgumentTypeError as error:
         sys.stderr.write(f"{error}\n")
         return EXIT_USAGE_ERROR
-    except (ValueError, RecursionError, OverflowError):
+    except InvalidInput:
         _print_json({"version": 1, "error": "invalid_input"})
         return 5
     except (OSError, KeyboardInterrupt):

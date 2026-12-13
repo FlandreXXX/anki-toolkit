@@ -600,7 +600,7 @@ def register(
 
     def show(html: str, card: Any, context: str) -> str:
         if trace := active_trace.get():
-            with operation("card", "show", source="anki"):
+            with operation("card", "show", source="anki") as show_id:
                 result = _render_side(html, card, context, renderer, get_config, get_path)
                 trace.event(
                     "card",
@@ -610,6 +610,7 @@ def register(
                     context=context,
                     **({"before": html, "after": result} if trace.detailed else {}),
                 )
+                trace.show.set((context, show_id))
                 return result
         return _render_side(html, card, context, renderer, get_config, get_path)
 

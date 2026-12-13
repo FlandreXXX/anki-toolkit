@@ -2,68 +2,127 @@
 
 import argparse
 import json
+import platform
 from collections import Counter
 from dataclasses import replace
 from hashlib import sha256
 from html import escape
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import BrowserContext, sync_playwright
+from playwright.sync_api import BrowserContext, Error, sync_playwright
 
 from anki_toolkit import __version__, default_config
-from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+from anki_toolkit.anki.card_pitch import (
+    ASSET_NAMES,
+    CardPitch,
+    _check_size,
+    _reading,
+    pending_field,
+)
 from anki_toolkit.cli import pitch
 from anki_toolkit.cli.engineering import requests
 from anki_toolkit.core.config import load_config_file
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
+from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis
 
-from .visual import _read, _sha, _source_state
-from .visual_inspection import GEOMETRY, OBSERVE, OVERLAY
+from .visual import _new_directory, _reference, _sha, _source_state, _viewport, render_files
+from .visual_inspection import GEOMETRY, OBSERVE, OVERLAY, Messages, check_geometry
 
 
 def _write(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2), "utf-8")
 
 
-def _frame(context: BrowserContext, folder: Path, html: str, inspect: bool) -> dict[str, Any]:
-    folder.mkdir()
+def _expected(result: Analysis | RequestAnalysis, value: str, enabled: bool) -> list[dict]:
+    if not enabled:
+        return []
+    try:
+        _check_size(value)
+    except ValueError:
+        return []
+    items = result.analyses if isinstance(result, RequestAnalysis) else (result,)
+    return [
+        dict(morae=list(row.morae), tones=list(row.tones), following=row.following)
+        for row in map(_reading, items)
+        if row.tones
+    ]
+
+
+def _frame(
+    context: BrowserContext, folder: Path, html: str, inspect: bool, expected: list[dict]
+) -> dict[str, Any]:
+    folder.mkdir(mode=0o700)
     target = folder / "index.html"
     target.write_text(html, "utf-8")
     page = context.new_page()
-    errors: list[str] = []
-    page.on("pageerror", lambda e: errors.append(str(e)[:1024]) if len(errors) < 32 else None)
+    errors = Messages()
+    console = Messages()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: console.append(message.text))
     if inspect:
         context.tracing.start(snapshots=True, screenshots=True)
+    passed = False
+    geometry = {}
     try:
-        if inspect:
-            page.add_init_script(OBSERVE)
+        page.add_init_script(OBSERVE)
         page.goto(target.resolve().as_uri())
         page.evaluate("document.fonts.ready")
-        page.wait_for_function("""() => [...document.querySelectorAll('[data-atk-pitch]')]
-            .every(root=>root.querySelector('.atk-contour-line path'))""")
         page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
         page.screenshot(path=folder / "clean.png")
+        geometry = page.evaluate(GEOMETRY)
         if inspect:
-            geometry = page.evaluate(GEOMETRY)
             _write(folder / "geometry.json", geometry)
-            if not all(c.get("measurement") for c in geometry["contours"]):
-                raise ValueError("Нет измерений контура.")
-            if geometry["truncated"]:
-                raise ValueError("Лимит событий WebView.")
+            (folder / "dom.html").write_text(page.content(), "utf-8")
+        actual = geometry["contours"]
+        if (
+            len(expected) != len(actual)
+            or page.locator("[data-atk-pitch]").count() != len(expected)
+            or page.locator("[data-atk-pitch-field]").count()
+        ):
+            raise ValueError("Число подстановок расходится с результатом анализа.")
+        for item, wanted in zip(actual, expected, strict=True):
+            if (
+                not item["data"]
+                or any(item["data"].get(k) != v for k, v in wanted.items())
+                or [g["text"] for g in item["glyphs"]] != wanted["morae"]
+            ):
+                raise ValueError("Данные подстановки расходятся с результатом анализа.")
+        if errors.lines:
+            raise ValueError("Ошибка страницы.")
+        passed = True
+        check_geometry(geometry)
+        if inspect and actual:
             page.evaluate(OVERLAY)
             page.screenshot(path=folder / "overlay.png")
-        if errors:
-            raise ValueError("Ошибка страницы.")
     finally:
         try:
             if inspect:
-                _write(folder / "console.json", dict(errors=errors))
                 context.tracing.stop(path=folder / "playwright.zip")
         finally:
             page.close()
-    return {f.name: _sha(f) for f in folder.iterdir()}
+            truncated = errors.truncated or console.truncated or geometry.get("truncated", False)
+            _write(
+                folder / "console.json",
+                dict(
+                    errors=errors.lines, console=console.lines, truncated=truncated, passed=passed
+                ),
+            )
+    if truncated or errors.lines:
+        raise ValueError("Неполный журнал или ошибка страницы.")
+    required = render_files(inspect, len(expected))
+    return {name: _sha(folder / name) for name in sorted(required)}
+
+
+def _sources(service: DictionaryService) -> dict:
+    with service.pitch_snapshot() as snapshot:
+        generation = sha256(repr(snapshot.generation).encode()).hexdigest()
+    return dict(
+        generation=generation,
+        archives=[[s.archive.sha256, s.priority, s.state] for s in service.list()],
+    )
 
 
 def render_queries(args: argparse.Namespace) -> None:
@@ -73,24 +132,27 @@ def render_queries(args: argparse.Namespace) -> None:
     if not data:
         raise ValueError("Укажите каталог данных.")
     path = Path(data).resolve()
-    width, height = args.viewport
-    if not (430 <= width <= 2400 and 390 <= height <= 1800 and 72 <= args.dpi <= 192):
-        raise ValueError("Недопустимый размер кадра.")
+    width, height = _viewport(args)
     single = args.command == "render"
     rows = [("1", args.query)] if single else requests(args.input)
     bundle = resources_dir() / "card-pitch"
-    assets = {name: (bundle / name).read_bytes() for name in ("card-pitch.css", "card-pitch.js")}
+    assets = {name: (bundle / name).read_bytes() for name in ASSET_NAMES}
     if args.css:
         assets["custom.css"] = args.css.read_bytes()
     settings = config.to_mapping()
     settings["dictionaries"]["data_dir"] = None
     service = DictionaryService(path)
     try:
-        sources = [(item.archive.sha256, item.priority, item.state) for item in service.list()]
+        sources = _sources(service)
     except DictionaryError as error:
-        raise ValueError(error.kind) from error
+        raise ValueError(error.message) from error
     identity = dict(
         version=1,
+        mode=args.command,
+        inspect=args.inspect,
+        select=getattr(args, "select", []),
+        os=platform.platform(),
+        playwright=version("playwright"),
         product=__version__,
         settings=settings,
         viewport=args.viewport,
@@ -99,9 +161,10 @@ def render_queries(args: argparse.Namespace) -> None:
         sources=sources,
         input=sha256(args.query.encode()).hexdigest() if single else _sha(args.input),
     )
-    if args.verify and _read(args.verify).get("identity") != json.loads(json.dumps(identity)):
+    reference = _reference(args.verify, "identity") if args.verify else None
+    if reference and reference["identity"] != json.loads(json.dumps(identity)):
         raise ValueError("Условия повторения отличаются.")
-    output.mkdir(parents=True)
+    _new_directory(output)
     for name, value in assets.items():
         (output / name).write_bytes(value)
     css = '<link rel="stylesheet" href="../custom.css">' if args.css else ""
@@ -117,7 +180,7 @@ def render_queries(args: argparse.Namespace) -> None:
         ):
             browser = pw.chromium.launch()
             report["chromium"] = browser.version
-            if args.verify and _read(args.verify).get("chromium") != browser.version:
+            if reference and reference.get("chromium") != browser.version:
                 raise ValueError("Другая версия Chromium.")
             context = browser.new_context(
                 viewport={"width": width, "height": height},
@@ -149,8 +212,16 @@ def render_queries(args: argparse.Namespace) -> None:
                     + body
                     + "</main>"
                 )
-                files = _frame(context, output / str(i), html, args.inspect)
-                report["frames"][str(i)] = dict(id=key, files=files)
+                expected = _expected(result, value, config.pitch_accent.enabled)
+                files = _frame(context, output / str(i), html, args.inspect, expected)
+                report["frames"][str(i)] = dict(
+                    id=key,
+                    files=files,
+                    status=result.status,
+                    instances=len(expected),
+                    passed=True,
+                    complete=True,
+                )
             browser.close()
         if not counts or (
             not single and set(args.select) - {x["id"] for x in report["frames"].values()}
@@ -158,9 +229,26 @@ def render_queries(args: argparse.Namespace) -> None:
             raise ValueError("Нет заданных запросов.")
         if not single and identity["input"] != _sha(args.input):
             raise ValueError("Входной файл изменился во время анализа.")
-        if sources != [(s.archive.sha256, s.priority, s.state) for s in service.list()]:
+        if sources != _sources(service):
             raise ValueError("Словари изменились во время анализа.")
+        if reference:
+
+            def observed(frames: dict) -> list:
+                return [
+                    (i, v.get("id"), v.get("status"), v.get("instances")) for i, v in frames.items()
+                ]
+
+            if reference["counts"] != counts or observed(reference["frames"]) != observed(
+                report["frames"]
+            ):
+                raise ValueError("Не совпадают результаты и выборка повторного анализа.")
+        report["verification"] = "matched" if reference else "unchecked"
         report["complete"] = True
+    except (Error, DictionaryError) as error:
+        raise ValueError(f"Ошибка рендера: {error}") from error
     finally:
+        report["evidence"] = {
+            p.relative_to(output).as_posix(): _sha(p) for p in output.rglob("*") if p.is_file()
+        }
         _write(output / "summary.json", report)
     print(json.dumps(dict(version=1, counts=counts, frames=len(report["frames"]))))

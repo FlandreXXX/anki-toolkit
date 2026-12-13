@@ -16,11 +16,17 @@ def test_settings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "settings.json"
     args = ["--config", str(path), "--json"]
     assert main(["config", "set", "display.outline_width", "3.5", *args]) == 0
+    from anki_toolkit import default_config
+
+    radius = default_config().display.corner_radius
+    assert main(["config", "set", "display.corner_radius", str(radius + 1), *args]) == 0
     before = path.read_bytes()
+    assert json.loads(before)["display"]["corner_radius"] == radius + 1
     assert main(["config", "set", "display.outline_width", "true", *args]) == 1
     assert path.read_bytes() == before
     assert main(["config", "reset", "display.corner_radius", *args]) == 0
     assert json.loads(path.read_bytes())["display"]["outline_width"] == 3.5
+    assert json.loads(path.read_bytes())["display"]["corner_radius"] == radius
     capsys.readouterr()
     assert main(["doctor", "--json"]) == 4
     assert json.loads(capsys.readouterr().out)["reason"] == "not_configured"
@@ -98,7 +104,13 @@ def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ] == rows
     events = list(map(json.loads, trace.read_bytes().splitlines()))
     assert events[-1]["complete"]
-    assert events[-1]["counts"]["sql.plan"] == 1
+    plans = [event for event in events[:-1] if event["name"] == "plan"]
+    assert plans and all(plan["fields"]["plan"] for plan in plans)
+    assert events[-1]["counts"]["sql.plan"] == len(plans)
+    assert events[0]["name"] == events[-2]["name"] == "row"
+    assert events[0]["span_id"] == events[-2]["span_id"]
+    assert all(plan["span_id"] == events[0]["span_id"] for plan in plans)
+    assert [event["sequence"] for event in events[:-1]] == list(range(1, len(events)))
     assert all(e["request_id"] == "0" for e in events[:-1])
     assert "雨" not in json.dumps(events, ensure_ascii=False)
     assert main(cmd) == 4
@@ -164,7 +176,7 @@ def test_doctor_and_private_trace(tmp_path: Path, capsys: pytest.CaptureFixture[
     common = ["--data-dir", str(db), "--config", str(config), "--json"]
     code = main(["doctor", *common])
     report = json.loads(capsys.readouterr().out)
-    assert code == (0 if report["ready"] else 4)
+    assert code == 0 and report["ready"] is True
     assert report["origins"]["display.outline_width"] == "file"
     assert report["origins"]["dictionaries.data_dir"] == "override"
     assert report["sources"][0]["state"] == "installed"
@@ -175,7 +187,10 @@ def test_doctor_and_private_trace(tmp_path: Path, capsys: pytest.CaptureFixture[
     )
     events = list(map(json.loads, trace.read_bytes().splitlines()))
     assert any(e.get("name") == "readings" for e in events)
-    assert any("雨" in str(e.get("fields")) for e in events)
+    candidates = next(e["fields"]["values"] for e in events if e.get("name") == "candidates")
+    assert candidates[0]["reading"] == "あめ" and candidates[0]["facts"][0]["origin"] == "user"
+    variant = next(e["fields"]["contour"] for e in events if e.get("name") == "variant")
+    assert variant["tones"] == ["H", "L"]
     assert events[-1]["complete"]
     assert current.get() is None
 
@@ -213,3 +228,150 @@ def test_path_redirect_after_parsing(tmp_path: Path, monkeypatch: pytest.MonkeyP
         change(args, config)
     assert not path.exists()
     assert not (tmp_path / "other.json").exists()
+
+
+@pytest.mark.parametrize("lexical", [True, False])
+def test_doctor_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    lexical: bool,
+) -> None:
+    from anki_toolkit.cli import engineering
+    from anki_toolkit.dictionaries.storage import INDEX_NAME
+    from tests.dictionary_fixtures import archive, index, jmdict_file, pitch
+
+    db = tmp_path / "db"
+    service = DictionaryService(db)
+    if lexical:
+        service.import_archive(jmdict_file(tmp_path / "dict.gz"))
+    else:
+        for i in ("one", "two"):
+            service.import_archive(archive(tmp_path / f"{i}.zip", index(i, title=i), [pitch()]))
+    args = ["doctor", "--data-dir", str(db), "--json"]
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    sources = result["sources"]
+    assert result["ready"] and len({s["id"] for s in sources}) == (1 if lexical else 2)
+    assert all(("readings" if lexical else "pitch") in s["capabilities"] for s in sources)
+    assert all(s["revision"] for s in sources)
+    with monkeypatch.context() as patch:
+        patch.setattr(engineering, "resources_dir", lambda: tmp_path / "absent")
+        assert main(args) == 4
+        report = json.loads(capsys.readouterr().out)
+        assert not report["ready"] and report["missing_resources"]
+    (db / INDEX_NAME).write_bytes(b"broken")
+    assert main(args) == 4
+    report = json.loads(capsys.readouterr().out)
+    assert not report["ready"] and report["reason"]
+
+
+def test_parallel_trace(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from anki_toolkit.core.diagnostics import Trace, operation
+
+    trace = Trace(limit=100)
+
+    def worker(number: int) -> None:
+        token = current.set(trace)
+        try:
+            with operation("bridge", "worker", str(number)):
+                for _ in range(20):
+                    trace.event("sql", "plan")
+        finally:
+            current.reset(token)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, range(16)))
+    path = tmp_path / "events"
+    trace.save(path)
+    *events, summary = map(json.loads, path.read_bytes().splitlines())
+    assert [row["sequence"] for row in events] == list(range(1, 101))
+    assert len({(row["request_id"], row["span_id"]) for row in events}) == len(
+        {row["request_id"] for row in events}
+    )
+    assert summary["counts"] == {"bridge.worker": 32, "sql.plan": 320}
+    assert summary["dropped"] == 252 and not summary["complete"]
+
+
+def test_unexpected_error_is_not_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from anki_toolkit.cli import pitch
+
+    def defect(*args):
+        raise ValueError("дефект")
+
+    monkeypatch.setattr(pitch, "run", defect)
+    source = tmp_path / "in"
+    source.write_text(json.dumps(dict(id="a", query="?")), "utf-8")
+    for args in (
+        ["analyze", "?"],
+        ["analyze-batch", "--input", str(source), "--output", str(tmp_path / "out")],
+    ):
+        with pytest.raises(ValueError, match="дефект"):
+            main(["pitch", *args, "--json"])
+        assert not capsys.readouterr().out
+
+
+def test_observation_limits_and_pending(tmp_path: Path) -> None:
+    from anki_toolkit.core.diagnostics import Trace
+    from tests.e2e.visual_inspection import Messages, check_geometry
+
+    logs = Messages()
+    for _ in range(129):
+        logs.append("ok")
+    assert len(logs.lines) == 128 and logs.truncated
+    logs = Messages()
+    logs.append("x" * 1025)
+    assert logs.truncated and len(logs.lines[0]) == 1024
+    with pytest.raises(ValueError, match="Усечён"):
+        check_geometry({"truncated": True})
+    trace = Trace()
+    for window in ("first", "second"):
+        trace.event("bridge", "start", window=window, rid=1)
+    trace.event("bridge", "finish", window="first", rid=1)
+    path = tmp_path / "trace"
+    trace.save(path)
+    *rows, summary = map(json.loads, path.read_bytes().splitlines())
+    assert rows[0]["request_id"] != rows[1]["request_id"]
+    assert summary["pending"] == 1 and not summary["complete"] and summary["dropped"] == 0
+
+
+def test_private_outputs(tmp_path: Path) -> None:
+    import os
+
+    from tests.e2e.visual import _new_directory
+
+    if os.name != "posix":
+        pytest.skip("Проверка прав POSIX.")
+    path = tmp_path / "trace"
+    profile = tmp_path / "profile"
+    assert (
+        main(["pitch", "analyze", "?", "--trace-output", str(path), "--profile", str(profile)]) == 5
+    )
+    folder = tmp_path / "capture"
+    _new_directory(folder)
+    for artifact in (folder, path, profile):
+        assert artifact.stat().st_mode & 0o077 == 0
+    before = path.stat().st_mode
+    assert main(["pitch", "analyze", "?", "--trace-output", str(path)]) == 4
+    assert path.stat().st_mode == before
+
+
+def test_visual_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.e2e.visual import main as visual
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    for args in (
+        ["render", "?", "--output", "../outside"],
+        ["render-batch", "--input", "../input", "--output", "child"],
+    ):
+        with pytest.raises(SystemExit) as failure:
+            visual(args)
+        assert failure.value.code == 1
+    assert not (tmp_path / "outside").exists()
+    assert not (work / "child").exists()

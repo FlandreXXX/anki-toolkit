@@ -3,19 +3,20 @@
 import argparse
 import cProfile
 import json
+import marshal
 import sys
 import tracemalloc
 from collections.abc import Callable
 from time import perf_counter_ns, process_time_ns
 
-from anki_toolkit.core.diagnostics import Trace, current, operation
+from anki_toolkit.core.diagnostics import Trace, current, operation, private_opener
 
-from .arguments import local_path
+from .arguments import InvalidInput, local_path
 
 
 def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) -> int:
-    if not 1 <= args.trace_limit <= 1000000 or not 1 <= args.trace_bytes <= 67108864:
-        raise ValueError
+    if not 1 <= args.trace_limit <= 1000000 or not 1 <= args.trace_bytes <= 64 * 1024**2:
+        raise InvalidInput
     trace = (
         Trace(
             detailed=args.detailed,
@@ -31,8 +32,8 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
     profiler = None
     if args.profile:
         if tracemalloc.is_tracing() or sys.getprofile():
-            raise ValueError
-        local_path(args.profile).mkdir()
+            raise InvalidInput
+        local_path(args.profile).mkdir(mode=0o700)
         profiler = cProfile.Profile(timer=process_time_ns, timeunit=1e-9)
     token = current.set(trace)
     started = perf_counter_ns()
@@ -56,7 +57,9 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
         if trace:
             trace.save(local_path(args.trace_output))
     if profiler:
-        profiler.dump_stats(str(args.profile / "profile.prof"))
+        with open(local_path(args.profile / "profile.prof"), "xb", opener=private_opener) as file:
+            profiler.create_stats()
+            marshal.dump(profiler.stats, file)
         rows = sorted(profiler.getstats(), key=lambda row: row.inlinetime, reverse=True)
         top = [
             {
@@ -66,8 +69,10 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
             }
             for row in rows[:15]
         ]
-        (args.profile / "summary.json").write_text(
-            json.dumps(
+        with open(
+            local_path(args.profile / "summary.json"), "x", encoding="utf8", opener=private_opener
+        ) as stream:
+            json.dump(
                 {
                     "version": 1,
                     "boundary": args.pitch_command,
@@ -75,8 +80,7 @@ def observe(args: argparse.Namespace, run: Callable[[argparse.Namespace], int]) 
                     "python_bytes": used,
                     "peak_bytes": peak,
                     "top": top,
-                }
-            ),
-            encoding="utf-8",
-        )
+                },
+                stream,
+            )
     return code

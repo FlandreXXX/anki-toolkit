@@ -162,9 +162,14 @@ def test_tracing(benchmark: BenchmarkFixture, service: DictionaryService, enable
     assert benchmark(run).status == "found"
 
 
+@pytest.mark.parametrize("mixed", [False, True])
 @pytest.mark.parametrize("batched", [True, False])
 def test_cli_series(
-    benchmark: BenchmarkFixture, tmp_path: Path, service: DictionaryService, batched: bool
+    benchmark: BenchmarkFixture,
+    tmp_path: Path,
+    service: DictionaryService,
+    batched: bool,
+    mixed: bool,
 ) -> None:
     from contextlib import redirect_stdout
     from io import StringIO
@@ -173,12 +178,23 @@ def test_cli_series(
 
     path = tmp_path / "queries.jsonl"
     output = tmp_path / "out.jsonl"
-    size = 16
+    values = (
+        [_VALUE, "{お嬢さん}", "*{お嬢さん}", "おじょうさん,おじょ{お嬢さん}"] * 4
+        if mixed
+        else [_VALUE] * 16
+    )
+    size = len(values)
     path.write_text(
-        "".join(json.dumps(dict(id=str(i), query=_VALUE)) + "\n" for i in range(size)), "utf-8"
+        "".join(json.dumps(dict(id=str(i), query=value)) + "\n" for i, value in enumerate(values)),
+        "utf-8",
     )
     common = ["--data-dir", str(tmp_path / "dictionary"), "--json"]
-    benchmark.extra_info.update(sample_size=size, mode="cli_in_process")
+    benchmark.extra_info.update(
+        sample_size=size,
+        mode="cli_in_process",
+        mixed=mixed,
+        output="jsonl" if batched else "StringIO",
+    )
 
     def run() -> int:
         with redirect_stdout(StringIO()):
@@ -195,6 +211,6 @@ def test_cli_series(
                         *common,
                     ]
                 )
-            return max(main(["pitch", "analyze", _VALUE, *common]) for _ in range(size))
+            return max(main(["pitch", "analyze", value, *common]) for value in values)
 
     assert benchmark(run) == 0

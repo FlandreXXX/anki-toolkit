@@ -1,6 +1,6 @@
 """Предметный анализ с точным поиском и выбором словарного варианта."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal, Protocol
 
 from anki_toolkit.core.diagnostics import current as active_trace
@@ -131,6 +131,7 @@ def _choose(
     variants = tuple(_interpret_match(match, len(morae)) for match in lookup.matches)
     selected = select_variant(variants)
     if trace := active_trace.get():
+        contour = variants[selected].contour if selected is not None else None
         trace.event(
             "pitch",
             "variant",
@@ -138,7 +139,7 @@ def _choose(
             index=selected,
             priorities=[item.match.priority for item in variants],
             sources=[item.match.source_id for item in variants] if trace.detailed else None,
-            contour=variants[selected].contour if selected is not None and trace.detailed else None,
+            contour=asdict(contour) if contour is not None and trace.detailed else None,
         )
     if selected is None:
         return Analysis(

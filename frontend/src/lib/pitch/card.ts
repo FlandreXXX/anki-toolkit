@@ -32,11 +32,10 @@ export function effectiveStyle(root: HTMLElement, saved: ContourStyle & { adapti
     padding: number('padding', displayRanges.padding, size('padding')),
     fontScale: scale,
   };
-  inspectPitch('css', resolved);
   return resolved;
 }
 
-export function start(mountReading: (root: HTMLElement) => { update(): void; destroy(): void }) {
+export function start(mountReading: (root: HTMLElement) => { id: string; update(): void; destroy(): void }) {
   const container = document.getElementById('qa');
   if (!container) return;
   const qa = container;
@@ -46,13 +45,13 @@ export function start(mountReading: (root: HTMLElement) => { update(): void; des
       if (!qa.contains(root)) {
         mounted.delete(root);
         view.destroy();
-        inspectPitch('unmount');
+        inspectPitch('unmount', null, view.id);
       }
     }
     for (const root of qa.querySelectorAll<HTMLElement>(selector)) {
       try {
         const view = mounted.get(root) ?? mountReading(root);
-        inspectPitch(mounted.has(root) ? 'update' : 'mount');
+        inspectPitch(mounted.has(root) ? 'update' : 'mount', null, view.id);
         mounted.set(root, view);
         view.update();
       } catch (error) {

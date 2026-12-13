@@ -1,7 +1,7 @@
 """Выбор чтений по применимым значениям и лексическим пометам."""
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Literal, Protocol
 
 from anki_toolkit.core.diagnostics import current as active_trace
@@ -280,7 +280,7 @@ def _readings(
             reason,
             count=len(candidates),
             decisions=[item.decision for item in candidates],
-            values=candidates if trace.detailed else None,
+            values=[asdict(item) for item in candidates] if trace.detailed else None,
         )
     base = replace(base, candidates=candidates, reason=reason)
     if reason == "no_usable_reading":

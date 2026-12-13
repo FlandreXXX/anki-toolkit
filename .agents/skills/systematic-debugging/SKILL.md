@@ -33,15 +33,15 @@ Keep significant actions and results in the current context and, where needed, i
 
 ## Engineering diagnostics
 
-Run only the relevant probe. Use new private output paths and isolated data. Commands assume the configured development environment and inputs from [CLI](../../../docs/cli.md) and [visual testing](../../../docs/visual-testing.md).
+Run only the relevant probe. Use new output paths with restricted access and isolated data. Commands assume the configured development environment and inputs from [CLI](../../../docs/cli.md) and [visual testing](../../../docs/visual-testing.md).
 
 | Symptom | Probe | Read |
 | --- | --- | --- |
 | Missing reading or pitch | `anki-toolkit pitch analyze 'まゆげ{眉毛}' --data-dir "$data" --trace-output trace.jsonl --json` | parse, candidates, exact, variant, diagnostic, SQL plan and transaction |
-| Wrong substitution or stale card | `python -m tests.e2e.visual capture-batch --mode native --scenarios card-front card-back analysis --theme inherit --viewport 1152 832 --dpi 96 --inputs native.json --image "$image" --inspect --output native` | frame.show_id → show span → fields, projection, generation, cache and HTML |
-| Late bridge reply | Same native probe | Group bridge events by window and rid, inspect cancellation and close |
+| Incorrect field substitution or an outdated card display | `python -m tests.e2e.visual capture-batch --mode native --scenarios card-front card-back analysis --theme inherit --viewport 1152 832 --dpi 96 --inputs native.json --image "$image" --inspect --output native` | frame.show_id → show span → fields, projection, generation, cache and HTML |
+| Delayed response from the Anki bridge | Same native probe | Group events by `request_id` (window and request number). Check worker activity, cancellation, and how the UI handled the reply |
 | Geometry or font | `python -m tests.e2e.visual render 'まゆげ{眉毛}' --data-dir "$data" --inspect --output one` | instance, measurement, CSS, SVG, clean and overlay frames |
-| Latency or memory | Add `--profile profile` to the pitch probe | CPU top and Python peak in summary.json, native memory.rss separately |
-| Environment | `anki-toolkit doctor --data-dir "$data" --json`, `python -m tests.e2e.visual doctor --mode chromium` | package, origins, source states, browser launch |
+| Latency or memory | Add `--profile profile` to the pitch probe | Check `summary.json` for functions with the most CPU time and peak Python memory usage. Inspect `memory.rss` in the native trace for process memory |
+| Environment | `anki-toolkit doctor --data-dir "$data" --json`, `python -m tests.e2e.visual doctor --mode chromium` | Check the installed package, configuration sources, dictionary capabilities, and whether Chromium starts |
 
 Reject incomplete manifests and truncated evidence. Keep detailed traces and browser archives local.
