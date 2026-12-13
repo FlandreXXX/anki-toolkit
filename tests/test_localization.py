@@ -2,6 +2,8 @@
 
 import json
 import re
+import shutil
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 
@@ -64,6 +66,12 @@ def test_missing_translation(monkeypatch: pytest.MonkeyPatch) -> None:
     del sample["en"]
     assert label("exampleFallback", "zh-Hans") == "Оригинал"
     assert label("exampleFallback", "en") == "Оригинал"
+
+
+def test_web_formatter() -> None:
+    node = shutil.which("node")
+    assert node, "Для проверки форматирования нужен Node.js."
+    subprocess.run([node, str(Path(__file__).with_name("localization.mjs"))], check=True)
 
 
 def test_reasons_and_data_are_distinct() -> None:

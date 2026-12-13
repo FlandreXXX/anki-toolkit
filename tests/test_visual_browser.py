@@ -1836,7 +1836,8 @@ def test_host_settings(
         expect(page.locator("html")).to_have_attribute(
             "data-theme", "dark" if theme == "dark" else "light"
         )
-        assert before and result.get_attribute("data-request") == before
+        assert before
+        assert result.get_attribute("data-request") == before
         expect(page.locator("#analysis-input")).to_have_value("まゆげ{眉毛}")
         expect(page.locator("footer .discard-long")).to_have_count(0)
         analysis(surface, "語", "invalid_input", "raw")

@@ -149,7 +149,8 @@ def _open(
         try:
             if toolbar_frame:
                 action()
-                assert _qt.QApplication.activeModalWidget() is dialog
+                if _qt.QApplication.activeModalWidget() is not dialog:
+                    raise RuntimeError("Повторное открытие сменило активное окно конфигурации.")
             dialog.resize(*viewport)
             dialog.raise_()
             surface = QtSurface(dialog.web)
@@ -167,6 +168,7 @@ def _open(
                 dialog.done(0)
 
     if toolbar_frame:
+        _aqt.mw.resize(max(_aqt.mw.width(), viewport[0]), _aqt.mw.height())
         toolbar = _aqt.mw.toolbar
         bar = QtSurface(toolbar.web)
         for attempt in range(2):
@@ -176,6 +178,8 @@ def _open(
                 return link && sync && link.textContent.trim() === 'Anki Toolkit'
                     && document.querySelectorAll('#anki-toolkit-config').length === 1
                     && sync.nextElementSibling === link
+                    && sync.getBoundingClientRect().left >= 0
+                    && link.getBoundingClientRect().right <= window.innerWidth
                     && link.getBoundingClientRect().left >= sync.getBoundingClientRect().right;
             })()""")
             assert callable(toolbar.link_handlers["anki-toolkit-config"])

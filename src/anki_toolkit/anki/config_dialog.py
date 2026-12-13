@@ -85,6 +85,25 @@ def _initialize_defaults(path: Path) -> None:
             temporary.unlink()
 
 
+def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
+    try:
+        config = get_config()
+    except (ConfigError, ValueError) as error:
+        reason = error.message if isinstance(error, ConfigError) else str(error)
+        warning = translate(reason, host_locale(), "config")
+        if isinstance(error, ConfigError) and error.parameter:
+            warning = f"{error.parameter}: {warning}"
+        _utils.showWarning(warning, parent=_aqt.mw)
+        return None
+    if not all((_ASSETS / name).is_file() for name in _ASSET_NAMES):
+        _utils.showWarning(
+            translate("В установленной сборке отсутствуют ресурсы окна.", host_locale()),
+            parent=_aqt.mw,
+        )
+        return None
+    return config
+
+
 def register(module: str) -> None:
     manager = _aqt.mw.addonManager
     addon = manager.addonFromModule(module)
@@ -137,20 +156,8 @@ def register(module: str) -> None:
             active.raise_()
             active.activateWindow()
             return
-        try:
-            config = get_config()
-        except (ConfigError, ValueError) as error:
-            reason = error.message if isinstance(error, ConfigError) else str(error)
-            warning = translate(reason, host_locale(), "config")
-            if isinstance(error, ConfigError) and error.parameter:
-                warning = f"{error.parameter}: {warning}"
-            _utils.showWarning(warning, parent=_aqt.mw)
-            return
-        if not all((_ASSETS / name).is_file() for name in _ASSET_NAMES):
-            _utils.showWarning(
-                translate("В установленной сборке отсутствуют ресурсы окна.", host_locale()),
-                parent=_aqt.mw,
-            )
+        config = _config_for_window(get_config)
+        if config is None:
             return
         active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
         try:
