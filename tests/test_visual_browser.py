@@ -1536,7 +1536,8 @@ def test_render_selection(tmp_path: Path) -> None:
         ]
     )
     frame = json.loads((tmp_path / "disabled" / "summary.json").read_bytes())["frames"]["0"]
-    assert frame["status"] == "found" and frame["instances"] == 0
+    assert frame["status"] == "found"
+    assert frame["instances"] == 0
 
 
 def test_capture_reference(tmp_path: Path) -> None:

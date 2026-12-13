@@ -105,7 +105,8 @@ def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     events = list(map(json.loads, trace.read_bytes().splitlines()))
     assert events[-1]["complete"]
     plans = [event for event in events[:-1] if event["name"] == "plan"]
-    assert plans and all(plan["fields"]["plan"] for plan in plans)
+    assert plans
+    assert all(plan["fields"]["plan"] for plan in plans)
     assert events[-1]["counts"]["sql.plan"] == len(plans)
     assert events[0]["name"] == events[-2]["name"] == "row"
     assert events[0]["span_id"] == events[-2]["span_id"]
@@ -193,7 +194,8 @@ def test_doctor_and_private_trace(tmp_path: Path, capsys: pytest.CaptureFixture[
     common = ["--data-dir", str(db), "--config", str(config), "--json"]
     code = main(["doctor", *common])
     report = json.loads(capsys.readouterr().out)
-    assert code == 0 and report["ready"] is True
+    assert code == 0
+    assert report["ready"] is True
     assert report["origins"]["display.outline_width"] == "file"
     assert report["origins"]["dictionaries.data_dir"] == "override"
     assert report["sources"][0]["state"] == "installed"
@@ -205,7 +207,8 @@ def test_doctor_and_private_trace(tmp_path: Path, capsys: pytest.CaptureFixture[
     events = list(map(json.loads, trace.read_bytes().splitlines()))
     assert any(e.get("name") == "readings" for e in events)
     candidates = next(e["fields"]["values"] for e in events if e.get("name") == "candidates")
-    assert candidates[0]["reading"] == "あめ" and candidates[0]["facts"][0]["origin"] == "user"
+    assert candidates[0]["reading"] == "あめ"
+    assert candidates[0]["facts"][0]["origin"] == "user"
     variant = next(e["fields"]["contour"] for e in events if e.get("name") == "variant")
     assert variant["tones"] == ["H", "L"]
     assert events[-1]["complete"]
@@ -270,18 +273,21 @@ def test_doctor_sources(
     assert main(args) == 0
     result = json.loads(capsys.readouterr().out)
     sources = result["sources"]
-    assert result["ready"] and len({s["id"] for s in sources}) == (1 if lexical else 2)
+    assert result["ready"]
+    assert len({s["id"] for s in sources}) == (1 if lexical else 2)
     assert all(("readings" if lexical else "pitch") in s["capabilities"] for s in sources)
     assert all(s["revision"] for s in sources)
     with monkeypatch.context() as patch:
         patch.setattr(engineering, "resources_dir", lambda: tmp_path / "absent")
         assert main(args) == 4
         report = json.loads(capsys.readouterr().out)
-        assert not report["ready"] and report["missing_resources"]
+        assert not report["ready"]
+        assert report["missing_resources"]
     (db / INDEX_NAME).write_bytes(b"broken")
     assert main(args) == 4
     report = json.loads(capsys.readouterr().out)
-    assert not report["ready"] and report["reason"]
+    assert not report["ready"]
+    assert report["reason"]
 
 
 def test_parallel_trace(tmp_path: Path) -> None:
@@ -310,7 +316,8 @@ def test_parallel_trace(tmp_path: Path) -> None:
         {row["request_id"] for row in events}
     )
     assert summary["counts"] == {"bridge.worker": 32, "sql.plan": 320}
-    assert summary["dropped"] == 252 and not summary["complete"]
+    assert summary["dropped"] == 252
+    assert not summary["complete"]
 
 
 def test_unexpected_error_is_not_input(
@@ -340,10 +347,12 @@ def test_observation_limits_and_pending(tmp_path: Path) -> None:
     logs = Messages()
     for _ in range(129):
         logs.append("ok")
-    assert len(logs.lines) == 128 and logs.truncated
+    assert len(logs.lines) == 128
+    assert logs.truncated
     logs = Messages()
     logs.append("x" * 1025)
-    assert logs.truncated and len(logs.lines[0]) == 1024
+    assert logs.truncated
+    assert len(logs.lines[0]) == 1024
     with pytest.raises(ValueError, match="Усечён"):
         check_geometry({"truncated": True})
     trace = Trace()
@@ -354,7 +363,9 @@ def test_observation_limits_and_pending(tmp_path: Path) -> None:
     trace.save(path)
     *rows, summary = map(json.loads, path.read_bytes().splitlines())
     assert rows[0]["request_id"] != rows[1]["request_id"]
-    assert summary["pending"] == 1 and not summary["complete"] and summary["dropped"] == 0
+    assert summary["pending"] == 1
+    assert not summary["complete"]
+    assert summary["dropped"] == 0
 
 
 def test_private_outputs(tmp_path: Path) -> None:
