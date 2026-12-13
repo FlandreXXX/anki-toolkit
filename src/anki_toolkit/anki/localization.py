@@ -53,12 +53,23 @@ def label(key: str, locale: str) -> str:
     return item.get(locale) or item.get("en") or item["ru"]
 
 
+def _parameter(value: object, locale: str) -> object:
+    """Параметр-сообщение переводится рекурсивно, чтобы причина осталась понятной."""
+    if isinstance(value, Message):
+        return _projected(_KEYS.get(value.template) or "unexpected", locale, value.parameters)
+    return value
+
+
 def _projected(key: str | None, locale: str, parameters: dict[str, object] | None = None) -> str:
     if key is None or key not in MESSAGES:
         key = "unexpected"
     try:
         text = label(key, locale)
-        return text.format_map(parameters) if parameters else text
+        if not parameters:
+            return text
+        return text.format_map(
+            {name: _parameter(value, locale) for name, value in parameters.items()}
+        )
     except (KeyError, IndexError, ValueError):
         # Каталог повреждён или параметры не совпали с шаблоном: пользователь
         # получает общую диагностику, а не traceback и не обрывок шаблона.

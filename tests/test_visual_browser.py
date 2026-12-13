@@ -22,7 +22,14 @@ from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.storage import INDEX_NAME
 from tests.e2e import visual_browser
-from tests.e2e.visual_browser import URL, ChromiumSurface, Transport, provide_bundle, ready_frame
+from tests.e2e.visual_browser import (
+    URL,
+    ChromiumSurface,
+    Transport,
+    provide_bundle,
+    ready_frame,
+    scenario_transport,
+)
 from tests.e2e.visual_scenarios import (
     CUSTOM_COLORS,
     analysis,
@@ -1993,3 +2000,21 @@ def test_source_issue_keeps_the_machine_code_and_shows_a_description(
     reply = transport.send({"action": "sources", "args": {}})["value"]["sources"]
     assert [item["issue"] for item in reply[:2]] == ["storage_corrupt", "unknown_code"]
     assert [item["issueMessage"] for item in reply[:2]] == ["Хранилище повреждено.", "Неизвестен"]
+
+
+def test_progress_scenario_keeps_install_available(tmp_path: Path) -> None:
+    """Загрузка готовит собственный источник: реальные входы каталога не мешают."""
+    kanjium = archive(tmp_path / "kanjium.zip", dictionary_index("1"), [pitch(0)])
+    jmdict = jmdict_file(tmp_path / "jmdict.gz")
+    inputs = {"kanjium": str(kanjium), "jmdict": str(jmdict)}
+    shared = Transport(tmp_path / "shared", inputs)
+    installed = shared.send({"action": "sources", "args": {}})["value"]["sources"]
+    assert {item["id"]: item["state"] for item in installed}["jmdict"] == "installed"
+    progress = scenario_transport(tmp_path / "progress", "progress", inputs, "ru_RU")
+    assert progress is not None
+    states = {
+        item["id"]: item["state"]
+        for item in progress.send({"action": "sources", "args": {}})["value"]["sources"]
+    }
+    assert states["kanjium"] == states["jmdict"] == "absent"
+    assert progress.input_hashes == {}

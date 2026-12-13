@@ -66,6 +66,7 @@
   "emptyTerm": {"ru":"Укажите непустое написание.","en":"Spelling cannot be empty.","zh-Hans":"写法不能为空。"},
   "encrypted": {"ru":"Зашифрованные данные в ZIP не поддерживаются.","en":"Encrypted ZIP data is unsupported.","zh-Hans":"不支持加密的 ZIP 数据。"},
   "entities": {"ru":"Внешние и параметрические сущности запрещены.","en":"External and parameter entities are not allowed.","zh-Hans":"不允许外部实体和参数实体。"},
+  "entryContour": {"ru":"{term} — {reading}. {reason}","en":"{term} — {reading}. {reason}","zh-Hans":"{term} — {reading}。{reason}"},
   "entryNumber": {"ru":"Идентификатор статьи должен быть числовым.","en":"Entry ID must be numeric.","zh-Hans":"词条标识符必须为数字。"},
   "expanded": {"ru":"Превышен фактический распакованный объём.","en":"Actual uncompressed size exceeds the limit.","zh-Hans":"实际解压大小超限。"},
   "external": {"ru":"Встроенная схема содержит внешнюю ссылку.","en":"The built-in schema contains an external reference.","zh-Hans":"内置架构含外部引用。"},

@@ -3,7 +3,9 @@
 import json
 import re
 import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 
@@ -13,6 +15,8 @@ from anki_toolkit.anki import localization
 from anki_toolkit.anki.localization import MESSAGES, label, locale_for, localize, translate
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.errors import ConfigValueError, Message
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService
+from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
 
 # Та же грамматика имени параметра, что и `\{([A-Za-z_]\w*)\}` в format.ts:
 # первая буква ASCII, дальше ASCII-слово; `re.ASCII` не даёт кириллице совпасть.
@@ -203,3 +207,25 @@ def test_dynamic_diagnostic_preserves_protocol() -> None:
     assert error["parameter"] == "display.outline_width"
     assert error["message"] == "The value must be between 0.0 and 8.0."
     assert "диапазоне" in original["message"]
+
+
+def test_composite_user_diagnostic_keeps_its_reason(tmp_path: Path) -> None:
+    """Отказ по контуру сохраняет запись и объяснение на выбранном языке."""
+    service = DictionaryService(tmp_path)
+    service.save_user_entry("客", "きャく", ("HHL",))
+    with closing(sqlite3.connect(tmp_path / ARCHIVES_NAME)) as db, db:
+        db.execute("UPDATE sources SET manifest = json_remove(manifest, '$.user_contours')")
+    with pytest.raises(DictionaryError) as failure:
+        service.user_entries()
+    original = failure.value.to_json()
+    assert original["kind"] == "conflict"
+    assert "деления на моры" in str(original["message"])
+    for locale, reason in (
+        ("ru", "деления на моры"),
+        ("en", "mora segmentation version"),
+        ("zh-Hans", "分拍版本"),
+    ):
+        error = {"kind": original["kind"], "message": original["message"], "location": None}
+        message = localize({"ok": False, "error": error}, locale)["error"]["message"]
+        assert "客 — きャく" in message
+        assert reason in message

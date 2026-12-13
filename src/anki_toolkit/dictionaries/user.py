@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import IO
 
+from anki_toolkit.core.errors import Message
 from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.modules.pitch_accent.reading import parse_input, segment_morae
 from anki_toolkit.modules.pitch_accent.tones import (
@@ -107,8 +108,19 @@ class UserArchive:
                 try:
                     contour = interpret_stored(position, morae, self.semantics)
                 except ValueError as error:
+                    # Написание и чтение нужны пользователю для поиска записи, а причина
+                    # остаётся переводимой: оба уровня хранятся как Message.
                     raise DictionaryError(
-                        ErrorKind.CONFLICT, f"{item.term} — {item.reading}. {error}", SOURCE.id
+                        ErrorKind.CONFLICT,
+                        Message(
+                            "{term} — {reading}. {reason}",
+                            {
+                                "term": item.term,
+                                "reading": item.reading,
+                                "reason": Message(str(error), {}),
+                            },
+                        ),
+                        SOURCE.id,
                     ) from error
                 explicit = "".join(contour.tones) + (contour.following_tone or "")
                 try:

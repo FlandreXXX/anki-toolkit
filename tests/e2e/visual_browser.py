@@ -153,6 +153,22 @@ class Transport:
         return {"ok": True, "value": asdict(value) if isinstance(value, Config) else value}
 
 
+def scenario_transport(
+    work: Path, scenario: str, inputs: dict[str, Any], language: str
+) -> Transport | None:
+    """Собственный транспорт сценария: загрузка и изолированные данные ему не нужны общие."""
+    if scenario not in ISOLATED_SCENARIOS and scenario != "progress":
+        return None
+    root = work / scenario
+    active = Transport(
+        root, {"dark": inputs.get("dark", False), "empty": True, "language": language}
+    )
+    if scenario in ISOLATED_SCENARIOS:
+        active.input_hashes[scenario] = prepare_isolated(scenario, root)
+        active.origins[scenario] = "synthetic"
+    return active
+
+
 def sha(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
@@ -312,15 +328,7 @@ def capture(
         )
         provide_bundle(context, assets, lambda request: active.send(request), language)
         for scenario in scenarios:
-            active = transport
-            if scenario in ISOLATED_SCENARIOS:
-                root = Path(work) / scenario
-                digest = prepare_isolated(scenario, root)
-                active = Transport(
-                    root, {"dark": inputs.get("dark", False), "empty": True, "language": language}
-                )
-                active.input_hashes[scenario] = digest
-                active.origins[scenario] = "synthetic"
+            active = scenario_transport(Path(work), scenario, inputs, language) or transport
             page = context.new_page()
             inspect = inputs.get("inspect", False)
             passed = False
