@@ -168,6 +168,23 @@ def test_card_trace(tmp_path: Path) -> None:
     assert trace.counts["dictionary.exact"] == 2
 
 
+@pytest.fixture
+def doctor_resources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from anki_toolkit.anki.card_pitch import ASSET_NAMES
+    from anki_toolkit.cli import engineering
+
+    root = tmp_path / "resources"
+    for folder, names in (
+        ("configuration", ("configuration.js", "configuration.css", "index.html")),
+        ("card-pitch", ASSET_NAMES),
+    ):
+        (root / folder).mkdir(parents=True)
+        for name in names:
+            (root / folder / name).write_bytes(b"resource")
+    monkeypatch.setattr(engineering, "resources_dir", lambda: root)
+
+
+@pytest.mark.usefixtures("doctor_resources")
 def test_doctor_and_private_trace(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db = tmp_path / "data"
     DictionaryService(db).save_user_entry("雨", "あめ", (1,))
@@ -230,6 +247,7 @@ def test_path_redirect_after_parsing(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert not (tmp_path / "other.json").exists()
 
 
+@pytest.mark.usefixtures("doctor_resources")
 @pytest.mark.parametrize("lexical", [True, False])
 def test_doctor_sources(
     tmp_path: Path,
