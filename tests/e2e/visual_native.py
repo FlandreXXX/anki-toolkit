@@ -219,7 +219,7 @@ def _exercise_theme(surface: QtSurface) -> None:
     saved_width = stored["display"]["outline_width"]
     dark = theme.theme_manager.night_mode
     name = ui(surface, "exact").format(label=ui(surface, "width"))
-    field = f"input[aria-label={literal(name)}]"
+    field = f'input[aria-label="{name}"]'
     footer = "document.querySelector('.footer-note').textContent.trim()"
     numeric(surface, "width", "4.125")
     surface.wait(f"{footer} !== {literal(ui(surface, 'clean'))}")
@@ -242,8 +242,9 @@ def _exercise_theme(surface: QtSurface) -> None:
         assert manager.getConfig(_module)["display"]["outline_width"] == 4.125
         # Отмена после смены темы возвращает сохранённое значение.
         numeric(surface, "width", "6")
-        surface.click(f"footer button[aria-label={literal(ui(surface, 'discard'))}]")
-        button(surface, ui(surface, "discard"), '[role="alertdialog"] button')
+        discard = ui(surface, "discard")
+        surface.click(f'footer button[aria-label="{discard}"]')
+        button(surface, discard, '[role="alertdialog"] button')
         surface.wait(f"document.querySelector({literal(field)}).value === '4.125'")
         assert manager.getConfig(_module)["display"]["outline_width"] == 4.125
     finally:
@@ -253,9 +254,11 @@ def _exercise_theme(surface: QtSurface) -> None:
         surface.wait(f"document.documentElement.dataset.theme === {literal(target)}")
         # Возврат штатным сохранением: конфигурация Anki и снимок внутри Svelte
         # обновляются вместе, поэтому состояние снова становится чистым.
+        clean = literal(ui(surface, "clean"))
         numeric(surface, "width", str(saved_width))
-        button(surface, ui(surface, "save"))
-        surface.wait(f"{footer} === {literal(ui(surface, 'clean'))}")
+        if surface.evaluate(f"{footer} !== {clean}"):
+            button(surface, ui(surface, "save"))
+            surface.wait(f"{footer} === {clean}")
         assert manager.getConfig(_module) == stored
     surface.frame_ready()
 
@@ -268,7 +271,7 @@ def _reopen_keeps_draft(surface: QtSurface) -> None:
     stored = manager.getConfig(_module)
     saved_width = stored["display"]["outline_width"]
     name = ui(surface, "exact").format(label=ui(surface, "width"))
-    field = f"input[aria-label={literal(name)}]"
+    field = f'input[aria-label="{name}"]'
     footer = "document.querySelector('.footer-note').textContent.trim()"
     numeric(surface, "width", "5.5")
     surface.wait(f"document.querySelector({literal(field)}).value === '5.5'")

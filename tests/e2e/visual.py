@@ -123,6 +123,18 @@ def _inputs(file: Path | None) -> dict[str, Any]:
     return values
 
 
+def _mount_path(path: Path, root: str | None) -> str:
+    """Путь, видимый движку: префикс диска для удалённого Docker или исходный путь."""
+    resolved = path.resolve()
+    if not root:
+        return str(resolved)
+    drive = resolved.drive.rstrip(":")
+    if len(drive) != 1:
+        raise ValueError(f"Путь не виден удалённому движку без диска Windows: {resolved}")
+    rest = resolved.as_posix().split(":/", 1)[1]
+    return f"{root.rstrip('/')}/{drive.lower()}/{rest}"
+
+
 def _native(
     args: argparse.Namespace, settings: dict[str, Any], inputs: dict[str, Any]
 ) -> dict[str, Any]:
@@ -133,16 +145,11 @@ def _native(
     if missing:
         raise ValueError("В JSON входов не заданы: " + ", ".join(missing))
     output = args.output.resolve()
-    docker = ["docker"] if not args.wsl else ["wsl.exe", "-d", args.wsl, "--exec", "docker"]
+    docker = ["docker"]
     run_id = f"anki-toolkit-visual-{uuid4().hex[:12]}"
 
     def translate(path: Path) -> str:
-        if not args.wsl:
-            return str(path.resolve())
-        result = subprocess.check_output(
-            ["wsl.exe", "-d", args.wsl, "--exec", "wslpath", "-a", str(path.resolve())]
-        )
-        return result.decode("utf-8").strip()
+        return _mount_path(path, args.mount_root)
 
     reference = None
     if "crowdanki" in inputs:
@@ -443,9 +450,8 @@ def render_files(inspect: bool, instances: int) -> set[str]:
 
 
 def _image_id(args: argparse.Namespace) -> str:
-    docker = ["wsl.exe", "-d", args.wsl, "--exec", "docker"] if args.wsl else ["docker"]
     image = subprocess.check_output(
-        [*docker, "image", "inspect", "--format", "{{.Id}}", args.image or ""],
+        ["docker", "image", "inspect", "--format", "{{.Id}}", args.image or ""],
         timeout=15,
         text=True,
     ).strip()
@@ -1022,8 +1028,10 @@ def _doctor(args: argparse.Namespace) -> None:
         inputs = _inputs(args.inputs)
         required = ("anki", "wheel", "wheelhouse", "requirements", "kanjium", "jmdict", "package")
         missing = [key for key in required if key not in inputs or not inputs[key].exists()]
-        docker = ["wsl.exe", "-d", args.wsl, "--exec", "docker"] if args.wsl else ["docker"]
-        report.update(missing=missing, anki="unverified", wsl=bool(args.wsl))
+        docker = ["docker"]
+        report.update(
+            missing=missing, anki="unverified", mount_root=getattr(args, "mount_root", None)
+        )
         try:
             check = subprocess.run(
                 [*docker, "image", "inspect", args.image or ""], capture_output=True, timeout=15
@@ -1043,7 +1051,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     doctor.add_argument("--mode", choices=("chromium", "native"), required=True)
     doctor.add_argument("--image")
     doctor.add_argument("--inputs", type=Path)
-    doctor.add_argument("--wsl")
+    doctor.add_argument("--mount-root", help="префикс видимости диска Windows на движке")
     for mode in ("render", "render-batch"):
         render = commands.add_parser(mode, help="автономная карточка в Chromium")
         if mode == "render":
@@ -1083,7 +1091,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             "--verify", type=Path, help="сверить параметры предыдущего захвата"
         )
         capture_parser.add_argument("--image", help="образ Docker для native")
-        capture_parser.add_argument("--wsl", help="дистрибутив Docker при запуске из Windows")
+        capture_parser.add_argument(
+            "--mount-root", help="префикс видимости диска Windows на движке"
+        )
         capture_parser.add_argument("--font", type=Path, help="локальный файл шрифта для Xvfb")
         capture_parser.add_argument(
             "--anki-dark", action="store_true", help="тёмная тема Anki в чистом профиле native"

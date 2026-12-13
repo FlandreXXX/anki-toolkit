@@ -1,12 +1,13 @@
 """Проверки фиксации входов визуального прогона."""
 
 import json
+import sys
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
-from tests.e2e.visual import _sha, _snapshot_file, _write_card_batch
+from tests.e2e.visual import _mount_path, _sha, _snapshot_file, _write_card_batch
 
 
 def test_snapshot_keeps_hashed_bytes_after_source_changes(tmp_path: Path) -> None:
@@ -84,3 +85,14 @@ def test_review_repeats_require_inspection(tmp_path: Path, repeats: int) -> None
         )
     assert exc.value.code == 1
     assert not output.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Префикс диска задаётся только на Windows.")
+def test_native_mount_path_matches_engine_view(tmp_path: Path) -> None:
+    path = tmp_path / "visual"
+    assert _mount_path(path, None) == str(path.resolve())
+    mounted = _mount_path(path, "/mnt/")
+    drive, rest = path.as_posix().split(":/", 1)
+    assert mounted == f"/mnt/{drive.lower()}/{rest}"
+    with pytest.raises(ValueError):
+        _mount_path(Path("\\\\server\\share\\visual"), "/mnt")
