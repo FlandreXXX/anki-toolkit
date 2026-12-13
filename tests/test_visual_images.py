@@ -56,6 +56,7 @@ def test_rejects_empty_and_incompatible_frames(tmp_path: Path) -> None:
     ("scenario", "changes", "comparable", "rejection"),
     [
         ("appearance", {}, True, None),
+        ("analysis", {"request": "first/2"}, True, None),
         ("appearance", {"scenario": "words"}, False, "scenario"),
         ("appearance", {"viewport": [5, 3]}, False, "viewport"),
         ("appearance", {"dpr": 1.5}, False, "dpr"),

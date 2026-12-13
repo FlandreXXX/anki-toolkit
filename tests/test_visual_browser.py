@@ -1432,6 +1432,45 @@ def test_inspect_render(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     )
     assert (frame / "clean.png").read_bytes() != (frame / "overlay.png").read_bytes()
     assert (frame / "playwright.zip").is_file()
+
+    def tampered(index: int, kind: str, changes: dict) -> Path:
+        copy = tmp_path / f"tampered{index}"
+        copytree(out, copy)
+        target = copy / "0" / f"{kind}.json"
+        record = json.loads(target.read_bytes())
+        record.update(changes)
+        target.write_text(json.dumps(record), "utf8")
+        digest = sha256(target.read_bytes()).hexdigest()
+        summary = json.loads((copy / "summary.json").read_bytes())
+        summary["evidence"][f"0/{kind}.json"] = digest
+        summary["frames"]["0"]["files"][f"{kind}.json"] = digest
+        (copy / "summary.json").write_text(json.dumps(summary), "utf8")
+        return copy
+
+    for index, (kind, changes) in enumerate(
+        (
+            ("console", {"errors": ["boom"]}),
+            ("console", {"truncated": True}),
+            ("geometry", {"truncated": True}),
+        )
+    ):
+        copy = tampered(index, kind, changes)
+        with pytest.raises(SystemExit):
+            main([*args, str(tmp_path / f"refused{index}"), "--verify", str(copy / "summary.json")])
+    contradiction = tmp_path / "contradiction"
+    copytree(out, contradiction)
+    summary = json.loads((contradiction / "summary.json").read_bytes())
+    summary["frames"]["0"]["passed"] = False
+    (contradiction / "summary.json").write_text(json.dumps(summary), "utf8")
+    with pytest.raises(SystemExit):
+        main(
+            [
+                *args,
+                str(tmp_path / "refused-frame"),
+                "--verify",
+                str(contradiction / "summary.json"),
+            ]
+        )
     css.write_text("body{font-size:18px}", "utf-8")
     with pytest.raises(SystemExit):
         main([*args, str(tmp_path / "repeat"), "--verify", str(out / "summary.json")])

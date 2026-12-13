@@ -1114,6 +1114,7 @@ def _check_trace(trace: Trace, settings: dict, frames: list[dict]) -> None:
         ("bridge", "finish"),
     } <= stages, "Неполная трасса анализа."
     shown = next(item for item in frames if item["file"] == frame["fields"]["file"])
+    assert shown.get("request") == request, "Кадр манифеста относится к другому запросу."
     result = next(
         row
         for row in events
@@ -1242,7 +1243,6 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                             dialog.last_id,
                         )
                         request = f"{dialog.window_id}/{accepted}"
-                        requested["request"] = request
                     assert_window_width(surface)
                     _screenshot(dialog, file, surface)
                     if trace:
@@ -1262,6 +1262,7 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                         "file": file.name,
                         "sha256": _hash(file),
                         "request_sha256": request_sha256(case, settings["query"]),
+                        "request": request,
                         "requested": requested,
                         "ready_seconds": ready,
                         "interaction_and_capture_seconds": perf_counter() - started,

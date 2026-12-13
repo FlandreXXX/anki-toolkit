@@ -420,8 +420,16 @@ def _check_observation(folder: Path, evidence: dict[str, str]) -> None:
                 or record.get("truncated") is not False
             ):
                 raise ValueError("Неполное наблюдение эталонного кадра.")
-        elif name.endswith("-geometry.json"):
+        elif name.endswith(("-geometry.json", "/geometry.json")):
             check_geometry(_read(folder / name))
+        elif name.endswith("/console.json"):
+            record = _read(folder / name)
+            if (
+                record.get("errors")
+                or record.get("truncated") is not False
+                or record.get("passed") is not True
+            ):
+                raise ValueError("Неполный журнал эталонного кадра.")
 
 
 def render_files(inspect: bool, instances: int) -> set[str]:
