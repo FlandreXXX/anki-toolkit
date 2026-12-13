@@ -131,6 +131,16 @@ def test_bad_row(tmp_path: Path, data: str) -> None:
     )
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+def test_batch_accepts_only_utf8(tmp_path: Path, encoding: str) -> None:
+    source = tmp_path / "in"
+    source.write_bytes(json.dumps(dict(id="a", query="あめ{雨}")).encode(encoding))
+    assert (
+        main(["pitch", "analyze-batch", "--input", str(source), "--output", str(tmp_path / "out")])
+        == 5
+    )
+
+
 def test_bounds(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "bounded.jsonl"
     assert (

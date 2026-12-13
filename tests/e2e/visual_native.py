@@ -259,7 +259,9 @@ def _composition(card: Any) -> str:
     return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
-def _inspect(widget: Any, file: Path, surface: QtSurface, name: str, show: str) -> None:
+def _inspect(
+    widget: Any, file: Path, surface: QtSurface, name: str, show: str, request: str | None = None
+) -> None:
     trace = active_trace.get()
     assert trace and show
     geometry = surface.evaluate(GEOMETRY)
@@ -278,6 +280,7 @@ def _inspect(widget: Any, file: Path, surface: QtSurface, name: str, show: str) 
         file=file.name,
         sha256=_hash(file),
         show_id=show,
+        request=request,
         geometry=f"{name}-geometry.json",
         count=len(geometry["contours"]),
     )
@@ -994,8 +997,24 @@ def _cancel_request(surface: QtSurface, dialog: Any, _ready: float) -> None:
         surface.wait(f"window.atkReplies[{old}] === 'ok'")
         surface.frame_ready()
         assert old not in dialog.jobs and surface.evaluate(invalid)
+        accepted = surface.evaluate(
+            "document.querySelector('[data-testid=analysis-result]')?.dataset.request"
+        )
+        assert accepted and int(accepted) == old + 1, (
+            "Показан результат другого запроса.",
+            accepted,
+            old,
+        )
         trace = active_trace.get()
         assert trace
+        trace.event(
+            "bridge",
+            "observed",
+            "applied",
+            window=dialog.window_id,
+            rid=int(accepted),
+            source="webview",
+        )
         trace.event(
             "bridge",
             "observed",
@@ -1065,25 +1084,26 @@ def _memory(trace: Trace) -> None:
     trace.event("memory", "rss", source="anki", anki=anki, webengine=engines or None, unit="KiB")
 
 
-def _check_trace(trace: Trace, settings: dict) -> None:
+def _check_trace(trace: Trace, settings: dict, frames: list[dict]) -> None:
     assert not trace.dropped and not trace.pending
     assert trace.counts["reviewer.shown"] == settings["review_repeats"]
     if "analysis" not in settings["scenarios"]:
         return
     events = [json.loads(line) for line in trace.data.splitlines()]
-    window = next(
-        row["fields"]["show_id"]
+    frame = next(
+        row
         for row in events
         if row["component"] == "frame" and row["fields"]["geometry"] == "analysis-geometry.json"
     )
-    request = next(
-        row["request_id"]
+    request = frame["fields"]["request"]
+    assert request, "Кадр анализа не связан с принятым запросом."
+    start = next(
+        row
         for row in events
-        if row["component"] == "bridge"
-        and row["name"] == "start"
-        and row["fields"]["window"] == window
-        and row["fields"]["group"] == "analysis"
+        if row["component"] == "bridge" and row["name"] == "start" and row["request_id"] == request
     )
+    assert start["fields"]["window"] == frame["fields"]["show_id"], "Кадр относится к другому окну."
+    assert start["fields"]["group"] == "analysis", "Кадр относится к другой операции."
     stages = {(row["component"], row["name"]) for row in events if row["request_id"] == request}
     assert {
         ("bridge", "request"),
@@ -1093,12 +1113,37 @@ def _check_trace(trace: Trace, settings: dict) -> None:
         ("pitch", "variant"),
         ("bridge", "finish"),
     } <= stages, "Неполная трасса анализа."
+    shown = next(item for item in frames if item["file"] == frame["fields"]["file"])
+    result = next(
+        row
+        for row in events
+        if row["request_id"] == request and row["component"] == "pitch" and row["name"] == "result"
+    )
+    assert result["outcome"] == shown["result"]["analysis_status"], (
+        "Кадр относится не к принятому результату.",
+        result["outcome"],
+        shown["result"]["analysis_status"],
+    )
     observed = {
         row["outcome"]
         for row in events
         if row["component"] == "bridge" and row["name"] == "observed"
     }
-    assert {"ok", "cancelled", "stale_ignored"} <= observed
+    assert {"ok", "cancelled", "stale_ignored", "applied"} <= observed
+    applied = next(
+        row
+        for row in events
+        if row["component"] == "bridge"
+        and row["name"] == "observed"
+        and row["outcome"] == "applied"
+    )
+    assert applied["request_id"] != next(
+        row["request_id"]
+        for row in events
+        if row["component"] == "bridge"
+        and row["name"] == "observed"
+        and row["outcome"] == "stale_ignored"
+    ), "Принятый и устаревший ответы не различены."
 
 
 def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, Any]:
@@ -1120,7 +1165,7 @@ def capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str, 
         with operation("native", "capture", source="anki"):
             result = _capture(config, col, card_ids)
             _memory(trace)
-        _check_trace(trace, config["visual"])
+        _check_trace(trace, config["visual"], result["frames"])
     except BaseException:
         trace.incomplete = True
         raise
@@ -1174,6 +1219,7 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                         f"document.documentElement.dataset.toolkitShow={literal(dialog.window_id)}"
                     )
                 native_metrics: dict = {}
+                request = None
                 if case == "file-dialog":
                     section(surface, "Словари")
                     native_metrics = _file_dialog(surface, None, file)
@@ -1182,10 +1228,25 @@ def _capture(config: dict[str, Any], col: Any, card_ids: list[int]) -> dict[str,
                     assert case not in NATIVE_SCENARIOS, case
                     requested = perform(surface, case, theme, settings["query"])
                     surface.frame_ready()
+                    if case.startswith("analysis"):
+                        accepted = surface.evaluate(
+                            "document.querySelector('[data-testid=analysis-result]')"
+                            "?.dataset.request"
+                        )
+                        assert accepted and str(accepted).isdigit(), (
+                            "Принятый результат анализа не связан с номером запроса."
+                        )
+                        assert int(accepted) == dialog.last_id, (
+                            "Показан результат другого запроса.",
+                            accepted,
+                            dialog.last_id,
+                        )
+                        request = f"{dialog.window_id}/{accepted}"
+                        requested["request"] = request
                     assert_window_width(surface)
                     _screenshot(dialog, file, surface)
                     if trace:
-                        _inspect(dialog, file, surface, case, dialog.window_id)
+                        _inspect(dialog, file, surface, case, dialog.window_id, request)
                 japanese = has_japanese(case) or (
                     case == "words"
                     and surface.evaluate("Boolean(document.querySelector('tbody tr'))")

@@ -27,6 +27,12 @@ _ROW_BYTES = 1024**2
 
 
 def _decode(value: str | bytes, *, unique: bool = True) -> Any:
+    """Разобрать JSON; строки JSONL декодируются только как UTF-8."""
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise InvalidInput("Некорректная кодировка JSON.") from error
     try:
         return json.loads(value, object_pairs_hook=_unique if unique else None)
     except (ValueError, RecursionError, OverflowError) as error:

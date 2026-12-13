@@ -42,6 +42,7 @@ GEOMETRY = """(() => {
   return {version:1,show_id:document.documentElement.dataset.toolkitShow,
     coordinates:'viewport-css-px',dpr:devicePixelRatio,
     viewport:[innerWidth,innerHeight],ms:performance.now(),fonts:document.fonts.status,
+    text:document.getElementById('qa')?.innerText ?? '',
     events:window.atkEvents || [], truncated:!!window.atkOverflow,contours};
 })()"""
 

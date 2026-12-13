@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 
@@ -1462,6 +1463,58 @@ def test_missing_contour(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage
     assert (target / "0" / "clean.png").is_file()
 
 
+@pytest.mark.parametrize("case", ["disabled", "missing", "invalid", "partial"])
+def test_missing_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from anki_toolkit.anki import card_pitch
+    from anki_toolkit.dictionaries.user import UserEntry
+    from tests.e2e import visual_render
+    from tests.e2e.visual import main
+
+    data = tmp_path / "data"
+    DictionaryService(data).save_user_entries(
+        [UserEntry("眉毛", "まゆげ", (1,)), UserEntry("客", "きゃく", ("HL",))]
+    )
+    query = {
+        "disabled": "きゃく{客}",
+        "missing": "いぬ{犬}",
+        "invalid": "?",
+        "partial": "まゆげ,ぬ{眉毛}",
+    }[case]
+    extra: list[str] = []
+    if case == "partial":
+        readings = card_pitch._readings_html
+
+        def damaged(rows, display):
+            kept = tuple(row for row in rows if row.tones)
+            return readings(kept or rows, display)
+
+        monkeypatch.setattr(card_pitch, "_readings_html", damaged)
+    elif case == "invalid":
+        monkeypatch.setattr(visual_render, "pending_field", lambda *_args: "")
+    else:
+        monkeypatch.setattr(CardPitch, "show", lambda *_args: "")
+        if case == "disabled":
+            config = tmp_path / "disabled.json"
+            config.write_text('{"pitch_accent":{"enabled":false}}', "utf8")
+            extra = ["--config", str(config)]
+    target = tmp_path / "frame"
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "render",
+                query,
+                "--inspect",
+                "--data-dir",
+                str(data),
+                *extra,
+                "--output",
+                str(target),
+            ]
+        )
+    assert not json.loads((target / "summary.json").read_bytes())["complete"]
+    assert (target / "0" / "clean.png").is_file()
+
+
 def test_render_selection(tmp_path: Path) -> None:
     from anki_toolkit.dictionaries.user import UserEntry
     from tests.e2e.visual import main
@@ -1572,6 +1625,30 @@ def test_capture_reference(tmp_path: Path) -> None:
         path.write_text(json.dumps(change), "utf8")
         with pytest.raises(SystemExit):
             main([*args, str(tmp_path / name), "--verify", str(path)])
+    contradiction = json.loads(manifest.read_bytes())
+    contradiction.get("frames", contradiction.get("scenarios"))[0]["passed"] = False
+    path = root / "contradiction.json"
+    path.write_text(json.dumps(contradiction), "utf8")
+    with pytest.raises(SystemExit):
+        main([*args, str(tmp_path / "contradiction"), "--verify", str(path)])
+    copy = tmp_path / "copy"
+    copytree(root, copy)
+    assertions = copy / "analysis-assertions.json"
+    incomplete = json.loads(assertions.read_bytes())
+    incomplete["complete"] = False
+    assertions.write_text(json.dumps(incomplete), "utf8")
+    damaged = json.loads((copy / "capture.json").read_bytes())
+    damaged["evidence"]["analysis-assertions.json"] = sha256(assertions.read_bytes()).hexdigest()
+    (copy / "capture.json").write_text(json.dumps(damaged), "utf8")
+    with pytest.raises(SystemExit):
+        main(
+            [
+                *args,
+                str(tmp_path / "observation"),
+                "--verify",
+                str(copy / "capture.json"),
+            ]
+        )
     (root / "analysis.html").unlink()
     with pytest.raises(SystemExit):
         main([*args, str(tmp_path / "missing"), "--verify", str(manifest)])

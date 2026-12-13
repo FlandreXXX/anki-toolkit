@@ -377,7 +377,10 @@ def _reference(path: Path, key: str) -> dict[str, Any]:
     elif (
         not isinstance(frames, list)
         or not frames
-        or not all(isinstance(item, dict) for item in frames)
+        or not all(
+            isinstance(item, dict) and item.get("passed") is True and item.get("complete") is True
+            for item in frames
+        )
     ):
         raise ValueError("Нет подтверждённых кадров захвата.")
     if key == "replay":
@@ -399,7 +402,26 @@ def _reference(path: Path, key: str) -> dict[str, Any]:
             or _sha(target) != digest
         ):
             raise ValueError("Не подтверждены материалы эталона.")
+    _check_observation(path.parent, evidence)
     return record
+
+
+def _check_observation(folder: Path, evidence: dict[str, str]) -> None:
+    """Внутренние признаки полноты сохранённых материалов эталона."""
+    from .visual_inspection import check_geometry
+
+    for name in evidence:
+        if name.endswith("-assertions.json"):
+            record = _read(folder / name)
+            if (
+                record.get("version") != 1
+                or record.get("passed") is not True
+                or record.get("complete") is not True
+                or record.get("truncated") is not False
+            ):
+                raise ValueError("Неполное наблюдение эталонного кадра.")
+        elif name.endswith("-geometry.json"):
+            check_geometry(_read(folder / name))
 
 
 def render_files(inspect: bool, instances: int) -> set[str]:

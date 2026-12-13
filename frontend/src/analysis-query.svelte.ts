@@ -1,4 +1,4 @@
-import { call, message, type Analysis } from './bridge';
+import { message, start, type Analysis } from './bridge';
 
 type Submission = {
   query: string;
@@ -6,6 +6,7 @@ type Submission = {
   pending: boolean;
   result: Analysis | null;
   error: string;
+  request: number;
 };
 
 export class AnalysisQuery {
@@ -26,11 +27,14 @@ export class AnalysisQuery {
   }
 
   async check(query: string) {
-    const submitted = { query, revision: this.dictionaryRevision(), pending: true, result: null, error: '' };
+    const submitted = {
+      query, revision: this.dictionaryRevision(), pending: true, result: null, error: '', request: 0,
+    };
     this.submitted = submitted;
+    const { id, result } = start('analyze', { query });
     try {
-      const result = await call('analyze', { query });
-      if (this.current === submitted) this.submitted = { ...submitted, pending: false, result };
+      const value = await result;
+      if (this.current === submitted) this.submitted = { ...submitted, pending: false, result: value, request: id };
     } catch (reason) {
       if (this.current === submitted) this.submitted = { ...submitted, pending: false, error: message(reason) };
     }

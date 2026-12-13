@@ -213,6 +213,7 @@
         class={cn('flex items-start gap-2.5 rounded-xl border px-4 py-3', toneClasses[status?.kind ?? 'info'])}
         data-testid="analysis-result"
         data-status={result.status}
+        data-request={analysis.current?.request ?? 0}
         role="status"
       >
         {#if status}

@@ -18,6 +18,7 @@ from anki_toolkit.anki.card_pitch import (
     ASSET_NAMES,
     CardPitch,
     _check_size,
+    _fallback,
     _reading,
     pending_field,
 )
@@ -36,23 +37,33 @@ def _write(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2), "utf-8")
 
 
-def _expected(result: Analysis | RequestAnalysis, value: str, enabled: bool) -> list[dict]:
+def _expected(
+    result: Analysis | RequestAnalysis, value: str, enabled: bool
+) -> tuple[list[dict], str]:
+    """Ожидаемые контуры и видимый текст подстановки по предметному результату."""
     if not enabled:
-        return []
+        return [], value
     try:
         _check_size(value)
     except ValueError:
-        return []
+        return [], value
     items = result.analyses if isinstance(result, RequestAnalysis) else (result,)
-    return [
+    rows = list(map(_reading, items)) or list(_fallback(value, value))
+    contours = [
         dict(morae=list(row.morae), tones=list(row.tones), following=row.following)
-        for row in map(_reading, items)
+        for row in rows
         if row.tones
     ]
+    return contours, " ".join("".join(row.morae) if row.tones else row.text for row in rows)
 
 
 def _frame(
-    context: BrowserContext, folder: Path, html: str, inspect: bool, expected: list[dict]
+    context: BrowserContext,
+    folder: Path,
+    html: str,
+    inspect: bool,
+    expected: list[dict],
+    text: str,
 ) -> dict[str, Any]:
     folder.mkdir(mode=0o700)
     target = folder / "index.html"
@@ -83,6 +94,8 @@ def _frame(
             or page.locator("[data-atk-pitch-field]").count()
         ):
             raise ValueError("Число подстановок расходится с результатом анализа.")
+        if "".join(geometry["text"].split()) != "".join(text.split()):
+            raise ValueError("Текст подстановки расходится с результатом анализа.")
         for item, wanted in zip(actual, expected, strict=True):
             if (
                 not item["data"]
@@ -212,8 +225,8 @@ def render_queries(args: argparse.Namespace) -> None:
                     + body
                     + "</main>"
                 )
-                expected = _expected(result, value, config.pitch_accent.enabled)
-                files = _frame(context, output / str(i), html, args.inspect, expected)
+                expected, text = _expected(result, value, config.pitch_accent.enabled)
+                files = _frame(context, output / str(i), html, args.inspect, expected, text)
                 report["frames"][str(i)] = dict(
                     id=key,
                     files=files,
