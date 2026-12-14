@@ -31,6 +31,7 @@ from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import card_pitch, dictionary_directory
+from .lifetime import lifetime
 from .localization import host_locale, localize, translate
 from .ui_model import UiModel, segmentation, source_id
 
@@ -143,6 +144,18 @@ def register(module: str) -> None:
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
 
+    hook = _aqt.gui_hooks.addon_manager_will_install_addon
+
+    def before_install(owner: Any, package: str) -> None:
+        if owner is not manager or package != addon:
+            return
+        if not lifetime.stop():
+            # Anki удаляет обработчик, прервавший установку исключением.
+            hook.append(before_install)
+            raise TimeoutError("Операции Anki Toolkit ещё не завершены. Повторите установку.")
+
+    hook.append(before_install)
+
     def claim_check() -> bool:
         nonlocal last_automatic_check
         now = monotonic()
@@ -153,14 +166,19 @@ def register(module: str) -> None:
 
     def open_config() -> None:
         nonlocal active
+        if lifetime.stopped.is_set():
+            return
         if active is not None:
             active.raise_()
             active.activateWindow()
             return
-        config = _config_for_window(get_config)
-        if config is None:
-            return
-        active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
+        with lifetime.use() as allowed:
+            if not allowed:
+                return
+            config = _config_for_window(get_config)
+            if config is None:
+                return
+            active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
         try:
             active.exec()
         finally:
@@ -270,6 +288,10 @@ class ConfigDialog(_qt.QDialog):
             )
 
     def _bridge(self, command: str) -> dict[str, Any] | None:
+        with lifetime.use() as allowed:
+            return self._dispatch(command) if allowed else None
+
+    def _dispatch(self, command: str) -> dict[str, Any] | None:
         if not self.alive or not command.startswith(_PREFIX):
             return None
         try:
@@ -457,7 +479,12 @@ class ConfigDialog(_qt.QDialog):
         request = f"{self.window_id}/{rid}" if trace else ""
 
         def work() -> Any:
-            with trace_operation("bridge", "worker", request, source="anki"):
+            with (
+                lifetime.use(cancelled) as allowed,
+                trace_operation("bridge", "worker", request, source="anki"),
+            ):
+                if not allowed:
+                    return None
                 return execute(Operation(progress, cancelled.is_set))
 
         taskman.run_in_background(
@@ -468,6 +495,8 @@ class ConfigDialog(_qt.QDialog):
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self.jobs.pop(rid, None)
+        if lifetime.stopped.is_set():
+            return
         try:
             reply = {"ok": True, "value": task.result()}
         except Exception as error:
@@ -507,6 +536,13 @@ class ConfigDialog(_qt.QDialog):
                     pending.set_exception(error)
 
             _aqt.mw.taskman.run_on_main(ask)
+            while not pending.done():
+                if operation.cancelled and operation.cancelled():
+                    return False
+                try:
+                    return pending.result(timeout=0.1)
+                except TimeoutError:
+                    continue
             return pending.result()
 
         result = self.model.service.import_archive(

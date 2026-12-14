@@ -25,3 +25,5 @@ The two frontend bundles served by Anki are `resources_dir()/configuration` and 
 ## Verification route
 
 [Dialog tests](../../tests/test_config_dialog.py) exercise initial config and import confirmation; [UI model tests](../../tests/test_ui_model.py) cover snapshot races and long stored entries. [Bridge contract tests](../../tests/test_ui_contract.py) check dispatch actions, progress phases/units and display range agreement. Use [visual browser tests](../../tests/test_visual_browser.py) for functional interaction through the same built UI, but prove actual host behavior with the [native harness](../../tests/e2e/run_desktop.sh), [visual native runner](../../tests/e2e/visual_native.py) and public [visual](../../docs/visual-testing.md) / [pitch E2E](../../docs/pitch-accent-testing.md) instructions. See [07](07-VERIFICATION.md) for evidence distinctions.
+
+The pre-install hook retires the running instance through lifetime.py. Guard file access until restart and release workers independently of Qt callbacks.

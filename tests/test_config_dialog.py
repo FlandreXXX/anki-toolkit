@@ -284,7 +284,7 @@ def test_register_card_assets_and_live_config(
     register = Mock()
     monkeypatch.setattr(dialog_module.card_pitch, "register", register)
     links: list[str] = []
-    hooks = SimpleNamespace(top_toolbar_did_init_links=[])
+    hooks = SimpleNamespace(top_toolbar_did_init_links=[], addon_manager_will_install_addon=[])
     monkeypatch.setattr(dialog_module._aqt, "gui_hooks", hooks, raising=False)
     dialog_module.register("test")
     toolbar = Mock()
@@ -317,3 +317,19 @@ def test_register_card_assets_and_live_config(
     manager.getConfig.return_value = None
     with pytest.raises(ValueError):
         get_config()
+
+
+def test_install_waits_for_resources_and_stays_retired():
+    from anki_toolkit.anki.lifetime import Lifetime
+
+    life = Lifetime()
+    from threading import Event
+
+    cancel = Event()
+    with life.use(cancel) as admitted:
+        assert admitted
+        assert not life.stop(timeout=0)
+        assert cancel.is_set()
+    assert life.stop(timeout=0)
+    with life.use() as admitted:
+        assert not admitted

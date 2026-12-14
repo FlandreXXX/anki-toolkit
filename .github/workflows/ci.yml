@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Обычный новый прогон вытесняет предыдущий. Повторный запуск использует ту же ссылку
-  # pull request и исходный коммит, поэтому он не вправе снимать проверки текущего коммита
-  # ветки: отмена остаётся только за первой попыткой (run_attempt).
-  cancel-in-progress: ${{ github.run_attempt == 1 }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
   checks:
+    outputs:
+      package: ${{ steps.package.outputs.artifact-id }}
+      sum: ${{ steps.bundle.outputs.sum }}
     name: Проверки (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # shell намеренно не задаётся: ключ shell и defaults.run.shell не принимают
@@ -129,6 +129,29 @@ jobs:
 
       - name: Сборка дистрибутивов (uv build)
         run: uv build
+
+      - name: Переносимый пакет и проверка воспроизводимости
+        id: bundle
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run python -I .github/scripts/package_addon.py dist
+          uv build --out-dir candidate
+          uv run python -I .github/scripts/package_addon.py candidate
+          cmp dist/SHA256SUMS candidate/SHA256SUMS
+          echo "sum=$(sha256sum candidate/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/release.py check
+          python3 .github/scripts/deploy.py fetch
+          python3 .github/scripts/test_uploader.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: package
+        if: runner.os == 'Linux'
+        with:
+          name: package-${{ github.sha }}-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
 
       - name: Чистое окружение вне проекта (uv venv)
         run: uv venv --no-project "${{ runner.temp }}/verify-venv"
@@ -367,3 +390,114 @@ jobs:
             -Dsonar.host.url=https://sonarcloud.io
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
+
+  desktop:
+    name: Установка Anki (${{ matrix.os }})
+    needs: checks
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.checks.outputs.package }}
+          merge-multiple: true
+          path: candidate
+      - name: Сверка комплекта из текущего запуска
+        shell: bash
+        env:
+          SUM: ${{ needs.checks.outputs.sum }}
+        run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - name: Библиотеки Qt и виртуальный экран
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+      - name: Предыдущая опубликованная версия
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/release.py previous
+      - name: Установка и два обновления активного дополнения
+        shell: bash
+        run: |
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" uv run --project tests/e2e/desktop --locked --python 3.13 python -I tests/e2e/desktop/accept.py candidate
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'FlandreXXX/anki-toolkit'
+    needs: [checks, coverage, sonar, desktop]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: toolkit-publication
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.checks.outputs.package }}
+          merge-multiple: true
+          path: candidate
+      - name: Сверка комплекта из текущего запуска
+        shell: bash
+        env:
+          SUM: ${{ needs.checks.outputs.sum }}
+        run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
+      - name: Публикация проверенных файлов
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release.py publish
+
+  ankiweb:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'FlandreXXX/anki-toolkit'
+    needs: [checks, release]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: toolkit-publication
+      queue: max
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      ADDON_ID: ${{ vars.ANKIWEB_ADDON_ID }}
+      DEPLOY: ${{ vars.ANKIWEB_DEPLOY_ENABLED }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.checks.outputs.package }}
+          merge-multiple: true
+          path: candidate
+      - name: Сверка комплекта из текущего запуска
+        shell: bash
+        env:
+          SUM: ${{ needs.checks.outputs.sum }}
+        run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/deploy.py prepare
+      - name: Обновление существующего дополнения
+        if: steps.prepare.outputs.context != ''
+        env:
+          CONTEXT: ${{ steps.prepare.outputs.context }}
+          GH_TOKEN: ${{ github.token }}
+          USERNAME: ${{ secrets.ANKIWEB_USERNAME }}
+          PASSWORD: ${{ secrets.ANKIWEB_PASSWORD }}
+        run: python3 .github/scripts/deploy.py send

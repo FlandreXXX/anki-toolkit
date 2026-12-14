@@ -30,7 +30,7 @@ The following is the mandatory versioning policy delegated by [AGENTS.md](../../
 - For a stable version, incompatibility is `MAJOR`, a compatible extension is `MINOR`, a compatible fix is `PATCH`; take into account deprecating an API and substantial internal improvements. `MAJOR` resets `MINOR` and `PATCH`, `MINOR` resets `PATCH`. For `0.x.y` the contracts are unstable: choose `MINOR`/`PATCH` by the nature of the changes without mechanically applying the stable API rules. Moving to `1.0.0` or another major version requires the owner's explicit consent.
 - Keeping the version is allowed when there are no sufficient semantic grounds; a common PR, the absence of a merge, tag or release is not a ground. Bump before the final publication. In iterations consider the initial version, the bump already made and the whole result; restore a missed bump before the final publication without rewriting history and without artificial intermediate commits, tags or releases. Do not substitute the contents of a released version under the same number.
 - In the final report, state the previous and the new version and the reasoning; when the version is kept, state the reason.
-- Do not introduce automatic level selection by Conventional Commits, task type or branch; a bump after every commit/iteration; Semantic Release, Release Please and the like; a mandatory binding to tags/releases; a separate versioning skill or a CI validator that mandates a version change on any code edit. Format and consistency checks of the version representations are permitted.
+- Do not introduce automatic level selection by Conventional Commits, task type or branch; a bump after every commit/iteration; Semantic Release, Release Please and the like; deriving versions from tags or releases; a separate versioning skill or a CI validator that mandates a version change on any code edit. Format and consistency checks of the version representations are permitted.
 
 ## Code navigation
 
@@ -52,3 +52,7 @@ The following rules apply to the corresponding Python actions; they are delegate
 - Code practices are owned by `python-best-practices`; external instructions may supplement them but do not remove the project requirements and do not replace the checks.
 
 Use [python-best-practices](../../.agents/skills/python-best-practices/SKILL.md) for the applicable practices and [verification](07-VERIFICATION.md) for evidence; neither replaces the rules above.
+
+## Distribution
+
+Release tags follow the canonical stable version. They never select it. Collect meaningful changes without a bump under Unreleased in [CHANGELOG.md](../../CHANGELOG.md). On a bump add a unique descending version section with user-facing bullets covering all changes since the last public release. Preserve published sections and avoid speculative dates. Routine dependency PRs need no entry. The CI publication jobs use the accepted wheel-derived archive and the Russian [operations guide](../../docs/release.md).

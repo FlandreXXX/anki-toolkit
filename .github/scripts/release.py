@@ -1,0 +1,181 @@
+"""Выпуск проверенного комплекта без перемещения тегов и замены файлов."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from package_addon import checksum, files, verify, version
+
+REPO = "FlandreXXX/anki-toolkit"
+ROOT = f"repos/{REPO}"
+DIST = Path("candidate")
+TAG = "v" + version()
+
+
+def api(path, **body):
+    cmd = ["gh", "api", f"{ROOT}/{path}"]
+    if body:
+        cmd.extend(["--method", body.pop("method", "POST"), "--input", "-"])
+    output = subprocess.check_output(cmd, input=json.dumps(body).encode() if body else None)
+    return json.loads(output)
+
+
+def pages(path):
+    for number in range(1, 101):
+        batch = api(f"{path}?per_page=100&page={number}")
+        yield from batch
+        if len(batch) < 100:
+            return
+    raise ValueError("Не удалось получить полный список")
+
+
+def semver(tag):
+    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+        raise ValueError(f"Некорректный тег {tag!r}")
+    return tuple(map(int, tag[1:].split(".")))
+
+
+def notes(text, tag, previous):
+    parts = re.split(r"^## \[([^\]]+)\](?: - \d{4}-\d{2}-\d{2})?[ \t]*$", text, flags=re.M)
+    if parts[1:4:2] != ["Unreleased", tag[1:]]:
+        raise ValueError("Нет актуального раздела CHANGELOG")
+    numbers = [semver("v" + key) for key in parts[3::2]]
+    if numbers != sorted(set(numbers), reverse=True) or (previous and previous not in numbers):
+        raise ValueError("Дубликат, пропуск или нарушение порядка версий")
+    sections = []
+    for number, body in zip(numbers, parts[4::2], strict=True):
+        if previous and number <= previous:
+            break
+        if not re.search(r"^- \S", body, re.M):
+            raise ValueError("Пустой раздел CHANGELOG")
+        sections.append(body.strip())
+    return "\n\n".join(sections)
+
+
+def current():
+    env = os.environ
+    if (
+        env["GITHUB_REPOSITORY"] != REPO
+        or env["GITHUB_EVENT_NAME"] != "push"
+        or env["GITHUB_REF"] != "refs/heads/main"
+    ):
+        raise ValueError("Выпуск разрешён только из main")
+    sha = env["GITHUB_SHA"]
+    if api("git/ref/heads/main")["object"]["sha"] != sha:
+        raise ValueError("Ревизия main уже сменилась")
+    return sha
+
+
+def state():
+    tags = {t["name"]: t["commit"]["sha"] for t in pages("tags")}
+    releases = list(pages("releases"))
+    published = {semver(r["tag_name"]) for r in releases if not r["draft"]}
+    if any(semver(t) > semver(TAG) for t in [*tags, *(r["tag_name"] for r in releases)]):
+        raise ValueError("Нельзя понизить версию")
+    match = [r for r in releases if r["tag_name"] == TAG]
+    if len(match) > 1:
+        raise ValueError("Неоднозначный релиз")
+    return tags.get(TAG), next(iter(match), None), max(published, default=None)
+
+
+def assets():
+    verify(DIST)
+    return {name: "sha256:" + checksum(DIST / name) for name in [*files(), "SHA256SUMS"]}
+
+
+def validate(release, expected, partial=False):
+    found = {a["name"]: a["digest"] for a in release["assets"]}
+    if not found.items() <= expected.items() or (not partial and found != expected):
+        raise ValueError("Несовпадение файлов релиза")
+    return found
+
+
+def publish():
+    sha = current()
+    target, release, previous = state()
+    expected = assets()
+    if release and not release["draft"]:
+        if target != release["target_commitish"]:
+            raise ValueError("Конфликт тега и релиза")
+        if target == sha:
+            validate(release, expected)
+        return
+    body = notes(Path("CHANGELOG.md").read_text("utf8"), TAG, previous)
+    if target and (target != sha or not release):
+        raise ValueError("Тег без подтверждённого кандидата")
+    if not release:
+        current()
+        release = api(
+            "releases", tag_name=TAG, target_commitish=sha, name=TAG, draft=True, body=body
+        )
+    if release["target_commitish"] != sha or release["body"].replace("\r\n", "\n") != body:
+        raise ValueError("Конфликт черновика")
+    path = f"releases/{release['id']}"
+    found = validate(release, expected, True)
+    for name in expected.keys() - found.keys():
+        current()
+        subprocess.run(
+            [
+                "gh",
+                "api",
+                "--method",
+                "POST",
+                f"https://uploads.github.com/{ROOT}/{path}/assets?name={name}",
+                "-H",
+                "Content-Type: application/octet-stream",
+                "--input",
+                str(DIST / name),
+                "--silent",
+            ],
+            check=True,
+        )
+    validate(api(path), expected)
+    current()
+    target, draft, _ = state()
+    if target not in (None, sha) or not draft or draft["id"] != release["id"] or not draft["draft"]:
+        raise ValueError("Кандидат изменился")
+    api(path, method="PATCH", draft=False)
+    confirmed()
+
+
+def confirmed():
+    sha = current()
+    target, release, _ = state()
+    if not release or release["draft"] or target != sha or release["target_commitish"] != sha:
+        raise ValueError("Не подтверждён опубликованный выпуск")
+    validate(release, assets())
+    return sha
+
+
+def previous_package():
+    published = [
+        r for r in pages("releases") if not r["draft"] and semver(r["tag_name"]) < semver(TAG)
+    ]
+    if not published:
+        return
+    release = max(published, key=lambda r: semver(r["tag_name"]))
+    tag = release["tag_name"]
+    if api(f"git/ref/tags/{tag}")["object"]["sha"] != release["target_commitish"]:
+        raise ValueError("Неверная ревизия предшественника")
+    name = f"anki-toolkit-{tag[1:]}.ankiaddon"
+    (asset,) = (a for a in release["assets"] if a["name"] == name)
+    subprocess.run(
+        ["gh", "release", "download", tag, "-R", REPO, "-p", name, "-D", "previous"], check=True
+    )
+    if "sha256:" + checksum(Path("previous") / name) != asset["digest"]:
+        raise ValueError("Повреждён архив предшественника")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "publish":
+        publish()
+    elif sys.argv[1] == "previous":
+        previous_package()
+    else:
+        verify(DIST)
+        _, release, previous = state()
+        if not release or release["draft"]:
+            notes(Path("CHANGELOG.md").read_text("utf8"), TAG, previous)
