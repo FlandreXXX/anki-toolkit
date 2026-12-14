@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 import release
-from package_addon import checksum, desktop, files
+from package_addon import branches, checksum, files
 
 REVISION = "1bf57ca6699852e0f9828857770aead6d817b05e"
 DIGEST = "791e34f433235cd7b24eccd346f1874bf43e3e3acba0a01cf09e445ef4b8eb23"
@@ -36,7 +36,7 @@ def inputs():
     return {
         **meta,
         "description-file": str(description),
-        "branches": f"{desktop()}-{desktop()}",
+        "branches": branches(),
         "addon-files": str(release.DIST / files()[0]),
     }
 

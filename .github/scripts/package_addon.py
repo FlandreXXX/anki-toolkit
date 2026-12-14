@@ -9,7 +9,7 @@ import tomllib
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
-SUPPORTED_DESKTOP = "26.9.5"
+DESKTOP = Path("tests/e2e/desktop")
 
 
 def version():
@@ -29,14 +29,49 @@ def version():
     return value
 
 
-def desktop():
-    deps = tomllib.loads(Path("tests/e2e/desktop/pyproject.toml").read_text("utf8"))["project"][
-        "dependencies"
-    ]
-    (spec,) = (dep for dep in deps if dep.startswith("aqt[qt]=="))
-    if spec.split("==")[1] != SUPPORTED_DESKTOP:
-        raise ValueError("Версия стенда не совпадает с заявленной совместимостью Anki")
-    return SUPPORTED_DESKTOP
+def point(value):
+    match = re.fullmatch(r"([1-9][0-9])\.(0?[1-9]|1[0-2])(?:\.([0-9]{1,2}))?", value)
+    if not match:
+        raise ValueError(f"Некорректная стабильная версия Anki: {value!r}")
+    year, month, patch = map(int, match.groups("0"))
+    return year * 10000 + month * 100 + patch
+
+
+def desktop(project):
+    deps = tomllib.loads((project / "pyproject.toml").read_text("utf8"))["project"]["dependencies"]
+    (pin,) = (dep.removeprefix("aqt[qt]==") for dep in deps if dep.startswith("aqt[qt]=="))
+    expected = point(pin)
+    packages = tomllib.loads((project / "uv.lock").read_text("utf8"))["package"]
+    for name in ("anki", "aqt"):
+        (locked,) = (pkg["version"] for pkg in packages if pkg["name"] == name)
+        if point(locked) != expected:
+            raise ValueError(f"Версия {name} в uv.lock не совпадает с {pin}")
+    return expected
+
+
+def verify_host(project, *versions):
+    expected = desktop(project)
+    for actual in versions:
+        if point(actual) != expected:
+            raise ValueError(f"Фактическая версия Anki {actual} расходится с {expected}")
+    return expected
+
+
+def bounds():
+    minimum, current = desktop(DESKTOP / "minimum"), desktop(DESKTOP)
+    if minimum > current:
+        raise ValueError("Стенд старше минимальной версии Anki")
+    return minimum, current
+
+
+def branches():
+    def calendar(number):
+        year, rest = divmod(number, 10000)
+        month, patch = divmod(rest, 100)
+        return f"{year}.{month:02}" + (f".{patch}" if patch else "")
+
+    minimum, current = bounds()
+    return f"{calendar(minimum)}-{calendar(current)}+"
 
 
 def files():
@@ -59,14 +94,13 @@ def verify(folder):
 
 def build(folder):
     addon, wheel, _ = files()
-    major, minor, patch = map(int, desktop().split("."))
-    point = major * 10000 + minor * 100 + patch
+    minimum, current = bounds()
     manifest = dict(
         package="anki_toolkit_local",
         name="Anki Toolkit",
         mod=0,
-        min_point_version=point,
-        max_point_version=-point,
+        min_point_version=minimum,
+        max_point_version=current,
         conflicts=[],
     )
     payload = {

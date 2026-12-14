@@ -31,6 +31,12 @@
   },
   "packageRules": [
     {
+      "description": "Нижняя граница совместимости меняется только по результатам приёмки",
+      "matchFileNames": ["tests/e2e/desktop/minimum/pyproject.toml"],
+      "matchPackageNames": ["aqt"],
+      "enabled": false
+    },
+    {
       "description": "Совместимые обновления инструмента сборки Hatchling",
       "matchManagers": [
         "pep621"

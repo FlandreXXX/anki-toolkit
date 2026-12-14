@@ -394,10 +394,11 @@ class Publication(unittest.TestCase):
             self.assertEqual(len(releases), 1)
             self.assertFalse(releases[0]["draft"])
 
-    def test_previous_includes_last_delivery_or_manual_release(self):
+    def test_previous_requires_confirmed_delivery(self):
         def published(number):
             return {
                 "draft": False,
+                "immutable": True,
                 "tag_name": f"v0.0.{number}",
                 "target_commitish": str(number) * 40,
                 "assets": [{"name": f"anki-toolkit-0.0.{number}.ankiaddon", "digest": "sha256:d"}],
@@ -410,7 +411,26 @@ class Publication(unittest.TestCase):
                 return [{"context": "ankiweb/v0.0.2/23/d", "state": "success"}]
             return []
 
-        for identifier, expected in [("23", [3, 2]), ("24", [3, 1]), ("", [3])]:
+        with (
+            patch.dict(os.environ, ADDON_ID="24"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages),
+            self.assertRaisesRegex(ValueError, "подтверждённой доставки"),
+        ):
+            release.predecessor_releases()
+
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(
+                release, "stable_releases", return_value=[dict(published(2), immutable=False)]
+            ),
+            patch.object(release, "pages", pages),
+            self.assertRaisesRegex(ValueError, "неизменяемость"),
+        ):
+            release.predecessor_releases()
+
+        for identifier, expected in [("23", [3, 2]), ("", [3])]:
             with (
                 patch.dict(os.environ, ADDON_ID=identifier),
                 patch.object(release, "TAG", "v0.0.4"),
@@ -567,11 +587,43 @@ class Publication(unittest.TestCase):
             read.return_value = source * 2
             with self.assertRaises(ValueError):
                 package_addon.version()
-        with (
-            patch.object(package_addon, "SUPPORTED_DESKTOP", "1.2.3"),
-            self.assertRaises(ValueError),
-        ):
-            package_addon.desktop()
+
+    def test_calendar_versions(self):
+        for value in ("26.9.5", "26.09.5"):
+            self.assertEqual(package_addon.point(value), 260905)
+        for value in ("26.11", "26.11.0"):
+            self.assertEqual(package_addon.point(value), 261100)
+        for value in ("26", "26.0", "26.13", "26.1.100", "26.11rc1", "26.11b1", "26.1.2.3"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                package_addon.point(value)
+
+    def test_desktop_update(self):
+        def project(root, pin, locked):
+            (root / "pyproject.toml").write_text(
+                f'[project]\ndependencies = ["aqt[qt]=={pin}"]', "utf8"
+            )
+            (root / "uv.lock").write_text(
+                f'package = [{{name="anki", version="{locked}"}}, '
+                f'{{name="aqt", version="{locked}"}}]',
+                "utf8",
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "minimum").mkdir()
+            project(root / "minimum", "26.9.5", "26.09.5")
+            with patch.object(package_addon, "DESKTOP", root):
+                for pin, expected in (("26.9.5", 260905), ("26.11", 261100)):
+                    project(root, pin, pin)
+                    self.assertEqual(package_addon.bounds(), (260905, expected))
+                self.assertEqual(deploy.branches(), "26.09.5-26.11+")
+                package_addon.verify_host(root, "26.11", "26.11.0", "26.11")
+                with self.assertRaisesRegex(ValueError, "Фактическая версия"):
+                    package_addon.verify_host(root, "26.11", "26.9.5", "26.11")
+                for pin in ("26.11rc1", "26.12"):
+                    project(root, pin, "26.11")
+                    with self.assertRaises(ValueError):
+                        deploy.branches()
 
     def test_invalid_command(self):
         with patch.object(release, "api") as api, patch.object(release, "verify") as verify:

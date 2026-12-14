@@ -287,11 +287,15 @@ def predecessor_releases():
                 raise ValueError("Неверная ревизия выпуска")
             context = f"ankiweb/{tag}/{identifier}/{digest.removeprefix('sha256:')}"
             delivered = delivery_state(sha, context) == "success"
-        # При отсутствии подтверждённого CD проверяем также первый ручной выпуск.
-        if not index or delivered or index == len(published) - 1:
+            if delivered and release.get("immutable") is not True:
+                raise ValueError("Не подтверждена неизменяемость выпуска AnkiWeb")
+        if not index or delivered:
             selected.append((release, name, digest))
         if not identifier or delivered:
             break
+    else:
+        if identifier:
+            raise ValueError("Нет подтверждённой доставки предшественника AnkiWeb")
     return selected
 
 
