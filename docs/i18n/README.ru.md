@@ -21,7 +21,7 @@
 [![Состояние Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=FlandreXXX_anki-toolkit&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=FlandreXXX_anki-toolkit)
 [![Покрытие тестами](https://sonarcloud.io/api/project_badges/measure?project=FlandreXXX_anki-toolkit&metric=coverage)](https://sonarcloud.io/summary/new_code?id=FlandreXXX_anki-toolkit)
 [![Минимальная версия Python из pyproject.toml](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project%5B%27requires-python%27%5D&label=Python&logo=python&logoColor=white&color=3776ab)](../../pyproject.toml)
-[![Платформы проверки ядра и CLI](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
+[![Платформы проверки ядра и CLI](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![Лицензия](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](../../LICENSE)
 [![Последний коммит в main](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
 [<img src="https://devin.ai/assets/askdeepwiki.png" alt="Ask DeepWiki" height="20">](https://deepwiki.com/FlandreXXX/anki-toolkit)
@@ -125,7 +125,7 @@ Anki Toolkit — расширяемый инструментарий для Anki
 | Окно настройки, автоматический рендер полей Anki Desktop, автономный CLI и общее локальное ядро | Мобильная поддержка |
 | Анализ чтений и акцентов, оформление, словари и собственные записи | Пользовательский импорт и экспорт записей |
 
-Ядро и CLI входят в матрицу CI Windows, Linux и macOS. Перед выпуском на этих ОС проверяется штатная установка и замена дополнения. Отдельный стенд Linux проверяет рендеринг карточек. Совместимость с конкретной версией Anki зависит от встроенного Python и Qt. Для ядра требуется Python 3.13 или новее. Сеть необходима при загрузке и проверке обновлений словарей.
+Ядро и CLI входят в матрицу CI Windows и Linux. Перед выпуском на обеих активных платформах проверяется штатная установка и замена дополнения; нативная приёмка macOS временно отключена из-за нестабильности раннеров GitHub Actions и включается только по отдельному решению владельца. Отдельный стенд Linux проверяет рендеринг карточек. Совместимость с конкретной версией Anki зависит от встроенного Python и Qt. Для ядра требуется Python 3.13 или новее. Сеть необходима при загрузке и проверке обновлений словарей.
 
 ## Документация
 

@@ -509,13 +509,14 @@ successful **applicable** CI checks:
   conclusion; a missing mandatory context, a skipped or cancelled check and an error are
   not success.
 
-**macOS is excluded from waiting and from the blocking predicate by default.** It is not a
-required context in the active ruleset and its runner availability is unstable. Do not
-wait for queued/in-progress macOS and do not re-run it to obtain a general green status;
-do not delete the job and do not change protection settings. Report an already known
-result honestly. A confirmed defect of the changed code visible in the available macOS
-logs is not ignored. A separate owner instruction for a specific task may include macOS
-in its acceptance.
+**There are no active macOS jobs.** Both matrices (`checks` and `desktop`) temporarily contain
+only `ubuntu-latest` and `windows-latest`: macOS is excluded from them because of the
+instability of GitHub Actions runners. Only the active platforms take part in waiting and
+in the blocking predicate. Do not weaken the ruleset or other checks, do not hide or
+misstate available results, and do not ignore a confirmed defect of the changed code.
+Returning macOS to the matrices requires a separate owner decision after runner stability
+is confirmed; the date alone does not enable it. A separate owner instruction for a
+specific task may include macOS in its acceptance.
 
 After every new HEAD, previous results are stale. Keep the current summary in `## CI`.
 After the final body edit, wait for the applicable checks triggered by the edit, but do

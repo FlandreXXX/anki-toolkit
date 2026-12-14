@@ -209,7 +209,7 @@ section "Git and publication".
   validate the published payload again. If validation cannot be performed, publication is
   blocked.
 - An ordinary task with publication completes only with a confirmed current HEAD and
-  successful applicable CI checks; the predicate, the macOS exclusion and the bootstrap of
+  successful applicable CI checks; the predicate, the macOS platform policy and the bootstrap of
   the trusted workflow are owned by
   [`references/pr-lifecycle.md`](references/pr-lifecycle.md), § 11. A green general
   conclusion, a skipped or cancelled job and a missing required context are not success.

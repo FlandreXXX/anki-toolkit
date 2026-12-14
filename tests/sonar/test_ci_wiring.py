@@ -80,10 +80,28 @@ def ordered(job: dict, *sequence: dict) -> None:
 def test_required_contexts_are_still_produced(workflow: dict) -> None:
     checks = workflow["jobs"]["checks"]
     platforms = checks["strategy"]["matrix"]["os"]
-    assert platforms == ["ubuntu-latest", "windows-latest", "macos-latest"]
+    assert platforms == ["ubuntu-latest", "windows-latest"]
     produced = {checks["name"].replace("${{ matrix.os }}", platform) for platform in platforms}
     assert {"Проверки (ubuntu-latest)", "Проверки (windows-latest)"} <= produced
     assert checks["strategy"]["fail-fast"] is False
+
+
+def test_release_chain_waits_only_for_active_platforms(workflow: dict) -> None:
+    jobs = workflow["jobs"]
+    desktop = jobs["desktop"]
+    assert desktop["name"] == "Установка Anki (${{ matrix.os }})"
+    assert desktop["strategy"]["matrix"]["os"] == ["ubuntu-latest", "windows-latest"]
+    assert desktop["strategy"]["fail-fast"] is False
+    assert desktop["runs-on"] == "${{ matrix.os }}"
+    assert desktop["needs"] == ["checks", "previous"]
+    assert jobs["release"]["needs"] == ["checks", "coverage", "sonar", "desktop"]
+    assert jobs["ankiweb"]["needs"] == ["checks", "release", "previous"]
+    publication_guard = (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        "github.repository == 'FlandreXXX/anki-toolkit'"
+    )
+    assert " ".join(jobs["release"]["if"].split()) == publication_guard
+    assert " ".join(jobs["ankiweb"]["if"].split()) == publication_guard
 
 
 def test_scanning_is_opt_in_for_trusted_events(workflow: dict) -> None:

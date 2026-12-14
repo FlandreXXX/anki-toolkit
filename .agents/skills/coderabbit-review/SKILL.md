@@ -102,7 +102,7 @@ description edit per
 [`references/pr-lifecycle.md`](../git-workflow/references/pr-lifecycle.md), § 11.
 A pending or unsuccessful applicable check leaves the iteration incomplete, and a
 check result observed before a description edit does not prove the result after it.
-The jobs and contexts are not listed here: § 11 owns that predicate, the macOS exclusion
+The jobs and contexts are not listed here: § 11 owns that predicate, the macOS platform policy
 and the bootstrap of the trusted workflow. The next iteration checks the new published
 revision.
 

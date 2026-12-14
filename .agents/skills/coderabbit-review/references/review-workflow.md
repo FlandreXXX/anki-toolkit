@@ -15,7 +15,7 @@ history and publication of the cumulative report — the single owner
 [`review-report.md`](review-report.md).
 
 The CI predicate is shared: the publication checks, the explicit wait for the applicable
-jobs and check runs, the macOS exclusion and the trusted-workflow bootstrap are owned by
+jobs and check runs, the macOS platform policy and the trusted-workflow bootstrap are owned by
 [`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 11. This file does
 not create a second CI policy; the CodeRabbit iteration keeps its own completion
 conditions on top of it.
@@ -368,7 +368,7 @@ fix. For zero findings — one `clean` row.
 
 After each new HEAD wait for the applicable CI checks per
 [`pr-lifecycle.md`](../../git-workflow/references/pr-lifecycle.md), § 11 before closing
-the iteration; macOS is not waited for by default.
+the iteration; the temporarily suspended macOS jobs are not waited for.
 
 Before filling in "Исправление" publish the iteration commit and confirm the exact
 remote SHA. Before writing the comment apply the substantive check from
@@ -403,7 +403,7 @@ history, a current PR and the applicable CI checks per
 observed before an edit does not prove the result after it: the edit starts new runs, and
 a pending or unsuccessful applicable check leaves the iteration incomplete instead of
 increasing the counter. The jobs and contexts are not listed here: § 11 owns that
-predicate, the macOS exclusion and the bootstrap of the trusted workflow. The next
+predicate, the macOS platform policy and the bootstrap of the trusted workflow. The next
 iteration checks the new published revision.
 
 When continuing a started cycle use the next number from the confirmed history of
