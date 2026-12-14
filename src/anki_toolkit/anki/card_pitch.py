@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from anki_toolkit.anki.lifetime import lifetime
 from anki_toolkit.anki.localization import host_locale
 from anki_toolkit.core.config import Config, DisplayConfig, default_config
 from anki_toolkit.core.diagnostics import current as active_trace
@@ -601,6 +602,10 @@ def register(
             _LOG.exception("Не удалось определить позиции полей Anki.")
 
     def show(html: str, card: Any, context: str) -> str:
+        with lifetime.use() as allowed:
+            return render(html, card, context) if allowed else html
+
+    def render(html: str, card: Any, context: str) -> str:
         if trace := active_trace.get():
             with operation("card", "show", source="anki") as show_id:
                 result = _render_side(html, card, context, renderer, get_config, get_path)
@@ -617,10 +622,15 @@ def register(
         return _render_side(html, card, context, renderer, get_config, get_path)
 
     def load_assets(content: Any, context: Any) -> None:
-        if isinstance(context, contexts) and all((assets / name).is_file() for name in ASSET_NAMES):
-            css, js = ASSET_NAMES
-            content.css.append(f"{asset_url}/{css}")
-            content.js.append(f"{asset_url}/{js}")
+        with lifetime.use() as allowed:
+            if (
+                allowed
+                and isinstance(context, contexts)
+                and all((assets / name).is_file() for name in ASSET_NAMES)
+            ):
+                css, js = ASSET_NAMES
+                content.css.append(f"{asset_url}/{css}")
+                content.js.append(f"{asset_url}/{js}")
 
     hooks.card_did_render.append(prepare)
     gui.card_will_show.append(show)

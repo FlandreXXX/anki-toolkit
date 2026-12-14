@@ -15,6 +15,7 @@ import pytest
 
 from anki_toolkit import default_config
 from anki_toolkit.anki.ui_model import UiModel
+from anki_toolkit.core.diagnostics import Trace
 
 
 @pytest.fixture
@@ -189,6 +190,30 @@ def test_projection_failure_still_answers_the_window(
     assert not dialog.jobs
 
 
+def test_finish_while_stopped_records_trace_without_reply(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.anki.lifetime import Lifetime
+
+    life = Lifetime()
+    assert life.stop()
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = 1
+    dialog.jobs = {7: ("mutation", Event())}
+    replies = []
+    dialog._send = lambda event, data: replies.append((event, data))
+    trace = Trace()
+    trace.event("bridge", "start", window=1, rid=7, group="mutation")
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish(7, Event(), trace, done)
+    assert replies == []
+    assert not trace.pending
+    assert not dialog.jobs
+
+
 def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
     dialog_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -281,10 +306,15 @@ def test_register_card_assets_and_live_config(
         dialog_module._aqt, "mw", SimpleNamespace(addonManager=manager), raising=False
     )
     monkeypatch.setattr(dialog_module, "resources_dir", lambda: tmp_path / "resources")
+    assets = tmp_path / "resources" / "configuration"
+    assets.mkdir(parents=True)
+    for name in dialog_module._ASSET_NAMES:
+        (assets / name).touch()
+    monkeypatch.setattr(dialog_module, "_ASSETS", assets)
     register = Mock()
     monkeypatch.setattr(dialog_module.card_pitch, "register", register)
     links: list[str] = []
-    hooks = SimpleNamespace(top_toolbar_did_init_links=[])
+    hooks = SimpleNamespace(top_toolbar_did_init_links=[], addon_manager_will_install_addon=[])
     monkeypatch.setattr(dialog_module._aqt, "gui_hooks", hooks, raising=False)
     dialog_module.register("test")
     toolbar = Mock()
@@ -314,6 +344,134 @@ def test_register_card_assets_and_live_config(
     assert get_path(get_config()) == dialog_module.dictionary_directory(tmp_path)
     manager.getConfig.return_value["dictionaries"]["data_dir"] = str(tmp_path / "personal")
     assert get_path(get_config()) == tmp_path / "personal"
+    dialog = Mock()
+    monkeypatch.setattr(dialog_module, "ConfigDialog", dialog)
+    open_window = manager.setConfigAction.call_args.args[1]
+    open_window()
+    dialog.return_value.exec.assert_called_once()
+    dialog.return_value.deleteLater.assert_called_once()
     manager.getConfig.return_value = None
     with pytest.raises(ValueError):
         get_config()
+
+
+def test_install_waits_for_resources_and_stays_retired():
+    from anki_toolkit.anki.lifetime import Lifetime
+
+    life = Lifetime()
+    cancel = Event()
+    with life.use(cancel) as admitted:
+        assert admitted
+        assert not life.stop(timeout=0)
+        assert cancel.is_set()
+    assert life.stop(timeout=0)
+    with life.use() as admitted:
+        assert not admitted
+
+
+def test_install_guard_retries_only_own_addon(dialog_module, monkeypatch):
+    manager = Mock()
+    hooks = []
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "gui_hooks",
+        SimpleNamespace(addon_manager_will_install_addon=hooks),
+        raising=False,
+    )
+    life = Mock()
+    life.stop.side_effect = [False, True]
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    current = Mock()
+    dialog_module._guard_install(manager, "123", current)
+    (hook,) = hooks
+    hook(manager, "456")
+    hook(Mock(), "123")
+    life.stop.assert_not_called()
+    mw.taskman.run_on_main.assert_not_called()
+    with pytest.raises(TimeoutError):
+        hook(manager, "123")
+    mw.taskman.run_on_main.assert_called_once()
+    close = mw.taskman.run_on_main.call_args.args[0]
+    current.assert_not_called()
+    close()
+    current.return_value.done.assert_called_once_with(0)
+    current.return_value = None
+    close()
+    hooks.remove(hook)
+    (retry,) = hooks
+    retry(manager, "123")
+    assert life.stop.call_count == 2
+
+
+def test_import_interrupted_before_gui_reply(dialog_module):
+    pending = Future()
+    assert not dialog_module._answer(pending, dialog_module.Operation(cancelled=lambda: True))
+    assert not pending.done()
+
+
+def test_launcher_restores_path_and_rejects_duplicate(dialog_module, monkeypatch):
+    launcher = Path(__file__).parents[1] / "src/anki_toolkit/anki/launcher.py"
+    spec = spec_from_file_location("123", launcher)
+    assert spec is not None
+    assert spec.loader is not None
+    with pytest.raises(ImportError, match="дубликаты"):
+        spec.loader.exec_module(module_from_spec(spec))
+    register = Mock()
+    monkeypatch.setattr(dialog_module, "register", register)
+    monkeypatch.setitem(sys.modules, "anki_toolkit.anki.config_dialog", dialog_module)
+    monkeypatch.delitem(sys.modules, "anki_toolkit")
+    original = list(sys.path)
+    monkeypatch.setattr(sys, "path", list(original))
+    spec.loader.exec_module(module_from_spec(spec))
+    register.assert_called_once_with("123")
+    assert sys.path == original
+
+
+@pytest.mark.parametrize("command", ["x" * 256001, "{}", '{"id":0,"action":"close","args":{}}'])
+def test_bridge_rejects_invalid_envelope(dialog_module, command):
+    with pytest.raises(ValueError):
+        dialog_module._request(command, 0)
+
+
+@pytest.mark.parametrize("event", ["reject", "bridge"])
+def test_retired_window_closes_without_dispatch(dialog_module, monkeypatch, event):
+    from anki_toolkit.anki.lifetime import Lifetime
+
+    life = Lifetime()
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.ready = True
+    dialog.done = Mock()
+    dialog._dispatch = Mock()
+    dialog.alive = True
+    dialog.web = Mock()
+    assert life.stop()
+    dialog._send("theme", True)
+    dialog.web.eval.assert_not_called()
+    if event == "reject":
+        dialog.reject()
+    else:
+        assert dialog._bridge('anki-toolkit:{"id":2,"action":"save","args":{}}') is None
+    dialog.done.assert_called_once_with(0)
+    dialog._dispatch.assert_not_called()
+
+
+def test_save_waits_for_background_install(dialog_module, monkeypatch):
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.addon = "123"
+    dialog.config = default_config()
+    data = dialog.config.to_mapping()
+    data["display"]["padding"] = 13.0
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    mw.progress.busy.return_value = 1
+    with pytest.raises(ValueError, match="Дождитесь"):
+        dialog._local("saveConfig", {"config": data})
+    mw.addonManager.writeConfig.assert_not_called()
+    mw.progress.busy.return_value = 0
+    mw.addonManager.getConfig.return_value = data
+    assert dialog._local("saveConfig", {"config": data}) == data
+    mw.addonManager.writeConfig.assert_called_once_with("123", data)
+    assert dialog.config.to_mapping() == data

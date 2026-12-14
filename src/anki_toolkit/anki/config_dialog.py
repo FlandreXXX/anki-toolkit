@@ -31,6 +31,7 @@ from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import card_pitch, dictionary_directory
+from .lifetime import lifetime
 from .localization import host_locale, localize, translate
 from .ui_model import UiModel, segmentation, source_id
 
@@ -105,6 +106,54 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
+def _guard_install(manager: Any, addon: str, current: Callable[[], "ConfigDialog | None"]) -> None:
+    hook = _aqt.gui_hooks.addon_manager_will_install_addon
+
+    def close() -> None:
+        if (window := current()) is not None:
+            window.done(0)
+
+    def before_install(owner: Any, package: str) -> None:
+        if owner is not manager or package != addon:
+            return
+        idle = lifetime.stop()
+        _aqt.mw.taskman.run_on_main(close)
+        if not idle:
+            # Anki удаляет обработчик, прервавший установку исключением.
+            hook.append(before_install)
+            raise TimeoutError("Anki Toolkit остановлен. Повторите установку и перезапустите Anki.")
+
+    hook.append(before_install)
+
+
+def _answer(pending: Future[bool], operation: Operation) -> bool:
+    while not pending.done():
+        if operation.cancelled and operation.cancelled():
+            return False
+        try:
+            return pending.result(timeout=0.1)
+        except TimeoutError:
+            continue
+    return pending.result()
+
+
+def _request(command: str, last_id: int) -> tuple[int, str, dict[str, Any]]:
+    if len(command) > 256_000:
+        raise ValueError("Запрос превышает допустимый размер.")
+    request = json.loads(command.removeprefix(_PREFIX))
+    if not isinstance(request, dict) or set(request) != {"id", "action", "args"}:
+        raise ValueError("Неверный формат запроса.")
+    rid, action, args = (request[key] for key in ("id", "action", "args"))
+    if (
+        type(rid) is not int
+        or not last_id < rid < 2**53
+        or not isinstance(action, str)
+        or not isinstance(args, dict)
+    ):
+        raise ValueError("Неверный идентификатор или аргументы запроса.")
+    return rid, action, args
+
+
 def register(module: str) -> None:
     manager = _aqt.mw.addonManager
     addon = manager.addonFromModule(module)
@@ -143,6 +192,8 @@ def register(module: str) -> None:
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
 
+    _guard_install(manager, addon, lambda: active)
+
     def claim_check() -> bool:
         nonlocal last_automatic_check
         now = monotonic()
@@ -153,14 +204,23 @@ def register(module: str) -> None:
 
     def open_config() -> None:
         nonlocal active
+        if lifetime.stopped.is_set():
+            _utils.showWarning(
+                translate("Для продолжения работы перезапустите Anki.", host_locale()),
+                parent=_aqt.mw,
+            )
+            return
         if active is not None:
             active.raise_()
             active.activateWindow()
             return
-        config = _config_for_window(get_config)
-        if config is None:
-            return
-        active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
+        with lifetime.use() as allowed:
+            if not allowed:
+                return
+            config = _config_for_window(get_config)
+            if config is None:
+                return
+            active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
         try:
             active.exec()
         finally:
@@ -242,7 +302,7 @@ class ConfigDialog(_qt.QDialog):
         self._send("theme", bool(_theme.theme_manager.night_mode))
 
     def reject(self) -> None:
-        if self.ready:
+        if self.ready and not lifetime.stopped.is_set():
             self._send("closeRequested", None)
         else:
             self.done(0)
@@ -263,29 +323,24 @@ class ConfigDialog(_qt.QDialog):
         super().done(result)
 
     def _send(self, name: str, data: Any) -> None:
-        if self.alive:
+        if self.alive and not lifetime.stopped.is_set():
             detail = json.dumps(data, ensure_ascii=True, allow_nan=False)
             self.web.eval(
                 f"window.dispatchEvent(new CustomEvent('{_PREFIX}{name}', {{detail:{detail}}}))"
             )
 
     def _bridge(self, command: str) -> dict[str, Any] | None:
+        with lifetime.use() as allowed:
+            if allowed:
+                return self._dispatch(command)
+        self.done(0)
+        return None
+
+    def _dispatch(self, command: str) -> dict[str, Any] | None:
         if not self.alive or not command.startswith(_PREFIX):
             return None
         try:
-            if len(command) > 256_000:
-                raise ValueError("Запрос превышает допустимый размер.")
-            request = json.loads(command.removeprefix(_PREFIX))
-            if not isinstance(request, dict) or set(request) != {"id", "action", "args"}:
-                raise ValueError("Неверный формат запроса.")
-            rid, action, args = (request[key] for key in ("id", "action", "args"))
-            if (
-                type(rid) is not int
-                or not self.last_id < rid < 2**53
-                or not isinstance(action, str)
-                or not isinstance(args, dict)
-            ):
-                raise ValueError("Неверный идентификатор или аргументы запроса.")
+            rid, action, args = _request(command, self.last_id)
             self.last_id = rid
             if trace := active_trace.get():
                 trace.event(
@@ -363,6 +418,9 @@ class ConfigDialog(_qt.QDialog):
                 if config.dictionaries.data_dir != self.config.dictionaries.data_dir:
                     raise ValueError("Каталог словарей нельзя менять из черновика оформления.")
                 manager = _aqt.mw.addonManager
+                # DownloaderInstaller включает progress до фонового чтения meta.json.
+                if _aqt.mw.progress.busy():
+                    raise ValueError("Дождитесь завершения текущей операции.")
                 manager.writeConfig(self.addon, config.to_mapping())
                 confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
                 if confirmed != config:
@@ -457,7 +515,12 @@ class ConfigDialog(_qt.QDialog):
         request = f"{self.window_id}/{rid}" if trace else ""
 
         def work() -> Any:
-            with trace_operation("bridge", "worker", request, source="anki"):
+            with (
+                lifetime.use(cancelled) as allowed,
+                trace_operation("bridge", "worker", request, source="anki"),
+            ):
+                if not allowed:
+                    return None
                 return execute(Operation(progress, cancelled.is_set))
 
         taskman.run_in_background(
@@ -468,6 +531,18 @@ class ConfigDialog(_qt.QDialog):
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self.jobs.pop(rid, None)
+        if lifetime.stopped.is_set():
+            if trace:
+                trace.event(
+                    "bridge",
+                    "finish",
+                    "stopped",
+                    source="anki",
+                    window=self.window_id,
+                    rid=rid,
+                    cancelled=cancelled.is_set(),
+                )
+            return
         try:
             reply = {"ok": True, "value": task.result()}
         except Exception as error:
@@ -507,7 +582,7 @@ class ConfigDialog(_qt.QDialog):
                     pending.set_exception(error)
 
             _aqt.mw.taskman.run_on_main(ask)
-            return pending.result()
+            return _answer(pending, operation)
 
         result = self.model.service.import_archive(
             path, source_id=identifier, confirm_replace=confirm, operation=operation
