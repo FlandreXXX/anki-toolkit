@@ -6,7 +6,7 @@
 
 [English documentation](docs/i18n/en/README.md) · [Architecture (Russian)](docs/architecture.md)
 
-The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/5a1cf716c3b0849f4c9b01e72d87e172051b672d/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The coverage and SonarQube Cloud sections were checked against this revision. Later changes may appear first in the Russian guide.
+The Russian documentation is authoritative. See the [language policy and English guides](docs/i18n/en/README.md) and the [current Russian contributor guide](docs/i18n/CONTRIBUTING.ru.md). [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/e68cb2b75c6b6ff410c4d66c0eb3cda108dd518d/docs/i18n/CONTRIBUTING.ru.md). The architecture and testing guides are available in Russian. The coverage, SonarQube Cloud, and CI platform sections were checked against this revision. Later changes may appear first in the Russian guide.
 
 Anki Toolkit is a Python package with a shared core, a CLI, and a Svelte interface running inside Anki Desktop. Most checks use synthetic data, so you can start contributing without installing Anki or using a personal deck.
 
@@ -55,7 +55,7 @@ uv run --group visual pyright
 uv run --group visual pytest
 ```
 
-These are the standard Python checks. CI also checks and builds the web interface, verifies the installed wheel on Ubuntu, Windows, and macOS, and runs functional Chromium scenarios on Linux. See the [CI configuration](https://github.com/FlandreXXX/anki-toolkit/blob/main/.github/workflows/ci.yml) for the actual commands and current test matrix. Routine unit tests don't require a personal deck, network access during testing, or Docker.
+These are the standard Python checks. CI also checks and builds the web interface, verifies the installed wheel on Ubuntu and Windows, and runs functional Chromium scenarios on Linux. Native acceptance for macOS arm64 is temporarily disabled because of GitHub Actions runner instability. See the [CI configuration](https://github.com/FlandreXXX/anki-toolkit/blob/main/.github/workflows/ci.yml) for the actual commands and current test matrix. Routine unit tests don't require a personal deck, network access during testing, or Docker.
 
 For changes to linguistic logic, dictionaries, or migrations, refer to the [analysis and E2E testing guide (Russian)](docs/pitch-accent-testing.md). For UI changes, see [Chromium and native Anki testing (Russian)](docs/visual-testing.md). Run live APKG tests in Anki, visual capture scenarios, and benchmarks separately. Passing pytest does not mean these checks have run.
 
