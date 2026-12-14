@@ -469,8 +469,8 @@ jobs:
         run: |
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
-          uv sync --locked --python 3.13 --project tests/e2e/desktop/minimum
-          "${prefix[@]}" uv run --project tests/e2e/desktop --locked --python 3.13 python -I tests/e2e/desktop/accept.py candidate
+          uv sync --locked --no-build --python 3.13 --project tests/e2e/desktop/minimum
+          "${prefix[@]}" uv run --project tests/e2e/desktop --locked --no-build --python 3.13 python -I tests/e2e/desktop/accept.py candidate
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'FlandreXXX/anki-toolkit'
