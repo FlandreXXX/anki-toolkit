@@ -532,6 +532,16 @@ class ConfigDialog(_qt.QDialog):
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self.jobs.pop(rid, None)
         if lifetime.stopped.is_set():
+            if trace:
+                trace.event(
+                    "bridge",
+                    "finish",
+                    "stopped",
+                    source="anki",
+                    window=self.window_id,
+                    rid=rid,
+                    cancelled=cancelled.is_set(),
+                )
             return
         try:
             reply = {"ok": True, "value": task.result()}

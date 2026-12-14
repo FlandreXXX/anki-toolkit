@@ -15,6 +15,7 @@ import pytest
 
 from anki_toolkit import default_config
 from anki_toolkit.anki.ui_model import UiModel
+from anki_toolkit.core.diagnostics import Trace
 
 
 @pytest.fixture
@@ -186,6 +187,30 @@ def test_projection_failure_still_answers_the_window(
         "ok": False,
         "error": {"kind": "invalid_input", "message": "Неизвестная операция."},
     }
+    assert not dialog.jobs
+
+
+def test_finish_while_stopped_records_trace_without_reply(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.anki.lifetime import Lifetime
+
+    life = Lifetime()
+    assert life.stop()
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = 1
+    dialog.jobs = {7: ("mutation", Event())}
+    replies = []
+    dialog._send = lambda event, data: replies.append((event, data))
+    trace = Trace()
+    trace.event("bridge", "start", window=1, rid=7, group="mutation")
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish(7, Event(), trace, done)
+    assert replies == []
+    assert not trace.pending
     assert not dialog.jobs
 
 

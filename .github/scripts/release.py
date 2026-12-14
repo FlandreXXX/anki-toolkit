@@ -18,11 +18,16 @@ EMPTY_DIGEST = "sha256:" + hashlib.sha256(b"").hexdigest()
 
 
 def api(path, **body):
+    method = body.pop("method", "POST" if body else "GET")
     cmd = ["gh", "api", f"{ROOT}/{path}"]
+    if method != "GET":
+        cmd.extend(["--method", method])
+    payload = None
     if body:
-        cmd.extend(["--method", body.pop("method", "POST"), "--input", "-"])
-    output = subprocess.check_output(cmd, input=json.dumps(body).encode() if body else None)
-    return json.loads(output)
+        cmd.extend(["--input", "-"])
+        payload = json.dumps(body).encode()
+    output = subprocess.check_output(cmd, input=payload)
+    return json.loads(output) if output else None
 
 
 def pages(path):
@@ -144,13 +149,27 @@ def publish():
     body = notes(Path("CHANGELOG.md").read_text("utf8"), TAG, previous)
     if target and (target != sha or not release):
         raise ValueError("Тег без подтверждённого кандидата")
+    if release and (
+        release["target_commitish"] != sha or release["body"].replace("\r\n", "\n") != body
+    ):
+        if release["target_commitish"] == sha or target is not None:
+            raise ValueError("Конфликт черновика")
+        target_now, draft, _ = state()
+        if (
+            target_now is not None
+            or not draft
+            or draft["id"] != release["id"]
+            or not draft["draft"]
+            or draft["tag_name"] != TAG
+        ):
+            raise ValueError("Конфликт черновика")
+        api(f"releases/{release['id']}", method="DELETE")
+        release = None
     if not release:
         current()
         release = api(
             "releases", tag_name=TAG, target_commitish=sha, name=TAG, draft=True, body=body
         )
-    if release["target_commitish"] != sha or release["body"].replace("\r\n", "\n") != body:
-        raise ValueError("Конфликт черновика")
     path = f"releases/{release['id']}"
     found = validate(release, expected, True)
     for asset in release["assets"]:
@@ -241,7 +260,10 @@ def verify_previous(folder=Path("previous")):
 
 def download_previous(release, name, digest):
     tag = release["tag_name"]
-    if api(f"git/ref/tags/{tag}")["object"]["sha"] != release["target_commitish"]:
+    ref = api(f"git/ref/tags/{tag}")["object"]
+    while ref["type"] == "tag":
+        ref = api(f"git/tags/{ref['sha']}")["object"]
+    if ref["type"] != "commit" or ref["sha"] != release["target_commitish"]:
         raise ValueError("Неверная ревизия предшественника")
     subprocess.run(
         ["gh", "release", "download", tag, "-R", REPO, "-p", name, "-D", "previous"], check=True

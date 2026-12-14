@@ -90,6 +90,95 @@ class Publication(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         deploy.ensure_action()
 
+    def test_api_handles_empty_delete_response(self):
+        with patch.object(release.subprocess, "check_output", return_value=b"") as output:
+            self.assertIsNone(release.api("releases/1", method="DELETE"))
+        self.assertEqual(
+            output.call_args.args[0],
+            ["gh", "api", f"{release.ROOT}/releases/1", "--method", "DELETE"],
+        )
+
+    def test_annotated_tag_predecessor_is_resolved(self):
+        item = {"tag_name": "v0.1.0", "target_commitish": "commit-sha"}
+        calls = []
+
+        def api(path):
+            calls.append(path)
+            if path == "git/ref/tags/v0.1.0":
+                return {"object": {"type": "tag", "sha": "tag-sha"}}
+            if path == "git/tags/tag-sha":
+                return {"object": {"type": "commit", "sha": "commit-sha"}}
+            raise AssertionError(path)
+
+        with (
+            patch.object(release, "api", api),
+            patch.object(release.subprocess, "run") as download,
+            patch.object(release, "checksum", return_value="digest"),
+        ):
+            release.download_previous(item, "archive.ankiaddon", "sha256:digest")
+        self.assertEqual(calls, ["git/ref/tags/v0.1.0", "git/tags/tag-sha"])
+        download.assert_called_once()
+
+    def test_stale_untagged_draft_is_replaced(self):
+        tags = []
+        releases = [
+            {
+                "id": 1,
+                "draft": True,
+                "tag_name": "v2.3.4",
+                "target_commitish": "old",
+                "body": "## [Unreleased]\n## [2.3.4]\n- Старое",
+                "assets": [],
+            }
+        ]
+        deleted = []
+        uploaded = []
+        expected = {"one": "sha256:one"}
+
+        def api(path, **body):
+            if path == "releases":
+                draft = dict(body, id=2, assets=[])
+                releases.append(draft)
+                return draft
+            if path == "releases/1":
+                self.assertEqual(body, {"method": "DELETE"})
+                deleted.append(1)
+                releases.remove(next(r for r in releases if r["id"] == 1))
+                return None
+            self.assertEqual(path, "releases/2")
+            draft = next(r for r in releases if r["id"] == 2)
+            if body:
+                self.assertEqual(body, {"method": "PATCH", "draft": False})
+                draft["draft"] = False
+                tags.append({"name": release.TAG, "commit": {"sha": "sha"}})
+            return draft
+
+        def upload(args, check):
+            name = release.Path(args[args.index("--input") + 1]).name
+            self.assertTrue(check)
+            uploaded.append(name)
+            draft = next(r for r in releases if r["id"] == 2)
+            draft["assets"].append({"name": name, "digest": "sha256:" + name})
+
+        with (
+            patch.object(release, "TAG", "v2.3.4"),
+            patch.object(
+                release.Path, "read_text", return_value="## [Unreleased]\n## [2.3.4]\n- Тест"
+            ),
+            patch.object(release, "api", api),
+            patch.object(release, "current", return_value="sha"),
+            patch.object(release, "main_push", return_value="sha"),
+            patch.object(
+                release, "pages", side_effect=lambda path: tags if path == "tags" else releases
+            ),
+            patch.object(release, "assets", return_value=expected),
+            patch.object(release.subprocess, "run", upload),
+        ):
+            release.publish()
+            self.assertEqual(deleted, [1])
+            self.assertEqual(uploaded, ["one"])
+            self.assertFalse(releases[0]["draft"])
+
     def test_previous_artifact_must_match_send_time_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
