@@ -36,11 +36,11 @@ dev = [
   "pytest-benchmark==5.3.1",
   "pytest-cov==7.1.0",
   "pyyaml==6.0.4",
-  "ruff==0.17.6",
+  "ruff==0.17.7",
 ]
 visual = [
     "pillow>=13.0.0,<14",
-    "playwright==1.65.3",
+    "playwright==1.66.0",
 ]
 
 [tool.hatch.version]
