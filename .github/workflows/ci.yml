@@ -136,9 +136,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          uv run python -I .github/scripts/package_addon.py dist
+          uv run --locked --no-build --group visual python -I .github/scripts/package_addon.py dist
           uv build --out-dir candidate
-          uv run python -I .github/scripts/package_addon.py candidate
+          uv run --locked --no-build --group visual python -I .github/scripts/package_addon.py candidate
           cmp dist/SHA256SUMS candidate/SHA256SUMS
           echo "sum=$(sha256sum candidate/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           python3 .github/scripts/release.py check

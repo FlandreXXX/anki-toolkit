@@ -3,9 +3,11 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from importlib import import_module
 from pathlib import Path
 from threading import Event
@@ -69,7 +71,7 @@ def check_data(manager, folder):
         service.save_user_entry("雨", "あめ", (1,))
         col = aqt.mw.col
         note = col.new_note(col.models.current())
-        note.fields[:2] = ["雨", "あめ"]
+        note.fields[:2] = ["あめ{雨}", "もんく{文句}"]
         col.add_note(note, 1)
     assert marker.read_text("utf8") == "данные"
     assert manager.getConfig(package) == json.loads(
@@ -77,23 +79,52 @@ def check_data(manager, folder):
     )
     assert service.user_entries()[0].term == "雨"
     assert len(service.list()) >= 2
-    assert aqt.mw.col.get_note(aqt.mw.col.find_notes("")[0]).fields[:2] == ["雨", "あめ"]
+    assert aqt.mw.col.get_note(aqt.mw.col.find_notes("")[0]).fields[:2] == [
+        "あめ{雨}",
+        "もんく{文句}",
+    ]
+    col = aqt.mw.col
+    (cid,) = col.find_cards("")
+    card = col.get_card(cid)
+    original = json.dumps(card.template(), sort_keys=True)
+    template = output.parent / "template.json"
+    if step == 1:
+        template.write_text(original, "utf8")
+    assert template.read_text("utf8") == original
+    for _ in range(12):
+        for side, raw in (("Question", card.question()), ("Answer", card.answer())):
+            shown = aqt.gui_hooks.card_will_show(raw, card, "review" + side)
+            assert "data-atk-pitch=" in shown, shown
+    databases = 0
     for file in path.rglob("*"):
         if file.is_file():
             with file.open("rb") as stream:
                 if stream.read(16) == b"SQLite format 3\x00":
+                    databases += 1
                     with closing(sqlite3.connect(file)) as db:
                         assert db.execute("pragma integrity_check").fetchall() == [("ok",)]
+    assert databases >= 2
     return service
 
 
 def inspect_window(manager):
     qt = import_module("aqt.qt")
     frames = []
+    dialog_type = import_module("anki_toolkit.anki.config_dialog").ConfigDialog
+    elapsed = qt.QElapsedTimer()
+    elapsed.start()
 
     def capture():
-        dialog = qt.QApplication.activeModalWidget()
-        if dialog is None:
+        dialog = next(
+            (
+                w
+                for w in qt.QApplication.topLevelWidgets()
+                if isinstance(w, dialog_type) and w.isVisible()
+            ),
+            None,
+        )
+        if dialog is None or (not dialog.ready and elapsed.elapsed() < 15000):
+            qt.QTimer.singleShot(200, capture)
             return
         if getattr(dialog, "ready", False):
             frames.append(dialog.grab().save(os.environ["TOOLKIT_FRAME"]))
@@ -104,6 +135,50 @@ def inspect_window(manager):
     assert frames == [True], "Окно настройки не загрузилось"
 
 
+@contextmanager
+def external_reader(folder):
+    # Останавливаем настоящий CLI внутри транзакции чтения, до возврата списка.
+    script = """
+import sys
+sys.path.insert(0,sys.argv[1])
+from anki_toolkit.cli.main import main
+from anki_toolkit.dictionaries import storage
+original=storage.markers
+def markers(db):
+    result=original(db)
+    print("ready",flush=True)
+    assert sys.stdin.readline().strip()=="resume"
+    return result
+storage.markers=markers
+raise SystemExit(main(["dictionary","list","--data-dir",sys.argv[2],"--json"]))
+"""
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-X",
+            "utf8",
+            "-c",
+            script,
+            str(folder / "vendor"),
+            str(folder / "user_files" / "dictionaries"),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        encoding="utf8",
+    ) as process:
+        assert process.stdout and process.stdin
+        try:
+            assert process.stdout.readline().strip() == "ready"
+            yield
+        finally:
+            process.stdin.write("resume\n")
+            process.stdin.flush()
+            process.stdin.close()
+            result = process.stdout.read()
+            assert process.wait(timeout=20) == 0 and json.loads(result)
+
+
 def check():
     manager = aqt.mw.addonManager
     folder = Path(manager.addonsFolder(package))
@@ -112,10 +187,14 @@ def check():
         return
     toolkit = import_module("anki_toolkit")
     assert toolkit.__file__ and Path(toolkit.__file__).is_relative_to(folder)
+    if step >= 2:
+        assert toolkit.__version__ == os.environ["TOOLKIT_VERSION"]
     assert callable(manager.configAction(package))
     assert not list(folder.rglob("*.pyd"))
     service = check_data(manager, folder)
+    print("Открытие окна настройки", flush=True)
     inspect_window(manager)
+    print("Окно закрыто", flush=True)
     if step == 3:
         assert (folder / "probe.txt").read_text() == "C"
         manager.toggleEnabled(package, False)
@@ -132,14 +211,17 @@ def check():
     def read():
         with life.use(cancel) as allowed:
             assert allowed
-            service.lookup("文句", "もんく")
-            with (folder / "user_files" / "личное.txt").open("rb"):
+            with service.pitch_snapshot() as snapshot:
+                snapshot.lookup("文句", "もんく")
                 ready.set()
                 assert cancel.wait(15)
 
-    if os.name == "nt" and step == 2 and not package.isdecimal():
+    if step == 2 and not package.isdecimal():
         marker = folder / "user_files" / "личное.txt"
-        with marker.open("rb"):
+        with external_reader(folder):
+            if os.name != "nt":
+                install(manager)
+                return
             try:
                 install(manager)
             except PermissionError:
@@ -152,7 +234,17 @@ def check():
         task = pool.submit(read)
         assert ready.wait(10)
         if package.isdecimal():
-            pool.submit(install, manager).result(timeout=20)
+            # Как в DownloaderInstaller, цикл Qt продолжает обслуживать главный поток.
+            task_install = pool.submit(install, manager)
+            qt = import_module("aqt.qt")
+            loop = qt.QEventLoop()
+            timer = qt.QTimer()
+            timer.timeout.connect(lambda: loop.quit() if task_install.done() else None)
+            timer.start(50)
+            qt.QTimer.singleShot(20000, loop.quit)
+            loop.exec()
+            timer.stop()
+            task_install.result(timeout=0)
         else:
             install(manager)
         task.result()

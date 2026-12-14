@@ -109,7 +109,7 @@ def prepare():
 def send():
     values = inputs()
     for key in ("username", "password"):
-        values[key] = os.environ[key.upper()]
+        values[key] = os.environ.pop(key.upper())
         if not values[key].strip():
             raise ValueError("Не заданы секреты AnkiWeb")
     sha = release.confirmed()

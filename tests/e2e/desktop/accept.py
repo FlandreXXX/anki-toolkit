@@ -48,13 +48,15 @@ def run(folder: Path, root: Path, server: bool) -> None:
         env = dict(
             os.environ,
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
+            TOOLKIT_VERSION=build.version(),
             TOOLKIT_FRAME=str(folder.parent / f"desktop-{server}-{step}.png"),
             TOOLKIT_ARCHIVE=str(package),
             TOOLKIT_RESULT=str(result),
             TOOLKIT_ID="12345678" if server else "anki_toolkit_local",
         )
+        startup = "import faulthandler,aqt; faulthandler.dump_traceback_later(75); aqt.run()"
         subprocess.run(
-            [sys.executable, "-I", "-c", "import aqt;aqt.run()", "-b", str(root), "-p", name],
+            [sys.executable, "-I", "-u", "-c", startup, "-b", str(root), "-p", name],
             cwd=root,
             env=env,
             check=True,

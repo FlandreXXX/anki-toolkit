@@ -73,3 +73,66 @@ class Publication(unittest.TestCase):
         with patch.dict(os.environ, DEPLOY="false"), patch.object(deploy, "fetch") as fetch:
             deploy.prepare()
             fetch.assert_not_called()
+
+    def test_partial_release_resumes_without_replacing_assets(self):
+        releases = []
+        tags = []
+        uploaded = []
+
+        def api(path, **body):
+            if path == "releases":
+                draft = dict(body, id=1, assets=[])
+                releases.append(draft)
+                return draft
+            self.assertEqual(path, "releases/1")
+            if body:
+                self.assertEqual(body, {"method": "PATCH", "draft": False})
+                releases[0]["draft"] = False
+                tags.append({"name": release.TAG, "commit": {"sha": "sha"}})
+            return releases[0]
+
+        def upload(args, check):
+            name = release.Path(args[args.index("--input") + 1]).name
+            self.assertTrue(check)
+            self.assertNotIn(name, uploaded)
+            uploaded.append(name)
+            releases[0]["assets"].append({"name": name, "digest": "sha256:" + name})
+            if len(uploaded) == 1:
+                raise TimeoutError
+
+        expected = {"one": "sha256:one", "two": "sha256:two"}
+        with (
+            patch.object(release, "api", api),
+            patch.object(release, "current", return_value="sha"),
+            patch.object(
+                release, "pages", side_effect=lambda path: tags if path == "tags" else releases
+            ),
+            patch.object(release, "assets", return_value=expected),
+            patch.object(release.subprocess, "run", upload),
+        ):
+            with self.assertRaises(TimeoutError):
+                release.publish()
+            self.assertTrue(releases[0]["draft"])
+            release.publish()
+            release.publish()
+            self.assertCountEqual(uploaded, expected)
+            self.assertEqual(len(releases), 1)
+            self.assertFalse(releases[0]["draft"])
+
+    def test_delivery_success_or_unknown_is_never_retried(self):
+        with (
+            patch.dict(os.environ, DEPLOY="true"),
+            patch.object(release, "state", return_value=("sha", None, None)),
+            patch.object(release, "current", return_value="sha"),
+            patch.object(release, "confirmed", return_value="sha"),
+            patch.object(deploy, "inputs", return_value={"addon-id": "23"}),
+            patch.object(deploy, "checksum", return_value="digest"),
+            patch.object(deploy, "fetch") as fetch,
+        ):
+            status = {"context": f"ankiweb/{release.TAG}/23/digest", "state": "pending"}
+            with patch.object(release, "pages", return_value=[status]):
+                with self.assertRaises(ValueError):
+                    deploy.prepare()
+                status["state"] = "success"
+                deploy.prepare()
+            fetch.assert_not_called()

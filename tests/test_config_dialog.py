@@ -314,6 +314,12 @@ def test_register_card_assets_and_live_config(
     assert get_path(get_config()) == dialog_module.dictionary_directory(tmp_path)
     manager.getConfig.return_value["dictionaries"]["data_dir"] = str(tmp_path / "personal")
     assert get_path(get_config()) == tmp_path / "personal"
+    dialog = Mock()
+    monkeypatch.setattr(dialog_module, "ConfigDialog", dialog)
+    open_window = manager.setConfigAction.call_args.args[1]
+    open_window()
+    dialog.return_value.exec.assert_called_once()
+    dialog.return_value.deleteLater.assert_called_once()
     manager.getConfig.return_value = None
     with pytest.raises(ValueError):
         get_config()
@@ -323,8 +329,6 @@ def test_install_waits_for_resources_and_stays_retired():
     from anki_toolkit.anki.lifetime import Lifetime
 
     life = Lifetime()
-    from threading import Event
-
     cancel = Event()
     with life.use(cancel) as admitted:
         assert admitted
@@ -333,3 +337,56 @@ def test_install_waits_for_resources_and_stays_retired():
     assert life.stop(timeout=0)
     with life.use() as admitted:
         assert not admitted
+
+
+def test_install_guard_retries_only_own_addon(dialog_module, monkeypatch):
+    manager = Mock()
+    hooks = []
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "gui_hooks",
+        SimpleNamespace(addon_manager_will_install_addon=hooks),
+        raising=False,
+    )
+    life = Mock()
+    life.stop.side_effect = [False, True]
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    dialog_module._guard_install(manager, "123")
+    (hook,) = hooks
+    hook(manager, "456")
+    hook(Mock(), "123")
+    life.stop.assert_not_called()
+    with pytest.raises(TimeoutError):
+        hook(manager, "123")
+    hooks.remove(hook)
+    (retry,) = hooks
+    retry(manager, "123")
+    assert life.stop.call_count == 2
+
+
+def test_import_interrupted_before_gui_reply(dialog_module):
+    pending = Future()
+    assert not dialog_module._answer(pending, dialog_module.Operation(cancelled=lambda: True))
+    assert not pending.done()
+
+
+def test_launcher_restores_path_and_rejects_duplicate(dialog_module, monkeypatch):
+    launcher = Path(__file__).parents[1] / "src/anki_toolkit/anki/launcher.py"
+    spec = spec_from_file_location("123", launcher)
+    assert spec and spec.loader
+    with pytest.raises(ImportError, match="дубликаты"):
+        spec.loader.exec_module(module_from_spec(spec))
+    register = Mock()
+    monkeypatch.setattr(dialog_module, "register", register)
+    monkeypatch.setitem(sys.modules, "anki_toolkit.anki.config_dialog", dialog_module)
+    monkeypatch.delitem(sys.modules, "anki_toolkit")
+    original = sys.path.copy()
+    spec.loader.exec_module(module_from_spec(spec))
+    register.assert_called_once_with("123")
+    assert sys.path == original
+
+
+@pytest.mark.parametrize("command", ["x" * 256001, "{}", '{"id":0,"action":"close","args":{}}'])
+def test_bridge_rejects_invalid_envelope(dialog_module, command):
+    with pytest.raises(ValueError):
+        dialog_module._request(command, 0)

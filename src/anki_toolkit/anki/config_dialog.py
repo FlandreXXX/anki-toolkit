@@ -106,6 +106,48 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
+def _guard_install(manager: Any, addon: str) -> None:
+    hook = _aqt.gui_hooks.addon_manager_will_install_addon
+
+    def before_install(owner: Any, package: str) -> None:
+        if owner is not manager or package != addon:
+            return
+        if not lifetime.stop():
+            # Anki удаляет обработчик, прервавший установку исключением.
+            hook.append(before_install)
+            raise TimeoutError("Операции Anki Toolkit ещё не завершены. Повторите установку.")
+
+    hook.append(before_install)
+
+
+def _answer(pending: Future[bool], operation: Operation) -> bool:
+    while not pending.done():
+        if operation.cancelled and operation.cancelled():
+            return False
+        try:
+            return pending.result(timeout=0.1)
+        except TimeoutError:
+            continue
+    return pending.result()
+
+
+def _request(command: str, last_id: int) -> tuple[int, str, dict[str, Any]]:
+    if len(command) > 256_000:
+        raise ValueError("Запрос превышает допустимый размер.")
+    request = json.loads(command.removeprefix(_PREFIX))
+    if not isinstance(request, dict) or set(request) != {"id", "action", "args"}:
+        raise ValueError("Неверный формат запроса.")
+    rid, action, args = (request[key] for key in ("id", "action", "args"))
+    if (
+        type(rid) is not int
+        or not last_id < rid < 2**53
+        or not isinstance(action, str)
+        or not isinstance(args, dict)
+    ):
+        raise ValueError("Неверный идентификатор или аргументы запроса.")
+    return rid, action, args
+
+
 def register(module: str) -> None:
     manager = _aqt.mw.addonManager
     addon = manager.addonFromModule(module)
@@ -144,17 +186,7 @@ def register(module: str) -> None:
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
 
-    hook = _aqt.gui_hooks.addon_manager_will_install_addon
-
-    def before_install(owner: Any, package: str) -> None:
-        if owner is not manager or package != addon:
-            return
-        if not lifetime.stop():
-            # Anki удаляет обработчик, прервавший установку исключением.
-            hook.append(before_install)
-            raise TimeoutError("Операции Anki Toolkit ещё не завершены. Повторите установку.")
-
-    hook.append(before_install)
+    _guard_install(manager, addon)
 
     def claim_check() -> bool:
         nonlocal last_automatic_check
@@ -295,19 +327,7 @@ class ConfigDialog(_qt.QDialog):
         if not self.alive or not command.startswith(_PREFIX):
             return None
         try:
-            if len(command) > 256_000:
-                raise ValueError("Запрос превышает допустимый размер.")
-            request = json.loads(command.removeprefix(_PREFIX))
-            if not isinstance(request, dict) or set(request) != {"id", "action", "args"}:
-                raise ValueError("Неверный формат запроса.")
-            rid, action, args = (request[key] for key in ("id", "action", "args"))
-            if (
-                type(rid) is not int
-                or not self.last_id < rid < 2**53
-                or not isinstance(action, str)
-                or not isinstance(args, dict)
-            ):
-                raise ValueError("Неверный идентификатор или аргументы запроса.")
+            rid, action, args = _request(command, self.last_id)
             self.last_id = rid
             if trace := active_trace.get():
                 trace.event(
@@ -536,14 +556,7 @@ class ConfigDialog(_qt.QDialog):
                     pending.set_exception(error)
 
             _aqt.mw.taskman.run_on_main(ask)
-            while not pending.done():
-                if operation.cancelled and operation.cancelled():
-                    return False
-                try:
-                    return pending.result(timeout=0.1)
-                except TimeoutError:
-                    continue
-            return pending.result()
+            return _answer(pending, operation)
 
         result = self.model.service.import_archive(
             path, source_id=identifier, confirm_replace=confirm, operation=operation
