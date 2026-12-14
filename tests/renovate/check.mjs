@@ -379,6 +379,26 @@ async function verifyPolicy(input) {
     assert.equal(pinnedUpdates.get("25.0.0").updateType, "major");
     assert.equal(pinnedUpdates.get("25.0.0").newValue, "25.0.0");
 
+    const typescript = dep("npm", "frontend/package.json", d => d.depName === "typescript");
+    const tsReleases = ["5.9.3", "6.0.2", "6.0.3", "7.0.0", "7.0.2"];
+    const tsMajor = await formUpdates({ ...typescript, currentValue: "5.9.3" }, tsReleases);
+    assert.deepEqual(tsMajor.updates.map(update => update.newValue), ["6.0.3"],
+        "TypeScript 5 должен обновляться до последнего допустимого релиза 6.x");
+    assert.equal(tsMajor.updates[0].updateType, "major");
+    const tsPatch = await formUpdates({ ...typescript, currentValue: "6.0.2" }, tsReleases);
+    assert.deepEqual(tsPatch.updates.map(update => update.newValue), ["6.0.3"],
+        "Патчи TypeScript 6 должны оставаться доступными");
+    assert.equal(tsPatch.updates[0].updateType, "patch");
+    const tsCurrent = await formUpdates({ ...typescript, currentValue: "6.0.3" }, tsReleases);
+    assert.deepEqual(tsCurrent.updates, [], "TypeScript 7 не должен предлагаться");
+    for (const type of ["major", "patch"]) {
+        const rule = await effective(typescript, type);
+        assert.equal(rule.minimumReleaseAge, "7 days");
+        assert.equal(rule.dependencyDashboardApproval, type === "major");
+        assert.equal(rule.groupName, null);
+        noMerge(rule);
+    }
+
     // Кандидаты веток собираются из сформированных обновлений, имена веток даёт Renovate.
     const imageRuntime = await formUpdates(image, [
         "3.13-slim-trixie", "3.13.1-slim-trixie", "3.13.2-slim-trixie", "3.14-slim-trixie",

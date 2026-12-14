@@ -284,6 +284,16 @@
       "groupSlug": null
     },
     {
+      "description": "TypeScript остаётся на ветке 6.x до подтверждения совместимости Svelte с TypeScript 7",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "typescript"
+      ],
+      "allowedVersions": "<7.0.0"
+    },
+    {
       "description": "Ускоренное исправление уязвимостей без группировки и предварительного одобрения",
       "matchUpdateTypes": [
         "patch",
