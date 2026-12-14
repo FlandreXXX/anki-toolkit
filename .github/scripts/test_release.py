@@ -53,6 +53,7 @@ class Publication(unittest.TestCase):
     def test_existing(self):
         with (
             patch.object(release, "current", return_value="new"),
+            patch.object(release, "main_push", return_value="new"),
             patch.object(release, "assets", return_value={"a": "digest"}),
             patch.object(release, "api") as api,
         ):
@@ -200,6 +201,7 @@ class Publication(unittest.TestCase):
                 release.Path, "read_text", return_value="## [Unreleased]\n## [2.3.4]\n- Тест"
             ),
             patch.object(release, "current", return_value="sha"),
+            patch.object(release, "main_push", return_value="sha"),
             patch.object(
                 release, "pages", side_effect=lambda path: [] if path == "tags" else [draft]
             ),
@@ -237,6 +239,7 @@ class Publication(unittest.TestCase):
                 release.Path, "read_text", return_value="## [Unreleased]\n## [2.3.4]\n- Тест"
             ),
             patch.object(release, "current", return_value="sha"),
+            patch.object(release, "main_push", return_value="sha"),
             patch.object(
                 release, "pages", side_effect=lambda path: [] if path == "tags" else [draft]
             ),
@@ -466,6 +469,22 @@ class Publication(unittest.TestCase):
                 deploy.prepare()
             fetch.assert_not_called()
 
+    def test_existing_release_confirmed_after_main_moves(self):
+        item = {
+            "draft": False,
+            "tag_name": release.TAG,
+            "target_commitish": "a" * 40,
+            "assets": [],
+        }
+        with (
+            patch.object(release, "main_push", return_value="a" * 40),
+            patch.object(release, "state", return_value=("a" * 40, item, None)),
+            patch.object(release, "assets", return_value={}),
+            patch.object(release, "current", side_effect=AssertionError("current")),
+            patch.object(release, "api", side_effect=AssertionError("api")),
+        ):
+            release.publish()
+
     def test_unknown_previous_delivery_blocks_new_send(self):
         old = {
             "draft": False,
@@ -473,13 +492,14 @@ class Publication(unittest.TestCase):
             "target_commitish": "3" * 40,
             "assets": [],
         }
-        status = {"context": "ankiweb/v0.0.3/23/digest", "state": "pending"}
+        history = []
+        base = "ankiweb/v0.0.3/23/digest"
 
         def pages(path):
             if path == "releases":
                 return [old]
             if path == f"commits/{'3' * 40}/statuses":
-                return [status]
+                return history
             return []
 
         with (
@@ -487,10 +507,50 @@ class Publication(unittest.TestCase):
             patch.object(release, "TAG", "v0.0.4"),
             patch.object(release, "pages", pages),
         ):
-            self.assertTrue(release.unresolved_delivery("23"))
-            for state in ("error", "success", "failure"):
-                status["state"] = state
-                self.assertEqual(release.unresolved_delivery("23"), state == "error")
+            cases = [
+                ([{"context": base, "state": "pending"}], True),
+                (
+                    [
+                        {"context": base, "state": "success"},
+                        {"context": base, "state": "pending"},
+                    ],
+                    False,
+                ),
+                (
+                    [
+                        {"context": base, "state": "failure"},
+                        {"context": base, "state": "pending"},
+                    ],
+                    False,
+                ),
+                (
+                    [
+                        {"context": base, "state": "success"},
+                        {"context": base, "state": "error"},
+                        {"context": base, "state": "pending"},
+                    ],
+                    False,
+                ),
+                (
+                    [
+                        {"context": base, "state": "pending"},
+                        {"context": base, "state": "success"},
+                    ],
+                    True,
+                ),
+                ([{"context": "ankiweb/v0.0.3/24/digest", "state": "pending"}], False),
+                ([{"context": "ankiweb/v0.0.3/23/other", "state": "pending"}], True),
+                (
+                    [
+                        {"context": base, "state": "success"},
+                        {"context": "ankiweb/v0.0.3/23/other", "state": "pending"},
+                    ],
+                    True,
+                ),
+            ]
+            for entries, expected in cases:
+                history[:] = entries
+                self.assertEqual(release.unresolved_delivery("23"), expected, entries)
 
         with (
             patch.object(release, "confirmed", return_value="sha"),

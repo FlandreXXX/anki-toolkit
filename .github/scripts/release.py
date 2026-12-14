@@ -160,7 +160,7 @@ def validate(release, expected, partial=False):
 
 
 def publish():
-    sha = current()
+    sha = main_push()
     target, release, previous = state()
     expected = assets()
     if release and not release["draft"]:
@@ -169,6 +169,7 @@ def publish():
         if target == sha:
             validate(release, expected)
         return
+    current()
     body = notes(Path("CHANGELOG.md").read_text("utf8"), TAG, previous)
     if target and (target != sha or not release):
         raise ValueError("Тег без подтверждённого кандидата")
@@ -255,11 +256,14 @@ def unresolved_delivery(identifier):
         if not re.fullmatch("[0-9a-f]{40}", sha):
             raise ValueError("Неверная ревизия выпуска")
         prefix = f"ankiweb/{tag}/{identifier}/"
-        if any(
-            status["context"].startswith(prefix) and status["state"] not in {"success", "failure"}
-            for status in pages(f"commits/{sha}/statuses")
-        ):
-            return True
+        seen = set()
+        for status in pages(f"commits/{sha}/statuses"):
+            context = status["context"]
+            if not context.startswith(prefix) or context in seen:
+                continue
+            seen.add(context)
+            if status["state"] not in {"success", "failure"}:
+                return True
     return False
 
 
