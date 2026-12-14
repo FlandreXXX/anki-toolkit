@@ -59,7 +59,8 @@ def probe():
           if(!req.headers.cookie.includes('ankiweb=test-cookie')||
              !req.headers.referer.endsWith('?id=23')) throw Error('ID');
           return {ok:false,status:403,statusText:"Forbidden",
-                  text:async()=>"synthetic-upload-body"}})"""
+                  text:async()=>"synthetic-upload-body",
+                  bytes:async()=>new Uint8Array([8,23])}})"""
         values["addon-files"] = str(path)
         path.write_text(script.replace(call, upload_denied), "utf8")
         with (

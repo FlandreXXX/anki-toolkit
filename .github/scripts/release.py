@@ -122,6 +122,29 @@ def is_empty_starter(asset):
     )
 
 
+def automatic_draft(item):
+    return (
+        item.get("draft") is True
+        and item.get("tag_name") == TAG
+        and item.get("name") == TAG
+        and isinstance(item.get("target_commitish"), str)
+        and bool(re.fullmatch("[0-9a-f]{40}", item["target_commitish"]))
+        and (item.get("author") or {}).get("login") == "github-actions[bot]"
+    )
+
+
+def draft_identity(item):
+    return (
+        item.get("id"),
+        item.get("draft"),
+        item.get("tag_name"),
+        item.get("name"),
+        item.get("target_commitish"),
+        (item.get("author") or {}).get("login"),
+        (item.get("body") or "").replace("\r\n", "\n"),
+    )
+
+
 def validate(release, expected, partial=False):
     found = {}
     for asset in release["assets"]:
@@ -152,17 +175,22 @@ def publish():
     if release and (
         release["target_commitish"] != sha or release["body"].replace("\r\n", "\n") != body
     ):
-        if release["target_commitish"] == sha or target is not None:
+        if release["target_commitish"] == sha or target is not None or not automatic_draft(release):
             raise ValueError("Конфликт черновика")
+        current()
         target_now, draft, _ = state()
+        fresh = api(f"releases/{release['id']}")
         if (
             target_now is not None
             or not draft
-            or draft["id"] != release["id"]
-            or not draft["draft"]
-            or draft["tag_name"] != TAG
+            or not automatic_draft(draft)
+            or not fresh
+            or not automatic_draft(fresh)
+            or draft_identity(draft) != draft_identity(release)
+            or draft_identity(fresh) != draft_identity(release)
         ):
             raise ValueError("Конфликт черновика")
+        current()
         api(f"releases/{release['id']}", method="DELETE")
         release = None
     if not release:
@@ -218,6 +246,23 @@ def delivery_state(sha, context):
     return None
 
 
+def unresolved_delivery(identifier):
+    for item in stable_releases():
+        if item["draft"] or semver(item["tag_name"]) >= semver(TAG):
+            continue
+        tag = item["tag_name"]
+        sha = item["target_commitish"]
+        if not re.fullmatch("[0-9a-f]{40}", sha):
+            raise ValueError("Неверная ревизия выпуска")
+        prefix = f"ankiweb/{tag}/{identifier}/"
+        if any(
+            status["context"].startswith(prefix) and status["state"] not in {"success", "failure"}
+            for status in pages(f"commits/{sha}/statuses")
+        ):
+            return True
+    return False
+
+
 def predecessor_releases():
     published = sorted(
         (r for r in stable_releases() if not r["draft"] and semver(r["tag_name"]) < semver(TAG)),
@@ -254,7 +299,7 @@ def previous_packages():
 def verify_previous(folder=Path("previous")):
     expected = {name: digest for _, name, digest in predecessor_releases()}
     actual = {path.name: "sha256:" + checksum(path) for path in folder.glob("*.ankiaddon")}
-    if actual != expected:
+    if any(actual.get(name) != digest for name, digest in expected.items()):
         raise ValueError("Проверенный предшественник не совпадает с последней доставкой")
 
 

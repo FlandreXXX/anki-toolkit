@@ -105,6 +105,8 @@ def prepare():
 
 def eligible(values):
     sha = release.confirmed()
+    if release.unresolved_delivery(values["addon-id"]):
+        raise ValueError("Неизвестный результат доставки предыдущей версии")
     context = f"ankiweb/{release.TAG}/{values['addon-id']}/{checksum(release.DIST / files()[0])}"
     status = release.delivery_state(sha, context)
     if status == "success":

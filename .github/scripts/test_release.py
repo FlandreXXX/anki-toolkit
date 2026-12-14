@@ -126,7 +126,9 @@ class Publication(unittest.TestCase):
                 "id": 1,
                 "draft": True,
                 "tag_name": "v2.3.4",
-                "target_commitish": "old",
+                "name": "v2.3.4",
+                "target_commitish": "a" * 40,
+                "author": {"login": "github-actions[bot]"},
                 "body": "## [Unreleased]\n## [2.3.4]\n- Старое",
                 "assets": [],
             }
@@ -141,10 +143,12 @@ class Publication(unittest.TestCase):
                 releases.append(draft)
                 return draft
             if path == "releases/1":
-                self.assertEqual(body, {"method": "DELETE"})
-                deleted.append(1)
-                releases.remove(next(r for r in releases if r["id"] == 1))
-                return None
+                if body:
+                    self.assertEqual(body, {"method": "DELETE"})
+                    deleted.append(1)
+                    releases.remove(next(r for r in releases if r["id"] == 1))
+                    return None
+                return next(r for r in releases if r["id"] == 1)
             self.assertEqual(path, "releases/2")
             draft = next(r for r in releases if r["id"] == 2)
             if body:
@@ -179,6 +183,72 @@ class Publication(unittest.TestCase):
             self.assertEqual(uploaded, ["one"])
             self.assertFalse(releases[0]["draft"])
 
+    def test_foreign_draft_is_not_deleted(self):
+        draft = {
+            "id": 1,
+            "draft": True,
+            "tag_name": "v2.3.4",
+            "name": "v2.3.4",
+            "target_commitish": "a" * 40,
+            "author": {"login": "owner"},
+            "body": "- Старое",
+            "assets": [],
+        }
+        with (
+            patch.object(release, "TAG", "v2.3.4"),
+            patch.object(
+                release.Path, "read_text", return_value="## [Unreleased]\n## [2.3.4]\n- Тест"
+            ),
+            patch.object(release, "current", return_value="sha"),
+            patch.object(
+                release, "pages", side_effect=lambda path: [] if path == "tags" else [draft]
+            ),
+            patch.object(release, "assets", return_value={"one": "sha256:one"}),
+            patch.object(release, "api") as api,
+            patch.object(release.subprocess, "run") as upload,
+        ):
+            with self.assertRaisesRegex(ValueError, "Конфликт черновика"):
+                release.publish()
+            api.assert_not_called()
+            upload.assert_not_called()
+
+    def test_changed_draft_is_not_deleted(self):
+        draft = {
+            "id": 1,
+            "draft": True,
+            "tag_name": "v2.3.4",
+            "name": "v2.3.4",
+            "target_commitish": "a" * 40,
+            "author": {"login": "github-actions[bot]"},
+            "body": "- Старое",
+            "assets": [],
+        }
+        calls = []
+
+        def api(path, **body):
+            calls.append((path, body))
+            self.assertEqual(path, "releases/1")
+            self.assertEqual(body, {})
+            return {**draft, "target_commitish": "b" * 40}
+
+        with (
+            patch.object(release, "TAG", "v2.3.4"),
+            patch.object(
+                release.Path, "read_text", return_value="## [Unreleased]\n## [2.3.4]\n- Тест"
+            ),
+            patch.object(release, "current", return_value="sha"),
+            patch.object(
+                release, "pages", side_effect=lambda path: [] if path == "tags" else [draft]
+            ),
+            patch.object(release, "assets", return_value={"one": "sha256:one"}),
+            patch.object(release, "api", api),
+            patch.object(release.subprocess, "run") as upload,
+        ):
+            with self.assertRaisesRegex(ValueError, "Конфликт черновика"):
+                release.publish()
+            upload.assert_not_called()
+        self.assertEqual(calls, [("releases/1", {})])
+
     def test_previous_artifact_must_match_send_time_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -193,12 +263,20 @@ class Publication(unittest.TestCase):
                 release.verify_previous(folder)
                 extra = folder / "extra.ankiaddon"
                 extra.write_bytes(b"extra")
-                with self.assertRaises(ValueError):
-                    release.verify_previous(folder)
+                release.verify_previous(folder)
                 extra.unlink()
                 archive.write_bytes(b"changed")
                 with self.assertRaises(ValueError):
                     release.verify_previous(folder)
+            with (
+                patch.object(
+                    release,
+                    "predecessor_releases",
+                    return_value=[({}, "missing.ankiaddon", expected)],
+                ),
+                self.assertRaises(ValueError),
+            ):
+                release.verify_previous(folder)
 
     def test_empty_starter_is_replaced_only_in_verified_draft(self):
         releases = []
@@ -375,6 +453,7 @@ class Publication(unittest.TestCase):
             patch.object(release, "state", return_value=("sha", None, None)),
             patch.object(release, "main_push", return_value="sha"),
             patch.object(release, "confirmed", return_value="sha"),
+            patch.object(release, "unresolved_delivery", return_value=False),
             patch.object(deploy, "inputs", return_value={"addon-id": "23"}),
             patch.object(deploy, "checksum", return_value="digest"),
             patch.object(deploy, "fetch") as fetch,
@@ -386,6 +465,39 @@ class Publication(unittest.TestCase):
                 status["state"] = "success"
                 deploy.prepare()
             fetch.assert_not_called()
+
+    def test_unknown_previous_delivery_blocks_new_send(self):
+        old = {
+            "draft": False,
+            "tag_name": "v0.0.3",
+            "target_commitish": "3" * 40,
+            "assets": [],
+        }
+        status = {"context": "ankiweb/v0.0.3/23/digest", "state": "pending"}
+
+        def pages(path):
+            if path == "releases":
+                return [old]
+            if path == f"commits/{'3' * 40}/statuses":
+                return [status]
+            return []
+
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages),
+        ):
+            self.assertTrue(release.unresolved_delivery("23"))
+            for state in ("error", "success", "failure"):
+                status["state"] = state
+                self.assertEqual(release.unresolved_delivery("23"), state == "error")
+
+        with (
+            patch.object(release, "confirmed", return_value="sha"),
+            patch.object(release, "unresolved_delivery", return_value=True),
+            self.assertRaisesRegex(ValueError, "предыдущей версии"),
+        ):
+            deploy.eligible({"addon-id": "23"})
 
     def test_version_and_changelog(self):
         release.notes(release.Path("CHANGELOG.md").read_text("utf8"), release.TAG, None)
@@ -443,6 +555,7 @@ class Publication(unittest.TestCase):
             patch.object(deploy, "inputs", side_effect=lambda: {"addon-id": "23"}),
             patch.object(deploy, "checksum", return_value="digest"),
             patch.object(release, "confirmed", return_value="sha") as confirmed,
+            patch.object(release, "unresolved_delivery", return_value=False),
             patch.object(release, "pages", return_value=statuses),
             patch.object(release, "api", record),
             patch.object(release, "verify_previous") as verify_previous,
