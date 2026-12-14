@@ -210,6 +210,12 @@ def check():
         return
     toolkit = import_module("anki_toolkit")
     assert toolkit.__file__ and Path(toolkit.__file__).is_relative_to(folder)
+    probe = folder / "probe.txt"
+    expected = os.environ["TOOLKIT_PROBE"]
+    if expected:
+        assert probe.read_text() == expected
+    else:
+        assert not probe.exists()
     if step >= 2:
         assert toolkit.__version__ == os.environ["TOOLKIT_VERSION"]
     assert callable(manager.configAction(package))
@@ -219,7 +225,6 @@ def check():
     inspect_window(manager)
     print("Окно закрыто", flush=True)
     if step == 3:
-        assert (folder / "probe.txt").read_text() == "C"
         manager.toggleEnabled(package, False)
         assert not manager.addon_meta(package).enabled
         manager.toggleEnabled(package, True)

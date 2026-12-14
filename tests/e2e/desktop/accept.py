@@ -13,7 +13,19 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 
-def run(folder: Path, root: Path, server: bool, expected: str) -> None:
+def variant(archive: Path, root: Path, label: str) -> Path:
+    path = root / f"{label}.zip"
+    with ZipFile(archive) as source, ZipFile(path, "w") as target:
+        for member in source.namelist():
+            data = source.read(member)
+            if member.endswith("/configuration.js"):
+                data += f"\n/* {label} */\n".encode()
+            target.writestr(member, data)
+        target.writestr("probe.txt", label)
+    return path
+
+
+def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | None) -> None:
     name = "Проверка"
     manager = import_module("aqt.profiles").ProfileManager(root)
     manager.setupMeta()
@@ -27,13 +39,9 @@ def run(folder: Path, root: Path, server: bool, expected: str) -> None:
     shutil.copyfile(Path(__file__).with_name("driver.py"), driver / "__init__.py")
     shutil.copyfile(Path(__file__).parents[2] / "dictionary_fixtures.py", driver / "fixtures.py")
     (archive,) = folder.glob("*.ankiaddon")
-    previous = folder.parent / "previous"
-    old = next(previous.glob("*.ankiaddon"), archive)
-    with ZipFile(archive) as source, ZipFile(root / "C.zip", "w") as target:
-        for member in source.namelist():
-            target.writestr(member, source.read(member))
-        target.writestr("probe.txt", "C")
-    for step, package in enumerate((old, archive, root / "C.zip", archive)):
+    old = previous or variant(archive, root, "A")
+    installed = driver.parent / ("12345678" if server else "anki_toolkit_local")
+    for step, package in enumerate((old, archive, variant(archive, root, "C"), archive)):
         print(root, step, package.name, flush=True)
         if step:
             profile = import_module("aqt.profiles").ProfileManager(root)
@@ -49,10 +57,11 @@ def run(folder: Path, root: Path, server: bool, expected: str) -> None:
             os.environ,
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
             TOOLKIT_VERSION=expected,
+            TOOLKIT_PROBE="A" if step == 1 and not previous else "C" if step == 3 else "",
             TOOLKIT_FRAME=str(folder.parent / f"desktop-{server}-{step}.png"),
             TOOLKIT_ARCHIVE=str(package),
             TOOLKIT_RESULT=str(result),
-            TOOLKIT_ID="12345678" if server else "anki_toolkit_local",
+            TOOLKIT_ID=installed.name,
         )
         startup = "import faulthandler,aqt; faulthandler.dump_traceback_later(75); aqt.run()"
         subprocess.run(
@@ -65,6 +74,13 @@ def run(folder: Path, root: Path, server: bool, expected: str) -> None:
         report = result.read_text("utf8")
         if report != "ok":
             raise RuntimeError(report)
+        if step < 3:
+            with ZipFile(package) as source:
+                for member in source.namelist():
+                    if member.startswith("vendor/") or member == "__init__.py":
+                        assert (installed / member).read_bytes() == source.read(member), member
+        else:
+            assert not installed.exists()
 
 
 if __name__ == "__main__":
@@ -74,6 +90,8 @@ if __name__ == "__main__":
     build.verify(folder)
     assert list(map(int, version("aqt").split("."))) == list(map(int, build.desktop().split(".")))
     print(platform.platform(), platform.machine(), sys.version, version("aqt"), build.sums(folder))
-    for remote in (True, False):
-        with tempfile.TemporaryDirectory(prefix="Приёмка Anki ") as directory:
-            run(folder, Path(directory), remote, build.version())
+    predecessors = sorted((folder.parent / "previous").glob("*.ankiaddon"))
+    for previous in predecessors or [None]:
+        for remote in (True, False):
+            with tempfile.TemporaryDirectory(prefix="Приёмка Anki ") as directory:
+                run(folder, Path(directory), remote, build.version(), previous)

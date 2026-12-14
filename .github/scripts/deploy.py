@@ -88,19 +88,17 @@ def prepare():
     if os.environ.get("DEPLOY") != "true":
         print("Доставка AnkiWeb выключена")
         return
-    if release.state()[0] != release.current():
+    if release.state()[0] != release.main_push():
         print("Версия уже выпускалась")
         return
     sha = release.confirmed()
     values = inputs()
     context = f"ankiweb/{release.TAG}/{values['addon-id']}/{checksum(release.DIST / files()[0])}"
-    for status in release.pages(f"commits/{sha}/statuses"):
-        if status["context"] == context:
-            if status["state"] == "success":
-                return
-            if status["state"] != "failure":
-                raise ValueError("Неизвестный результат предыдущей попытки")
-            break
+    status = release.delivery_state(sha, context)
+    if status == "success":
+        return
+    if status not in (None, "failure"):
+        raise ValueError("Неизвестный результат предыдущей попытки")
     fetch()
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf8") as file:
         print(f"context={context}", file=file)

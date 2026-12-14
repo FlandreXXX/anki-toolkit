@@ -392,6 +392,9 @@ jobs:
             -Dsonar.qualitygate.timeout=300
 
   desktop:
+    permissions:
+      contents: read
+      statuses: read
     name: Установка Anki (${{ matrix.os }})
     needs: checks
     runs-on: ${{ matrix.os }}
@@ -421,6 +424,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
       - name: Предыдущая опубликованная версия
         env:
+          ADDON_ID: ${{ vars.ANKIWEB_ADDON_ID }}
           GH_TOKEN: ${{ github.token }}
         run: python .github/scripts/release.py previous
       - name: Установка и два обновления активного дополнения

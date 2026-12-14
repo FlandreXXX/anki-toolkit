@@ -55,7 +55,7 @@ def notes(text, tag, previous):
     return "\n\n".join(sections)
 
 
-def current():
+def main_push():
     env = os.environ
     if (
         env["GITHUB_REPOSITORY"] != REPO
@@ -63,7 +63,11 @@ def current():
         or env["GITHUB_REF"] != "refs/heads/main"
     ):
         raise ValueError("Выпуск разрешён только из main")
-    sha = env["GITHUB_SHA"]
+    return env["GITHUB_SHA"]
+
+
+def current():
+    sha = main_push()
     if api("git/ref/heads/main")["object"]["sha"] != sha:
         raise ValueError("Ревизия main уже сменилась")
     return sha
@@ -142,7 +146,8 @@ def publish():
 
 
 def confirmed():
-    sha = current()
+    # Повтор CD допустим после следующего push без выпуска. state исключает откат.
+    sha = main_push()
     target, release, _ = state()
     if not release or release["draft"] or target != sha or release["target_commitish"] != sha:
         raise ValueError("Не подтверждён опубликованный выпуск")
@@ -150,22 +155,47 @@ def confirmed():
     return sha
 
 
-def previous_package():
-    published = [
-        r for r in pages("releases") if not r["draft"] and semver(r["tag_name"]) < semver(TAG)
-    ]
-    if not published:
-        return
-    release = max(published, key=lambda r: semver(r["tag_name"]))
+def delivery_state(sha, context):
+    for status in pages(f"commits/{sha}/statuses"):
+        if status["context"] == context:
+            return status["state"]
+    return None
+
+
+def previous_packages():
+    published = sorted(
+        (r for r in pages("releases") if not r["draft"] and semver(r["tag_name"]) < semver(TAG)),
+        key=lambda r: semver(r["tag_name"]),
+        reverse=True,
+    )
+    identifier = os.environ.get("ADDON_ID")
+    for index, release in enumerate(published):
+        tag = release["tag_name"]
+        name = f"anki-toolkit-{tag[1:]}.ankiaddon"
+        (asset,) = (a for a in release["assets"] if a["name"] == name)
+        digest = asset["digest"]
+        delivered = False
+        if identifier:
+            sha = release["target_commitish"]
+            if not re.fullmatch("[0-9a-f]{40}", sha):
+                raise ValueError("Неверная ревизия выпуска")
+            context = f"ankiweb/{tag}/{identifier}/{digest.removeprefix('sha256:')}"
+            delivered = delivery_state(sha, context) == "success"
+        # При отсутствии подтверждённого CD проверяем также первый ручной выпуск.
+        if not index or delivered or index == len(published) - 1:
+            download_previous(release, name, digest)
+        if not identifier or delivered:
+            break
+
+
+def download_previous(release, name, digest):
     tag = release["tag_name"]
     if api(f"git/ref/tags/{tag}")["object"]["sha"] != release["target_commitish"]:
         raise ValueError("Неверная ревизия предшественника")
-    name = f"anki-toolkit-{tag[1:]}.ankiaddon"
-    (asset,) = (a for a in release["assets"] if a["name"] == name)
     subprocess.run(
         ["gh", "release", "download", tag, "-R", REPO, "-p", name, "-D", "previous"], check=True
     )
-    if "sha256:" + checksum(Path("previous") / name) != asset["digest"]:
+    if "sha256:" + checksum(Path("previous") / name) != digest:
         raise ValueError("Повреждён архив предшественника")
 
 
@@ -173,7 +203,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "publish":
         publish()
     elif sys.argv[1] == "previous":
-        previous_package()
+        previous_packages()
     else:
         verify(DIST)
         _, release, previous = state()
