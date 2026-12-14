@@ -1,7 +1,9 @@
 """Проверка решений публикации без записи в GitHub и AnkiWeb."""
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import deploy
@@ -74,6 +76,103 @@ class Publication(unittest.TestCase):
         with patch.dict(os.environ, DEPLOY="false"), patch.object(deploy, "fetch") as fetch:
             deploy.prepare()
             fetch.assert_not_called()
+
+    def test_uploader_action_must_be_present_and_intact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "uploader.mjs"
+            with patch.object(deploy, "ACTION", path), patch.object(deploy, "DIGEST", "digest"):
+                with self.assertRaises(ValueError):
+                    deploy.ensure_action()
+                path.write_text("bundle", "utf8")
+                with patch.object(deploy, "DIGEST", deploy.checksum(path)):
+                    deploy.ensure_action()
+                    path.write_text("changed", "utf8")
+                    with self.assertRaises(ValueError):
+                        deploy.ensure_action()
+
+    def test_previous_artifact_must_match_send_time_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            archive = folder / "a.ankiaddon"
+            archive.write_bytes(b"archive")
+            expected = "sha256:" + release.checksum(archive)
+            with patch.object(
+                release,
+                "predecessor_releases",
+                return_value=[({}, archive.name, expected)],
+            ):
+                release.verify_previous(folder)
+                extra = folder / "extra.ankiaddon"
+                extra.write_bytes(b"extra")
+                with self.assertRaises(ValueError):
+                    release.verify_previous(folder)
+                extra.unlink()
+                archive.write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    release.verify_previous(folder)
+
+    def test_empty_starter_is_replaced_only_in_verified_draft(self):
+        releases = []
+        tags = []
+        uploaded = []
+        deleted = []
+        expected = {"one": "sha256:one"}
+
+        def api(path, **body):
+            if path == "releases":
+                draft = dict(
+                    body,
+                    id=1,
+                    assets=[
+                        {
+                            "id": 9,
+                            "name": "one",
+                            "digest": None,
+                            "size": 0,
+                            "state": "starter",
+                        }
+                    ],
+                )
+                releases.append(draft)
+                return draft
+            if path == "releases/assets/9":
+                self.assertEqual(body, {"method": "DELETE"})
+                deleted.append(9)
+                releases[0]["assets"] = [
+                    asset for asset in releases[0]["assets"] if asset["id"] != 9
+                ]
+                return {}
+            self.assertEqual(path, "releases/1")
+            if body:
+                self.assertEqual(body, {"method": "PATCH", "draft": False})
+                releases[0]["draft"] = False
+                tags.append({"name": release.TAG, "commit": {"sha": "sha"}})
+            return releases[0]
+
+        def upload(args, check):
+            name = release.Path(args[args.index("--input") + 1]).name
+            self.assertTrue(check)
+            uploaded.append(name)
+            releases[0]["assets"].append({"name": name, "digest": "sha256:" + name})
+
+        with (
+            patch.object(release, "TAG", "v2.3.4"),
+            patch.object(
+                release.Path, "read_text", return_value="## [Unreleased]\n## [2.3.4]\n- Тест"
+            ),
+            patch.object(release, "api", api),
+            patch.object(release, "current", return_value="sha"),
+            patch.object(release, "main_push", return_value="sha"),
+            patch.object(
+                release, "pages", side_effect=lambda path: tags if path == "tags" else releases
+            ),
+            patch.object(release, "assets", return_value=expected),
+            patch.object(release.subprocess, "run", upload),
+        ):
+            release.publish()
+            self.assertEqual(deleted, [9])
+            self.assertEqual(uploaded, ["one"])
+            self.assertFalse(releases[0]["draft"])
 
     def test_partial_release_resumes_without_replacing_assets(self):
         releases = []
@@ -257,6 +356,8 @@ class Publication(unittest.TestCase):
             patch.object(release, "confirmed", return_value="sha") as confirmed,
             patch.object(release, "pages", return_value=statuses),
             patch.object(release, "api", record),
+            patch.object(release, "verify_previous") as verify_previous,
+            patch.object(deploy, "ensure_action") as ensure_action,
             patch.object(deploy, "invoke", upload),
         ):
             with self.assertRaises(ValueError):
@@ -274,6 +375,16 @@ class Publication(unittest.TestCase):
                 send()
             confirmed.side_effect = None
             self.assertEqual(events, [])
+            verify_previous.side_effect = ValueError("Предшественник")
+            with self.assertRaises(ValueError):
+                send()
+            self.assertEqual(events, [])
+            verify_previous.side_effect = None
+            ensure_action.side_effect = ValueError("Загрузчик")
+            with self.assertRaises(ValueError):
+                send()
+            self.assertEqual(events, [])
+            ensure_action.side_effect = None
             with self.assertRaises(TimeoutError):
                 send()
             for state in ("pending", "error"):

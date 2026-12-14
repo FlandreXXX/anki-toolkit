@@ -52,9 +52,13 @@ def fetch():
         raise ValueError("Изменился исполняемый файл загрузчика")
 
 
-def invoke(values):
-    if checksum(ACTION) != DIGEST:
+def ensure_action():
+    if not ACTION.is_file() or checksum(ACTION) != DIGEST:
         raise ValueError("Неверная сумма загрузчика")
+
+
+def invoke(values):
+    ensure_action()
     with tempfile.TemporaryDirectory() as folder:
         output = Path(folder) / "result"
         output.touch()
@@ -123,6 +127,8 @@ def send():
     sha, context = delivery
     if os.environ["CONTEXT"] != context:
         raise ValueError("Не совпадает контекст доставки")
+    release.verify_previous()
+    ensure_action()
     release.api(f"statuses/{sha}", state="pending", context=context)
     invoke(values)
     release.api(f"statuses/{sha}", state="success", context=context)

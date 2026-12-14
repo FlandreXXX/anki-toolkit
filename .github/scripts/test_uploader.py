@@ -52,6 +52,27 @@ def probe():
             else:
                 raise AssertionError("Ошибка HTTP принята за успех")
 
+        upload_denied = """((url,req)=>{
+          if(url.endsWith('/login')) return {
+            ok:true,headers:new import_undici.Headers({'set-cookie':'ankiweb=test-cookie'}),
+            bytes:async()=>new Uint8Array([8,1])};
+          if(!req.headers.cookie.includes('ankiweb=test-cookie')||
+             !req.headers.referer.endsWith('?id=23')) throw Error('ID');
+          return {ok:false,status:403,statusText:"Forbidden",
+                  text:async()=>"synthetic-upload-body"}})"""
+        values["addon-files"] = str(path)
+        path.write_text(script.replace(call, upload_denied), "utf8")
+        with (
+            patch.object(deploy, "ACTION", path),
+            patch.object(deploy, "DIGEST", deploy.checksum(path)),
+        ):
+            try:
+                deploy.invoke(values)
+            except RuntimeError as error:
+                assert "synthetic-upload-body" not in str(error)
+            else:
+                raise AssertionError("Ошибка загрузки принята за успех")
+
         # Синтетические ответы Protobuf проходят через штатный код разбора, включая cookie.
         fake = """((url,req)=>{
           if(url.endsWith('/login')) return {

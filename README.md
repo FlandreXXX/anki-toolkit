@@ -146,7 +146,7 @@ Anki Toolkit is an extensible toolkit for Anki. Japanese pitch accent is its fir
 | Anki Desktop configuration window, automatic field rendering, ready-to-install `.ankiaddon` packaging with standard Anki installation and updates, standalone CLI, and shared local core | Mobile support |
 | Reading and pitch accent analysis, appearance settings, dictionaries, and custom entries | Import and export of custom entries |
 
-The core and CLI are tested in CI on Windows, Linux, and macOS. Release checks exercise installation and updates on all three platforms. A public release is not yet published, and live AnkiWeb delivery has not been confirmed. A separate Linux environment tests card rendering. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
+The core and CLI are tested in CI on Windows, Linux, and macOS. Release checks exercise installation and updates on all three platforms. Check the [GitHub releases](https://github.com/FlandreXXX/anki-toolkit/releases) for an available package; live AnkiWeb delivery has not been confirmed. A separate Linux environment tests card rendering. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
 
 <a name="документация"></a>
 

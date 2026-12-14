@@ -1,5 +1,6 @@
 """Выпуск проверенного комплекта без перемещения тегов и замены файлов."""
 
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ REPO = "FlandreXXX/anki-toolkit"
 ROOT = f"repos/{REPO}"
 DIST = Path("candidate")
 TAG = "v" + version()
+EMPTY_DIGEST = "sha256:" + hashlib.sha256(b"").hexdigest()
 
 
 def api(path, **body):
@@ -107,9 +109,24 @@ def assets():
     return {name: "sha256:" + checksum(DIST / name) for name in [*files(), "SHA256SUMS"]}
 
 
+def is_empty_starter(asset):
+    return (
+        asset.get("state") == "starter"
+        and asset.get("size") == 0
+        and asset.get("digest") in (None, "", EMPTY_DIGEST)
+    )
+
+
 def validate(release, expected, partial=False):
-    found = {a["name"]: a["digest"] for a in release["assets"]}
-    if not found.items() <= expected.items() or (not partial and found != expected):
+    found = {}
+    for asset in release["assets"]:
+        if asset["name"] not in expected:
+            raise ValueError("Несовпадение файлов релиза")
+        if asset.get("digest") == expected[asset["name"]]:
+            found[asset["name"]] = asset["digest"]
+        elif not (partial and is_empty_starter(asset)):
+            raise ValueError("Несовпадение файлов релиза")
+    if not partial and found != expected:
         raise ValueError("Несовпадение файлов релиза")
     return found
 
@@ -136,6 +153,9 @@ def publish():
         raise ValueError("Конфликт черновика")
     path = f"releases/{release['id']}"
     found = validate(release, expected, True)
+    for asset in release["assets"]:
+        if is_empty_starter(asset) and asset["name"] in expected:
+            api(f"releases/assets/{asset['id']}", method="DELETE")
     for name in expected.keys() - found.keys():
         current()
         subprocess.run(
@@ -179,13 +199,14 @@ def delivery_state(sha, context):
     return None
 
 
-def previous_packages():
+def predecessor_releases():
     published = sorted(
         (r for r in stable_releases() if not r["draft"] and semver(r["tag_name"]) < semver(TAG)),
         key=lambda r: semver(r["tag_name"]),
         reverse=True,
     )
     identifier = os.environ.get("ADDON_ID")
+    selected = []
     for index, release in enumerate(published):
         tag = release["tag_name"]
         name = f"anki-toolkit-{tag[1:]}.ankiaddon"
@@ -200,9 +221,22 @@ def previous_packages():
             delivered = delivery_state(sha, context) == "success"
         # При отсутствии подтверждённого CD проверяем также первый ручной выпуск.
         if not index or delivered or index == len(published) - 1:
-            download_previous(release, name, digest)
+            selected.append((release, name, digest))
         if not identifier or delivered:
             break
+    return selected
+
+
+def previous_packages():
+    for release, name, digest in predecessor_releases():
+        download_previous(release, name, digest)
+
+
+def verify_previous(folder=Path("previous")):
+    expected = {name: digest for _, name, digest in predecessor_releases()}
+    actual = {path.name: "sha256:" + checksum(path) for path in folder.glob("*.ankiaddon")}
+    if actual != expected:
+        raise ValueError("Проверенный предшественник не совпадает с последней доставкой")
 
 
 def download_previous(release, name, digest):

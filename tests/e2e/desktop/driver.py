@@ -218,7 +218,6 @@ def active_transaction(manager, dialog, rid):
     boundary = "priorities" if writing else "markers"
     original = getattr(storage, boundary)
     original_transaction = storage.transaction
-    original_closing = storage.closing
     ready = Event()
     released = Event()
     checked = Event()
@@ -243,12 +242,14 @@ def active_transaction(manager, dialog, rid):
     @contextmanager
     def observe_closing(connection):
         try:
-            with original_closing(connection) as db:
-                yield db
+            yield connection
         finally:
+            try:
+                connection.close()
+            finally:
+                if held and connection is held[0]:
+                    released.set()
             record(connection, "closed")
-            if held and connection is held[0]:
-                released.set()
 
     def hold(db, *args):
         result = original(db, *args)

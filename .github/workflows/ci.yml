@@ -391,12 +391,39 @@ jobs:
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
 
+  previous:
+    name: Предшественники выпуска
+    permissions:
+      contents: read
+      statuses: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Предыдущая опубликованная версия
+        env:
+          ADDON_ID: ${{ vars.ANKIWEB_ADDON_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/release.py previous
+          mkdir -p previous
+          touch previous/placeholder
+      - name: Загрузка предшественников
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: predecessors-${{ github.run_id }}-${{ github.run_attempt }}
+          path: previous/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   desktop:
     permissions:
       contents: read
       statuses: read
     name: Установка Anki (${{ matrix.os }})
-    needs: checks
+    needs: [checks, previous]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -411,6 +438,10 @@ jobs:
           artifact-ids: ${{ needs.checks.outputs.package }}
           merge-multiple: true
           path: candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: predecessors-${{ github.run_id }}-${{ github.run_attempt }}
+          path: previous
       - name: Сверка комплекта из текущего запуска
         shell: bash
         env:
@@ -422,11 +453,6 @@ jobs:
       - name: Библиотеки Qt и виртуальный экран
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
-      - name: Предыдущая опубликованная версия
-        env:
-          ADDON_ID: ${{ vars.ANKIWEB_ADDON_ID }}
-          GH_TOKEN: ${{ github.token }}
-        run: python .github/scripts/release.py previous
       - name: Установка и два обновления активного дополнения
         shell: bash
         run: |
@@ -464,7 +490,7 @@ jobs:
 
   ankiweb:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'FlandreXXX/anki-toolkit'
-    needs: [checks, release]
+    needs: [checks, release, previous]
     runs-on: ubuntu-latest
     concurrency:
       group: toolkit-publication
@@ -484,6 +510,10 @@ jobs:
           artifact-ids: ${{ needs.checks.outputs.package }}
           merge-multiple: true
           path: candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: predecessors-${{ github.run_id }}-${{ github.run_attempt }}
+          path: previous
       - name: Сверка комплекта из текущего запуска
         shell: bash
         env:
