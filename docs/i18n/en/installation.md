@@ -2,11 +2,21 @@
 
 [Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/ec60ecdf7db7329dfc4f4f0aa1f10163297ff43a/docs/installation.md)
 
-> The Russian original is authoritative. This translation was checked against the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
+> The Russian original is authoritative. The CLI sections follow the revision linked above. The installation update cites its own source below. Later changes may be missing. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
 [Documentation](README.md) · [CLI](cli.md) · [Anki settings](configuration.md#anki-desktop-dictionary-window)
 
-The project is currently available as source code, without prebuilt releases or an `.ankiaddon` package. Run the CLI from source or install it from a locally built wheel. The Anki Desktop add-on uses the same Python package and compiled interface in its own add-on folder.
+## Installation and updates
+
+[Russian installation instructions at the revision used for this section](https://github.com/FlandreXXX/anki-toolkit/blob/5da7f533f23d6916fcb6f12d344f98ed25da54ea/docs/installation.md). The CLI examples below retain their earlier review date.
+
+The supported host is Anki Desktop 26.09.5. Release checks cover Windows x64, Linux x64 and macOS arm64. No separate Python or Node.js installation is needed for the add-on.
+
+1. Back up your collection, the add-on folder including `meta.json` and `user_files`, and any external `dictionaries.data_dir`. Stop all writers before copying databases.
+2. If a compatible [GitHub release](https://github.com/FlandreXXX/anki-toolkit/releases) is available, download its `.ankiaddon` and `SHA256SUMS`. Check the archive with `Get-FileHash -Algorithm SHA256` or `shasum -a 256`. In Tools → Add-ons, install from file and restart Anki. Repeat with the new file to update.
+3. If an AnkiWeb page is available, use its numeric code and Anki’s update checker. The local package and the numeric ID are separate installations. Never enable both. To switch, disable the old copy, restart and install by code. With Anki closed, transfer the backed-up `user_files` to an empty destination and restore only the `config` object in `meta.json`. Preserve server metadata. Check the external path and personal entries before removing the old copy.
+
+Save changes before updating. Anki background operations temporarily block saving. Installation closes the window and stops the running instance until restart, even after a timeout. If a database is busy, stop the CLI and retry. Leave SQLite journals intact. After interrupted extraction, check the backup and `files_backup` before retrying. Anki can preserve `user_files` while losing `meta.json`. Restore settings as above after reinstalling.
 
 ## Requirements
 
@@ -15,9 +25,9 @@ The project is currently available as source code, without prebuilt releases or 
 | Run the CLI from source | Git, Python 3.13 or later, [uv](https://docs.astral.sh/uv/); the development environment is defined by [`.python-version`](../../../.python-version) |
 | Install the CLI from an existing local wheel | A compatible Python version and a package installer (the examples use uv) |
 | Build a wheel that includes the interface | The environment in [CONTRIBUTING.md](../../../CONTRIBUTING.md): Node.js and pnpm versions are declared in `.github/workflows/ci.yml` and `frontend/package.json` and are not duplicated here |
-| Install the Anki Desktop add-on | Anki Desktop with compatible bundled Python (at least 3.13) and Qt/WebEngine; a built wheel and runtime dependencies |
+| Developer installation from a wheel | Anki Desktop with compatible bundled Python (at least 3.13) and Qt/WebEngine; a built wheel and runtime dependencies |
 
-Once the CLI or add-on is installed, you do not need Node.js, pnpm, the development dependency group, or Docker. The CLI does not require Anki, Qt, or aqt. You need internet access to install dependencies and download dictionaries, but not to analyze words locally. The native test environment uses Linux x86-64; CLI tests across platforms do not establish that every version of Anki works on every OS.
+Once the CLI or add-on is installed, you do not need Node.js, pnpm, the development dependency group, or Docker. The CLI does not require Anki, Qt, or aqt. You need internet access to install dependencies and download dictionaries, but not to analyze words locally. The separate rendering test environment uses Linux x86-64. CLI tests across platforms do not establish that every version of Anki works on every OS.
 
 ## CLI from source
 
@@ -77,7 +87,7 @@ To avoid repeating the path, store it in a JSON configuration file and pass `-c 
 
 ## Install the Anki Desktop add-on
 
-Install the add-on manually from a built package, not through AnkiWeb. Use a separate Anki test profile or data directory and a new folder inside its `addons21` directory. Do not overwrite a working add-on. Close Anki before installation. Anki's bundled Python must meet the package requirements; installing dependencies for a different interpreter does not guarantee that they will work. To build the package, follow the instructions for the [web interface and wheel](../../../CONTRIBUTING.md#build-distributions).
+The manual wheel setup below is for development. For regular use, follow [Installation and updates](#installation-and-updates). Use a separate Anki test profile or data directory and a new folder inside its `addons21` directory. Do not overwrite a working add-on. Close Anki before installation. Anki's bundled Python must meet the package requirements; installing dependencies for a different interpreter does not guarantee that they will work. To build the package, follow the instructions for the [web interface and wheel](../../../CONTRIBUTING.md#build-distributions).
 
 The PowerShell example assumes Anki includes Python 3.13: `$addon` is the absolute path to the new add-on folder in the Anki test environment, and `$wheel` is the absolute path to the built wheel. If Anki uses another supported Python version, replace `3.13` in `--python` with the actual compatible version or the path to the corresponding interpreter. Choose dependencies that match Anki's OS and architecture.
 
@@ -87,8 +97,8 @@ uv pip install --python 3.13 --target (Join-Path $addon 'vendor') $wheel
 Copy-Item (Join-Path $addon 'vendor/anki_toolkit/anki/launcher.py') (Join-Path $addon '__init__.py')
 ```
 
-On first launch, `launcher.py` adds `vendor` to the Python import path and registers the add-on's configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, open Tools → Add-ons, select the installed add-on and click Config. Install Kanjium and JMdict in Dictionaries. Then switch the word lookup tool to raw query mode, enter `まゆげ{眉毛}`, and check the reading, contour, and source.
+At startup, `launcher.py` temporarily adds `vendor` to the Python import path and registers the add-on's configuration action. The add-on creates the initial `config.json` from the canonical model. Start Anki, open Tools → Add-ons, select the installed add-on and click Config. Install Kanjium and JMdict in Dictionaries. Then switch the word lookup tool to raw query mode, enter `まゆげ{眉毛}`, and check the reading, contour, and source.
 
-If the window does not open, make sure `vendor/anki_toolkit/resources/configuration/index.html` and its JS/CSS files exist, verify Anki's bundled Python version, and inspect its error message. See the full native test procedure in the [isolated test environment (Russian)](../../pitch-accent-testing.md#живой-прогон). The add-on does not yet provide a card filter; the configuration window does not modify card templates.
+If the window does not open, make sure `vendor/anki_toolkit/resources/configuration/index.html` and its JS/CSS files exist, verify Anki's bundled Python version, and inspect its error message. See the full native test procedure in the [isolated test environment (Russian)](../../pitch-accent-testing.md#живой-прогон). Card rendering works directly with ordinary fields and leaves card templates unchanged.
 
 By default, Anki uses `user_files/dictionaries/` within the add-on. To use the same data in the CLI, copy the absolute path shown in the add-on's information panel and pass it with `--data-dir`. Stop all processes using the storage before backing up or moving the data. [Storage rules](dictionaries.md#storage-and-recovery) · [Window settings and operation](configuration.md#anki-desktop-dictionary-window) · [Anki add-on folders documentation](https://addon-docs.ankiweb.net/addon-folders.html).
