@@ -13,6 +13,7 @@ import { getEnabledManagersList } from "/usr/local/renovate/dist/modules/manager
 import { get as getVersioning } from "/usr/local/renovate/dist/modules/versioning/index.js";
 import { applyPackageRules } from "/usr/local/renovate/dist/util/package-rules/index.js";
 import { regexEngineStatus } from "/usr/local/renovate/dist/util/regex.js";
+import { getRegexPredicate } from "/usr/local/renovate/dist/util/string-match.js";
 import { checkMinimumReleaseAge } from "/usr/local/renovate/dist/util/minimum-release-age.js";
 import { getMatchingFiles } from "/usr/local/renovate/dist/workers/repository/extract/file-match.js";
 import { getManagerPackageFiles } from "/usr/local/renovate/dist/workers/repository/extract/manager-files.js";
@@ -103,6 +104,18 @@ async function verifyPolicy(input) {
             await applyDatasourceDefaultConfig(mergeChildConfig(mc, spec)), "datasource-merge",
         );
         return updateType ? resolveUpdateTypeConfig(base, updateType) : base;
+    }
+    // allowedVersions ограничивает предложения Renovate, но не запрещает уже внесённую декларацию.
+    function assertAllowedDeclaredVersion(spec, rule) {
+        const api = getVersioning(rule.versioning ?? getDefaultVersioning(rule.datasource));
+        const allowed = rule.allowedVersions;
+        assert.ok(allowed, "Отсутствует ограничение версий: " + spec.depName);
+        const predicate = getRegexPredicate(allowed);
+        assert.ok(
+            api.isVersion(spec.currentValue) &&
+                (predicate ? predicate(spec.currentValue) : api.matches(spec.currentValue, allowed)),
+            `Недопустимая версия ${spec.depName}: ${spec.currentValue} (${allowed})`,
+        );
     }
     function noMerge(rule) {
         assert.equal(rule.automerge, false);
@@ -239,6 +252,13 @@ async function verifyPolicy(input) {
         }
     }
     const imageRule = await effective(image);
+    assertAllowedDeclaredVersion(image, imageRule);
+    assert.doesNotThrow(() => assertAllowedDeclaredVersion(
+        { ...image, currentValue: "3.13.2-slim-trixie" }, imageRule,
+    ));
+    assert.throws(() => assertAllowedDeclaredVersion(
+        { ...image, currentValue: "3.15-slim-trixie" }, imageRule,
+    ), /Недопустимая версия/);
     const imageApi = getVersioning(imageRule.versioning ?? getDefaultVersioning(imageRule.datasource));
     // Контейнер и Anki используют общий vendor: смена линии CPython ломает нативные колёса.
     const tags = [
@@ -389,6 +409,14 @@ async function verifyPolicy(input) {
     assert.equal(pinnedUpdates.get("25.0.0").newValue, "25.0.0");
 
     const typescript = dep("npm", "frontend/package.json", d => d.depName === "typescript");
+    const tsRule = await effective(typescript);
+    assertAllowedDeclaredVersion(typescript, tsRule);
+    assert.doesNotThrow(() => assertAllowedDeclaredVersion(
+        { ...typescript, currentValue: "6.0.3" }, tsRule,
+    ));
+    assert.throws(() => assertAllowedDeclaredVersion(
+        { ...typescript, currentValue: "7.0.2" }, tsRule,
+    ), /Недопустимая версия/);
     const tsReleases = ["5.9.3", "6.0.2", "6.0.3", "7.0.0", "7.0.2"];
     const tsMajor = await formUpdates({ ...typescript, currentValue: "5.9.3" }, tsReleases);
     assert.deepEqual(tsMajor.updates.map(update => update.newValue), ["6.0.3"],
