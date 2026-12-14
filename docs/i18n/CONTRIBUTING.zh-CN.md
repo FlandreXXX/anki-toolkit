@@ -4,7 +4,7 @@
 
 [文档](../../docs/README.md) · [架构](../../docs/architecture.md)
 
-俄文文档是规范来源，简体中文翻译可能滞后。本次仅更新中文页面的导航，未全面复核译文正文。[当前俄文原文](CONTRIBUTING.ru.md) · [本次导航更新前的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/i18n/CONTRIBUTING.ru.md) · [英文用户指南](en/README.md)。本页技术指南链接仍指向俄文原文；架构和测试指南目前仅提供俄文。
+俄文文档是规范来源，简体中文翻译可能滞后。本次更新了中文页面的导航和 CI 平台说明，未全面复核译文正文。[当前俄文原文](CONTRIBUTING.ru.md) · [本次导航更新前的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/i18n/CONTRIBUTING.ru.md) · [CI 平台说明依据的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/e68cb2b75c6b6ff410c4d66c0eb3cda108dd518d/docs/i18n/CONTRIBUTING.ru.md) · [英文用户指南](en/README.md)。本页技术指南链接仍指向俄文原文；架构和测试指南目前仅提供俄文。
 
 Anki Toolkit 是一个 Python 软件包，包含共用的核心模块、CLI，以及运行在 Anki 桌面版中的 Svelte 界面。初次参与项目开发时，无需安装 Anki 或使用个人牌组：大部分检查都使用合成测试数据。
 
@@ -47,7 +47,7 @@ uv run --group visual pyright
 uv run --group visual pytest
 ```
 
-以上是标准的 Python 检查。CI 还会检查并构建 Web 界面，在 Ubuntu、Windows 和 macOS 上安装并验证构建生成的 wheel 包，并在 Linux 上运行 Chromium 功能测试场景。实际执行的命令和当前测试矩阵见 [CI 配置](https://github.com/FlandreXXX/anki-toolkit/blob/main/.github/workflows/ci.yml)。常规单元测试无需个人牌组、无需在测试期间联网，也无需 Docker。
+以上是标准的 Python 检查。CI 还会检查并构建 Web 界面，在 Ubuntu 和 Windows 上安装并验证构建生成的 wheel 包，并在 Linux 上运行 Chromium 功能测试场景。macOS arm64 的原生验收因 GitHub Actions 运行器不稳定而暂时停用。实际执行的命令和当前测试矩阵见 [CI 配置](https://github.com/FlandreXXX/anki-toolkit/blob/main/.github/workflows/ci.yml)。常规单元测试无需个人牌组、无需在测试期间联网，也无需 Docker。
 
 涉及语言分析逻辑、词典或迁移的修改，请参照[分析测试和端到端测试](../../docs/pitch-accent-testing.md)；涉及界面的修改，请参照 [Chromium 和 Anki 原生环境测试](../../docs/visual-testing.md)。在 Anki 中使用 APKG 文件进行实际测试、截取界面图像以及运行基准测试，均需单独执行；pytest 通过并不代表这些检查已经完成。
 

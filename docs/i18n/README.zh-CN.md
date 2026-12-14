@@ -18,7 +18,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
 [![pyproject.toml 中声明的最低 Python 版本](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project%5B%27requires-python%27%5D&label=Python&logo=python&logoColor=white&color=3776ab)](../../pyproject.toml)
-[![核心模块和 CLI 的 CI 测试平台](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux%20%7C%20macOS-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
+[![核心模块和 CLI 的 CI 测试平台](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![许可证](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](../../LICENSE)
 [![main 分支的最新提交](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
 [<img src="https://devin.ai/assets/askdeepwiki.png" alt="Ask DeepWiki" height="20">](https://deepwiki.com/FlandreXXX/anki-toolkit)
@@ -124,11 +124,11 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 | Anki 桌面版配置窗口、独立 CLI 和共用的本地核心模块 | 卡片上的自动渲染及 Anki 模板过滤器 |
 | 读音与音高重音分析、样式设置、词典及自定义词条 | 自定义词条导入导出、可直接安装的 `.ankiaddon` 文件、版本发布及移动端支持 |
 
-核心模块和 CLI 在 Windows、Linux 和 macOS 上进行 CI 测试；Anki 原生环境的测试则通过独立的 Linux 测试环境完成。是否兼容特定 Anki 版本取决于其内置的 Python 和 Qt 版本。核心模块要求 Python 3.13 或更高版本。下载词典和检查更新时需要联网。
+核心模块和 CLI 在 Windows 和 Linux 上进行 CI 测试；发布检查在这两个当前启用的平台上验证安装与更新。macOS arm64 的原生验收因 GitHub Actions 运行器不稳定而暂时停用，只有经所有者单独决定后才会重新启用。Anki 原生环境的测试则通过独立的 Linux 测试环境完成。是否兼容特定 Anki 版本取决于其内置的 Python 和 Qt 版本。核心模块要求 Python 3.13 或更高版本。下载词典和检查更新时需要联网。
 
 ## 文档
 
-俄文文档是规范来源，英文翻译优先更新，简体中文翻译可能滞后。本次仅更新中文页面的导航，未全面复核译文正文。[当前俄文原文](README.ru.md) · [本次导航更新前的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/i18n/README.ru.md) · [英文用户指南](en/README.md)。下表中的用户指南链接仍指向俄文原文；英文版本见英文用户指南。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
+俄文文档是规范来源，英文翻译优先更新，简体中文翻译可能滞后。本次更新了中文页面的导航和 CI 平台说明，未全面复核译文正文。[当前俄文原文](README.ru.md) · [本次导航更新前的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/i18n/README.ru.md) · [CI 平台说明依据的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/e68cb2b75c6b6ff410c4d66c0eb3cda108dd518d/docs/i18n/README.ru.md) · [英文用户指南](en/README.md)。下表中的用户指南链接仍指向俄文原文；英文版本见英文用户指南。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
 
 | 用户指南 | 开发者指南 |
 | --- | --- |
