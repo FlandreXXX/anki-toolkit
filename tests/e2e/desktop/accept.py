@@ -13,7 +13,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 
-def run(folder: Path, root: Path, server: bool) -> None:
+def run(folder: Path, root: Path, server: bool, expected: str) -> None:
     name = "Проверка"
     manager = import_module("aqt.profiles").ProfileManager(root)
     manager.setupMeta()
@@ -48,7 +48,7 @@ def run(folder: Path, root: Path, server: bool) -> None:
         env = dict(
             os.environ,
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
-            TOOLKIT_VERSION=build.version(),
+            TOOLKIT_VERSION=expected,
             TOOLKIT_FRAME=str(folder.parent / f"desktop-{server}-{step}.png"),
             TOOLKIT_ARCHIVE=str(package),
             TOOLKIT_RESULT=str(result),
@@ -76,4 +76,4 @@ if __name__ == "__main__":
     print(platform.platform(), platform.machine(), sys.version, version("aqt"), build.sums(folder))
     for remote in (True, False):
         with tempfile.TemporaryDirectory(prefix="Приёмка Anki ") as directory:
-            run(folder, Path(directory), remote)
+            run(folder, Path(directory), remote, build.version())

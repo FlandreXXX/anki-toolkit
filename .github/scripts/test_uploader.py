@@ -52,6 +52,30 @@ def probe():
             else:
                 raise AssertionError("Ошибка HTTP принята за успех")
 
+        # Синтетические ответы Protobuf проходят через штатный код разбора, включая cookie.
+        fake = """((url,req)=>{
+          if(url.endsWith('/login')) return {
+            ok:true,headers:new import_undici.Headers({'set-cookie':'ankiweb=test-cookie'}),
+            bytes:async()=>new Uint8Array([8,1])};
+          if(!req.headers.cookie.includes('ankiweb=test-cookie')||
+             !req.headers.referer.endsWith('?id=23')) throw Error('ID');
+          return {ok:true,bytes:async()=>new Uint8Array([8,23])}})"""
+        values["addon-files"] = str(path)
+        for returned in (23, 24):
+            path.write_text(script.replace(call, fake.replace("[8,23]", f"[8,{returned}]")), "utf8")
+            with (
+                patch.object(deploy, "ACTION", path),
+                patch.object(deploy, "DIGEST", deploy.checksum(path)),
+            ):
+                if returned == 23:
+                    deploy.invoke(values)
+                else:
+                    try:
+                        deploy.invoke(values)
+                    except RuntimeError:
+                        continue
+                    raise AssertionError("Чужой ID принят за успех")
+
 
 if __name__ == "__main__":
     probe()

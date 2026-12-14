@@ -281,6 +281,11 @@ def test_register_card_assets_and_live_config(
         dialog_module._aqt, "mw", SimpleNamespace(addonManager=manager), raising=False
     )
     monkeypatch.setattr(dialog_module, "resources_dir", lambda: tmp_path / "resources")
+    assets = tmp_path / "resources" / "configuration"
+    assets.mkdir(parents=True)
+    for name in dialog_module._ASSET_NAMES:
+        (assets / name).touch()
+    monkeypatch.setattr(dialog_module, "_ASSETS", assets)
     register = Mock()
     monkeypatch.setattr(dialog_module.card_pitch, "register", register)
     links: list[str] = []
