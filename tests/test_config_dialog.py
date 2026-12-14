@@ -358,8 +358,8 @@ def test_install_guard_retries_only_own_addon(dialog_module, monkeypatch):
     monkeypatch.setattr(dialog_module, "lifetime", life)
     mw = Mock()
     monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
-    close = Mock()
-    dialog_module._guard_install(manager, "123", close)
+    current = Mock()
+    dialog_module._guard_install(manager, "123", current)
     (hook,) = hooks
     hook(manager, "456")
     hook(Mock(), "123")
@@ -367,7 +367,13 @@ def test_install_guard_retries_only_own_addon(dialog_module, monkeypatch):
     mw.taskman.run_on_main.assert_not_called()
     with pytest.raises(TimeoutError):
         hook(manager, "123")
-    mw.taskman.run_on_main.assert_called_once_with(close)
+    mw.taskman.run_on_main.assert_called_once()
+    close = mw.taskman.run_on_main.call_args.args[0]
+    current.assert_not_called()
+    close()
+    current.return_value.done.assert_called_once_with(0)
+    current.return_value = None
+    close()
     hooks.remove(hook)
     (retry,) = hooks
     retry(manager, "123")
@@ -425,3 +431,22 @@ def test_retired_window_closes_without_dispatch(dialog_module, monkeypatch, even
         assert dialog._bridge('anki-toolkit:{"id":2,"action":"save","args":{}}') is None
     dialog.done.assert_called_once_with(0)
     dialog._dispatch.assert_not_called()
+
+
+def test_save_waits_for_background_install(dialog_module, monkeypatch):
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.addon = "123"
+    dialog.config = default_config()
+    data = dialog.config.to_mapping()
+    data["display"]["padding"] = 13.0
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    mw.progress.busy.return_value = 1
+    with pytest.raises(ValueError, match="Дождитесь"):
+        dialog._local("saveConfig", {"config": data})
+    mw.addonManager.writeConfig.assert_not_called()
+    mw.progress.busy.return_value = 0
+    mw.addonManager.getConfig.return_value = data
+    assert dialog._local("saveConfig", {"config": data}) == data
+    mw.addonManager.writeConfig.assert_called_once_with("123", data)
+    assert dialog.config.to_mapping() == data

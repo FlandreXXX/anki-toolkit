@@ -106,8 +106,12 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
-def _guard_install(manager: Any, addon: str, close: Callable[[], None]) -> None:
+def _guard_install(manager: Any, addon: str, current: Callable[[], "ConfigDialog | None"]) -> None:
     hook = _aqt.gui_hooks.addon_manager_will_install_addon
+
+    def close() -> None:
+        if (window := current()) is not None:
+            window.done(0)
 
     def before_install(owner: Any, package: str) -> None:
         if owner is not manager or package != addon:
@@ -188,11 +192,7 @@ def register(module: str) -> None:
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
 
-    def close_config() -> None:
-        if active is not None:
-            active.done(0)
-
-    _guard_install(manager, addon, close_config)
+    _guard_install(manager, addon, lambda: active)
 
     def claim_check() -> bool:
         nonlocal last_automatic_check

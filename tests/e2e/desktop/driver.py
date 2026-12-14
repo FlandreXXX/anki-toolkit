@@ -10,6 +10,7 @@ import subprocess
 import sys
 import traceback
 from contextlib import closing, contextmanager
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from threading import Event
@@ -265,6 +266,23 @@ def background_install(manager, dialog, client):
     return result
 
 
+def check_window(manager, dialog):
+    assert dialog is not None
+    web = dialog.findChild(import_module("aqt.webview").AnkiWebView)
+    wait_until(
+        lambda: evaluate(
+            web,
+            "document.body.innerText.length>40 && "
+            "!!document.querySelector('button:not(:disabled)')",
+        )
+    )
+    assert dialog.grab().save(os.environ["TOOLKIT_FRAME"])
+    if scenario in {"read", "write", "confirm"}:
+        concurrent_install(manager, dialog)
+    else:
+        dialog.done(0)
+
+
 def inspect_window(manager):
     failures = []
 
@@ -278,20 +296,7 @@ def inspect_window(manager):
             None,
         )
         try:
-            assert dialog is not None
-            web = dialog.findChild(import_module("aqt.webview").AnkiWebView)
-            wait_until(
-                lambda: evaluate(
-                    web,
-                    "document.body.innerText.length>40 && "
-                    "!!document.querySelector('button:not(:disabled)')",
-                )
-            )
-            assert dialog.grab().save(os.environ["TOOLKIT_FRAME"])
-            if scenario in {"read", "write", "confirm"}:
-                concurrent_install(manager, dialog)
-            else:
-                dialog.done(0)
+            check_window(manager, dialog)
         except Exception as error:
             failures.append(error)
             if dialog is not None:
@@ -353,8 +358,7 @@ def interrupted_install(manager, folder):
     marker = folder / "user_files" / "личное.txt"
     launcher = (folder / "__init__.py").read_bytes()
     # Нулевой срок моделирует исчерпание ожидания до первого удаления.
-    stop = life.stop
-    with life.use() as allowed, patch.object(life, "stop", lambda: stop(0)):
+    with life.use() as allowed, patch.object(life, "stop", partial(life.stop, 0)):
         assert allowed
         try:
             install(manager)
