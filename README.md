@@ -143,16 +143,16 @@ Anki Toolkit is an extensible toolkit for Anki. Japanese pitch accent is its fir
 
 | Available now | Not yet implemented |
 | --- | --- |
-| Anki Desktop configuration window and automatic field rendering, standalone CLI, and shared local core | A ready-to-install `.ankiaddon` file, published releases, and mobile support |
+| Anki Desktop configuration window, automatic field rendering, ready-to-install `.ankiaddon` packaging with standard Anki installation and updates, standalone CLI, and shared local core | Mobile support |
 | Reading and pitch accent analysis, appearance settings, dictionaries, and custom entries | Import and export of custom entries |
 
-The core and CLI are tested in CI on Windows, Linux, and macOS. Release checks exercise installation and updates on all three platforms. A separate Linux environment tests card rendering. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
+The core and CLI are tested in CI on Windows, Linux, and macOS. Release checks exercise installation and updates on all three platforms. A public release is not yet published, and live AnkiWeb delivery has not been confirmed. A separate Linux environment tests card rendering. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
 
 <a name="документация"></a>
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first. Translations may lag behind. See the [language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/da5c377fcb39fc4eac66c8e2d303fbf321cf6901/docs/i18n/README.ru.md), [revision used for the card rendering update](https://github.com/FlandreXXX/anki-toolkit/blob/4088901ac66d1516fe8c65e4f10d1c762625207c/docs/i18n/README.ru.md). [Installation and platform updates checked against the Russian source](https://github.com/FlandreXXX/anki-toolkit/blob/5da7f533f23d6916fcb6f12d344f98ed25da54ea/docs/i18n/README.ru.md). Other sections may lag behind. The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first. Translations may lag behind. See the [language policy](docs/i18n/en/README.md) and the [current Russian product overview](docs/i18n/README.ru.md). [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/da5c377fcb39fc4eac66c8e2d303fbf321cf6901/docs/i18n/README.ru.md), [revision used for the card rendering update](https://github.com/FlandreXXX/anki-toolkit/blob/4088901ac66d1516fe8c65e4f10d1c762625207c/docs/i18n/README.ru.md). [Installation and platform updates checked against the Russian source](https://github.com/FlandreXXX/anki-toolkit/blob/5da7f533f23d6916fcb6f12d344f98ed25da54ea/docs/i18n/README.ru.md). [Project status checked against the Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/e5de0e3c200e1545d8e46e50e5ba202c7f54191d/docs/i18n/README.ru.md). Other sections may lag behind. The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |

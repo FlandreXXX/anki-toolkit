@@ -27,6 +27,8 @@ revision = int(os.environ["TOOLKIT_REVISION"])
 qt = import_module("aqt.qt")
 package = os.environ["TOOLKIT_ID"]
 archive = Path(os.environ["TOOLKIT_ARCHIVE"])
+expected_priority = tuple(os.environ["TOOLKIT_PRIORITY"].split(","))
+write_priority = tuple(os.environ["TOOLKIT_WRITE_PRIORITY"].split(","))
 
 
 def install(manager, dialog=None):
@@ -54,11 +56,19 @@ def install(manager, dialog=None):
     assert isinstance(result, addons.InstallOk) and result.compatible, result
 
 
+def dictionary_path(folder):
+    return (
+        output.parent / "внешняя база"
+        if package.isdecimal()
+        else folder / "user_files" / "dictionaries"
+    )
+
+
 def check_data(manager, folder):
     dictionary = import_module("anki_toolkit.dictionaries")
     data = folder / "user_files"
     marker = data / "личное.txt"
-    path = output.parent / "внешняя база" if package.isdecimal() else data / "dictionaries"
+    path = dictionary_path(folder)
     service = dictionary.DictionaryService(path)
     if scenario == "upgrade":
         data.mkdir(exist_ok=True)
@@ -85,7 +95,7 @@ def check_data(manager, folder):
         service.import_archive(fixtures.jmdict_file(output.parent / "JMdict.gz"))
         service.save_user_entry("雨", "あめ", (1,))
         service.save_user_entry("花", "はな", (2,))
-        service.priority(("user", "sample", "jmdict"))
+        service.priority(expected_priority)
         col = aqt.mw.col
         note = col.new_note(col.models.current())
         note.fields[:2] = ["あめ{雨}", "もんく{文句}"]
@@ -100,7 +110,7 @@ def check_data(manager, folder):
         ("花", "はな", (2,)),
         ("雨", "あめ", (1,)),
     ]
-    assert service.priority() == ("user", "sample", "jmdict")
+    assert service.priority() == expected_priority
     assert {i.source.id: i.state for i in service.list()} == dict.fromkeys(
         service.priority(), "installed"
     )
@@ -207,30 +217,90 @@ def active_transaction(manager, dialog, rid):
     writing = scenario == "write"
     boundary = "priorities" if writing else "markers"
     original = getattr(storage, boundary)
+    original_transaction = storage.transaction
+    original_closing = storage.closing
     ready = Event()
     released = Event()
+    checked = Event()
+    held = []
+    observations = {}
+
+    def record(connection, event, active=None):
+        observations.setdefault(id(connection), []).append((event, active))
+
+    @contextmanager
+    def observe_transaction(db, *args, **kwargs):
+        failed = False
+        try:
+            with original_transaction(db, *args, **kwargs):
+                yield
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            record(db, "rollback" if failed else "commit", db.in_transaction)
+
+    @contextmanager
+    def observe_closing(connection):
+        try:
+            with original_closing(connection) as db:
+                yield db
+        finally:
+            record(connection, "closed")
+            if held and connection is held[0]:
+                released.set()
 
     def hold(db, *args):
         result = original(db, *args)
         assert db.in_transaction
+        assert not held
+        held.append(db)
         ready.set()
-        assert dialog.jobs[rid][1].wait(12)
-        released.set()
+        assert dialog.jobs[rid][1].wait(12), "Отмена не доставлена"
+        record(db, "cancelled", db.in_transaction)
         return result
 
     def before_replace(owner, name):
-        assert released.is_set(), "Замена началась при активной транзакции"
+        if owner is not manager or name != package:
+            return
+        assert held, "Операция не началась до замены пакета"
+        events = observations.get(id(held[0]), [])
+        assert events in (
+            [("cancelled", True), ("commit", False), ("closed", None)],
+            [("cancelled", True), ("rollback", False), ("closed", None)],
+        ), f"Замена началась до освобождения ресурсов операции: {events}"
+        checked.set()
 
     hook = aqt.gui_hooks.addon_manager_will_install_addon
     hook.append(before_replace)
-    with patch.object(storage, boundary, hold):
-        action = "priority" if writing else "sources"
-        args = {"order": ["user", "sample", "jmdict"]} if writing else {}
-        dialog._bridge("anki-toolkit:" + json.dumps(dict(id=rid, action=action, args=args)))
-        assert ready.wait(8), dialog.jobs
-        install(manager, dialog)
-        assert released.is_set()
-    hook.remove(before_replace)
+    cancelled = None
+    try:
+        with (
+            patch.object(storage, "transaction", observe_transaction),
+            patch.object(storage, "closing", observe_closing),
+            patch.object(storage, boundary, hold),
+        ):
+            try:
+                action = "priority" if writing else "sources"
+                args = {"order": list(write_priority)} if writing else {}
+                dialog._bridge("anki-toolkit:" + json.dumps(dict(id=rid, action=action, args=args)))
+                assert ready.wait(8), dialog.jobs
+                cancelled = dialog.jobs[rid][1]
+                install(manager, dialog)
+                assert checked.is_set(), "Граница замены не проверена"
+                if writing:
+                    dictionary = import_module("anki_toolkit.dictionaries")
+                    service = dictionary.DictionaryService(
+                        dictionary_path(Path(manager.addonsFolder(package)))
+                    )
+                    assert service.priority() == write_priority
+            finally:
+                if not released.is_set():
+                    if cancelled is not None:
+                        cancelled.set()
+                    released.wait(12)
+    finally:
+        hook.remove(before_replace)
 
 
 def background_install(manager, dialog, client):

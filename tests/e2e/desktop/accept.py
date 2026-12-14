@@ -12,6 +12,9 @@ from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
 
+INITIAL_PRIORITY = "user,sample,jmdict"
+WRITE_PRIORITY = "jmdict,user,sample"
+
 
 def variant(archive: Path, root: Path, label: str) -> Path:
     path = root / f"{label}.zip"
@@ -52,6 +55,7 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
         ("recovery", archive, "en_US", ""),
         ("remove", None, "ru_RU", ""),
     ]
+    expected_priority = INITIAL_PRIORITY
     for revision, (scenario, package, locale, probe) in enumerate(scenarios, 1):
         print(root, scenario, package, flush=True)
         if locale:
@@ -78,6 +82,8 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
             TOOLKIT_ARCHIVE=str(package) if package else "",
             TOOLKIT_RESULT=str(result),
             TOOLKIT_ID=installed.name,
+            TOOLKIT_PRIORITY=expected_priority,
+            TOOLKIT_WRITE_PRIORITY=WRITE_PRIORITY,
         )
         startup = "import faulthandler,aqt; faulthandler.dump_traceback_later(75); aqt.run()"
         subprocess.run(
@@ -103,6 +109,8 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
                         assert (installed / member).read_bytes() == source.read(member), member
         else:
             assert not installed.exists()
+        if scenario == "write":
+            expected_priority = WRITE_PRIORITY
 
 
 if __name__ == "__main__":
