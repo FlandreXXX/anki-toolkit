@@ -232,6 +232,7 @@
   "userMetadata": {"ru":"Метаданные пользовательского словаря расходятся с источником.","en":"User dictionary metadata does not match the source.","zh-Hans":"用户词典元数据与来源不符。"},
   "utfPath": {"ru":"путь должен быть корректной строкой UTF-8","en":"The path must be valid UTF-8.","zh-Hans":"路径必须是有效的 UTF-8 字符串。"},
   "validator": {"ru":"Нарушена схема Yomitan: {rule}.","en":"Yomitan schema violation: {rule}.","zh-Hans":"不符合 Yomitan 架构：{rule}。"},
+  "restart": {"ru":"Для продолжения работы перезапустите Anki.","en":"Restart Anki to continue.","zh-Hans":"请重启 Anki 以继续。"},
   "wait": {"ru":"Дождитесь завершения текущей операции.","en":"Wait for the current operation to finish.","zh-Hans":"请等待当前操作完成。"},
   "wrongReading": {"ru":"Такое чтение написания не найдено.","en":"This reading was not found for the spelling.","zh-Hans":"未找到此写法对应的该读音。"},
   "xml": {"ru":"Повреждён документ XML или gzip.","en":"Corrupt XML or gzip document.","zh-Hans":"XML 或 gzip 文档损坏。"},

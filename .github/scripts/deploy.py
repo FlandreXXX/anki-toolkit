@@ -49,12 +49,12 @@ def fetch():
         ["curl", "--fail", "--silent", "--show-error", url, "-o", str(ACTION)], check=True
     )
     if checksum(ACTION) != DIGEST:
-        raise ValueError("Изменился исполняемый файл uploader")
+        raise ValueError("Изменился исполняемый файл загрузчика")
 
 
 def invoke(values):
     if checksum(ACTION) != DIGEST:
-        raise ValueError("Неверная сумма uploader")
+        raise ValueError("Неверная сумма загрузчика")
     with tempfile.TemporaryDirectory() as folder:
         output = Path(folder) / "result"
         output.touch()
@@ -91,27 +91,38 @@ def prepare():
     if release.state()[0] != release.main_push():
         print("Версия уже выпускалась")
         return
-    sha = release.confirmed()
-    values = inputs()
-    context = f"ankiweb/{release.TAG}/{values['addon-id']}/{checksum(release.DIST / files()[0])}"
-    status = release.delivery_state(sha, context)
-    if status == "success":
+    if not (delivery := eligible(inputs())):
         return
-    if status not in (None, "failure"):
-        raise ValueError("Неизвестный результат предыдущей попытки")
+    _, context = delivery
     fetch()
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf8") as file:
         print(f"context={context}", file=file)
 
 
+def eligible(values):
+    sha = release.confirmed()
+    context = f"ankiweb/{release.TAG}/{values['addon-id']}/{checksum(release.DIST / files()[0])}"
+    status = release.delivery_state(sha, context)
+    if status == "success":
+        return None
+    if status not in (None, "failure"):
+        raise ValueError("Неизвестный результат предыдущей попытки")
+    return sha, context
+
+
 def send():
+    if os.environ.get("DEPLOY") != "true":
+        raise ValueError("Доставка AnkiWeb выключена")
     values = inputs()
     for key in ("username", "password"):
         values[key] = os.environ.pop(key.upper())
         if not values[key].strip():
             raise ValueError("Не заданы секреты AnkiWeb")
-    sha = release.confirmed()
-    context = os.environ["CONTEXT"]
+    if not (delivery := eligible(values)):
+        return
+    sha, context = delivery
+    if os.environ["CONTEXT"] != context:
+        raise ValueError("Не совпадает контекст доставки")
     release.api(f"statuses/{sha}", state="pending", context=context)
     invoke(values)
     release.api(f"statuses/{sha}", state="success", context=context)

@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import deploy
+import package_addon
 import release
 
 
@@ -102,6 +103,10 @@ class Publication(unittest.TestCase):
 
         expected = {"one": "sha256:one", "two": "sha256:two"}
         with (
+            patch.object(release, "TAG", "v2.3.4"),
+            patch.object(
+                release.Path, "read_text", return_value="## [Unreleased]\n## [2.3.4]\n- Тест"
+            ),
             patch.object(release, "api", api),
             patch.object(release, "current", return_value="sha"),
             patch.object(release, "main_push", return_value="sha"),
@@ -194,13 +199,44 @@ class Publication(unittest.TestCase):
                 deploy.prepare()
             fetch.assert_not_called()
 
+    def test_version_and_changelog(self):
+        release.notes(release.Path("CHANGELOG.md").read_text("utf8"), release.TAG, None)
+        source = "__version__ = '2.3.4'  # версия\n# конец\n"
+        with patch.object(release.Path, "read_text", return_value=source) as read:
+            self.assertEqual(package_addon.version(), "2.3.4")
+            read.return_value = source * 2
+            with self.assertRaises(ValueError):
+                package_addon.version()
+        with (
+            patch.object(package_addon, "SUPPORTED_DESKTOP", "1.2.3"),
+            self.assertRaises(ValueError),
+        ):
+            package_addon.desktop()
+
+    def test_invalid_command(self):
+        with patch.object(release, "api") as api, patch.object(release, "verify") as verify:
+            for args in ([], ["pubish"], ["publish", "check"]):
+                with self.assertRaises(SystemExit):
+                    release.main(args)
+            api.assert_not_called()
+            verify.assert_not_called()
+
+    def test_stable_namespace(self):
+        self.assertFalse(release.stable("build-7"))
+        self.assertFalse(release.stable("v9.0.0-rc.1"))
+        with self.assertRaises(ValueError):
+            release.stable("v1.02.3")
+
     def test_delivery_records_pending_before_upload_and_success_only_after_confirmation(self):
         events = []
+        context = "ankiweb/v2.3.4/23/digest"
+        statuses = []
 
         def record(path, **body):
             self.assertEqual(path, "statuses/sha")
-            self.assertEqual(body["context"], "delivery")
+            self.assertEqual(body["context"], context)
             events.append(body["state"])
+            statuses.insert(0, body)
 
         def upload(values):
             self.assertEqual(values["password"], "synthetic")
@@ -208,20 +244,44 @@ class Publication(unittest.TestCase):
             if len(events) == 2:
                 raise TimeoutError
 
+        def send(value=context, password="synthetic"):
+            with patch.dict(
+                os.environ, DEPLOY="true", CONTEXT=value, USERNAME="test", PASSWORD=password
+            ):
+                deploy.send()
+
         with (
-            patch.object(deploy, "inputs", side_effect=dict),
-            patch.object(release, "confirmed", return_value="sha"),
+            patch.object(release, "TAG", "v2.3.4"),
+            patch.object(deploy, "inputs", side_effect=lambda: {"addon-id": "23"}),
+            patch.object(deploy, "checksum", return_value="digest"),
+            patch.object(release, "confirmed", return_value="sha") as confirmed,
+            patch.object(release, "pages", return_value=statuses),
             patch.object(release, "api", record),
             patch.object(deploy, "invoke", upload),
-            patch.dict(os.environ, CONTEXT="delivery", USERNAME="test", PASSWORD=""),
         ):
             with self.assertRaises(ValueError):
-                deploy.send()
+                send(password="")
+            for bad in (
+                "delivery",
+                context.replace("/23/", "/24/"),
+                context + "x",
+                context.replace("v2", "v3"),
+            ):
+                with self.assertRaises(ValueError):
+                    send(bad)
+            confirmed.side_effect = ValueError("Выпуск не подтверждён")
+            with self.assertRaises(ValueError):
+                send()
+            confirmed.side_effect = None
             self.assertEqual(events, [])
-            os.environ.update(USERNAME="test", PASSWORD="synthetic")
             with self.assertRaises(TimeoutError):
-                deploy.send()
+                send()
+            for state in ("pending", "error"):
+                statuses[0]["state"] = state
+                with self.assertRaises(ValueError):
+                    send()
             self.assertEqual(events, ["pending", "upload"])
-            os.environ.update(USERNAME="test", PASSWORD="synthetic")
-            deploy.send()
+            statuses[0]["state"] = "failure"
+            send()
+            send()
             self.assertEqual(events[2:], ["pending", "upload", "success"])

@@ -106,16 +106,18 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
-def _guard_install(manager: Any, addon: str) -> None:
+def _guard_install(manager: Any, addon: str, close: Callable[[], None]) -> None:
     hook = _aqt.gui_hooks.addon_manager_will_install_addon
 
     def before_install(owner: Any, package: str) -> None:
         if owner is not manager or package != addon:
             return
-        if not lifetime.stop():
+        idle = lifetime.stop()
+        _aqt.mw.taskman.run_on_main(close)
+        if not idle:
             # Anki удаляет обработчик, прервавший установку исключением.
             hook.append(before_install)
-            raise TimeoutError("Операции Anki Toolkit ещё не завершены. Повторите установку.")
+            raise TimeoutError("Anki Toolkit остановлен. Повторите установку и перезапустите Anki.")
 
     hook.append(before_install)
 
@@ -186,7 +188,11 @@ def register(module: str) -> None:
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
 
-    _guard_install(manager, addon)
+    def close_config() -> None:
+        if active is not None:
+            active.done(0)
+
+    _guard_install(manager, addon, close_config)
 
     def claim_check() -> bool:
         nonlocal last_automatic_check
@@ -199,6 +205,10 @@ def register(module: str) -> None:
     def open_config() -> None:
         nonlocal active
         if lifetime.stopped.is_set():
+            _utils.showWarning(
+                translate("Для продолжения работы перезапустите Anki.", host_locale()),
+                parent=_aqt.mw,
+            )
             return
         if active is not None:
             active.raise_()
@@ -313,7 +323,7 @@ class ConfigDialog(_qt.QDialog):
         super().done(result)
 
     def _send(self, name: str, data: Any) -> None:
-        if self.alive:
+        if self.alive and not lifetime.stopped.is_set():
             detail = json.dumps(data, ensure_ascii=True, allow_nan=False)
             self.web.eval(
                 f"window.dispatchEvent(new CustomEvent('{_PREFIX}{name}', {{detail:{detail}}}))"
@@ -408,6 +418,9 @@ class ConfigDialog(_qt.QDialog):
                 if config.dictionaries.data_dir != self.config.dictionaries.data_dir:
                     raise ValueError("Каталог словарей нельзя менять из черновика оформления.")
                 manager = _aqt.mw.addonManager
+                # DownloaderInstaller включает progress до фонового чтения meta.json.
+                if _aqt.mw.progress.busy():
+                    raise ValueError("Дождитесь завершения текущей операции.")
                 manager.writeConfig(self.addon, config.to_mapping())
                 confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
                 if confirmed != config:

@@ -1,5 +1,6 @@
 """Сборка дополнения из готового wheel и проверка комплекта поставки."""
 
+import ast
 import hashlib
 import json
 import re
@@ -8,12 +9,22 @@ import tomllib
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
+SUPPORTED_DESKTOP = "26.9.5"
+
 
 def version():
-    value = tomllib.loads(Path("src/anki_toolkit/_version.py").read_text("utf8").splitlines()[-1])[
-        "__version__"
-    ]
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", value):
+    tree = ast.parse(Path("src/anki_toolkit/_version.py").read_text("utf8"))
+    (value,) = (
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "__version__"
+    )
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", value
+    ):
         raise ValueError("Ожидалась стабильная версия SemVer")
     return value
 
@@ -23,7 +34,9 @@ def desktop():
         "dependencies"
     ]
     (spec,) = (dep for dep in deps if dep.startswith("aqt[qt]=="))
-    return spec.split("==")[1]
+    if spec.split("==")[1] != SUPPORTED_DESKTOP:
+        raise ValueError("Версия стенда не совпадает с заявленной совместимостью Anki")
+    return SUPPORTED_DESKTOP
 
 
 def files():
@@ -69,7 +82,7 @@ def build(folder):
                 or "//" in name
                 or name in {"anki_toolkit/config.json"}
             ):
-                raise ValueError(name)
+                raise ValueError(f"Недопустимый путь в wheel: {name}")
             payload["vendor/" + name] = source.read(name)
     payload["__init__.py"] = payload.pop("vendor/anki_toolkit/anki/launcher.py")
     sys.path.insert(0, str(folder / wheel))
@@ -81,7 +94,7 @@ def build(folder):
     for part in ("configuration", "card-pitch"):
         for file in (part + ".js", part + ".css", "THIRD-PARTY-NOTICES.md"):
             if not payload[f"vendor/anki_toolkit/resources/{part}/{file}"]:
-                raise ValueError(file)
+                raise ValueError(f"Пустой ресурс {part}/{file}")
     with ZipFile(folder / addon, "w") as archive:
         for name, data in sorted(payload.items()):
             info = ZipInfo(name)

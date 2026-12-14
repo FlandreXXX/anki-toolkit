@@ -41,25 +41,41 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
     (archive,) = folder.glob("*.ankiaddon")
     old = previous or variant(archive, root, "A")
     installed = driver.parent / ("12345678" if server else "anki_toolkit_local")
-    for step, package in enumerate((old, archive, variant(archive, root, "C"), archive)):
-        print(root, step, package.name, flush=True)
-        if step:
+    variant_c = variant(archive, root, "C")
+    frames = folder.parent / f"desktop-{old.stem}-{'download' if server else 'local'}-{uuid4().hex}"
+    frames.mkdir()
+    scenarios = [
+        ("clean", old, None, ""),
+        ("upgrade", archive, "ru_RU", "" if previous else "A"),
+        ("read" if server else "confirm", variant_c, "en_US", ""),
+        ("write" if server else "locked", archive, "zh_CN", "C"),
+        ("recovery", archive, "en_US", ""),
+        ("remove", None, "ru_RU", ""),
+    ]
+    for revision, (scenario, package, locale, probe) in enumerate(scenarios, 1):
+        print(root, scenario, package, flush=True)
+        if locale:
             profile = import_module("aqt.profiles").ProfileManager(root)
             profile.setupMeta()
-            profile.setLang(("ru_RU", "en_US", "zh_CN")[step - 1])
+            profile.setLang(locale)
             profile.load(name)
             theme = import_module("aqt.theme").Theme
             profile.set_theme(theme.DARK if server else theme.LIGHT)
             profile.save()
             profile.db.close()
-        result = root / f"{step}.txt"
+        result = root / f"{scenario}.txt"
         env = dict(
             os.environ,
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
-            TOOLKIT_VERSION=expected,
-            TOOLKIT_PROBE="A" if step == 1 and not previous else "C" if step == 3 else "",
-            TOOLKIT_FRAME=str(folder.parent / f"desktop-{server}-{step}.png"),
-            TOOLKIT_ARCHIVE=str(package),
+            TOOLKIT_VERSION=(
+                previous.stem.removeprefix("anki-toolkit-")
+                if previous and scenario == "upgrade"
+                else expected
+            ),
+            TOOLKIT_PROBE=probe,
+            TOOLKIT_REVISION=str(revision),
+            TOOLKIT_FRAME=str(frames / f"{scenario}.png"),
+            TOOLKIT_ARCHIVE=str(package) if package else "",
             TOOLKIT_RESULT=str(result),
             TOOLKIT_ID=installed.name,
         )
@@ -74,8 +90,14 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
         report = result.read_text("utf8")
         if report != "ok":
             raise RuntimeError(report)
-        if step < 3:
+        if package:
             with ZipFile(package) as source:
+                actual = {
+                    file.relative_to(installed).as_posix()
+                    for file in (installed / "vendor").rglob("*")
+                    if file.is_file() and "__pycache__" not in file.parts
+                }
+                assert actual == {n for n in source.namelist() if n.startswith("vendor/")}
                 for member in source.namelist():
                     if member.startswith("vendor/") or member == "__init__.py":
                         assert (installed / member).read_bytes() == source.read(member), member

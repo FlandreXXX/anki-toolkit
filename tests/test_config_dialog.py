@@ -356,13 +356,18 @@ def test_install_guard_retries_only_own_addon(dialog_module, monkeypatch):
     life = Mock()
     life.stop.side_effect = [False, True]
     monkeypatch.setattr(dialog_module, "lifetime", life)
-    dialog_module._guard_install(manager, "123")
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    close = Mock()
+    dialog_module._guard_install(manager, "123", close)
     (hook,) = hooks
     hook(manager, "456")
     hook(Mock(), "123")
     life.stop.assert_not_called()
+    mw.taskman.run_on_main.assert_not_called()
     with pytest.raises(TimeoutError):
         hook(manager, "123")
+    mw.taskman.run_on_main.assert_called_once_with(close)
     hooks.remove(hook)
     (retry,) = hooks
     retry(manager, "123")
@@ -409,7 +414,11 @@ def test_retired_window_closes_without_dispatch(dialog_module, monkeypatch, even
     dialog.ready = True
     dialog.done = Mock()
     dialog._dispatch = Mock()
+    dialog.alive = True
+    dialog.web = Mock()
     assert life.stop()
+    dialog._send("theme", True)
+    dialog.web.eval.assert_not_called()
     if event == "reject":
         dialog.reject()
     else:

@@ -73,9 +73,26 @@ def current():
     return sha
 
 
+def stable(tag):
+    if not re.match(r"v[0-9]", tag):
+        return False
+    if re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}-[0-9A-Za-z.-]+", tag):
+        return False
+    semver(tag)
+    return True
+
+
+def stable_releases():
+    for item in pages("releases"):
+        if stable(item["tag_name"]):
+            if item.get("prerelease"):
+                raise ValueError("Стабильный тег занят предварительным выпуском")
+            yield item
+
+
 def state():
-    tags = {t["name"]: t["commit"]["sha"] for t in pages("tags")}
-    releases = list(pages("releases"))
+    tags = {t["name"]: t["commit"]["sha"] for t in pages("tags") if stable(t["name"])}
+    releases = list(stable_releases())
     published = {semver(r["tag_name"]) for r in releases if not r["draft"]}
     if any(semver(t) > semver(TAG) for t in [*tags, *(r["tag_name"] for r in releases)]):
         raise ValueError("Нельзя понизить версию")
@@ -164,7 +181,7 @@ def delivery_state(sha, context):
 
 def previous_packages():
     published = sorted(
-        (r for r in pages("releases") if not r["draft"] and semver(r["tag_name"]) < semver(TAG)),
+        (r for r in stable_releases() if not r["draft"] and semver(r["tag_name"]) < semver(TAG)),
         key=lambda r: semver(r["tag_name"]),
         reverse=True,
     )
@@ -199,13 +216,19 @@ def download_previous(release, name, digest):
         raise ValueError("Повреждён архив предшественника")
 
 
+def check():
+    verify(DIST)
+    _, release, previous = state()
+    if not release or release["draft"]:
+        notes(Path("CHANGELOG.md").read_text("utf8"), TAG, previous)
+
+
+def main(args):
+    commands = {"check": check, "previous": previous_packages, "publish": publish}
+    if len(args) != 1 or args[0] not in commands:
+        raise SystemExit("Ожидалась команда check, previous или publish")
+    commands[args[0]]()
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "publish":
-        publish()
-    elif sys.argv[1] == "previous":
-        previous_packages()
-    else:
-        verify(DIST)
-        _, release, previous = state()
-        if not release or release["draft"]:
-            notes(Path("CHANGELOG.md").read_text("utf8"), TAG, previous)
+    main(sys.argv[1:])

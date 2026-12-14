@@ -30,7 +30,7 @@ def probe():
             "password": "synthetic-password",
             "addon-id": "23",
             "title": "Test",
-            "branches": "26.9.5-26.9.5",
+            "branches": f"{deploy.desktop()}-{deploy.desktop()}",
             "addon-files": "test.zip",
             "description": "Test",
         }
