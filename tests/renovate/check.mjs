@@ -240,11 +240,20 @@ async function verifyPolicy(input) {
     }
     const imageRule = await effective(image);
     const imageApi = getVersioning(imageRule.versioning ?? getDefaultVersioning(imageRule.datasource));
-    const tags = ["3.10-slim-trixie", "3.11-slim-trixie", "3.11-alpine", "3.11-slim-bookworm"];
+    // Контейнер и Anki используют общий vendor: смена линии CPython ломает нативные колёса.
+    const tags = [
+        "3.13.1-slim-trixie", "3.13.2-slim-trixie", "3.14.1-slim-trixie",
+        "3.15.3-slim-trixie", "4.0.1-slim-trixie", "3.13.2-alpine", "3.13.2-slim-bookworm",
+    ];
     assert.deepEqual(
         filterVersions(imageRule, tags[0], tags[1], tags.map(version => ({ version })), imageApi)
             .map(r => r.version), [tags[1]],
+        "Образ E2E должен получать только исправления Python 3.13 slim-trixie",
     );
+    const imageMinor = await formUpdates({ ...image, currentValue: "3.13-slim-trixie" }, [
+        "3.13-slim-trixie", "3.14-slim-trixie", "3.15-slim-trixie", "4.0-slim-trixie",
+    ]);
+    assert.deepEqual(imageMinor.updates, [], "Обновление линии Python образа E2E запрещено");
     assert.equal((await effective(image, "digest")).minimumReleaseAge, null);
     assert.equal((await effective(validator)).pinDigests, true);
 
@@ -400,9 +409,10 @@ async function verifyPolicy(input) {
     }
 
     // Кандидаты веток собираются из сформированных обновлений, имена веток даёт Renovate.
-    const imageRuntime = await formUpdates(image, [
-        "3.13-slim-trixie", "3.13.1-slim-trixie", "3.13.2-slim-trixie", "3.14-slim-trixie",
-    ]);
+    const imageRuntime = await formUpdates({ ...image, currentValue: tags[0] }, tags);
+    assert.deepEqual(imageRuntime.updates.map(update => update.newValue), [tags[1]],
+        "Renovate должен формировать отдельное обновление патча образа E2E");
+    assert.equal(imageRuntime.updates[0].updateType, "patch");
     const pnpmRuntime = await formUpdates(pnpm, ["12.26.0", "12.27.0", "13.0.0"]);
     const runtimes = [[python, pythonRuntime], [node, nodeRuntime], [image, imageRuntime], [pnpm, pnpmRuntime]];
     for (const packages of Object.values(packageFiles)) {

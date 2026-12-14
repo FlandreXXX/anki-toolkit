@@ -245,7 +245,7 @@
       "additionalBranchPrefix": "node-runtime-"
     },
     {
-      "description": "Образ стенда обновляется отдельно с сохранением варианта slim-trixie",
+      "description": "Образ стенда остаётся на Python 3.13 slim-trixie для совместимости со встроенным Python Anki",
       "matchManagers": [
         "dockerfile"
       ],
@@ -255,7 +255,7 @@
       "matchPackageNames": [
         "python"
       ],
-      "allowedVersions": "/^\\d+\\.\\d+(?:\\.\\d+)?-slim-trixie$/",
+      "allowedVersions": "/^3\\.13(?:\\.\\d+)?-slim-trixie$/",
       "groupName": null,
       "groupSlug": null,
       "additionalBranchPrefix": "e2e-image-"
