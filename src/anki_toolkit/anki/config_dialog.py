@@ -292,7 +292,7 @@ class ConfigDialog(_qt.QDialog):
         self._send("theme", bool(_theme.theme_manager.night_mode))
 
     def reject(self) -> None:
-        if self.ready:
+        if self.ready and not lifetime.stopped.is_set():
             self._send("closeRequested", None)
         else:
             self.done(0)
@@ -321,7 +321,10 @@ class ConfigDialog(_qt.QDialog):
 
     def _bridge(self, command: str) -> dict[str, Any] | None:
         with lifetime.use() as allowed:
-            return self._dispatch(command) if allowed else None
+            if allowed:
+                return self._dispatch(command)
+        self.done(0)
+        return None
 
     def _dispatch(self, command: str) -> dict[str, Any] | None:
         if not self.alive or not command.startswith(_PREFIX):

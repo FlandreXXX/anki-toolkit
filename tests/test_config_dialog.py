@@ -378,14 +378,16 @@ def test_import_interrupted_before_gui_reply(dialog_module):
 def test_launcher_restores_path_and_rejects_duplicate(dialog_module, monkeypatch):
     launcher = Path(__file__).parents[1] / "src/anki_toolkit/anki/launcher.py"
     spec = spec_from_file_location("123", launcher)
-    assert spec and spec.loader
+    assert spec is not None
+    assert spec.loader is not None
     with pytest.raises(ImportError, match="дубликаты"):
         spec.loader.exec_module(module_from_spec(spec))
     register = Mock()
     monkeypatch.setattr(dialog_module, "register", register)
     monkeypatch.setitem(sys.modules, "anki_toolkit.anki.config_dialog", dialog_module)
     monkeypatch.delitem(sys.modules, "anki_toolkit")
-    original = sys.path.copy()
+    original = list(sys.path)
+    monkeypatch.setattr(sys, "path", list(original))
     spec.loader.exec_module(module_from_spec(spec))
     register.assert_called_once_with("123")
     assert sys.path == original
@@ -395,3 +397,22 @@ def test_launcher_restores_path_and_rejects_duplicate(dialog_module, monkeypatch
 def test_bridge_rejects_invalid_envelope(dialog_module, command):
     with pytest.raises(ValueError):
         dialog_module._request(command, 0)
+
+
+@pytest.mark.parametrize("event", ["reject", "bridge"])
+def test_retired_window_closes_without_dispatch(dialog_module, monkeypatch, event):
+    from anki_toolkit.anki.lifetime import Lifetime
+
+    life = Lifetime()
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.ready = True
+    dialog.done = Mock()
+    dialog._dispatch = Mock()
+    assert life.stop()
+    if event == "reject":
+        dialog.reject()
+    else:
+        assert dialog._bridge('anki-toolkit:{"id":2,"action":"save","args":{}}') is None
+    dialog.done.assert_called_once_with(0)
+    dialog._dispatch.assert_not_called()

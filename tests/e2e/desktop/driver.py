@@ -1,5 +1,6 @@
 """Контрольный аддон стенда. Сеть заменена только на границе HTTP."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -78,6 +79,10 @@ def check_data(manager, folder):
         (output.parent / "expected.json").read_text("utf8")
     )
     assert service.user_entries()[0].term == "雨"
+    assert (
+        service.verify("jmdict").archive.sha256
+        == hashlib.sha256((output.parent / "JMdict.gz").read_bytes()).hexdigest()
+    )
     assert len(service.list()) >= 2
     assert aqt.mw.col.get_note(aqt.mw.col.find_notes("")[0]).fields[:2] == [
         "あめ{雨}",
@@ -114,6 +119,17 @@ def inspect_window(manager):
     elapsed = qt.QElapsedTimer()
     elapsed.start()
 
+    failures = []
+
+    def wait_for_import(dialog):
+        if dialog.import_confirmation is not None:
+            dialog.done(0)
+        elif elapsed.elapsed() >= 25000:
+            failures.append("Не получен запрос на замену JMdict")
+            dialog.done(0)
+        else:
+            qt.QTimer.singleShot(50, lambda: wait_for_import(dialog))
+
     def capture():
         dialog = next(
             (
@@ -128,10 +144,17 @@ def inspect_window(manager):
             return
         if getattr(dialog, "ready", False):
             frames.append(dialog.grab().save(os.environ["TOOLKIT_FRAME"]))
-        dialog.done(0)
+        if step == 1 and not package.isdecimal():
+            alternate = fixtures.jmdict_file(output.parent / "replacement.gz", date="2026-02-01")
+            rid = dialog.last_id + 1
+            dialog._start(rid, "mutation", lambda op: dialog._import(rid, alternate, None, op))
+            wait_for_import(dialog)
+        else:
+            dialog.done(0)
 
     qt.QTimer.singleShot(2400, capture)
     manager.configAction(package)()
+    assert not failures, failures
     assert frames == [True], "Окно настройки не загрузилось"
 
 
