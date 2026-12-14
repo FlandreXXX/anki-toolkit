@@ -79,6 +79,8 @@ def ordered(job: dict, *sequence: dict) -> None:
 
 def test_required_contexts_are_still_produced(workflow: dict) -> None:
     checks = workflow["jobs"]["checks"]
+    assert checks["runs-on"] == "${{ matrix.os }}"
+    assert set(checks["strategy"]["matrix"]) == {"os"}
     platforms = checks["strategy"]["matrix"]["os"]
     assert platforms == ["ubuntu-latest", "windows-latest"]
     produced = {checks["name"].replace("${{ matrix.os }}", platform) for platform in platforms}
@@ -90,6 +92,7 @@ def test_release_chain_waits_only_for_active_platforms(workflow: dict) -> None:
     jobs = workflow["jobs"]
     desktop = jobs["desktop"]
     assert desktop["name"] == "Установка Anki (${{ matrix.os }})"
+    assert set(desktop["strategy"]["matrix"]) == {"os"}
     assert desktop["strategy"]["matrix"]["os"] == ["ubuntu-latest", "windows-latest"]
     assert desktop["strategy"]["fail-fast"] is False
     assert desktop["runs-on"] == "${{ matrix.os }}"
