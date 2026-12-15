@@ -138,7 +138,7 @@
                   </Button>
                 {/if}
               {:else if source.state === 'absent'}
-                <Button size="sm" disabled={busy} onclick={() => onAction('install', source.id)}>
+                <Button size="sm" data-install={source.id} disabled={busy} onclick={() => onAction('install', source.id)}>
                   <Download size={14} /> {t('install')}
                 </Button>
               {:else}

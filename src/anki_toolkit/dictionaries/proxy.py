@@ -1,10 +1,13 @@
 """Системные и окружные прокси для словарного HTTPS-транспорта."""
 
+import ctypes
 import os
+import subprocess
 import sys
-import urllib.request
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from ipaddress import ip_address, ip_network
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
@@ -18,8 +21,8 @@ class Proxy:
     scheme: ProxyScheme
     host: str
     port: int
-    username: str | None = None
-    password: str | None = None
+    username: str | None = field(default=None, repr=False)
+    password: str | None = field(default=None, repr=False)
 
 
 def _invalid() -> DictionaryError:
@@ -49,28 +52,111 @@ def _environment(environment: Mapping[str, str] | None = None) -> dict[str, str]
     return proxies
 
 
-def _system_proxies() -> dict[str, str]:
-    """Прокси операционной системы без переменных окружения (Windows/macOS)."""
-    if sys.platform not in {"win32", "darwin"}:
-        return {}
-    environment = _environment()
-    return {
-        key: value
-        for key, value in urllib.request.getproxies().items()
-        if key not in environment and value
-    }
+@dataclass(frozen=True, slots=True)
+class _Settings:
+    https: str | None = field(default=None, repr=False)
+    exceptions: tuple[str, ...] = ()
+    automatic: bool = False
 
 
-def _system() -> dict[str, str]:
-    return _system_proxies()
+def _windows_settings() -> _Settings:
+    class Config(ctypes.Structure):
+        _fields_ = [
+            ("detect", ctypes.c_int),
+            ("pac", ctypes.c_void_p),
+            ("proxy", ctypes.c_void_p),
+            ("bypass", ctypes.c_void_p),
+        ]
 
-
-def _system_bypass(host: str) -> bool:
-    """Системный список исключений только при отсутствии NO_PROXY в окружении."""
+    config = Config()
+    winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
+    if not winhttp.WinHttpGetIEProxyConfigForCurrentUser(ctypes.byref(config)):
+        code = ctypes.get_last_error()
+        if code == 2:  # ERROR_FILE_NOT_FOUND: параметры ещё не задавались.
+            return _Settings()
+        raise OSError(code)
     try:
-        return bool(urllib.request.proxy_bypass(host))
-    except (OSError, ValueError):
-        return False
+        raw = ctypes.wstring_at(config.proxy) if config.proxy else ""
+        bypass = ctypes.wstring_at(config.bypass) if config.bypass else ""
+        return _windows_policy(raw, bypass, bool(config.detect or config.pac))
+    finally:
+        for pointer in (config.pac, config.proxy, config.bypass):
+            if pointer:
+                ctypes.windll.kernel32.GlobalFree(ctypes.c_void_p(pointer))
+
+
+def _windows_policy(raw: str, bypass: str, automatic: bool) -> _Settings:
+    route = raw or None
+    if "=" in raw and "://" not in raw.split("=", 1)[0]:
+        routes = {}
+        for part in raw.split(";"):
+            name, _, value = part.partition("=")
+            routes[name.strip().lower()] = value.strip()
+        route = routes.get("https")
+        if route is None and "socks" in routes:
+            automatic = True  # Версия SOCKS в системной настройке не указана.
+    return _Settings(route, tuple(bypass.split(";")), automatic)
+
+
+def _mac_policy(output: str) -> _Settings:
+    values = {}
+    exceptions = []
+    for line in output.splitlines():
+        key, sep, value = line.strip().partition(" : ")
+        if sep:
+            if key.isdecimal():
+                exceptions.append(value)
+            else:
+                values[key] = value
+    if "<dictionary>" not in output:
+        raise ValueError
+    if values.get("ExcludeSimpleHostnames") == "1":
+        exceptions.append("<local>")
+    route = None
+    if values.get("HTTPSEnable") == "1":
+        host = values.get("HTTPSProxy", "")
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        route = f"{host}:{values.get('HTTPSPort', '80')}"
+    automatic = any(
+        values.get(key) == "1" for key in ("ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable")
+    )
+    return _Settings(
+        route, tuple(exceptions), automatic or (route is None and values.get("SOCKSEnable") == "1")
+    )
+
+
+def _settings() -> _Settings:
+    if sys.platform == "win32":
+        return _windows_settings()
+    if sys.platform == "darwin":
+        return _mac_policy(_mac_settings())
+    return _Settings()
+
+
+def _mac_settings() -> str:
+    return subprocess.check_output(
+        ["/usr/sbin/scutil", "--proxy"], text=True, timeout=1, stderr=subprocess.DEVNULL
+    )
+
+
+def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
+    name = host.lower().rstrip(".")
+    for item in exceptions:
+        pattern, expected = _split_host_port(item.strip().lower())
+        if expected is not None and expected != port:
+            continue
+        if pattern == "<local>" and "." not in name and ":" not in name:
+            return True
+        if "/" in pattern:
+            try:
+                if ip_address(name) in ip_network(pattern, strict=False):
+                    return True
+            except ValueError:
+                continue
+        if pattern and fnmatchcase(name, pattern.rstrip(".")):
+            return True
+    return False
 
 
 def _split_host_port(item: str) -> tuple[str, int | None]:
@@ -120,7 +206,7 @@ def _proxy_host(hostname: str | None) -> str:
         host = hostname.encode("idna").decode("ascii").removesuffix(".")
     except UnicodeError:
         raise _invalid() from None
-    if not host:
+    if not host or "%" in host:
         raise _invalid()
     return host
 
@@ -142,8 +228,8 @@ def _proxy_credentials(
     elif password is not None:
         raise _invalid()
     if scheme == "socks5" and (
-        (username is not None and len(username.encode("utf-8")) > 255)
-        or (password is not None and len(password.encode("utf-8")) > 255)
+        (username is not None and not 1 <= len(username.encode("utf-8")) <= 255)
+        or (password is not None and not 1 <= len(password.encode("utf-8")) <= 255)
     ):
         raise _invalid()
     return username, password
@@ -151,7 +237,7 @@ def _proxy_credentials(
 
 def _parse(raw: str) -> Proxy:
     text = raw.strip()
-    if not text:
+    if not text or any(c.isspace() or not c.isprintable() for c in text):
         raise _invalid()
     try:
         parsed = urlsplit(text if "://" in text else "//" + text)
@@ -170,7 +256,7 @@ def _parse(raw: str) -> Proxy:
         )
     if scheme not in {"http", "socks5"}:
         raise _unsupported()
-    if path not in {"", "/"} or query or fragment:
+    if path not in {"", "/"} or query or fragment or parsed.netloc.endswith(":") or "\\" in text:
         raise _invalid()
     proxy_scheme: ProxyScheme = "socks5" if scheme == "socks5" else "http"
     host = _proxy_host(hostname)
@@ -187,12 +273,20 @@ def select(host: str, port: int) -> Proxy | None:
     """
     environment = _environment()
     raw = environment.get("https") or environment.get("all")
-    if raw is None:
-        raw = _system().get("https")
-    if not raw:
-        return None
     no_proxy = environment.get("no")
-    bypass = _bypass(host, port, no_proxy) if no_proxy is not None else _system_bypass(host)
-    if bypass:
-        return None
-    return _parse(raw)
+    try:
+        if no_proxy and _bypass(host, port, no_proxy):
+            return None
+        if raw is None or not no_proxy:
+            settings = _settings()
+            if not no_proxy and _system_bypass(host, port, settings.exceptions):
+                return None
+            if raw is None:
+                if settings.automatic:
+                    raise _unsupported()
+                raw = settings.https
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise DictionaryError(
+            ErrorKind.NETWORK, "Не удалось определить настройки прокси."
+        ) from None
+    return _parse(raw) if raw is not None else None

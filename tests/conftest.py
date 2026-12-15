@@ -20,5 +20,5 @@ _PROXY_VARIABLES = (
 def _isolate_host_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(proxy, "_system", lambda: {})
-    monkeypatch.setattr(proxy, "_system_bypass", lambda host: False)
+    monkeypatch.setattr(proxy, "_windows_settings", proxy._Settings)
+    monkeypatch.setattr(proxy, "_mac_settings", lambda: "<dictionary> {}")

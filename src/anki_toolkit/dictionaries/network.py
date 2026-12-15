@@ -4,18 +4,20 @@ import base64
 import errno
 import http.client
 import json
+import os
 import re
 import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Buffer, Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from ipaddress import ip_address
 from pathlib import Path
 from select import select
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from typing import IO, Any, Protocol, cast
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -32,10 +34,12 @@ _POLL = 0.05
 _DNS_SLOTS = BoundedSemaphore(4)
 _DNS_QUERY = """
 import json, socket, sys
+sys.stderr.buffer.write(b"ready")
+sys.stderr.flush()
 try:
     data = socket.getaddrinfo(sys.argv[1], int(sys.argv[2]), type=socket.SOCK_STREAM)
-except OSError:
-    print(json.dumps({"error": True}))
+except OSError as error:
+    print(json.dumps({"error": error.errno, "type": type(error).__name__}))
 else:
     print(json.dumps({"addresses": data}))
 """
@@ -45,14 +49,8 @@ _CONNECT_PENDING = {
     errno.EWOULDBLOCK,
     getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK),
 }
-_DNS_TIMEOUTS = {
-    "Истекло время ожидания свободного слота DNS.",
-    "Истекло время разрешения DNS.",
-}
-_WSA_IO_PENDING = 997
-_WAIT_OBJECT_0 = 0
-_WAIT_TIMEOUT = 0x102
-_INFINITE = 0xFFFFFFFF
+_PENDING: set[subprocess.Popen[bytes]] = set()
+_PENDING_LOCK = Lock()
 # Сообщения этапов без параметров совпадают с литералами native.json.
 _DNS_SLOT = "Истекло время ожидания свободного слота DNS."
 _DNS_FAILED = "Истекло время разрешения DNS."
@@ -86,6 +84,10 @@ type _AddressInfo = tuple[
 
 class Transport(Protocol):
     def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None: ...
+
+
+class _Outstanding(TimeoutError):
+    """Слот остаётся у процесса до подтверждённого выхода."""
 
 
 class _UnusableInterpreter(Exception):
@@ -149,31 +151,87 @@ def _require_public(address: str) -> None:
         raise _unsafe()
 
 
-def _interpreters() -> list[str]:
-    candidates: list[str] = []
-    executable = getattr(sys, "executable", None)
-    if isinstance(executable, str) and executable:
-        candidates.append(executable)
-    if sys.platform != "win32":
-        try:
-            self_executable = str(Path("/proc/self/exe").readlink())
-        except OSError:
-            self_executable = ""
-        if self_executable and self_executable not in candidates:
-            candidates.append(self_executable)
-    return candidates
+_WINDOWS_QUERY = """
+try {
+    [Net.Dns]::GetHostAddresses($env:TOOLKIT_DNS_HOST) | ForEach-Object { $_.IPAddressToString }
+} catch {
+    $failure = $_.Exception.GetBaseException()
+    if ($failure -is [Net.Sockets.SocketException]) { exit $failure.NativeErrorCode }
+    exit 1
+}
+"""
 
 
 def _query(host: str, port: int, deadline: float, operation: Operation) -> list[_AddressInfo]:
-    unusable: _UnusableInterpreter | None = None
-    for executable in _interpreters():
+    candidates = [getattr(sys, "executable", None)]
+    if sys.platform.startswith("linux") and Path("/proc/self/exe").resolve().name.startswith(
+        "python"
+    ):
+        candidates.append("/proc/self/exe")
+    for executable in dict.fromkeys(candidates):
+        if not executable or not Path(executable).is_absolute():
+            continue
         try:
             return _query_process(executable, host, port, deadline, operation)
-        except _UnusableInterpreter as error:
-            unusable = error
+        except _UnusableInterpreter:
+            continue
+    return _system_query(host, port, deadline, operation)
+
+
+def _system_query(
+    host: str, port: int, deadline: float, operation: Operation
+) -> list[_AddressInfo]:
+    try:
+        ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+    args = _resolver_command(host)
+    output = _run_resolver(args, deadline, operation, env={**os.environ, "TOOLKIT_DNS_HOST": host})
+    return _system_addresses(output, port)
+
+
+def _resolver_command(host: str) -> list[str]:
     if sys.platform == "win32":
-        return _query_windows(host, port, deadline, operation)
-    raise OSError(_RESOLVER) from unusable
+        import ctypes
+
+        folder = ctypes.create_unicode_buffer(32768)
+        if not ctypes.windll.kernel32.GetSystemDirectoryW(folder, len(folder)):
+            raise OSError(_RESOLVER)
+        shell = Path(folder.value) / "WindowsPowerShell/v1.0/powershell.exe"
+        return [str(shell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_QUERY]
+    if sys.platform == "darwin":
+        return ["/usr/bin/dscacheutil", "-q", "host", "-a", "name", host]
+    if sys.platform.startswith("linux"):
+        return ["/usr/bin/getent", "ahosts", "--", host]
+    raise OSError(_RESOLVER)
+
+
+def _system_addresses(output: bytes, port: int) -> list[_AddressInfo]:
+    addresses: list[_AddressInfo] = []
+    for line in output.splitlines():
+        if sys.platform == "darwin":
+            key, _, line = line.partition(b": ")
+            if key.strip() not in (b"ip_address", b"ipv6_address"):
+                continue
+        if not line.strip():
+            continue
+        try:
+            ip = ip_address(line.split()[0].decode("ascii"))
+        except ValueError:
+            raise OSError(_RESOLVER) from None
+        address = (str(ip), port) if ip.version == 4 else (str(ip), port, 0, 0)
+        row = (
+            socket.AF_INET if ip.version == 4 else socket.AF_INET6,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            address,
+        )
+        if row not in addresses:
+            addresses.append(row)
+    return addresses
 
 
 def _dns_address(row: object) -> _AddressInfo:
@@ -197,267 +255,129 @@ def _dns_address(row: object) -> _AddressInfo:
 def _dns_output(output: bytes) -> list[_AddressInfo]:
     try:
         document = json.loads(output)
-    except ValueError as error:
-        raise _UnusableInterpreter from error
-    rows = document
-    if isinstance(document, dict):
-        if document.get("error"):
-            raise OSError(_RESOLVER)
-        rows = document.get("addresses")
+    except ValueError:
+        raise _UnusableInterpreter from None
+    if not isinstance(document, dict):
+        raise _UnusableInterpreter
+    if "error" in document:
+        code = document["error"]
+        if type(code) is not int:
+            code = None
+        error_type = socket.gaierror if document.get("type") == "gaierror" else OSError
+        raise error_type(code, _RESOLVER)
+    rows = document.get("addresses")
     if not isinstance(rows, list):
         raise _UnusableInterpreter
     return [_dns_address(row) for row in rows]
 
 
-def _wait_process(process: subprocess.Popen[bytes], deadline: float, operation: Operation) -> bytes:
-    while True:
+def _stop(process: subprocess.Popen[bytes], timeout: float = _POLL) -> bool:
+    if process.returncode is not None:
+        return True
+    with suppress(OSError):
+        process.kill()
+    try:
+        process.wait(timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return True
+
+
+def _reap() -> None:
+    with _PENDING_LOCK:
+        for process in tuple(_PENDING):
+            if _stop(process, 0):
+                _PENDING.remove(process)
+                _DNS_SLOTS.release()
+
+
+def _wait_process(
+    process: subprocess.Popen[bytes],
+    operation: Operation,
+    deadline: float,
+    startup: float,
+    signal: IO[bytes] | None,
+) -> None:
+    while process.poll() is None:
         operation.check()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError(_DNS_FAILED)
+        now = time.monotonic()
+        if now >= deadline:
+            raise TimeoutError
+        if (
+            signal is not None
+            and now >= startup
+            and os.fstat(signal.fileno()).st_size != len(b"ready")
+        ):
+            raise _UnusableInterpreter
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=min(deadline - now, _POLL))
+    operation.check()
+    if time.monotonic() >= deadline:
+        raise TimeoutError
+    if process.returncode:
+        if signal is not None:
+            raise _UnusableInterpreter
+        raise socket.gaierror(process.returncode, _RESOLVER)
+    if signal is not None:
+        signal.seek(0)
+        if signal.read(6) != b"ready":
+            raise _UnusableInterpreter
+
+
+def _run_resolver(
+    args: list[str],
+    deadline: float,
+    operation: Operation,
+    *,
+    executable: str | None = None,
+    env: dict[str, str] | None = None,
+) -> bytes:
+    operation.check()
+    started = time.monotonic()
+    if started >= deadline:
+        raise TimeoutError
+    startup = started + min(1.0, (deadline - started) / 2)
+    # Отдельный файл не оставляет поток чтения PIPE в Windows после отмены.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as startup_signal:
         try:
-            output, _ = process.communicate(timeout=min(remaining, _POLL))
-        except subprocess.TimeoutExpired:
-            continue
-        operation.check()
-        if time.monotonic() >= deadline:
-            raise TimeoutError(_DNS_FAILED)
-        return output
+            process = subprocess.Popen(
+                args,
+                executable=executable,
+                env=env,
+                cwd=Path(executable).resolve().parent if executable else None,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=startup_signal,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, ValueError):
+            if executable:
+                raise _UnusableInterpreter from None
+            raise
+        try:
+            _wait_process(
+                process, operation, deadline, startup, startup_signal if executable else None
+            )
+            output.seek(0)
+            return output.read()
+        finally:
+            if not _stop(process):
+                with _PENDING_LOCK:
+                    _PENDING.add(process)
+                # До подтверждения выхода нельзя запускать следующий вариант в этом слоте.
+                raise _Outstanding
 
 
 def _query_process(
     executable: str, host: str, port: int, deadline: float, operation: Operation
 ) -> list[_AddressInfo]:
-    path = Path(executable)
-    try:
-        available = path.is_file()
-    except (OSError, ValueError):
-        available = False
-    if not available:
-        raise _UnusableInterpreter
-    try:
-        # Относительный argv[0] указывает CPython каталог для поиска стандартной библиотеки.
-        process = subprocess.Popen(
-            ["./python", "-I", "-S", "-c", _DNS_QUERY, host, str(port)],
-            executable=executable,
-            cwd=path.resolve().parent,
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, ValueError) as error:
-        raise _UnusableInterpreter from error
-    try:
-        output = _wait_process(process, deadline, operation)
-        if process.returncode:
-            raise _UnusableInterpreter
-        return _dns_output(output)
-    finally:
-        if process.returncode is None:
-            process.kill()
-            process.communicate()
-
-
-def _query_windows(
-    host: str, port: int, deadline: float, operation: Operation
-) -> list[_AddressInfo]:
-    """Асинхронный системный резолвер Windows без зависимости от sys.executable."""
-    if sys.platform != "win32":
-        raise OSError(_RESOLVER)
-    import ctypes
-    from ctypes import wintypes
-
-    class _AddrInfo(ctypes.Structure):
-        pass
-
-    _AddrInfo._fields_ = (
-        ("ai_flags", ctypes.c_int),
-        ("ai_family", ctypes.c_int),
-        ("ai_socktype", ctypes.c_int),
-        ("ai_protocol", ctypes.c_int),
-        ("ai_addrlen", ctypes.c_size_t),
-        ("ai_canonname", wintypes.LPWSTR),
-        ("ai_addr", ctypes.c_void_p),
-        ("ai_blob", ctypes.c_void_p),
-        ("ai_bloblen", ctypes.c_size_t),
-        ("ai_provider", ctypes.c_void_p),
-        ("ai_next", ctypes.POINTER(_AddrInfo)),
+    output = _run_resolver(
+        ["./python", "-I", "-S", "-c", _DNS_QUERY, host, str(port)],
+        deadline,
+        operation,
+        executable=executable,
     )
-
-    class _Overlapped(ctypes.Structure):
-        _fields_ = (
-            ("Internal", ctypes.c_void_p),
-            ("InternalHigh", ctypes.c_void_p),
-            ("Offset", wintypes.DWORD),
-            ("OffsetHigh", wintypes.DWORD),
-            ("hEvent", wintypes.HANDLE),
-        )
-
-    p_addrinfo = ctypes.POINTER(_AddrInfo)
-    ws2 = ctypes.WinDLL("ws2_32", use_last_error=True)
-    get = ws2.GetAddrInfoExW
-    get.argtypes = (
-        wintypes.LPCWSTR,
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        ctypes.POINTER(_AddrInfo),
-        ctypes.POINTER(p_addrinfo),
-        ctypes.c_void_p,
-        ctypes.POINTER(_Overlapped),
-        ctypes.c_void_p,
-        ctypes.POINTER(wintypes.HANDLE),
-    )
-    get.restype = ctypes.c_int
-    overlapped_result = ws2.GetAddrInfoExOverlappedResult
-    overlapped_result.argtypes = (ctypes.POINTER(_Overlapped),)
-    overlapped_result.restype = ctypes.c_int
-    cancel = ws2.GetAddrInfoExCancel
-    cancel.argtypes = (ctypes.POINTER(wintypes.HANDLE),)
-    cancel.restype = ctypes.c_int
-    free = ws2.FreeAddrInfoExW
-    free.argtypes = (p_addrinfo,)
-    free.restype = None
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    create_event = kernel.CreateEventW
-    create_event.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR)
-    create_event.restype = wintypes.HANDLE
-    wait = kernel.WaitForSingleObject
-    wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    wait.restype = wintypes.DWORD
-    close_handle = kernel.CloseHandle
-    close_handle.argtypes = (wintypes.HANDLE,)
-    close_handle.restype = wintypes.BOOL
-
-    hints = _AddrInfo()
-    hints.ai_family = socket.AF_UNSPEC
-    hints.ai_socktype = socket.SOCK_STREAM
-    hints.ai_protocol = socket.IPPROTO_TCP
-    result = p_addrinfo()
-    overlapped = _Overlapped()
-    event = create_event(None, True, False, None)
-    if not event:
-        raise OSError(ctypes.get_last_error(), _RESOLVER)
-    overlapped.hEvent = event
-    handle = wintypes.HANDLE()
-
-    try:
-        code = get(
-            host,
-            str(port),
-            0,
-            None,
-            ctypes.byref(hints),
-            ctypes.byref(result),
-            None,
-            ctypes.byref(overlapped),
-            None,
-            ctypes.byref(handle),
-        )
-        if code == _WSA_IO_PENDING:
-            code = _windows_wait(
-                wait,
-                event,
-                handle,
-                cancel,
-                overlapped_result,
-                overlapped,
-                deadline,
-                operation,
-                ctypes,
-            )
-        if code:
-            raise OSError(code, _RESOLVER)
-        operation.check()
-        return _windows_addresses(result, ctypes)
-    finally:
-        if result:
-            free(result)
-        close_handle(event)
-
-
-def _windows_cancel(cancel, wait, event, handle, ctypes) -> None:
-    if cancel(ctypes.byref(handle)) == 0:
-        # Документированный контракт: отмена немедленно запускает механизм завершения.
-        wait(event, _INFINITE)
-    else:
-        wait(event, 0)
-
-
-def _windows_wait(
-    wait,
-    event,
-    handle,
-    cancel,
-    overlapped_result,
-    overlapped,
-    deadline: float,
-    operation: Operation,
-    ctypes,
-) -> int:
-    while True:
-        try:
-            operation.check()
-        except BaseException:
-            _windows_cancel(cancel, wait, event, handle, ctypes)
-            raise
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            _windows_cancel(cancel, wait, event, handle, ctypes)
-            raise TimeoutError(_DNS_FAILED)
-        status = wait(event, max(1, int(min(remaining, _POLL) * 1000)))
-        if status == _WAIT_OBJECT_0:
-            return overlapped_result(ctypes.byref(overlapped))
-        if status == _WAIT_TIMEOUT:
-            continue
-        _windows_cancel(cancel, wait, event, handle, ctypes)
-        raise OSError(ctypes.get_last_error(), _RESOLVER)
-
-
-def _windows_address(item, ctypes) -> _AddressInfo | None:
-    try:
-        raw = ctypes.string_at(item.ai_addr, item.ai_addrlen)
-    except (OSError, ValueError):
-        return None
-    address: _SocketAddress
-    if item.ai_family == socket.AF_INET and len(raw) >= 8:
-        address = (
-            socket.inet_ntop(socket.AF_INET, raw[4:8]),
-            int.from_bytes(raw[2:4], "big"),
-        )
-    elif item.ai_family == socket.AF_INET6 and len(raw) >= 28:
-        address = (
-            socket.inet_ntop(socket.AF_INET6, raw[8:24]),
-            int.from_bytes(raw[2:4], "big"),
-            int.from_bytes(raw[4:8], "little"),
-            int.from_bytes(raw[24:28], "little"),
-        )
-    else:
-        return None
-    return cast(
-        "_AddressInfo",
-        (
-            cast("socket.AddressFamily", item.ai_family),
-            cast("socket.SocketKind", item.ai_socktype),
-            item.ai_protocol,
-            item.ai_canonname or "",
-            address,
-        ),
-    )
-
-
-def _windows_addresses(head, ctypes) -> list[_AddressInfo]:
-    addresses: list[_AddressInfo] = []
-    node = head
-    while node:
-        item = node.contents
-        parsed = _windows_address(item, ctypes)
-        if parsed is not None:
-            addresses.append(parsed)
-        node = item.ai_next
-    return addresses
+    return _dns_output(output)
 
 
 def _resolve(host: str, port: int, deadline: float, operation: Operation) -> list[_AddressInfo]:
@@ -465,24 +385,28 @@ def _resolve(host: str, port: int, deadline: float, operation: Operation) -> lis
         operation.check()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise _network(_DNS_SLOT)
+            raise _network(_DNS_SLOT) from TimeoutError()
+        _reap()
         if _DNS_SLOTS.acquire(timeout=min(remaining, _POLL)):
             break
+    release = True
     try:
         operation.check()
         if time.monotonic() >= deadline:
-            raise _network(_DNS_SLOT)
+            raise _network(_DNS_SLOT) from TimeoutError()
         try:
             return _query(host, port, deadline, operation)
-        except DictionaryError:
-            raise
         except TimeoutError as error:
-            message = str(error)
-            raise _network(message if message in _DNS_TIMEOUTS else _DNS_FAILED) from error
+            if isinstance(error, _Outstanding):
+                release = False
+                if isinstance(error.__context__, (DictionaryError, KeyboardInterrupt, SystemExit)):
+                    raise error.__context__ from None
+            raise _network(_DNS_FAILED) from error
         except OSError as error:
             raise _network(_RESOLVER) from error
     finally:
-        _DNS_SLOTS.release()
+        if release:
+            _DNS_SLOTS.release()
 
 
 def _connect(
@@ -538,8 +462,8 @@ def _connect_addresses(
         else:
             return sock
     if isinstance(last_error, TimeoutError):
-        raise _network(timeout_message)
-    raise _network(failure_message)
+        raise _network(timeout_message) from last_error
+    raise _network(failure_message) from last_error
 
 
 def _send_all(
@@ -644,10 +568,10 @@ def _http_tunnel(
     )
     raw = _recv_headers(sock, deadline, operation)
     status_line = raw.split(b"\r\n", 1)[0]
-    parts = status_line.split()
-    if len(parts) < 2 or not parts[0].startswith(b"HTTP/") or not parts[1].isdigit():
+    match = re.fullmatch(rb"HTTP/1\.[01] ([0-9]{3}) [\t\x20-\x7e\x80-\xff]*", status_line)
+    if not match:
         raise _network(_PROXY_TUNNEL)
-    status = int(parts[1])
+    status = int(match[1])
     if status == 407:
         raise _network(_PROXY_AUTH)
     if not 200 <= status < 300:
@@ -737,7 +661,7 @@ def _socks5_connect(
         timeout_message=_PROXY_TUNNEL_TIMEOUT,
         failure_message=_PROXY_TUNNEL,
     )
-    if head[0] != 5 or head[1] != 0:
+    if head[:3] != b"\x05\x00\x00":
         raise _network(_PROXY_TUNNEL)
     if head[3] == 1:
         remaining = 6
@@ -817,9 +741,16 @@ def _connect_through_proxy(
     deadline: float,
     operation: Operation,
 ) -> socket.socket:
-    proxy_addresses = _resolve(proxy.host, proxy.port, deadline, operation)
+    try:
+        proxy_addresses = _resolve(proxy.host, proxy.port, deadline, operation)
+    except DictionaryError as error:
+        if error.kind != ErrorKind.NETWORK:
+            raise
+        if isinstance(error.__cause__, TimeoutError):
+            raise _network("Истекло время разрешения DNS прокси.") from error
+        raise _network("Не удалось разрешить имя прокси.") from error
     if not proxy_addresses:
-        raise _network(_DNS_EMPTY)
+        raise _network("DNS не вернул адресов прокси.")
     last_error: DictionaryError | None = None
     for _, _, _, _, target_address in addresses:
         sock = _connect_addresses(

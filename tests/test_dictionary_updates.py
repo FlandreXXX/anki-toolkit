@@ -413,7 +413,11 @@ def stalled_dns(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[Any]]:
         processes.append(process)
         return process
 
-    monkeypatch.setattr(network, "_DNS_QUERY", "import time; time.sleep(30)")
+    monkeypatch.setattr(
+        network,
+        "_DNS_QUERY",
+        "import sys,time;sys.stderr.write('ready');sys.stderr.flush();time.sleep(30)",
+    )
     monkeypatch.setattr(subprocess, "Popen", start)
     return processes
 

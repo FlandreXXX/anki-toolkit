@@ -1,18 +1,20 @@
 """Детерминированные проверки сетевой политики словарного транспорта."""
 
 import base64
-import ctypes
+import errno
 import json
 import socket
 import ssl
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from select import select
-from threading import Event, Thread
+from threading import BoundedSemaphore, Event, Thread
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
@@ -323,13 +325,10 @@ def proxy_server() -> Iterator[Callable[..., _ProxyServer]]:
 
 @pytest.fixture
 def trusted_tls(monkeypatch: pytest.MonkeyPatch) -> None:
-    def context() -> ssl.SSLContext:
-        result = ssl.create_default_context(cafile=str(CERTS / "ca.pem"))
-        result.minimum_version = ssl.TLSVersion.TLSv1_2
-        result.sslsocket_class = network._TimedTLS
-        return result
-
-    monkeypatch.setattr(network, "_tls_context", context)
+    original = ssl.create_default_context
+    monkeypatch.setattr(
+        ssl, "create_default_context", lambda: original(cafile=str(CERTS / "ca.pem"))
+    )
 
 
 @pytest.fixture
@@ -341,14 +340,21 @@ def truststore_style_tls(monkeypatch: pytest.MonkeyPatch) -> None:
         def __init__(self, inner: ssl.SSLContext) -> None:
             self._ctx = inner
             self.check_hostname = inner.check_hostname
-            self.minimum_version = inner.minimum_version
+
+        @property
+        def minimum_version(self):
+            return self._ctx.minimum_version
+
+        @minimum_version.setter
+        def minimum_version(self, value):
+            self._ctx.minimum_version = value
 
         def wrap_socket(self, sock, **kwargs):
             return self._ctx.wrap_socket(sock, **kwargs)
 
     def create(*args, **kwargs):
         inner = original(cafile=str(CERTS / "ca.pem"))
-        inner.minimum_version = ssl.TLSVersion.TLSv1_2
+        inner.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
         return Wrapper(inner)
 
     monkeypatch.setattr(ssl, "create_default_context", create)
@@ -436,27 +442,12 @@ def test_resolver_works_without_usable_sys_executable(
     assert {address[4][0] for address in addresses} == {"127.0.0.1"}
 
 
-def test_dns_query_fallback_and_output_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(network, "_interpreters", lambda: ["missing-python"])
-    monkeypatch.setattr(
-        network,
-        "_query_process",
-        lambda *args: (_ for _ in ()).throw(network._UnusableInterpreter()),
-    )
-    monkeypatch.setattr(network, "_query_windows", lambda *args: [])
-    monkeypatch.setattr(network.sys, "platform", "win32")
-    assert network._query("dictionary.example", 443, monotonic() + 1, Operation()) == []
-    monkeypatch.setattr(network.sys, "platform", "linux")
-    expect_error(
-        OSError,
-        lambda: network._query("dictionary.example", 443, monotonic() + 1, Operation()),
-    )
-    expect_error(
-        network._UnusableInterpreter,
-        lambda: network._query_process(
-            str(CERTS / "missing"), "dictionary.example", 443, monotonic() + 1, Operation()
-        ),
-    )
+def test_dns_output_errors() -> None:
+    with pytest.raises(socket.gaierror) as failure:
+        network._dns_output(b'{"type":"gaierror","error":-2}')
+    assert failure.value.errno == -2
+    with pytest.raises(network._UnusableInterpreter):
+        network._dns_output(b"[]")
     valid = [socket.AF_INET, socket.SOCK_STREAM, 6, "dictionary.example", ["127.0.0.1", 443, 0, 0]]
     assert network._dns_address(valid)[4] == ("127.0.0.1", 443, 0, 0)
     for row in ([], [1, 2, 3, 4, "bad"], [1, 2, 3, "name", ["127.0.0.1", "bad"]]):
@@ -471,151 +462,146 @@ def test_dns_query_fallback_and_output_errors(monkeypatch: pytest.MonkeyPatch) -
             network._dns_output(output)
 
 
-def _windows_api(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    get_code: int = 0,
-    wait_statuses: list[int] | None = None,
-    overlapped_code: int = 0,
-    cancel_code: int = 1,
-    event: int = 1,
-) -> SimpleNamespace:
-    calls: dict[str, list[Any]] = {
-        "get": [],
-        "wait": [],
-        "overlapped": [],
-        "cancel": [],
-        "free": [],
-        "close": [],
-    }
-    statuses = list(wait_statuses or [0])
+def test_hung_interpreter_and_started_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = subprocess.Popen
+    workers = []
 
-    def get(*args: Any) -> int:
-        calls["get"].append(args)
-        return get_code
+    def start(args, **kwargs):
+        if kwargs["executable"] == sys.executable:
+            args = [sys.executable, "-c", "import time; time.sleep(30)"]
+        process = real(args, **kwargs)
+        workers.append(process)
+        return process
 
-    def wait(event_handle: Any, milliseconds: Any) -> int:
-        calls["wait"].append((event_handle, milliseconds))
-        return statuses.pop(0) if len(statuses) > 1 else statuses[0]
-
-    def overlapped_result(*args: Any) -> int:
-        calls["overlapped"].append(args)
-        return overlapped_code
-
-    def cancel(*args: Any) -> int:
-        calls["cancel"].append(args)
-        return cancel_code
-
-    def free(*args: Any) -> None:
-        calls["free"].append(args)
-
-    def close(*args: Any) -> int:
-        calls["close"].append(args)
-        return 1
-
-    def create_event(*args: Any) -> int:
-        return event
-
-    ws2 = SimpleNamespace(
-        GetAddrInfoExW=get,
-        GetAddrInfoExOverlappedResult=overlapped_result,
-        GetAddrInfoExCancel=cancel,
-        FreeAddrInfoExW=free,
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", start)
+        assert network._resolve("localhost", 443, monotonic() + 6, Operation())
+    assert len(workers) >= 2 and all(worker.poll() is not None for worker in workers)
+    monkeypatch.setattr(
+        network,
+        "_DNS_QUERY",
+        "import sys,time;sys.stderr.write('ready');sys.stderr.flush();time.sleep(30)",
     )
-    kernel = SimpleNamespace(CreateEventW=create_event, WaitForSingleObject=wait, CloseHandle=close)
-
-    def load(name: str, **kwargs: Any) -> Any:
-        return ws2 if name == "ws2_32" else kernel
-
-    monkeypatch.setattr(ctypes, "WinDLL", load, raising=False)
-    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
-    monkeypatch.setattr(network.sys, "platform", "win32")
-    return SimpleNamespace(calls=calls)
+    with pytest.raises(DictionaryError, match="время разрешения DNS"):
+        network._resolve("localhost", 443, monotonic() + 2.5, Operation())
 
 
-def test_windows_resolver_success_and_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = _windows_api(monkeypatch)
-    deadline = monotonic() + 5
-    assert network._query_windows("dictionary.example", 443, deadline, Operation()) == []
-    assert api.calls["close"] == [(1,)]
-    api = _windows_api(monkeypatch, get_code=997, wait_statuses=[0])
-    assert network._query_windows("dictionary.example", 443, deadline, Operation()) == []
-    assert api.calls["wait"]
-    assert api.calls["overlapped"]
-    api = _windows_api(monkeypatch, get_code=997, wait_statuses=[0x102, 0])
-    assert network._query_windows("dictionary.example", 443, deadline, Operation()) == []
-    assert len(api.calls["wait"]) == 2
-    api = _windows_api(monkeypatch, get_code=5)
-    with pytest.raises(OSError):
-        network._query_windows("dictionary.example", 443, deadline, Operation())
-    api = _windows_api(monkeypatch, event=0)
-    with pytest.raises(OSError):
-        network._query_windows("dictionary.example", 443, deadline, Operation())
+def test_parallel_dns_workers_are_reaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = subprocess.Popen
+    workers = []
 
+    def start(*args, **kwargs):
+        process = real(*args, **kwargs)
+        workers.append(process)
+        assert sum(p.poll() is None for p in workers) <= 4
+        return process
 
-def test_windows_resolver_timeout_and_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = _windows_api(monkeypatch, get_code=997, wait_statuses=[0x102])
-    expect_error(
-        TimeoutError,
-        lambda: network._query_windows("dictionary.example", 443, monotonic() - 1, Operation()),
-    )
-    assert api.calls["cancel"]
-    api = _windows_api(monkeypatch, get_code=997, cancel_code=0)
-    failure = expect_error(
-        DictionaryError,
-        lambda: network._query_windows(
-            "dictionary.example", 443, monotonic() + 5, Operation(cancelled=lambda: True)
-        ),
-    )
-    assert failure.kind == ErrorKind.CANCELLED
-    api = _windows_api(monkeypatch, get_code=997, wait_statuses=[0xFFFFFFFF])
-    expect_error(
-        OSError,
-        lambda: network._query_windows("dictionary.example", 443, monotonic() + 5, Operation()),
-    )
-    assert api.calls["cancel"]
+    def resolve(_: int):
+        with pytest.raises(DictionaryError):
+            network._resolve("localhost", 443, monotonic() + 0.5, Operation())
 
-
-def test_windows_addresses_parse_ipv4_and_ipv6() -> None:
-    buffers: list[Any] = []
-
-    def item(family: int, raw: bytes, *, next_node: Any = None) -> Any:
-        buffer = ctypes.create_string_buffer(raw)
-        buffers.append(buffer)
-        value = SimpleNamespace(
-            ai_addr=ctypes.addressof(buffer),
-            ai_addrlen=len(raw),
-            ai_family=family,
-            ai_socktype=socket.SOCK_STREAM,
-            ai_protocol=6,
-            ai_canonname="dictionary.example",
-            ai_next=next_node,
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", start)
+        patch.setattr(
+            network,
+            "_DNS_QUERY",
+            "import sys,time;sys.stderr.write('ready');sys.stderr.flush();time.sleep(30)",
         )
-        return value
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(resolve, range(16)))
+    assert len(workers) > 4 and all(worker.poll() is not None for worker in workers)
+    assert network._resolve("localhost", 443, monotonic() + 5, Operation())
 
-    ipv4_raw = b"\x02\x00\x01\xbb\x7f\x00\x00\x01"
-    ipv6_raw = (
-        b"\x02\x00\x01\xbb"
-        + (0).to_bytes(4, "little")
-        + socket.inet_pton(socket.AF_INET6, "2001:db8::1")
-        + (0).to_bytes(4, "little")
+
+def test_embedded_resolves_name_without_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(sys, "executable")
+    rows = network._resolve("localhost", 443, monotonic() + 6, Operation())
+    assert rows and all(row[4][0] in {"127.0.0.1", "::1"} for row in rows)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_pending_worker_keeps_capacity_after_cleanup_error(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    class Worker:
+        returncode = None
+        completed = False
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            raise OSError
+
+        def wait(self, timeout):
+            if not self.completed:
+                raise OSError
+            self.returncode = 0
+            return 0
+
+    worker = Worker()
+    slots = BoundedSemaphore(1)
+    started = Event()
+
+    def launch(*args, **kwargs):
+        started.set()
+        return worker
+
+    monkeypatch.setattr(network, "_PENDING", set())
+    monkeypatch.setattr(network, "_DNS_SLOTS", slots)
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    operation = Operation(cancelled=started.is_set if cancel else None)
+    with pytest.raises(DictionaryError) as failure:
+        network._resolve("localhost", 443, monotonic() + 1, operation)
+    assert failure.value.kind == (ErrorKind.CANCELLED if cancel else ErrorKind.NETWORK)
+    assert not slots.acquire(blocking=False)
+    with pytest.raises(DictionaryError, match="слота"):
+        network._resolve("localhost", 443, monotonic() + 0.1, Operation())
+    worker.completed = True
+    network._reap()
+    network._reap()
+    assert slots.acquire(blocking=False)
+
+
+def test_native_worker_address_formats(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert network._resolver_command("localhost")[-1] == "localhost"
+    rows = network._system_addresses(
+        b"name: localhost\nip_address: 127.0.0.1\nipv6_address: ::1\n", 443
     )
-    ipv4 = item(socket.AF_INET, ipv4_raw)
-    ipv6 = item(socket.AF_INET6, ipv6_raw)
-    unknown = item(12345, ipv4_raw)
-    short = item(socket.AF_INET, b"\x00")
-    ipv6.ai_next = SimpleNamespace(contents=unknown)
-    unknown.ai_next = SimpleNamespace(contents=short)
-    head = SimpleNamespace(contents=ipv4)
-    ipv4.ai_next = SimpleNamespace(contents=ipv6)
-    parsed = network._windows_addresses(head, ctypes)
-    assert [address[4] for address in parsed] == [
-        ("127.0.0.1", 443),
-        ("2001:db8::1", 443, 0, 0),
-    ]
-    broken = SimpleNamespace(string_at=lambda *_: (_ for _ in ()).throw(OSError("bad")))
-    assert network._windows_address(ipv4, broken) is None
-    assert len(buffers) == 4
+    assert [row[4] for row in rows] == [("127.0.0.1", 443), ("::1", 443, 0, 0)]
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert network._resolver_command("localhost")[-1] == "localhost"
+    assert network._system_addresses(b"127.0.0.1 STREAM\n127.0.0.1 DGRAM\n", 443) == rows[:1]
+    with pytest.raises(OSError) as exc:
+        network._system_addresses(b"untrusted", 443)
+    assert "untrusted" not in str(exc.value)
+
+
+@pytest.mark.parametrize("cause", [socket.gaierror(-2, "DNS"), TimeoutError()])
+def test_proxy_dns_cause(monkeypatch: pytest.MonkeyPatch, cause: OSError) -> None:
+    def fail(*args):
+        raise cause
+
+    monkeypatch.setattr(network, "_query", fail)
+    proxy = proxy_policy.Proxy("http", "proxy.example", 80)
+    with pytest.raises(DictionaryError, match="прокси") as failure:
+        network._connect_through_proxy(proxy, [], 443, monotonic() + 1, Operation())
+    assert failure.value.__cause__ and failure.value.__cause__.__cause__ is cause
+
+
+def test_tcp_cause_keeps_errno(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args):
+        raise ConnectionRefusedError(errno.ECONNREFUSED, "TCP")
+
+    monkeypatch.setattr(network, "_connect", fail)
+    rows = socket.getaddrinfo("127.0.0.1", 443, type=socket.SOCK_STREAM)
+    with pytest.raises(DictionaryError) as failure:
+        network._connect_addresses(
+            rows, monotonic() + 1, Operation(), timeout_message="тайм-аут", failure_message="отказ"
+        )
+    cause = failure.value.__cause__
+    assert isinstance(cause, ConnectionRefusedError) and cause.errno == errno.ECONNREFUSED
 
 
 def test_public_addresses_and_proxy_resolution_errors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -637,7 +623,31 @@ def test_public_addresses_and_proxy_resolution_errors(monkeypatch: pytest.Monkey
         DictionaryError,
         lambda: network._connect_through_proxy(proxy, [address], 443, monotonic() + 1, Operation()),
     )
-    assert failure.message == "DNS не вернул адресов"
+    assert failure.message == "DNS не вернул адресов прокси."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"HTTP/X 200 OK",
+        b"HTTP/2 200 OK",
+        b"HTTP/1.1 0200 OK",
+        b"HTTP/1.1 " + b"9" * 5000 + b" OK",
+        b"HTTP/1.1 200",
+    ],
+)
+def test_invalid_connect_status(monkeypatch: pytest.MonkeyPatch, line: bytes) -> None:
+    monkeypatch.setattr(network, "_send_all", lambda *a, **kw: None)
+    monkeypatch.setattr(network, "_recv_headers", lambda *a: line + b"\r\n\r\n")
+    with pytest.raises(DictionaryError, match="туннель"):
+        network._http_tunnel(
+            cast(Any, object()),
+            "192.0.2.1",
+            443,
+            proxy_policy.Proxy("http", "proxy", 80),
+            monotonic() + 1,
+            Operation(),
+        )
 
 
 def test_socks5_protocol_errors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -650,6 +660,9 @@ def test_socks5_protocol_errors(monkeypatch: pytest.MonkeyPatch) -> None:
 
     reply(b"\x05\x00\x00\x01", b"\x00" * 6)
     network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation())
+    reply(b"\x05\x00\x01\x01")
+    with pytest.raises(DictionaryError):
+        network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation())
     reply(b"\x04\x00\x00\x01")
     failure = expect_error(
         DictionaryError,
@@ -849,15 +862,20 @@ def test_proxy_selection_priority_and_http_proxy_semantics(
     monkeypatch.delenv("HTTP_PROXY")
     monkeypatch.setenv("ALL_PROXY", f"http://127.0.0.1:{env_proxy.port}")
     monkeypatch.setattr(
-        proxy_policy, "_system", lambda: {"https": f"http://127.0.0.1:{system_proxy.port}"}
+        proxy_policy,
+        "_settings",
+        lambda: proxy_policy._Settings(f"http://127.0.0.1:{system_proxy.port}"),
     )
     assert fetch(url) == b"ok"
     assert len(env_proxy.requests) == 1
     assert not system_proxy.requests
 
     monkeypatch.delenv("ALL_PROXY")
-    assert fetch(url) == b"ok"
-    assert len(system_proxy.requests) == 1
+    for key in ("HTTP_PROXY", "NO_PROXY"):
+        monkeypatch.setenv(key, "other.invalid")
+        assert fetch(url) == b"ok"
+        monkeypatch.delenv(key)
+    assert len(system_proxy.requests) == 2
 
 
 @pytest.mark.parametrize(
@@ -910,7 +928,9 @@ def test_no_proxy_port_and_system_bypass(
     assert fetch(url) == b"ok"
     assert len(proxy.requests) == 1
     monkeypatch.delenv("NO_PROXY")
-    monkeypatch.setattr(proxy_policy, "_system_bypass", lambda host: host == "dictionary.example")
+    monkeypatch.setattr(
+        proxy_policy, "_settings", lambda: proxy_policy._Settings(exceptions=("*.example",))
+    )
     assert fetch(url) == b"ok"
     assert len(proxy.requests) == 1
 
@@ -1145,9 +1165,35 @@ def test_truststore_wrapped_context_keeps_timed_tls(
     resolver: SimpleNamespace,
 ) -> None:
     resolver.mapping["dictionary.example"] = "127.0.0.1"
+    inner = cast(Any, network._tls_context())._ctx
+    assert inner.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert inner.check_hostname and inner.verify_mode == ssl.CERT_REQUIRED
+    assert issubclass(inner.sslsocket_class, network._TimedMixin)
     tls_server.routes["/ok"] = (200, b"ok", {})
     assert fetch(f"https://dictionary.example:{tls_server.port}/ok") == b"ok"
     assert tls_server.sni == ["dictionary.example"]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_wrapped_tls_stalled_handshake(
+    monkeypatch: pytest.MonkeyPatch, truststore_style_tls: None, cancel: bool
+) -> None:
+    client, server = socket.socketpair()
+    with client, server:
+
+        def received():
+            return bool(select([server], [], [], 0)[0])
+
+        monkeypatch.setattr(network, "_connect_public", lambda *args: client)
+        monkeypatch.setattr(network, "TIMEOUT", 0.3)
+        operation = Operation(cancelled=received if cancel else None)
+        with pytest.raises(DictionaryError) as failure:
+            network.PublicTransport().fetch("https://dictionary.example/", BytesIO(), 10, operation)
+        assert received()
+        assert server.recv(4096).startswith(b"\x16\x03")
+        assert failure.value.kind == (ErrorKind.CANCELLED if cancel else ErrorKind.NETWORK)
+        if not cancel:
+            assert failure.value.message == network._TLS_TIMEOUT
 
 
 def test_stalled_proxy_handshake_timeout_and_cancel(
@@ -1196,24 +1242,27 @@ def test_cancellation_during_proxy_connect_does_not_contact_target(
     resolver: SimpleNamespace,
 ) -> None:
     resolver.mapping["dictionary.example"] = "127.0.0.1"
-    proxy = proxy_server("http", stall=True)
+    proxy = proxy_server("http")
     monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy.port}")
-    monkeypatch.setattr(network, "TIMEOUT", 4)
     cancelled = Event()
+    sockets = []
 
-    def check() -> bool:
-        return cancelled.is_set()
+    class Pending(socket.socket):
+        def connect_ex(self, address):
+            sockets.append(self)
+            return errno.EINPROGRESS
 
-    url = f"https://dictionary.example:{tls_server.port}/ok"
-    thread, failures = _cancel_thread(url, Operation(cancelled=check))
-    thread.start()
-    assert proxy.accepted.wait(2)
-    cancelled.set()
-    thread.join(3)
-    assert not thread.is_alive()
-    assert not failures
-    assert proxy.closed.wait(2)
-    assert not tls_server.requests
+    def pending(*args):
+        cancelled.set()
+        return [], [], []
+
+    monkeypatch.setattr(socket, "socket", Pending)
+    monkeypatch.setattr(network, "select", pending)
+    _expect_cancel(
+        f"https://dictionary.example:{tls_server.port}/ok", Operation(cancelled=cancelled.is_set)
+    )
+    assert sockets and all(sock.fileno() == -1 for sock in sockets)
+    assert not proxy.accepted.is_set() and not tls_server.requests
 
 
 def _cancel_thread(url: str, operation: Operation) -> tuple[Thread, list[BaseException]]:
@@ -1239,7 +1288,11 @@ def _expect_cancel(url: str, operation: Operation) -> None:
 
 def test_dns_slots_recover_after_stalled_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
     original = network._DNS_QUERY
-    monkeypatch.setattr(network, "_DNS_QUERY", "import time; time.sleep(30)")
+    monkeypatch.setattr(
+        network,
+        "_DNS_QUERY",
+        "import sys,time;sys.stderr.write('ready');sys.stderr.flush();time.sleep(30)",
+    )
     monkeypatch.setattr(network, "TIMEOUT", 0.2)
     for _ in range(5):
         with pytest.raises(DictionaryError) as failure:
@@ -1343,19 +1396,57 @@ def test_proxy_environment_empty_value_and_system_fallbacks(
     parsed = proxy_policy._environment({"HTTPS_PROXY": "http://upper:1", "https_proxy": ""})
     assert "https" not in parsed
     monkeypatch.setattr(proxy_policy.sys, "platform", "linux")
-    assert proxy_policy._system_proxies() == {}
-    assert proxy_policy._system() == {}
-    for error_type in (OSError, ValueError):
+    assert proxy_policy._settings() == proxy_policy._Settings()
 
-        def broken(_host: str, kind: type[Exception] = error_type) -> bool:
-            raise kind("bad")
+    def broken():
+        raise OSError("secret")
 
-        monkeypatch.setattr(
-            proxy_policy.urllib.request,
-            "proxy_bypass",
-            broken,
-        )
-        assert proxy_policy._system_bypass("dictionary.example") is False
+    monkeypatch.setattr(proxy_policy, "_settings", broken)
+    with pytest.raises(DictionaryError, match="определить настройки"):
+        proxy_policy.select("dictionary.example", 443)
+
+
+def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        proxy_policy,
+        "_windows_settings",
+        lambda: proxy_policy._windows_policy("system:3128", "<local>;*.example:443", False),
+    )
+    assert proxy_policy.select("other.invalid", 443) == proxy_policy.Proxy("http", "system", 3128)
+    monkeypatch.setenv("HTTPS_PROXY", "proxy:8080")
+    assert proxy_policy.select("localhost", 443) is None
+    assert proxy_policy.select("x.example", 443) is None
+    assert proxy_policy.select("x.example", 8443) == proxy_policy.Proxy("http", "proxy", 8080)
+    monkeypatch.delenv("HTTPS_PROXY")
+    for raw, auto in (("", True), ("socks=proxy:1080", False), ("https=", False)):
+        settings = proxy_policy._windows_policy(raw, "", auto)
+        monkeypatch.setattr(proxy_policy, "_windows_settings", lambda selected=settings: selected)
+        with pytest.raises(DictionaryError):
+            proxy_policy.select("other.invalid", 443)
+
+
+def test_mac_system_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        proxy_policy,
+        "_mac_settings",
+        lambda: (
+            """<dictionary> {
+    ExceptionsList : <array> {
+        0 : *.example
+        1 : 192.0.2.0/24
+    }
+    HTTPSEnable : 1
+    HTTPSProxy : ::1
+    HTTPSPort : 8080
+    ExcludeSimpleHostnames : 1
+}"""
+        ),
+    )
+    assert proxy_policy.select("repository.invalid", 443) == proxy_policy.Proxy("http", "::1", 8080)
+    for host in ("dictionary.example", "192.0.2.3", "local"):
+        assert proxy_policy.select(host, 443) is None
 
 
 def test_proxy_bypass_edge_cases() -> None:
@@ -1401,24 +1492,38 @@ def test_proxy_parse_helpers_and_unsupported_scheme() -> None:
     assert proxy_policy._parse("socks5://proxy.example").port == 1080
 
 
-def test_system_proxies_do_not_override_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    import urllib.request
-
-    monkeypatch.setattr(proxy_policy.sys, "platform", "win32")
+@pytest.mark.parametrize("key", ["HTTP_PROXY", "NO_PROXY"])
+def test_system_proxies_do_not_override_environment(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
     monkeypatch.setattr(
-        urllib.request,
-        "getproxies",
-        lambda: {
-            "https": "http://system:1",
-            "http": "http://system:2",
-            "no": "system.example",
-        },
+        proxy_policy,
+        "_settings",
+        lambda: proxy_policy._windows_policy("http=other:1;https=system:2", "*.example", False),
     )
-    monkeypatch.setenv("HTTP_PROXY", "http://env:3")
-    assert proxy_policy._system_proxies() == {
-        "https": "http://system:1",
-        "no": "system.example",
-    }
+    monkeypatch.setenv(key, "other.invalid")
+    assert proxy_policy.select("dictionary.invalid", 443) == proxy_policy.Proxy("http", "system", 2)
+    monkeypatch.setenv("HTTPS_PROXY", "override:3")
+    result = proxy_policy.select("dictionary.example", 443)
+    assert result == (None if key == "HTTP_PROXY" else proxy_policy.Proxy("http", "override", 3))
+
+
+@pytest.mark.parametrize("key", ["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"])
+def test_automatic_policy(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    settings = proxy_policy._mac_policy("<dictionary> {\n" + key + " : 1\n}")
+    monkeypatch.setattr(proxy_policy, "_settings", lambda: settings)
+    with pytest.raises(DictionaryError, match="не поддерживается"):
+        proxy_policy.select("dictionary.example", 443)
+    monkeypatch.setenv("HTTPS_PROXY", "override:3")
+    assert proxy_policy.select("dictionary.example", 443) == proxy_policy.Proxy(
+        "http", "override", 3
+    )
+
+
+@pytest.mark.parametrize("auth", ["user", "user:", ":pass", "ю" * 128 + ":p", "user:" + "ю" * 128])
+def test_socks_credentials(auth: str) -> None:
+    with pytest.raises(DictionaryError):
+        proxy_policy._parse("socks5://" + auth + "@proxy")
 
 
 @pytest.mark.parametrize("through_proxy", [False, True])

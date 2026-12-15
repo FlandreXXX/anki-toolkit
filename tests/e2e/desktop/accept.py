@@ -65,29 +65,7 @@ else:
         pass
 aqt.run()
 """
-PROFILE = """
-import sys
-from importlib import import_module
-from pathlib import Path
-from aqt.profiles import ProfileManager
-
-root, name, locale, theme, create = sys.argv[1:6]
-manager = ProfileManager(Path(root))
-manager.setupMeta()
-if create == "1":
-    manager.set_update_check(False)
-    manager.set_check_for_addon_updates(False)
-    manager.setLang("ru_RU")
-    manager.create(name)
-    manager.addonFolder()
-if locale:
-    manager.setLang(locale)
-    manager.load(name)
-    theme_module = import_module("aqt.theme")
-    manager.set_theme(theme_module.Theme.DARK if theme == "dark" else theme_module.Theme.LIGHT)
-    manager.save()
-manager.db.close()
-"""
+PROFILE = Path(__file__).with_name("profile_setup.py").read_text(encoding="utf8")
 
 
 @dataclass(frozen=True)
@@ -536,6 +514,7 @@ def run(
     driver = root / "addons21" / "acceptance"
     driver.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name("driver.py"), driver / "__init__.py")
+    shutil.copyfile(Path(__file__).with_name("web_helpers.py"), driver / "web_helpers.py")
     shutil.copyfile(Path(__file__).parents[2] / "dictionary_fixtures.py", driver / "fixtures.py")
     installed = driver.parent / ("12345678" if server else "anki_toolkit_local")
     frames = plan.candidate.archive.parent / (

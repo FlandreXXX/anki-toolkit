@@ -3,24 +3,30 @@
 import hashlib
 import json
 import os
+import socket
+import ssl
 import sys
+import time
 import traceback
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from select import select
+from threading import local
+from types import SimpleNamespace
+from unittest.mock import patch
 
 PACKAGE = "anki_toolkit_local"
 PHASE = os.environ.get("TOOLKIT_PHASE", "run")
 ARCHIVE = Path(os.environ["TOOLKIT_ARCHIVE"])
 RESULT = Path(os.environ["TOOLKIT_RESULT"])
-INSTALL_LABEL = os.environ.get("TOOLKIT_INSTALL_LABEL", "Установить")
+helpers = import_module(str(__package__) + ".web_helpers")
+_wait_until = helpers.wait_until
+_evaluate = helpers.evaluate
 aqt = import_module("aqt")
 qt = import_module("aqt.qt")
 QTimer = qt.QTimer
-SOURCES = (
-    ("kanjium", "Kanjium Pitch Accents"),
-    ("jmdict", "JMdict"),
-)
+SOURCES = ("kanjium", "jmdict")
 
 
 def _version(name: str) -> str | None:
@@ -38,34 +44,10 @@ def _note(step: str) -> None:
     RESULT.with_suffix(".progress").write_text(step, "utf8")
 
 
-def _wait_until(predicate, seconds: float = 180.0) -> None:
-    timer = qt.QElapsedTimer()
-    timer.start()
-    while not predicate():
-        if timer.elapsed() > seconds * 1000:
-            raise TimeoutError("Истекло время ожидания live-приёмки")
-        loop = qt.QEventLoop()
-        QTimer.singleShot(50, loop.quit)
-        loop.exec()
-
-
-def _evaluate(web, script: str):
-    results = []
-    web.evalWithCallback(script, results.append)
-    _wait_until(lambda: results, 30)
-    return results[0]
-
-
-def _click_label(web, title: str, label: str) -> str:
+def _click_install(web, source: str) -> str:
     script = (
         "(function(){"
-        f"const title={json.dumps(title)};"
-        f"const label={json.dumps(label)};"
-        "const row=Array.from(document.querySelectorAll('li.source-row')).find("
-        "item=>(item.querySelector('h2')?.textContent||'').trim()===title);"
-        "if(!row)return 'no-row';"
-        "const button=Array.from(row.querySelectorAll('button')).find("
-        "item=>(item.textContent||'').includes(label));"
+        f"const button=document.querySelector('[data-install={source}]');"
         "if(!button)return 'no-button';"
         "if(button.disabled)return 'disabled';"
         "button.click();return 'clicked';"
@@ -103,11 +85,94 @@ def _install_candidate() -> dict:
     }
 
 
+def _verify_tls_waits(network, context):
+    for cancel in (False, True):
+        client, server = socket.socketpair()
+        with (
+            client,
+            server,
+            context.wrap_socket(
+                client, server_hostname="dictionary.example", do_handshake_on_connect=False
+            ) as wrapped,
+        ):
+
+            def received(server=server):
+                return bool(select([server], [], [], 0)[0])
+
+            operation = network.Operation(cancelled=received if cancel else None)
+            start = time.monotonic()
+            try:
+                wrapped.handshake(start if cancel else start - network.DEADLINE + 0.3, operation)
+            except network.DictionaryError as error:
+                assert error.kind == (
+                    network.ErrorKind.CANCELLED if cancel else network.ErrorKind.NETWORK
+                )
+            except TimeoutError:
+                assert not cancel
+            else:
+                raise AssertionError("TLS завершился без ответа сервера")
+            assert received() and time.monotonic() - start < 2
+
+
 def _run_dialog(dialog) -> dict:
     toolkit = import_module("anki_toolkit")
     module_file = toolkit.__file__
     if not module_file:
         raise RuntimeError("У установленного anki_toolkit нет файла модуля")
+    network = import_module("anki_toolkit.dictionaries.network")
+    routes = []
+    current = SimpleNamespace(action="automatic")
+    connect = network._PublicHTTPS.connect
+    context = network._tls_context()
+    inner = getattr(context, "_ctx", context)
+    assert inner.minimum_version >= ssl.TLSVersion.TLSv1_2
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+    assert issubclass(inner.sslsocket_class, network._TimedMixin)
+
+    _verify_tls_waits(network, context)
+    validated = local()
+    public_addresses = network._public_addresses
+
+    def track_addresses(*args, **kwargs):
+        rows = public_addresses(*args, **kwargs)
+        validated.ips = [row[4][0] for row in rows]
+        return rows
+
+    def observed(connection):
+        validated.ips = []
+        connect(connection)
+        sock = connection.sock
+        assert isinstance(sock, network._TimedMixin)
+        peer = sock.getpeername()
+        routes.append(
+            {
+                "action": current.action,
+                "host": connection.host,
+                "port": connection.port,
+                "validated": validated.ips,
+                "peer": peer[0],
+                "peer_port": peer[1],
+                "local_port": sock.getsockname()[1],
+                "tls": sock.version(),
+            }
+        )
+
+    with (
+        patch.object(network, "_public_addresses", track_addresses),
+        patch.object(network._PublicHTTPS, "connect", observed),
+    ):
+        result = _exercise(dialog, current)
+    result.update(
+        module=module_file,
+        version=toolkit.__version__,
+        routes=routes,
+        tls_context=type(context).__module__,
+        tls_waits=["deadline", "cancelled"],
+    )
+    return result
+
+
+def _exercise(dialog, current):
     _note("dialog-opened")
     web = dialog.web
     replies: list[dict] = []
@@ -141,8 +206,7 @@ def _run_dialog(dialog) -> dict:
     tab = _evaluate(
         web,
         "(function(){"
-        "const tab=Array.from(document.querySelectorAll('button,[role=tab],a')).find("
-        "item=>(item.textContent||'').trim()==='Словари');"
+        "const tab=document.querySelector('[data-section=dictionaries]');"
         "if(!tab)return 'no-tab';"
         "tab.click();return 'clicked';"
         "})()",
@@ -152,14 +216,15 @@ def _run_dialog(dialog) -> dict:
     _wait_until(
         lambda: _evaluate(
             web,
-            "Array.from(document.querySelectorAll('li.source-row')).length>=2",
+            "Array.from(document.querySelectorAll('[data-install]')).length>=2",
         ),
         30,
     )
-    for source_id, title in SOURCES:
+    for source_id in SOURCES:
         replies.clear()
+        current.action = f"install:{source_id}"
         _note(f"click-install:{source_id}")
-        status = _click_label(web, title, INSTALL_LABEL)
+        status = _click_install(web, source_id)
         if status != "clicked":
             raise RuntimeError(f"Кнопка установки {source_id} недоступна: {status}")
 
@@ -216,42 +281,49 @@ def _run_dialog(dialog) -> dict:
     assert readings.status == "found", readings.status
     assert any(fact.source_id == "jmdict" and fact.reading == "あめ" for fact in readings.readings)
 
-    rid = dialog.last_id + 1
-    _note("check-updates")
-    assert (
-        dialog._bridge(f"anki-toolkit:{json.dumps({'id': rid, 'action': 'check', 'args': {}})}")
-        is None
-    )
-    _wait_until(lambda: any(item.get("id") == rid for item in replies), 240)
-    check_reply = next(item for item in replies if item.get("id") == rid)
-    assert check_reply["ok"], check_reply
-    check_statuses = {row["source_id"]: row["status"] for row in check_reply["value"]}
-    assert set(check_statuses) == {"kanjium", "jmdict"}, check_statuses
-    assert all(status in {"current", "available"} for status in check_statuses.values())
-    _note("check-updates-done")
+    def request(action, source):
+        current.action = "repeat" if action == "install" else f"{action}:{source}"
+        _note(current.action)
+        rid = dialog.last_id + 1
+        args = {"id": source}
+        command = {"id": rid, "action": action, "args": args}
+        assert dialog._bridge("anki-toolkit:" + json.dumps(command)) is None
+        _wait_until(lambda: any(item.get("id") == rid for item in replies), 240)
+        reply = next(item for item in replies if item.get("id") == rid)
+        assert reply["ok"], reply
+        return reply["value"]
 
-    rid = dialog.last_id + 1
-    _note("repeat-install")
-    assert (
-        dialog._bridge(
-            "anki-toolkit:"
-            + json.dumps({"id": rid, "action": "install", "args": {"id": "kanjium"}})
+    check_statuses = {}
+    for source in SOURCES:
+        (row,) = request("check", source)
+        assert row["source_id"] == source
+        check_statuses[source] = row["status"]
+    assert set(check_statuses) == set(SOURCES)
+    assert all(status in {"current", "available"} for status in check_statuses.values())
+    updates = {}
+    for source in SOURCES:
+        update = request("update", source)
+        status = update["check"]["status"]
+        result = update["result"]
+        assert status == "current" or (result and result["status"] in {"installed", "unchanged"}), (
+            update
         )
-        is None
-    )
-    _wait_until(lambda: any(item.get("id") == rid for item in replies), 240)
-    repeat_reply = next(item for item in replies if item.get("id") == rid)
-    assert repeat_reply["ok"], repeat_reply
-    assert repeat_reply["value"]["status"] in {"installed", "unchanged"}
+        updates[source] = {"check": status, "result": result["status"] if result else None}
+        verified = service.verify(source).archive.sha256
+        if status == "current":
+            assert verified == evidence[source]["archive_sha256"]
+        evidence[source]["updated_sha256"] = verified
+
+    _note("repeat-install")
+    repeat = request("install", "kanjium")
+    assert repeat["status"] in {"installed", "unchanged"}
     for source_id, item in evidence.items():
-        assert service.verify(source_id).archive.sha256 == item["archive_sha256"]
+        assert service.verify(source_id).archive.sha256 == item["updated_sha256"]
     _note("repeat-install-done")
     return {
-        "module": module_file,
-        "version": toolkit.__version__,
         "runtime": {
             "python": sys.version,
-            "executable": sys.executable,
+            "executable": getattr(sys, "executable", None),
             "platform": sys.platform,
             "aqt": _version("aqt"),
             "anki": _version("anki"),
@@ -266,7 +338,8 @@ def _run_dialog(dialog) -> dict:
             "reading_sources": sorted({fact.source_id for fact in readings.readings}),
         },
         "check_updates": check_statuses,
-        "repeat_install": repeat_reply["value"]["status"],
+        "repeat_install": repeat["status"],
+        "updates": updates,
         "reply_count": len(replies),
         "worker_errors": worker_errors,
     }

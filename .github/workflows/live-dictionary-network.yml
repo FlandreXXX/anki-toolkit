@@ -65,10 +65,13 @@ jobs:
           $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'anki-toolkit' } "https://api.github.com/repos/ankitects/anki/releases/tags/$version"
           $asset = $release.assets | Where-Object { $_.name -eq "anki-$version-win-x64.msi" }
           if (-not $asset) { throw "В релизе Anki $version нет Windows-установщика" }
+          if ($asset.digest -isnot [string] -or $asset.digest -cnotmatch '\Asha256:[0-9a-fA-F]{64}\z') {
+            throw 'Официальный релиз не содержит корректный SHA-256 установщика Anki'
+          }
           $installer = Join-Path $env:RUNNER_TEMP $asset.name
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installer
           $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
-          if ($asset.digest -and $actual -ne ($asset.digest -replace '^sha256:', '')) {
+          if ($actual -ne $asset.digest.Substring(7)) {
             throw 'SHA-256 установщика Anki расходится с digest официального релиза'
           }
           Write-Host "Anki $version MSI SHA-256: $actual"

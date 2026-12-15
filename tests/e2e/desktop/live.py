@@ -1,6 +1,6 @@
 """Live-приёмка сетевой установки словарей в официальном Anki Desktop.
 
-Сценарий использует незатронутый рабочий профиль: изолированные base и профиль
+Сценарий не затрагивает рабочий профиль. изолированные base и профиль
 создаются в отдельном каталоге, дополнение ставится только через штатный менеджер
 Anki из поставляемого `.ankiaddon`, затем окно Anki Toolkit устанавливает Kanjium и
 JMdict реальными HTTPS-запросами через встроенный Python.
@@ -9,15 +9,18 @@ JMdict реальными HTTPS-запросами через встроенны
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import suppress
 from importlib import import_module
+from ipaddress import ip_address
 from pathlib import Path
 from select import select
 from urllib.parse import urlsplit
@@ -71,63 +74,35 @@ def _find_anki(explicit: str | None) -> Path:
 
 
 def _create_profile(base: Path, name: str) -> None:
-    ProfileManager = import_module("aqt.profiles").ProfileManager
-
-    manager = ProfileManager(base)
-    manager.setupMeta()
-    manager.set_update_check(False)
-    manager.set_check_for_addon_updates(False)
-    manager.setLang("ru_RU")
-    manager.create(name)
-    manager.addonFolder()
-    manager.db.close()
-
-
-def _sanitized_proxy(value: str) -> str | None:
-    if not value:
-        return None
-    parsed = urlsplit(value if "://" in value else "http://" + value)
-    if not parsed.hostname:
-        return None
-    return f"{parsed.scheme or 'http'}://{parsed.hostname}:{parsed.port or ''}"
+    subprocess.run(
+        [sys.executable, "-I", str(DESKTOP / "profile_setup.py"), str(base), name, "", "", "1"],
+        check=True,
+        timeout=100,
+    )
 
 
 def _upstream_proxy(explicit: str | None) -> str | None:
-    if explicit:
-        return explicit
-    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
-        value = os.environ.get(name)
-        if value:
-            parsed = urlsplit(value if "://" in value else "http://" + value)
-            if parsed.scheme == "http" and parsed.hostname:
-                return _sanitized_proxy(value)
-    if sys.platform == "win32":
-        try:
-            import winreg
-        except ImportError:
-            import urllib.request
-
-            return _sanitized_proxy(urllib.request.getproxies().get("https", ""))
-        with suppress(OSError):
-            key = winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-            )
-            try:
-                enabled = winreg.QueryValueEx(key, "ProxyEnable")[0]
-                server = str(winreg.QueryValueEx(key, "ProxyServer")[0]).strip()
-            finally:
-                key.Close()
-            if enabled and server:
-                for part in server.split(";"):
-                    protocol, _, address = part.partition("=")
-                    if protocol.lower() in {"https", "http"} and address:
-                        value = address if "://" in address else "http://" + address
-                        return _sanitized_proxy(value)
-                if "=" not in server:
-                    value = server if "://" in server else "http://" + server
-                    return _sanitized_proxy(value)
-    return None
+    sys.path.insert(0, str(ROOT / "src"))
+    try:
+        policy = import_module("anki_toolkit.dictionaries.proxy")
+    finally:
+        sys.path.pop(0)
+    raw = explicit
+    if raw is None:
+        env = policy._environment()
+        raw = env.get("https") or env.get("all")
+        if not raw:
+            settings = policy._settings()
+            if settings.automatic:
+                raise ValueError("Автоматический выбор внешнего прокси не поддерживается")
+            raw = settings.https
+    if raw is None:
+        return None
+    proxy = policy._parse(raw)
+    if proxy.scheme != "http" or proxy.username is not None:
+        raise ValueError("Для внешнего прокси поддерживается только HTTP без аутентификации")
+    host = f"[{proxy.host}]" if ":" in proxy.host else proxy.host
+    return f"http://{host}:{proxy.port}"
 
 
 class _RecordingProxy:
@@ -136,6 +111,7 @@ class _RecordingProxy:
     def __init__(self, upstream: str | None) -> None:
         self.upstream = upstream
         self.targets: list[str] = []
+        self.tunnels: dict[int, str] = {}
         self.errors: list[str] = []
         self.stop = threading.Event()
         self._sockets: list[socket.socket] = []
@@ -184,7 +160,7 @@ class _RecordingProxy:
             status = line.split(b" ", 2)
             if len(status) < 2 or not status[1].isdigit() or status[1] != b"200":
                 upstream.close()
-                raise OSError(f"Upstream-прокси отклонил CONNECT: {line[:80]!r}")
+                raise OSError("Внешний прокси отклонил CONNECT")
             return upstream
         host, port = _split_authority(target)
         return socket.create_connection((host, port), timeout=10)
@@ -205,10 +181,13 @@ class _RecordingProxy:
                 self.errors.append(f"Неожиданный метод прокси: {method}")
                 client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
                 return
+            if not _is_numeric_target(target):
+                raise OSError("Не указан числовой адрес CONNECT")
             self.targets.append(target)
             upstream = self._connect_upstream(target)
-            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             with client, upstream:
+                self.tunnels[client.getpeername()[1]] = target
+                client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 while not self.stop.is_set():
                     readable, _, _ = select([client, upstream], [], [], 0.05)
                     for source in readable:
@@ -254,7 +233,7 @@ def _is_numeric_target(target: str) -> bool:
         host, port = _split_authority(target)
     except (ValueError, IndexError):
         return False
-    if not re.fullmatch(r"[0-9]{1,5}", str(port)):
+    if not re.fullmatch(r"(?:\[[0-9A-Fa-f:.]+\]|[0-9.]+):[0-9]{1,5}", target):
         return False
     try:
         socket.inet_pton(socket.AF_INET, host)
@@ -263,7 +242,7 @@ def _is_numeric_target(target: str) -> bool:
             socket.inet_pton(socket.AF_INET6, host)
         except OSError:
             return False
-    return True
+    return 0 < port <= 65535
 
 
 def _environment(mode: str, observer: _RecordingProxy | None) -> dict[str, str]:
@@ -341,6 +320,40 @@ def _verify_installed_files(archive: Path, folder: Path) -> None:
                 assert (folder / member).read_bytes() == source.read(member), member
 
 
+def _verify_routes(routes: list[dict], observer: _RecordingProxy | None) -> None:
+    required = {
+        "install:kanjium",
+        "install:jmdict",
+        "check:kanjium",
+        "check:jmdict",
+        "update:kanjium",
+        "update:jmdict",
+        "repeat",
+    }
+    missing = required.difference(row["action"] for row in routes)
+    if missing:
+        raise AssertionError(f"Нет соединений для операций {sorted(missing)}")
+    for route in routes:
+        if observer:
+            if (route["peer"], route["peer_port"]) != ("127.0.0.1", observer.port):
+                raise AssertionError("Соединение прошло мимо наблюдаемого прокси")
+            target = observer.tunnels.get(route["local_port"])
+            if (
+                not target
+                or not _is_numeric_target(target)
+                or _split_authority(target)[1] != route["port"]
+            ):
+                raise AssertionError("Нет соответствующего числового CONNECT")
+            route["target"] = target
+            peer = _split_authority(target)[0]
+        elif not ip_address(route["peer"]).is_global or route["peer_port"] != route["port"]:
+            raise AssertionError("Не подтверждено прямое соединение")
+        else:
+            peer = route["peer"]
+        if ip_address(peer) not in map(ip_address, route["validated"]):
+            raise AssertionError("Адрес соединения не входит в проверенный ответ DNS")
+
+
 def _run_mode(
     *,
     executable: Path,
@@ -355,9 +368,7 @@ def _run_mode(
     keep_workdir: bool,
     upstream: str | None,
 ) -> dict:
-    work = workroot / f"work-{mode}"
-    if work.exists():
-        shutil.rmtree(work)
+    work = Path(tempfile.mkdtemp(prefix=mode + "-", dir=workroot))
     base = work / "base"
     base.mkdir(parents=True)
     temp = work / "tmp"
@@ -366,6 +377,7 @@ def _run_mode(
     addon = base / "addons21" / "atk_live"
     addon.mkdir(parents=True)
     shutil.copyfile(DESKTOP / "live_driver.py", addon / "__init__.py")
+    shutil.copyfile(DESKTOP / "web_helpers.py", addon / "web_helpers.py")
     output.mkdir(parents=True, exist_ok=True)
     capture = output / f"capture-{mode}"
     capture.mkdir(exist_ok=True)
@@ -383,7 +395,7 @@ def _run_mode(
         "profile": {"base": str(base), "name": PROFILE},
         "proxy_route": {
             "observer": f"http://127.0.0.1:{observer.port}" if observer else None,
-            "upstream": _sanitized_proxy(upstream or "") if upstream else None,
+            "upstream": upstream if observer else None,
         },
         "phase_install": {},
         "phase_run": {},
@@ -397,7 +409,6 @@ def _run_mode(
             TOOLKIT_PHASE="install",
             TOOLKIT_ARCHIVE=str(candidate),
             TOOLKIT_RESULT=str(result_install),
-            TOOLKIT_INSTALL_LABEL="Установить",
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
         )
         install = _launch(
@@ -419,7 +430,6 @@ def _run_mode(
             TOOLKIT_PHASE="run",
             TOOLKIT_ARCHIVE=str(candidate),
             TOOLKIT_RESULT=str(result_run),
-            TOOLKIT_INSTALL_LABEL="Установить",
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
         )
         run = _launch(executable, base, PROFILE, env, result_run, timeout * 2, capture / "run")
@@ -447,6 +457,7 @@ def _run_mode(
         assert payload.get("dictionaries", {}).get("jmdict", {}).get("state") == "installed"
         assert payload.get("lookup", {}).get("pitch_status") == "match"
         assert payload.get("lookup", {}).get("readings_status") == "found"
+        _verify_routes(payload["routes"], observer)
         if mode == "proxy":
             assert observer is not None
             evidence["proxy_route"].update(
@@ -494,19 +505,51 @@ def _assert_ok(launch: dict, phase: str) -> None:
         )
 
 
+class _Parser(argparse.ArgumentParser):
+    def format_help(self, *args, **kwargs):
+        return super().format_help(*args, **kwargs).replace("usage: ", "использование: ", 1)
+
+    def error(self, message):
+        option = next(
+            (key for key in self._option_string_actions if message.startswith(f"argument {key}:")),
+            None,
+        )
+        detail = (
+            f"проверьте значение {option}"
+            if option
+            else "проверьте каталог кандидата и ключи запуска"
+        )
+        self.exit(2, f"Ошибка аргументов: {detail}. Справка: --help\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _Parser(description=__doc__, add_help=False, allow_abbrev=False)
+    parser.add_argument("-h", "--help", action="help", help="показать справку и выйти")
+    parser._positionals.title = "позиции"
+    parser._optionals.title = "ключи"
     parser.add_argument("folder", type=Path, help="каталог кандидата с .ankiaddon и SHA256SUMS")
     parser.add_argument("--anki-exe", help="путь к установленному Anki.exe")
-    parser.add_argument("--mode", choices=("direct", "proxy", "both"), default="both")
+    parser.add_argument(
+        "--mode",
+        choices=("direct", "proxy", "both"),
+        default="both",
+        help="маршрут проверки: напрямую, через прокси или оба",
+    )
     parser.add_argument("--output", type=Path, help="каталог результатов live-приёмки")
     parser.add_argument("--workdir", type=Path, help="каталог изолированных base/профилей")
-    parser.add_argument("--timeout", type=float, default=300)
-    parser.add_argument("--keep-workdir", action="store_true")
     parser.add_argument(
-        "--upstream-proxy", help="HTTP CONNECT-прокси для цепочки наблюдаемого прокси"
+        "--timeout",
+        type=float,
+        default=300,
+        help="время ожидания установки в секундах, для прогона — вдвое больше",
     )
+    parser.add_argument(
+        "--keep-workdir", action="store_true", help="сохранить временный профиль после успеха"
+    )
+    parser.add_argument("--upstream-proxy", help="внешний HTTP CONNECT-прокси без аутентификации")
     args = parser.parse_args(argv)
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("argument --timeout:")
     folder = args.folder.resolve()
     package_addon = _package_module()
     package_addon.verify(folder)
@@ -529,9 +572,9 @@ def main(argv: list[str] | None = None) -> int:
             f"ожидается закрепление {expected}"
         )
     executable = _find_anki(args.anki_exe)
-    output = (args.output or folder.parent / "live-diagnostics").resolve()
+    output = (args.output or folder.parent / "live-diagnostics").resolve() / uuid4().hex[:12]
     workroot = (args.workdir or output / "work").resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True)
     workroot.mkdir(parents=True, exist_ok=True)
     modes = ("direct", "proxy") if args.mode == "both" else (args.mode,)
     candidate_sha = _sha256(candidate)
@@ -539,7 +582,6 @@ def main(argv: list[str] | None = None) -> int:
         manifest = json.loads(archive.read("manifest.json"))
     if (manifest["min_point_version"], manifest["max_point_version"]) != bounds:
         raise SystemExit("Границы манифеста .ankiaddon не совпадают с закреплениями проекта")
-    upstream = _upstream_proxy(args.upstream_proxy)
     exit_code = 0
     for mode in modes:
         try:
@@ -554,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
                 workroot=workroot,
                 timeout=args.timeout,
                 keep_workdir=args.keep_workdir,
-                upstream=upstream,
+                upstream=_upstream_proxy(args.upstream_proxy) if mode == "proxy" else None,
             )
             print(
                 json.dumps({"mode": mode, "ok": evidence["ok"], "output": str(output)}), flush=True

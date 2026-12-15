@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from anki_toolkit.dictionaries import DictionaryError
+
 
 def load_live():
     path = Path(__file__).parent / "e2e/desktop/live.py"
@@ -23,7 +25,7 @@ live = load_live()
 @pytest.mark.parametrize(
     ("target", "expected"),
     [
-        ("140.82.121.6:443", True),
+        ("192.0.2.1:443", True),
         ("[2001:db8::1]:443", True),
         ("api.github.com:443", False),
         ("127.0.0.1", False),
@@ -34,15 +36,20 @@ def test_live_proxy_target_must_be_numeric(target: str, expected: bool) -> None:
     assert live._is_numeric_target(target) is expected
 
 
-def test_live_proxy_evidence_hides_credentials() -> None:
-    assert live._sanitized_proxy("http://user:secret@127.0.0.1:10809") == ("http://127.0.0.1:10809")
-    assert live._sanitized_proxy("") is None
+@pytest.mark.parametrize(
+    "value", ["http://user:secret@127.0.0.1:8080", "socks5://proxy", "http://secret:bad@host:bad"]
+)
+def test_live_proxy_rejects_unsupported_upstream(value: str) -> None:
+    with pytest.raises((ValueError, DictionaryError)) as failure:
+        live._upstream_proxy(value)
+    assert "secret" not in str(failure.value)
+    assert live._upstream_proxy("http://[2001:db8::1]:8080") == "http://[2001:db8::1]:8080"
 
 
 def test_live_direct_and_proxy_environment_are_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@127.0.0.1:10809")
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@127.0.0.1:8080")
     monkeypatch.setenv("NO_PROXY", "example.invalid")
     direct = live._environment("direct", None)
     assert "HTTPS_PROXY" not in direct
@@ -59,6 +66,85 @@ def test_live_direct_and_proxy_environment_are_isolated(
 def test_live_upstream_prefers_http_environment_without_leaking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@127.0.0.1:10809")
-    assert live._upstream_proxy(None) == "http://127.0.0.1:10809"
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@127.0.0.1:8080")
+    with pytest.raises(ValueError, match="без аутентификации"):
+        live._upstream_proxy(None)
     assert live._upstream_proxy("http://explicit:8080") == "http://explicit:8080"
+
+
+def test_live_routes_detect_partial_bypass() -> None:
+    actions = [
+        "install:kanjium",
+        "install:jmdict",
+        "check:kanjium",
+        "check:jmdict",
+        "update:kanjium",
+        "update:jmdict",
+        "repeat",
+    ]
+    rows = [
+        dict(
+            validated=["192.0.2.1"],
+            action=action,
+            peer="127.0.0.1",
+            peer_port=8080,
+            local_port=i,
+            port=443,
+        )
+        for i, action in enumerate(actions, 10000)
+    ]
+    observer = SimpleNamespace(
+        port=8080, tunnels={row["local_port"]: "192.0.2.1:443" for row in rows}
+    )
+    live._verify_routes(rows, observer)
+    with pytest.raises(AssertionError, match="Нет соединений"):
+        live._verify_routes(rows[:-1], observer)
+    rows.append({**rows[1], "peer": "192.0.2.1"})
+    with pytest.raises(AssertionError, match="мимо"):
+        live._verify_routes(rows, observer)
+
+
+def test_live_help_and_errors_are_localized(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        live.main(["--help"])
+    assert result.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "использование:" in help_text and "ключи:" in help_text
+    for args in ([], [".", "--mode", "bad"], [".", "--timeout", "bad"]):
+        with pytest.raises(SystemExit) as result:
+            live.main(args)
+        assert result.value.code == 2
+        assert "Ошибка аргументов" in capsys.readouterr().err
+
+
+def test_live_attempt_preserves_existing_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previous = tmp_path / "work-direct"
+    previous.mkdir()
+    marker = previous / "old.txt"
+    marker.write_text("данные", encoding="utf8")
+    attempts = []
+
+    def interrupt(base, name):
+        attempts.append(base)
+        raise RuntimeError("прервано")
+
+    monkeypatch.setattr(live, "_create_profile", interrupt)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="прервано"):
+            live._run_mode(
+                executable=tmp_path,
+                candidate=tmp_path,
+                candidate_sha="",
+                version="",
+                expected_version=0,
+                mode="direct",
+                output=tmp_path,
+                workroot=tmp_path,
+                timeout=1,
+                keep_workdir=False,
+                upstream=None,
+            )
+    assert marker.read_text(encoding="utf8") == "данные"
+    assert len(set(attempts)) == 2 and all(path.exists() for path in attempts)
