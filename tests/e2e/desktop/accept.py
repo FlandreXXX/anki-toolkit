@@ -182,7 +182,14 @@ def plan_cases(
 
 
 def profile_argument(
-    executable: str | Path, root: Path, *, create: bool = False, locale=None, theme=None
+    executable: str | Path,
+    root: Path,
+    *,
+    create: bool = False,
+    locale=None,
+    theme=None,
+    stdout=None,
+    stderr=None,
 ):
     subprocess.run(
         [
@@ -198,6 +205,8 @@ def profile_argument(
         ],
         check=True,
         timeout=100,
+        stdout=stdout,
+        stderr=stderr,
     )
 
 
@@ -414,7 +423,7 @@ def _save_failure(
     directory: Path,
     *,
     plan: RunPlan,
-    scenario: Scenario,
+    scenario: Scenario | None,
     revision: int,
     server: bool,
     executable: str,
@@ -453,18 +462,22 @@ def _save_failure(
     )
     if isinstance(error, subprocess.TimeoutExpired):
         kind = "timeout"
-    elif exit_code is not None and (exit_code < 0 or exit_code & 0xC0000000 == 0xC0000000):
+    elif exit_code is not None and exit_code < 0:
+        kind = "signal_exit"
+    elif exit_code is not None and exit_code & 0xC0000000 == 0xC0000000:
         kind = "native_exit"
     elif exit_code is not None and exit_code != 0:
         kind = "process_exit"
+    elif isinstance(error, OSError) and phase in ("setup", "launch"):
+        kind = "launch_error"
     else:
         kind = {"result": "result", "verify": "verification"}.get(phase, "python_error")
     child, child_note = _child_metadata(root)
     result_text = read("result.txt", result)
     metadata = {
         "mode": "server" if server else "local",
-        "scenario": scenario.name,
-        "scenario_host": scenario.host,
+        "scenario": scenario.name if scenario else "profile",
+        "scenario_host": scenario.host if scenario else "source",
         "plan": plan.label,
         "revision": revision,
         "control": {
@@ -485,7 +498,9 @@ def _save_failure(
         "error_type": type(error).__name__,
         "error": str(error),
         "exit_code": exit_code,
-        "exit_code_hex": None if exit_code is None else f"0x{exit_code & 0xFFFFFFFF:08X}",
+        "exit_code_hex": (
+            None if exit_code is None or exit_code < 0 else f"0x{exit_code & 0xFFFFFFFF:08X}"
+        ),
         "result_exists": result_text is not None,
         "result": result_text,
         "crash_log_exists": (root / "crash.log").is_file(),
@@ -518,7 +533,6 @@ def run(
     target_executable: str | None,
     diagnostics: Path,
 ) -> None:
-    profile_argument(source_executable, root, create=True)
     driver = root / "addons21" / "acceptance"
     driver.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name("driver.py"), driver / "__init__.py")
@@ -529,20 +543,127 @@ def run(
     )
     frames.mkdir()
     executables = {"source": source_executable, "target": target_executable}
+
+    def clear() -> None:
+        # Записи предыдущего сценария не должны попасть в отчёт текущего запуска.
+        for name in (CHILD_METADATA, "early-crash.log", "crash.log"):
+            (root / name).unlink(missing_ok=True)
+
+    def echo(capture: Path) -> None:
+        for path, stream in (
+            (capture / "stdout.txt", sys.stdout),
+            (capture / "stderr.txt", sys.stderr),
+        ):
+            text = path.read_text("utf-8", errors="replace")
+            if text:
+                stream.write(text)
+                stream.flush()
+
+    def save(
+        error: BaseException,
+        *,
+        capture: Path,
+        scenario: Scenario | None,
+        revision: int,
+        executable: str,
+        phase: str,
+        exit_code: int | None,
+        result: Path,
+        frame: Path,
+    ) -> None:
+        try:
+            _save_failure(
+                capture,
+                plan=plan,
+                scenario=scenario,
+                revision=revision,
+                server=server,
+                executable=executable,
+                phase=phase,
+                error=error,
+                exit_code=exit_code,
+                root=root,
+                result=result,
+                frame=frame,
+            )
+        except Exception as diagnostic:
+            error.add_note(f"Не удалось сохранить диагностику сбоя: {diagnostic!r}")
+
+    def prepare(
+        scenario: Scenario | None,
+        revision: int,
+        executable: str,
+        *,
+        result: Path,
+        frame: Path,
+        create=False,
+        locale=None,
+        theme=None,
+    ) -> None:
+        capture = diagnostics / f"capture-{uuid4().hex}"
+        capture.mkdir(parents=True)
+        (root / "phase.txt").write_text("setup", "utf8")
+        clear()
+        exit_code: int | None = None
+        try:
+            with (
+                (capture / "stdout.txt").open("wb") as stdout,
+                (capture / "stderr.txt").open("wb") as stderr,
+            ):
+                profile_argument(
+                    executable,
+                    root,
+                    create=create,
+                    locale=locale,
+                    theme=theme,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+        except BaseException as error:
+            if isinstance(error, subprocess.CalledProcessError):
+                exit_code = error.returncode
+            save(
+                error,
+                capture=capture,
+                scenario=scenario,
+                revision=revision,
+                executable=executable,
+                phase="setup",
+                exit_code=exit_code,
+                result=result,
+                frame=frame,
+            )
+            raise
+        else:
+            echo(capture)
+            shutil.rmtree(capture)
+
+    prepare(
+        None,
+        0,
+        source_executable,
+        result=root / "profile.txt",
+        frame=frames / "profile.png",
+        create=True,
+    )
     expected_priority = INITIAL_PRIORITY
     for revision, scenario in enumerate(plan.scenarios, 1):
         executable = executables[scenario.host]
         if not executable:
             raise ValueError("Не задан исполняемый файл целевого хоста")
         print(root, scenario.name, scenario.archive, executable, flush=True)
+        result = root / f"{scenario.name}.txt"
+        frame = frames / f"{scenario.name}.png"
         if scenario.locale:
-            profile_argument(
+            prepare(
+                scenario,
+                revision,
                 executable,
-                root,
+                result=result,
+                frame=frame,
                 locale=scenario.locale,
                 theme="dark" if server else "light",
             )
-        result = root / f"{scenario.name}.txt"
         env = dict(
             os.environ,
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
@@ -550,7 +671,7 @@ def run(
             TOOLKIT_PROBE=scenario.marker,
             TOOLKIT_LIMITS=json.dumps(scenario.bounds),
             TOOLKIT_REVISION=str(revision),
-            TOOLKIT_FRAME=str(frames / f"{scenario.name}.png"),
+            TOOLKIT_FRAME=str(frame),
             TOOLKIT_ARCHIVE=str(scenario.archive) if scenario.archive else "",
             TOOLKIT_RESULT=str(result),
             TOOLKIT_ID=installed.name,
@@ -561,9 +682,7 @@ def run(
         capture.mkdir(parents=True)
         phase = "launch"
         (root / "phase.txt").write_text("launch", "utf8")
-        # Записи предыдущего сценария не должны попасть в отчёт текущего запуска.
-        for name in (CHILD_METADATA, "early-crash.log", "crash.log"):
-            (root / name).unlink(missing_ok=True)
+        clear()
         exit_code: int | None = None
         try:
             with (
@@ -601,31 +720,20 @@ def run(
         except BaseException as error:
             if exit_code is None and isinstance(error, subprocess.CalledProcessError):
                 exit_code = error.returncode
-            try:
-                _save_failure(
-                    capture,
-                    plan=plan,
-                    scenario=scenario,
-                    revision=revision,
-                    server=server,
-                    executable=executable,
-                    phase=phase,
-                    error=error,
-                    exit_code=exit_code,
-                    root=root,
-                    result=result,
-                    frame=frames / f"{scenario.name}.png",
-                )
-            except Exception as diagnostic:
-                error.add_note(f"Не удалось сохранить диагностику сбоя: {diagnostic!r}")
+            save(
+                error,
+                capture=capture,
+                scenario=scenario,
+                revision=revision,
+                executable=executable,
+                phase=phase,
+                exit_code=exit_code,
+                result=result,
+                frame=frame,
+            )
             raise
         else:
-            for path, stream in (
-                (capture / "stdout.txt", sys.stdout),
-                (capture / "stderr.txt", sys.stderr),
-            ):
-                stream.write(path.read_text("utf-8", errors="replace"))
-                stream.flush()
+            echo(capture)
             shutil.rmtree(capture)
         if scenario.name == "write":
             expected_priority = WRITE_PRIORITY

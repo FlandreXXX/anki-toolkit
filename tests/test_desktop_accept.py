@@ -620,3 +620,109 @@ def test_previous_scenario_diagnostics_do_not_leak_into_the_next_report(tmp_path
     assert payload["crash_log_exists"] is False
     assert not (report.parent / "early-crash.log").exists()
     assert not (report.parent / "crash.log").exists()
+
+
+def test_posix_signal_termination_is_not_reported_as_native_crash(tmp_path, monkeypatch):
+    root, plan = _plan_for_run(tmp_path)
+    error = subprocess.CalledProcessError(-15, ["anki"])
+    _, payload = _failed_run(root, plan, tmp_path / "diagnostics", monkeypatch, error)
+    assert payload["kind"] == "signal_exit"
+    assert payload["exit_code"] == -15
+    assert payload["exit_code_hex"] is None
+    assert payload["phase"] == "launch"
+
+
+def test_startup_error_is_reported_separately_from_python_errors(tmp_path, monkeypatch):
+    root, plan = _plan_for_run(tmp_path)
+    diagnostics = tmp_path / "diagnostics"
+    error = FileNotFoundError(2, "Не найден исполняемый файл", "missing-python")
+    monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
+
+    def fail(command, **kwargs):
+        raise error
+
+    monkeypatch.setattr(accept.subprocess, "run", fail)
+    with pytest.raises(FileNotFoundError) as raised:
+        accept.run(
+            root,
+            plan,
+            True,
+            source_executable="python",
+            target_executable=None,
+            diagnostics=diagnostics,
+        )
+    assert raised.value is error
+    (report,) = diagnostics.glob("capture-*/report.json")
+    payload = json.loads(report.read_text("utf-8"))
+    assert payload["kind"] == "launch_error"
+    assert payload["phase"] == "launch"
+    assert payload["exit_code"] is None
+    assert payload["error_type"] == "FileNotFoundError"
+
+
+def test_profile_creation_failure_keeps_diagnostics(tmp_path, monkeypatch):
+    root, plan = _plan_for_run(tmp_path)
+    diagnostics = tmp_path / "diagnostics"
+    error = subprocess.CalledProcessError(1, ["anki", "-I", "-c", "profile"])
+
+    def fail(command, *, stdout=None, stderr=None, **kwargs):
+        if stdout is not None:
+            stdout.write(b"setup line\n")
+        if stderr is not None:
+            stderr.write(b"setup error\n")
+        raise error
+
+    monkeypatch.setattr(accept.subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        accept.run(
+            root,
+            plan,
+            True,
+            source_executable="python",
+            target_executable=None,
+            diagnostics=diagnostics,
+        )
+    assert raised.value is error
+    (report,) = diagnostics.glob("capture-*/report.json")
+    payload = json.loads(report.read_text("utf-8"))
+    assert payload["scenario"] == "profile"
+    assert payload["phase"] == "setup"
+    assert payload["kind"] == "process_exit"
+    assert payload["exit_code"] == 1
+    assert (report.parent / "stdout.txt").read_text("utf-8") == "setup line\n"
+    assert (report.parent / "stderr.txt").read_text("utf-8") == "setup error\n"
+
+
+def test_locale_setup_failure_is_reported_for_the_scenario(tmp_path, monkeypatch):
+    candidate = make_archive(tmp_path / "candidate.ankiaddon", 260905, 261100)
+    root = tmp_path / "root"
+    root.mkdir()
+    plan = accept.RunPlan(
+        accept.Package(candidate, "", "1.2.3", (260905, 261100)),
+        (accept.Scenario("continue", None, "en_US", "", "1.2.3", (260905, 261100), "source"),),
+        "test",
+    )
+    diagnostics = tmp_path / "diagnostics"
+    error = subprocess.CalledProcessError(1, ["anki", "-I", "-c", "profile"])
+
+    def fail(command, *, stdout=None, stderr=None, **kwargs):
+        if "en_US" in command:
+            raise error
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(accept.subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        accept.run(
+            root,
+            plan,
+            True,
+            source_executable="python",
+            target_executable=None,
+            diagnostics=diagnostics,
+        )
+    assert raised.value is error
+    (report,) = diagnostics.glob("capture-*/report.json")
+    payload = json.loads(report.read_text("utf-8"))
+    assert payload["scenario"] == "continue"
+    assert payload["phase"] == "setup"
+    assert payload["scenario_host"] == "source"
