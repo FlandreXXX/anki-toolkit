@@ -19,6 +19,52 @@ from zipfile import ZipFile
 INITIAL_PRIORITY = "user,sample,jmdict"
 WRITE_PRIORITY = "jmdict,user,sample"
 NAME = "Проверка"
+CHILD_METADATA = "child.json"
+CHILD_STAGE = "aqt"
+# Имя файла задано и здесь: скрипт исполняется отдельным процессом до импорта aqt.
+LAUNCH = """\
+import faulthandler, json, sys
+from pathlib import Path
+
+
+def record(stage, **versions):
+    Path("child.json").write_text(
+        json.dumps(
+            dict(stage=stage, executable=sys.executable, python=sys.version, **versions),
+            ensure_ascii=False,
+        ),
+        "utf8",
+    )
+
+
+_early = open("early-crash.log", "a")
+faulthandler.enable(_early)
+faulthandler.dump_traceback_later(75)
+try:
+    record("interpreter")
+except OSError:
+    pass
+import aqt
+
+try:
+    from importlib.metadata import version
+    from PyQt6.QtCore import qVersion
+except Exception:
+    pass
+else:
+
+    def measured(name):
+        try:
+            return version(name)
+        except Exception:
+            return None
+
+    try:
+        record("aqt", aqt=measured("aqt"), anki=measured("anki"), qt=qVersion())
+    except OSError:
+        pass
+aqt.run()
+"""
 PROFILE = """
 import sys
 from importlib import import_module
@@ -136,7 +182,14 @@ def plan_cases(
 
 
 def profile_argument(
-    executable: str | Path, root: Path, *, create: bool = False, locale=None, theme=None
+    executable: str | Path,
+    root: Path,
+    *,
+    create: bool = False,
+    locale=None,
+    theme=None,
+    stdout=None,
+    stderr=None,
 ):
     subprocess.run(
         [
@@ -152,6 +205,8 @@ def profile_argument(
         ],
         check=True,
         timeout=100,
+        stdout=stdout,
+        stderr=stderr,
     )
 
 
@@ -329,6 +384,146 @@ def build_plan(
     return RunPlan(candidate, scenarios, initial.archive.stem)
 
 
+def _package_version(name: str) -> str | None:
+    try:
+        return version(name)
+    except Exception:
+        return None
+
+
+def _qt_version() -> str | None:
+    try:
+        return import_module("PyQt6.QtCore").qVersion()
+    except Exception:
+        return None
+
+
+def _child_metadata(root: Path) -> tuple[dict | None, str | None]:
+    """Метаданные, записанные самим запущенным Anki, и причина их отсутствия или неполноты."""
+    path = root / CHILD_METADATA
+    if not path.is_file():
+        return None, "дочерний процесс не записал метаданные"
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as error:
+        return None, f"дочерние метаданные не читаются: {type(error).__name__}: {error}"
+    if not isinstance(data, dict):
+        return None, "дочерние метаданные имеют неизвестный формат"
+    if data.get("stage") != CHILD_STAGE:
+        return data, (
+            f"дочерние версии не получены: запись остановилась на этапе {data.get('stage')!r}"
+        )
+    missing = [name for name in ("aqt", "anki", "qt") if data.get(name) is None]
+    if missing:
+        return data, "дочерние версии получены не полностью: не измерены " + ", ".join(missing)
+    return data, None
+
+
+def _save_failure(
+    directory: Path,
+    *,
+    plan: RunPlan,
+    scenario: Scenario | None,
+    revision: int,
+    server: bool,
+    executable: str,
+    phase: str,
+    error: BaseException,
+    exit_code: int | None,
+    root: Path,
+    result: Path,
+    frame: Path,
+) -> None:
+    stdout_path = directory / "stdout.txt"
+    stderr_path = directory / "stderr.txt"
+    errors: dict[str, str] = {}
+
+    def read(name: str, source: Path) -> str | None:
+        try:
+            return source.read_text("utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            errors[name] = f"{type(error).__name__}: {error}"
+            return None
+
+    def copy(name: str, source: Path) -> None:
+        try:
+            shutil.copyfile(source, directory / name)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            errors[name] = f"{type(error).__name__}: {error}"
+
+    output = "".join(read(path.name, path) or "" for path in (stdout_path, stderr_path))
+    observed_host = next(
+        (line.strip() for line in output.splitlines() if line.startswith("Starting Anki ")),
+        None,
+    )
+    if isinstance(error, subprocess.TimeoutExpired):
+        kind = "timeout"
+    elif exit_code is not None and exit_code < 0:
+        kind = "signal_exit"
+    elif exit_code is not None and exit_code & 0xC0000000 == 0xC0000000:
+        kind = "native_exit"
+    elif exit_code is not None and exit_code != 0:
+        kind = "process_exit"
+    elif isinstance(error, OSError) and phase in ("setup", "launch"):
+        kind = "launch_error"
+    else:
+        kind = {"result": "result", "verify": "verification"}.get(phase, "python_error")
+    child, child_note = _child_metadata(root)
+    result_text = read("result.txt", result)
+    metadata = {
+        "mode": "server" if server else "local",
+        "scenario": scenario.name if scenario else "profile",
+        "scenario_host": scenario.host if scenario else "source",
+        "plan": plan.label,
+        "revision": revision,
+        "control": {
+            "platform": platform.platform(),
+            "python": sys.version,
+            "executable": sys.executable,
+            "aqt": _package_version("aqt"),
+            "anki": _package_version("anki"),
+            "qt": _qt_version(),
+        },
+        "child": child,
+        "child_note": child_note,
+        "executable": executable,
+        "observed_host": observed_host,
+        "phase": phase,
+        "child_phase": read("phase.txt", root / "phase.txt"),
+        "kind": kind,
+        "error_type": type(error).__name__,
+        "error": str(error),
+        "exit_code": exit_code,
+        "exit_code_hex": (
+            None if exit_code is None or exit_code < 0 else f"0x{exit_code & 0xFFFFFFFF:08X}"
+        ),
+        "result_exists": result_text is not None,
+        "result": result_text,
+        "crash_log_exists": (root / "crash.log").is_file(),
+        "diagnostic_errors": errors,
+    }
+    for name, source in (
+        ("crash.log", root / "crash.log"),
+        ("early-crash.log", root / "early-crash.log"),
+        ("phase.txt", root / "phase.txt"),
+        ("result.txt", result),
+        ("frame.png", frame),
+    ):
+        copy(name, source)
+    (directory / "report.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2), "utf-8"
+    )
+    for path, stream in ((stdout_path, sys.stdout), (stderr_path, sys.stderr)):
+        text = read(path.name, path)
+        if text:
+            stream.write(text)
+            stream.flush()
+
+
 def run(
     root: Path,
     plan: RunPlan,
@@ -336,8 +531,8 @@ def run(
     *,
     source_executable: str,
     target_executable: str | None,
+    diagnostics: Path,
 ) -> None:
-    profile_argument(source_executable, root, create=True)
     driver = root / "addons21" / "acceptance"
     driver.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name("driver.py"), driver / "__init__.py")
@@ -348,20 +543,127 @@ def run(
     )
     frames.mkdir()
     executables = {"source": source_executable, "target": target_executable}
+
+    def clear() -> None:
+        # Записи предыдущего сценария не должны попасть в отчёт текущего запуска.
+        for name in (CHILD_METADATA, "early-crash.log", "crash.log"):
+            (root / name).unlink(missing_ok=True)
+
+    def echo(capture: Path) -> None:
+        for path, stream in (
+            (capture / "stdout.txt", sys.stdout),
+            (capture / "stderr.txt", sys.stderr),
+        ):
+            text = path.read_text("utf-8", errors="replace")
+            if text:
+                stream.write(text)
+                stream.flush()
+
+    def save(
+        error: BaseException,
+        *,
+        capture: Path,
+        scenario: Scenario | None,
+        revision: int,
+        executable: str,
+        phase: str,
+        exit_code: int | None,
+        result: Path,
+        frame: Path,
+    ) -> None:
+        try:
+            _save_failure(
+                capture,
+                plan=plan,
+                scenario=scenario,
+                revision=revision,
+                server=server,
+                executable=executable,
+                phase=phase,
+                error=error,
+                exit_code=exit_code,
+                root=root,
+                result=result,
+                frame=frame,
+            )
+        except Exception as diagnostic:
+            error.add_note(f"Не удалось сохранить диагностику сбоя: {diagnostic!r}")
+
+    def prepare(
+        scenario: Scenario | None,
+        revision: int,
+        executable: str,
+        *,
+        result: Path,
+        frame: Path,
+        create=False,
+        locale=None,
+        theme=None,
+    ) -> None:
+        capture = diagnostics / f"capture-{uuid4().hex}"
+        capture.mkdir(parents=True)
+        (root / "phase.txt").write_text("setup", "utf8")
+        clear()
+        exit_code: int | None = None
+        try:
+            with (
+                (capture / "stdout.txt").open("wb") as stdout,
+                (capture / "stderr.txt").open("wb") as stderr,
+            ):
+                profile_argument(
+                    executable,
+                    root,
+                    create=create,
+                    locale=locale,
+                    theme=theme,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+        except BaseException as error:
+            if isinstance(error, subprocess.CalledProcessError):
+                exit_code = error.returncode
+            save(
+                error,
+                capture=capture,
+                scenario=scenario,
+                revision=revision,
+                executable=executable,
+                phase="setup",
+                exit_code=exit_code,
+                result=result,
+                frame=frame,
+            )
+            raise
+        else:
+            echo(capture)
+            shutil.rmtree(capture)
+
+    prepare(
+        None,
+        0,
+        source_executable,
+        result=root / "profile.txt",
+        frame=frames / "profile.png",
+        create=True,
+    )
     expected_priority = INITIAL_PRIORITY
     for revision, scenario in enumerate(plan.scenarios, 1):
         executable = executables[scenario.host]
         if not executable:
             raise ValueError("Не задан исполняемый файл целевого хоста")
         print(root, scenario.name, scenario.archive, executable, flush=True)
+        result = root / f"{scenario.name}.txt"
+        frame = frames / f"{scenario.name}.png"
         if scenario.locale:
-            profile_argument(
+            prepare(
+                scenario,
+                revision,
                 executable,
-                root,
+                result=result,
+                frame=frame,
                 locale=scenario.locale,
                 theme="dark" if server else "light",
             )
-        result = root / f"{scenario.name}.txt"
         env = dict(
             os.environ,
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
@@ -369,37 +671,70 @@ def run(
             TOOLKIT_PROBE=scenario.marker,
             TOOLKIT_LIMITS=json.dumps(scenario.bounds),
             TOOLKIT_REVISION=str(revision),
-            TOOLKIT_FRAME=str(frames / f"{scenario.name}.png"),
+            TOOLKIT_FRAME=str(frame),
             TOOLKIT_ARCHIVE=str(scenario.archive) if scenario.archive else "",
             TOOLKIT_RESULT=str(result),
             TOOLKIT_ID=installed.name,
             TOOLKIT_PRIORITY=expected_priority,
             TOOLKIT_WRITE_PRIORITY=WRITE_PRIORITY,
         )
-        startup = "import faulthandler,aqt; faulthandler.dump_traceback_later(75); aqt.run()"
-        subprocess.run(
-            [executable, "-I", "-u", "-c", startup, "-b", str(root), "-p", NAME],
-            cwd=root,
-            env=env,
-            check=True,
-            timeout=100,
-        )
-        report = result.read_text("utf8")
-        if report != "ok":
-            raise RuntimeError(report)
-        if scenario.archive:
-            with ZipFile(scenario.archive) as source:
-                actual = {
-                    file.relative_to(installed).as_posix()
-                    for file in (installed / "vendor").rglob("*")
-                    if file.is_file() and "__pycache__" not in file.parts
-                }
-                assert actual == {n for n in source.namelist() if n.startswith("vendor/")}
-                for member in source.namelist():
-                    if member.startswith("vendor/") or member == "__init__.py":
-                        assert (installed / member).read_bytes() == source.read(member), member
+        capture = diagnostics / f"capture-{uuid4().hex}"
+        capture.mkdir(parents=True)
+        phase = "launch"
+        (root / "phase.txt").write_text("launch", "utf8")
+        clear()
+        exit_code: int | None = None
+        try:
+            with (
+                (capture / "stdout.txt").open("wb") as stdout,
+                (capture / "stderr.txt").open("wb") as stderr,
+            ):
+                subprocess.run(
+                    [executable, "-I", "-u", "-c", LAUNCH, "-b", str(root), "-p", NAME],
+                    cwd=root,
+                    env=env,
+                    check=True,
+                    timeout=100,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            exit_code = 0
+            phase = "result"
+            report = result.read_text("utf8")
+            if report != "ok":
+                raise RuntimeError(report)
+            phase = "verify"
+            if scenario.archive:
+                with ZipFile(scenario.archive) as source:
+                    actual = {
+                        file.relative_to(installed).as_posix()
+                        for file in (installed / "vendor").rglob("*")
+                        if file.is_file() and "__pycache__" not in file.parts
+                    }
+                    assert actual == {n for n in source.namelist() if n.startswith("vendor/")}
+                    for member in source.namelist():
+                        if member.startswith("vendor/") or member == "__init__.py":
+                            assert (installed / member).read_bytes() == source.read(member), member
+            else:
+                assert not installed.exists()
+        except BaseException as error:
+            if exit_code is None and isinstance(error, subprocess.CalledProcessError):
+                exit_code = error.returncode
+            save(
+                error,
+                capture=capture,
+                scenario=scenario,
+                revision=revision,
+                executable=executable,
+                phase=phase,
+                exit_code=exit_code,
+                result=result,
+                frame=frame,
+            )
+            raise
         else:
-            assert not installed.exists()
+            echo(capture)
+            shutil.rmtree(capture)
         if scenario.name == "write":
             expected_priority = WRITE_PRIORITY
 
@@ -423,6 +758,7 @@ def main(args):
     else:
         raise SystemExit("Ожидался каталог кандидата или --minimum <интерпретатор>")
     folder = Path(args[0]).resolve()
+    diagnostics = folder.parent / "diagnostics"
     sys.path.insert(0, str(Path(".github/scripts").resolve()))
     build = import_module("package_addon")
     build.verify(folder)
@@ -478,6 +814,7 @@ def main(args):
                     remote,
                     source_executable=sys.executable,
                     target_executable=target,
+                    diagnostics=diagnostics,
                 )
 
 

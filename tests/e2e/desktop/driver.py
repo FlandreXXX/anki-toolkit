@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import traceback
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from functools import partial
 from importlib import import_module
 from pathlib import Path
@@ -29,6 +29,25 @@ package = os.environ["TOOLKIT_ID"]
 archive = Path(os.environ["TOOLKIT_ARCHIVE"])
 expected_priority = tuple(os.environ["TOOLKIT_PRIORITY"].split(","))
 write_priority = tuple(os.environ["TOOLKIT_WRITE_PRIORITY"].split(","))
+PHASE = Path("phase.txt")
+
+
+def record_phase(name: str) -> None:
+    with suppress(OSError):
+        PHASE.write_text(name, "utf8")
+
+
+def trace_call(owner, attribute: str, stage: str) -> None:
+    original = getattr(owner, attribute)
+
+    def wrapped(*args, **kwargs):
+        record_phase(stage)
+        result = original(*args, **kwargs)
+        record_phase(stage + "-done")
+        return result
+
+    with suppress(AttributeError, TypeError):
+        setattr(owner, attribute, wrapped)
 
 
 def install(manager, dialog=None):
@@ -182,7 +201,10 @@ def evaluate(web, script):
 
 
 def render(shown, count):
-    web = import_module("aqt.webview").AnkiWebView()
+    record_phase("render")
+    # Без родителя временный WebView может пережить QApplication при выходе.
+    web = import_module("aqt.webview").AnkiWebView(parent=aqt.mw)
+    web.setWindowFlags(web.windowFlags() | qt.Qt.WindowType.Window)
     try:
         web.stdHtml(f'<div id="qa">{shown}</div>', context=aqt.mw.reviewer)
         web.show()
@@ -191,8 +213,10 @@ def render(shown, count):
                 p.getTotalLength()>0 && p.getBoundingClientRect().width>0)).length"""
         wait_until(lambda: evaluate(web, script) == count)
     finally:
+        record_phase("render-cleanup")
         web.cleanup()
         web.close()
+    record_phase("render-done")
 
 
 def concurrent_install(manager, dialog):
@@ -360,6 +384,7 @@ def inspect_window(manager):
     failures = []
 
     def capture():
+        record_phase("window-check")
         dialog = next(
             (
                 w
@@ -375,8 +400,10 @@ def inspect_window(manager):
             if dialog is not None:
                 dialog.done(0)
 
+    record_phase("window-open")
     qt.QTimer.singleShot(2400, capture)
     manager.configAction(package)()
+    record_phase("window-closed")
     if failures:
         raise failures[0]
 
@@ -522,12 +549,19 @@ def check():
 
 
 def start():
+    record_phase("check")
     try:
         check()
         output.write_text("ok", "utf8")
     except Exception:
         output.write_text(traceback.format_exc(), "utf8")
+    trace_call(aqt.mw, "cleanupAndExit", "cleanup")
+    trace_call(aqt.mw.mediaServer, "shutdown", "media-shutdown")
+    trace_call(aqt.mw.backend, "await_backup_completion", "backup-wait")
+    trace_call(aqt.mw.app, "exit", "app-exit")
+    record_phase("unload-request")
     aqt.mw.unloadProfileAndExit()
+    record_phase("unload-returned")
 
 
 aqt.gui_hooks.profile_did_open.append(lambda: import_module("aqt.qt").QTimer.singleShot(0, start))
