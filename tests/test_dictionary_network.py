@@ -177,7 +177,8 @@ class _ProxyServer:
             conn.settimeout(10)
             if self.stall:
                 with suppress(OSError):
-                    conn.recv(1)
+                    while conn.recv(65536):
+                        pass
                 self.closed.set()
                 return
             if self.kind == "http":
