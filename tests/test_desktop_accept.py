@@ -44,8 +44,8 @@ def test_permanent_cross_host_scenarios_do_not_depend_on_history(tmp_path):
         [], low=260905, current=261100, minimum=True, target_available=True
     ) == [
         accept.Case("full", None),
-        accept.Case("recovery", None, True),
-        accept.Case("continue", None, True),
+        accept.Case("recovery", None),
+        accept.Case("continue", None),
     ]
     assert accept.plan_cases(
         [], low=260905, current=261100, minimum=False, target_available=True
@@ -64,9 +64,9 @@ def test_real_predecessor_transition_is_additional_to_controlled_scenarios(tmp_p
         [previous], low=260905, current=261100, minimum=True, target_available=True
     )
     assert accept.Case("upgrade", previous) in minimum
-    assert accept.Case("recovery", previous, True) in minimum
-    assert accept.Case("recovery", None, True) in minimum
-    assert accept.Case("continue", None, True) in minimum
+    assert accept.Case("recovery", previous) in minimum
+    assert accept.Case("recovery", None) in minimum
+    assert accept.Case("continue", None) in minimum
     assert accept.plan_cases(
         [previous], low=260905, current=261100, minimum=False, target_available=True
     ) == [accept.Case("full", None)]
@@ -87,7 +87,7 @@ def test_controlled_variants_keep_candidate_and_use_stand_bounds(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     recovery = accept.build_plan(
-        accept.Case("recovery", None, True),
+        accept.Case("recovery", None),
         candidate,
         root,
         minimum=True,
@@ -97,7 +97,7 @@ def test_controlled_variants_keep_candidate_and_use_stand_bounds(tmp_path):
         candidate_version="1.2.3",
     )
     continued = accept.build_plan(
-        accept.Case("continue", None, True),
+        accept.Case("continue", None),
         candidate,
         root,
         minimum=True,

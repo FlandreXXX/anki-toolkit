@@ -218,10 +218,11 @@ async function verifyPolicy(input) {
     const desktopMajor = await effective(desktop, "major");
     assert.equal(desktopMajor.dependencyDashboardApproval, true);
     noMerge(desktopMajor);
+    const syntheticDesktop = { ...desktop, currentValue: "20.01" };
     const desktopUpdates = await lookupOnControlledReleases(
-        desktop, desktop.currentValue, ["26.11", "27.01", "27.02"],
+        syntheticDesktop, "20.01", ["20.01", "21.01", "21.02"],
     );
-    assert.ok(desktopUpdates.some(update => update.newValue === "27.02"),
+    assert.ok(desktopUpdates.some(update => update.newValue === "21.02"),
         "Основной aqt должен предлагать стабильное обновление после выдержки");
     assert.equal((await effective(desktopMinimum)).enabled, false,
         "Обновление основного aqt не должно снимать защиту минимума");

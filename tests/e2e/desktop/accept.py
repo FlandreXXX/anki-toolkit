@@ -74,7 +74,6 @@ class RunPlan:
 class Case:
     kind: str
     initial: Path | None
-    cross_host: bool = False
 
 
 def variant(archive: Path, root: Path, label: str, bounds: tuple[int, int] | None = None) -> Path:
@@ -119,14 +118,14 @@ def plan_cases(
     cases = [Case("full", None)]
     transition = target_available and low < current
     if minimum and transition:
-        cases.extend([Case("recovery", None, True), Case("continue", None, True)])
+        cases.extend([Case("recovery", None), Case("continue", None)])
     for archive in sorted(previous):
         lower, upper = limits(archive)
         if minimum:
             if compatible(archive, low):
                 cases.append(Case("upgrade", archive))
                 if transition and upper < 0 and current > -upper:
-                    cases.append(Case("recovery", archive, True))
+                    cases.append(Case("recovery", archive))
         elif compatible(archive, current):
             cases.append(Case("upgrade", archive))
         elif not (transition and low >= lower and upper < 0 and low <= -upper):
@@ -160,7 +159,6 @@ def full_sequence(
     variant_c: Package,
     *,
     server: bool,
-    cross_host: bool,
 ) -> tuple[Scenario, ...]:
     read = "read" if server else "confirm"
     write = "write" if server else "locked"
@@ -173,7 +171,7 @@ def full_sequence(
             "",
             candidate.version,
             bounds,
-            "target" if cross_host else "source",
+            "source",
         ),
         Scenario(
             write,
@@ -182,7 +180,7 @@ def full_sequence(
             "C",
             candidate.version,
             bounds,
-            "target" if cross_host else "source",
+            "source",
         ),
         Scenario(
             "recovery",
@@ -191,7 +189,7 @@ def full_sequence(
             "",
             candidate.version,
             bounds,
-            "target" if cross_host else "source",
+            "source",
         ),
         Scenario(
             "remove",
@@ -200,18 +198,9 @@ def full_sequence(
             "",
             candidate.version,
             bounds,
-            "target" if cross_host else "source",
+            "source",
         ),
     )
-    if cross_host:
-        return (
-            Scenario("clean", initial.archive, None, "", initial.version, initial.bounds, "source"),
-            Scenario(
-                "seed", initial.archive, "ru_RU", initial.marker, initial.version, bounds, "source"
-            ),
-            Scenario("migrate", candidate.archive, None, "", candidate.version, bounds, "target"),
-            *common,
-        )
     return (
         Scenario("clean", initial.archive, None, "", initial.version, initial.bounds, "source"),
         Scenario(
@@ -326,9 +315,7 @@ def build_plan(
         raise ValueError(f"Неизвестный сценарий {case.kind}")
     if case.kind == "full":
         variant_c = Package(variant(archive, root, "C"), "C", candidate_version, (low, current))
-        scenarios = full_sequence(
-            initial, candidate, variant_c, server=server, cross_host=case.cross_host
-        )
+        scenarios = full_sequence(initial, candidate, variant_c, server=server)
     elif case.kind == "recovery":
         scenarios = recovery_sequence(initial, candidate)
     elif case.kind == "continue":

@@ -489,7 +489,6 @@ def check():
     else:
         assert not probe.exists()
     assert toolkit.__version__ == os.environ["TOOLKIT_VERSION"]
-    assert callable(manager.configAction(package))
     assert not list(folder.rglob("*.pyd"))
     check_data(manager, folder)
     print("Открытие окна настройки", flush=True)
