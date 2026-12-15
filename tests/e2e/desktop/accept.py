@@ -19,6 +19,52 @@ from zipfile import ZipFile
 INITIAL_PRIORITY = "user,sample,jmdict"
 WRITE_PRIORITY = "jmdict,user,sample"
 NAME = "Проверка"
+CHILD_METADATA = "child.json"
+CHILD_STAGE = "aqt"
+# Имя файла задано и здесь: скрипт исполняется отдельным процессом до импорта aqt.
+LAUNCH = """\
+import faulthandler, json, sys
+from pathlib import Path
+
+
+def record(stage, **versions):
+    Path("child.json").write_text(
+        json.dumps(
+            dict(stage=stage, executable=sys.executable, python=sys.version, **versions),
+            ensure_ascii=False,
+        ),
+        "utf8",
+    )
+
+
+_early = open("early-crash.log", "a")
+faulthandler.enable(_early)
+faulthandler.dump_traceback_later(75)
+try:
+    record("interpreter")
+except OSError:
+    pass
+import aqt
+
+try:
+    from importlib.metadata import version
+    from PyQt6.QtCore import qVersion
+except Exception:
+    pass
+else:
+
+    def measured(name):
+        try:
+            return version(name)
+        except Exception:
+            return None
+
+    try:
+        record("aqt", aqt=measured("aqt"), anki=measured("anki"), qt=qVersion())
+    except OSError:
+        pass
+aqt.run()
+"""
 PROFILE = """
 import sys
 from importlib import import_module
@@ -343,6 +389,24 @@ def _qt_version() -> str | None:
         return None
 
 
+def _child_metadata(root: Path) -> tuple[dict | None, str | None]:
+    """Метаданные, записанные самим запущенным Anki, и причина их отсутствия."""
+    path = root / CHILD_METADATA
+    if not path.is_file():
+        return None, "дочерний процесс не записал метаданные"
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as error:
+        return None, f"дочерние метаданные не читаются: {type(error).__name__}: {error}"
+    if not isinstance(data, dict):
+        return None, "дочерние метаданные имеют неизвестный формат"
+    if data.get("stage") != CHILD_STAGE:
+        return data, (
+            f"дочерние версии не получены: запись остановилась на этапе {data.get('stage')!r}"
+        )
+    return data, None
+
+
 def _save_failure(
     directory: Path,
     *,
@@ -360,10 +424,26 @@ def _save_failure(
 ) -> None:
     stdout_path = directory / "stdout.txt"
     stderr_path = directory / "stderr.txt"
-    output = ""
-    for path in (stdout_path, stderr_path):
-        if path.is_file():
-            output += path.read_text("utf-8", errors="replace")
+    errors: dict[str, str] = {}
+
+    def read(name: str, source: Path) -> str | None:
+        try:
+            return source.read_text("utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            errors[name] = f"{type(error).__name__}: {error}"
+            return None
+
+    def copy(name: str, source: Path) -> None:
+        try:
+            shutil.copyfile(source, directory / name)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            errors[name] = f"{type(error).__name__}: {error}"
+
+    output = "".join(read(path.name, path) or "" for path in (stdout_path, stderr_path))
     observed_host = next(
         (line.strip() for line in output.splitlines() if line.startswith("Starting Anki ")),
         None,
@@ -376,13 +456,15 @@ def _save_failure(
         kind = "process_exit"
     else:
         kind = {"result": "result", "verify": "verification"}.get(phase, "python_error")
+    child, child_note = _child_metadata(root)
+    result_text = read("result.txt", result)
     metadata = {
         "mode": "server" if server else "local",
         "scenario": scenario.name,
         "scenario_host": scenario.host,
         "plan": plan.label,
         "revision": revision,
-        "host": {
+        "control": {
             "platform": platform.platform(),
             "python": sys.version,
             "executable": sys.executable,
@@ -390,22 +472,21 @@ def _save_failure(
             "anki": _package_version("anki"),
             "qt": _qt_version(),
         },
+        "child": child,
+        "child_note": child_note,
         "executable": executable,
         "observed_host": observed_host,
         "phase": phase,
-        "child_phase": (
-            (root / "phase.txt").read_text("utf-8", errors="replace")
-            if (root / "phase.txt").is_file()
-            else None
-        ),
+        "child_phase": read("phase.txt", root / "phase.txt"),
         "kind": kind,
         "error_type": type(error).__name__,
         "error": str(error),
         "exit_code": exit_code,
         "exit_code_hex": None if exit_code is None else f"0x{exit_code & 0xFFFFFFFF:08X}",
-        "result_exists": result.is_file(),
-        "result": result.read_text("utf-8", errors="replace") if result.is_file() else None,
+        "result_exists": result_text is not None,
+        "result": result_text,
         "crash_log_exists": (root / "crash.log").is_file(),
+        "diagnostic_errors": errors,
     }
     for name, source in (
         ("crash.log", root / "crash.log"),
@@ -414,14 +495,14 @@ def _save_failure(
         ("result.txt", result),
         ("frame.png", frame),
     ):
-        if source.is_file():
-            shutil.copyfile(source, directory / name)
+        copy(name, source)
     (directory / "report.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2), "utf-8"
     )
     for path, stream in ((stdout_path, sys.stdout), (stderr_path, sys.stderr)):
-        if path.is_file():
-            stream.write(path.read_text("utf-8", errors="replace"))
+        text = read(path.name, path)
+        if text:
+            stream.write(text)
             stream.flush()
 
 
@@ -477,21 +558,16 @@ def run(
         capture.mkdir(parents=True)
         phase = "launch"
         (root / "phase.txt").write_text("launch", "utf8")
+        # Запись предыдущего сценария не должна стать метаданными текущего запуска.
+        (root / CHILD_METADATA).unlink(missing_ok=True)
         exit_code: int | None = None
         try:
-            startup = (
-                "import faulthandler; "
-                "_early = open('early-crash.log', 'a'); "
-                "faulthandler.enable(_early); "
-                "faulthandler.dump_traceback_later(75); "
-                "import aqt; aqt.run()"
-            )
             with (
                 (capture / "stdout.txt").open("wb") as stdout,
                 (capture / "stderr.txt").open("wb") as stderr,
             ):
                 subprocess.run(
-                    [executable, "-I", "-u", "-c", startup, "-b", str(root), "-p", NAME],
+                    [executable, "-I", "-u", "-c", LAUNCH, "-b", str(root), "-p", NAME],
                     cwd=root,
                     env=env,
                     check=True,
@@ -521,20 +597,23 @@ def run(
         except BaseException as error:
             if exit_code is None and isinstance(error, subprocess.CalledProcessError):
                 exit_code = error.returncode
-            _save_failure(
-                capture,
-                plan=plan,
-                scenario=scenario,
-                revision=revision,
-                server=server,
-                executable=executable,
-                phase=phase,
-                error=error,
-                exit_code=exit_code,
-                root=root,
-                result=result,
-                frame=frames / f"{scenario.name}.png",
-            )
+            try:
+                _save_failure(
+                    capture,
+                    plan=plan,
+                    scenario=scenario,
+                    revision=revision,
+                    server=server,
+                    executable=executable,
+                    phase=phase,
+                    error=error,
+                    exit_code=exit_code,
+                    root=root,
+                    result=result,
+                    frame=frames / f"{scenario.name}.png",
+                )
+            except Exception as diagnostic:
+                error.add_note(f"Не удалось сохранить диагностику сбоя: {diagnostic!r}")
             raise
         else:
             for path, stream in (
