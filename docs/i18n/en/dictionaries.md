@@ -1,6 +1,6 @@
 # Japanese dictionary sources
 
-[Русский оригинал](../../dictionaries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/dictionaries.md)
+[Русский оригинал](../../dictionaries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/bd4dc3e014ae65fa5641b79ad22f34372620a485/docs/dictionaries.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -37,7 +37,33 @@ Archive limits are 64 MiB for the ZIP file, 256 MiB total uncompressed, 8 MiB pe
 - **Updatable Yomitan** uses `isUpdatable: true`, `indexUrl`, and `downloadUrl`. The external index may omit `downloadUrl`, in which case the URL from the installed archive is used. The service follows Yomitan's revision comparison rules: it compares numeric revisions with the same number of components component by component, and uses string comparison otherwise. The service uses the update channel and title to establish that the ZIP belongs to the source. [Yomitan comparison implementation](https://github.com/yomidevs/yomitan/blob/dec411cbe08edb82547885aa4f511611006df734/ext/js/dictionary/dictionary-data-util.js).
 - **Local ZIP** uses a content-derived ID on first import. Use `--id` immediately or specify the assigned ID during a subsequent manual replacement. For updatable dictionaries, the index URL determines the generated ID. Reimporting verified Kanjium with its original hash and no explicit ID uses `kanjium`. The title does not affect the generated ID.
 
-Lookup, viewing stored data, and starting the CLI make no network requests. You can explicitly check for updates even with `dictionaries.check_for_updates: false`. Installation requires an explicit command. Downloads use public HTTPS with TLS 1.2 or later. The downloader validates certificates and verifies addresses on every redirect, then connects to the verified DNS address. DNS resolution must finish within the connection timeout and supports cancellation. The system resolver runs in a child process that terminates on cancellation or timeout. If all resolver slots are busy, the request waits for a free slot within the same deadline.
+Lookup, viewing stored data, and starting the CLI make no network requests. You can explicitly check for updates even with `dictionaries.check_for_updates: false`. Installation requires an explicit command. Downloads use public HTTPS with TLS 1.2 or later. The downloader validates certificates and verifies addresses on every redirect, then connects to the verified DNS address in one lookup. DNS resolution must finish within the connection timeout and supports cancellation. Official Windows Anki with an empty or unusable `sys.executable` uses the asynchronous Windows system resolver; with a usable interpreter, a bounded child process runs the same interpreter or `/proc/self/exe` (never searching `PATH` for Python) and terminates on cancellation or timeout. If all resolver slots are busy, the request waits for a free slot within the same deadline.
+
+Proxy selection is automatic. Priority: `HTTPS_PROXY`, then `ALL_PROXY` from the environment; otherwise the Windows or macOS system HTTPS proxy. `HTTP_PROXY` is not used for HTTPS. `NO_PROXY` from the environment (case-insensitive, with a leading dot, port, bracketed IPv6, and `*`) takes precedence over system overrides; without it, operating-system overrides apply, including `<local>` on Windows. HTTP CONNECT and SOCKS5 (including Basic and username/password) are supported. The tunnel is requested to the already verified numeric IP, while the original hostname is kept for TLS SNI, certificate verification, and the HTTP Host header. Every redirect selects the proxy and validates the destination again. An unavailable, invalid, or unsupported proxy is not bypassed with a direct connection. Remote DNS resolution (`socks5h`), HTTPS proxies, PAC/WPAD, and a built-in proxy editor are unsupported and reported as a stage error.
+
+One fixed deadline covers the entire download: name and proxy resolution, connection, tunnel, TLS, request, headers, redirects, and reading the response body. Slow responses do not extend the deadline, and the downloader cannot report success after it expires. Diagnostics distinguish proxy discovery and connection, DNS, TCP, TLS/certificate, HTTP/redirect, request sending, and response reading; proxy credentials and untrusted values never appear in messages or JSON. Cancellation interrupts blocking waits and returns `cancelled` rather than a network error.
+
+## Network transport verification
+
+Deterministic checks need no external network and start local TLS, HTTP CONNECT, and SOCKS5 servers with a test certificate authority:
+
+```console
+uv run pytest tests/test_dictionary_network.py tests/test_dictionary_updates.py
+```
+
+They cover an absent or unusable `sys.executable`, proxy selection and priority, bypass, authentication, refusal of direct fallback, redirects, route re-selection, cancellation, timeouts, limits, and preservation of installed dictionaries. The full project checks remain unchanged.
+
+Live acceptance runs the built `.ankiaddon` in installed official Anki (including its embedded Python) in an isolated `base` and profile under the output directory without touching the user's normal profile:
+
+```console
+uv sync --locked --no-build --project tests/e2e/desktop
+uv run --project tests/e2e/desktop --locked --no-build python -I \
+  tests/e2e/desktop/live.py candidate --mode both --output diagnostics-live
+```
+
+Before running it, install official Anki matching the pin in `tests/e2e/desktop/pyproject.toml`; on Windows, pass its executable explicitly with `--anki-exe` if needed. The scenario installs the `.ankiaddon` through Anki's normal add-on manager, opens the configuration window, clicks “Install” for Kanjium and JMdict, then checks integrity, lookup, `check-updates`, and a repeated installation. `--mode direct` uses a direct connection (requires a suitable network; a slow link may not fit the overall limit), while `--mode proxy` routes requests through an observed HTTP CONNECT proxy and checks that every tunnel targets a numeric IP; the original system proxy is used as the upstream. Results and diagnostics are saved in `live-direct.json` and `live-proxy.json`; a failed run keeps the isolated `base` and `capture` for diagnosis.
+
+The same scenario is available manually through `workflow_dispatch` of the “Live-проверка сети словарей” workflow: it builds the candidate, installs the pinned official Anki build, and runs the selected mode. It is not part of ordinary PR or push checks; before release, run both modes for the exact candidate or explicitly record that the external network prevented the direct mode.
 
 One fixed deadline covers the entire download, including name resolution, connection, TLS, request, headers, redirects, and reading the response body. Slow responses do not extend the deadline, and the downloader cannot report success after it expires. Cancellation interrupts blocking waits and returns `cancelled` rather than a network error.
 
