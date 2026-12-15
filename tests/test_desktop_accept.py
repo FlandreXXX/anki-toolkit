@@ -320,12 +320,12 @@ def test_installed_archive_mismatch_is_reported_as_verification(tmp_path, monkey
 
 def test_diagnostics_failure_keeps_primary_error_and_collected_materials(tmp_path, monkeypatch):
     root, plan = _plan_for_run(tmp_path)
-    (root / "crash.log").write_text("падение", "utf-8")
     error = subprocess.CalledProcessError(0xC0000005, ["anki"])
     diagnostics = tmp_path / "diagnostics"
     monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
 
-    def fail(*args, **kwargs):
+    def fail(command, *, cwd, **kwargs):
+        (Path(cwd) / "crash.log").write_text("падение", "utf-8")
         raise error
 
     monkeypatch.setattr(accept.subprocess, "run", fail)
@@ -356,12 +356,12 @@ def test_diagnostics_failure_keeps_primary_error_and_collected_materials(tmp_pat
 
 def test_incomplete_diagnostics_are_marked_and_keep_available_materials(tmp_path, monkeypatch):
     root, plan = _plan_for_run(tmp_path)
-    (root / "crash.log").write_text("падение", "utf-8")
     error = subprocess.CalledProcessError(0xC0000005, ["anki"])
     diagnostics = tmp_path / "diagnostics"
     monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
 
-    def fail(command, *, env, **kwargs):
+    def fail(command, *, cwd, env, **kwargs):
+        (Path(cwd) / "crash.log").write_text("падение", "utf-8")
         # Каталог на месте снимка экрана: копирование этой части отчёта невозможно.
         Path(env["TOOLKIT_FRAME"]).mkdir()
         Path(env["TOOLKIT_RESULT"]).write_text("частичный отчёт", "utf-8")
@@ -545,3 +545,78 @@ def test_incomplete_child_record_reports_unknown_without_substitution(tmp_path, 
     assert payload["child"]["aqt"] is None
     assert payload["child"]["qt"] is None
     assert "не получены" in payload["child_note"]
+
+
+def test_complete_child_stage_with_unmeasured_version_names_the_gap(tmp_path, monkeypatch):
+    root, plan = _plan_for_run(tmp_path)
+    error = subprocess.CalledProcessError(0xC0000005, ["anki"])
+    diagnostics = tmp_path / "diagnostics"
+    monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
+
+    def launch(command, *, cwd, **kwargs):
+        (Path(cwd) / accept.CHILD_METADATA).write_text(
+            json.dumps(
+                {
+                    "stage": "aqt",
+                    "executable": "/child/python",
+                    "python": "3.13.9",
+                    "aqt": None,
+                    "anki": "26.11",
+                    "qt": "6.11.2",
+                }
+            ),
+            "utf-8",
+        )
+        raise error
+
+    monkeypatch.setattr(accept.subprocess, "run", launch)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        accept.run(
+            root,
+            plan,
+            True,
+            source_executable="python",
+            target_executable=None,
+            diagnostics=diagnostics,
+        )
+    assert raised.value is error
+    (report,) = diagnostics.glob("capture-*/report.json")
+    payload = json.loads(report.read_text("utf-8"))
+    assert payload["child"]["aqt"] is None
+    assert payload["child"]["anki"] == "26.11"
+    assert "не измерены" in payload["child_note"]
+    assert "aqt" in payload["child_note"]
+    assert "anki" not in payload["child_note"]
+
+
+def test_previous_scenario_diagnostics_do_not_leak_into_the_next_report(tmp_path, monkeypatch):
+    root, plan = _cross_host_plan(tmp_path)
+    diagnostics = tmp_path / "diagnostics"
+    error = subprocess.CalledProcessError(0xC0000005, ["target"])
+    monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
+
+    def launch(command, *, cwd, env, **kwargs):
+        if env["TOOLKIT_REVISION"] == "2":
+            raise error
+        (Path(cwd) / "early-crash.log").write_text("ранний сбой seed", "utf-8")
+        (Path(cwd) / "crash.log").write_text("падение seed", "utf-8")
+        Path(env["TOOLKIT_RESULT"]).write_text("ok", "utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(accept.subprocess, "run", launch)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        accept.run(
+            root,
+            plan,
+            True,
+            source_executable="/source/python",
+            target_executable="/target/python",
+            diagnostics=diagnostics,
+        )
+    assert raised.value is error
+    (report,) = diagnostics.glob("capture-*/report.json")
+    payload = json.loads(report.read_text("utf-8"))
+    assert payload["scenario"] == "continue"
+    assert payload["crash_log_exists"] is False
+    assert not (report.parent / "early-crash.log").exists()
+    assert not (report.parent / "crash.log").exists()

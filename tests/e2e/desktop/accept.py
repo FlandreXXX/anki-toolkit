@@ -390,7 +390,7 @@ def _qt_version() -> str | None:
 
 
 def _child_metadata(root: Path) -> tuple[dict | None, str | None]:
-    """Метаданные, записанные самим запущенным Anki, и причина их отсутствия."""
+    """Метаданные, записанные самим запущенным Anki, и причина их отсутствия или неполноты."""
     path = root / CHILD_METADATA
     if not path.is_file():
         return None, "дочерний процесс не записал метаданные"
@@ -404,6 +404,9 @@ def _child_metadata(root: Path) -> tuple[dict | None, str | None]:
         return data, (
             f"дочерние версии не получены: запись остановилась на этапе {data.get('stage')!r}"
         )
+    missing = [name for name in ("aqt", "anki", "qt") if data.get(name) is None]
+    if missing:
+        return data, "дочерние версии получены не полностью: не измерены " + ", ".join(missing)
     return data, None
 
 
@@ -558,8 +561,9 @@ def run(
         capture.mkdir(parents=True)
         phase = "launch"
         (root / "phase.txt").write_text("launch", "utf8")
-        # Запись предыдущего сценария не должна стать метаданными текущего запуска.
-        (root / CHILD_METADATA).unlink(missing_ok=True)
+        # Записи предыдущего сценария не должны попасть в отчёт текущего запуска.
+        for name in (CHILD_METADATA, "early-crash.log", "crash.log"):
+            (root / name).unlink(missing_ok=True)
         exit_code: int | None = None
         try:
             with (
