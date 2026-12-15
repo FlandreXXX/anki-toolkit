@@ -408,6 +408,12 @@ def fetch(url: str, limit: int = 1024, operation: Operation | None = None) -> by
     return target.getvalue()
 
 
+def expect_error(error_type: type[BaseException], action: Callable[[], Any]) -> Any:
+    with pytest.raises(error_type) as failure:
+        action()
+    return failure.value
+
+
 def test_real_https_without_sys_executable(
     monkeypatch: pytest.MonkeyPatch,
     tls_server: _TLSServer,
@@ -441,12 +447,16 @@ def test_dns_query_fallback_and_output_errors(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(network.sys, "platform", "win32")
     assert network._query("dictionary.example", 443, monotonic() + 1, Operation()) == []
     monkeypatch.setattr(network.sys, "platform", "linux")
-    with pytest.raises(OSError):
-        network._query("dictionary.example", 443, monotonic() + 1, Operation())
-    with pytest.raises(network._UnusableInterpreter):
-        network._query_process(
+    expect_error(
+        OSError,
+        lambda: network._query("dictionary.example", 443, monotonic() + 1, Operation()),
+    )
+    expect_error(
+        network._UnusableInterpreter,
+        lambda: network._query_process(
             str(CERTS / "missing"), "dictionary.example", 443, monotonic() + 1, Operation()
-        )
+        ),
+    )
     valid = [socket.AF_INET, socket.SOCK_STREAM, 6, "dictionary.example", ["127.0.0.1", 443, 0, 0]]
     assert network._dns_address(valid)[4] == ("127.0.0.1", 443, 0, 0)
     for row in ([], [1, 2, 3, 4, "bad"], [1, 2, 3, "name", ["127.0.0.1", "bad"]]):
@@ -545,21 +555,24 @@ def test_windows_resolver_success_and_errors(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_windows_resolver_timeout_and_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
     api = _windows_api(monkeypatch, get_code=997, wait_statuses=[0x102])
-    with pytest.raises(TimeoutError):
-        network._query_windows("dictionary.example", 443, monotonic() - 1, Operation())
+    expect_error(
+        TimeoutError,
+        lambda: network._query_windows("dictionary.example", 443, monotonic() - 1, Operation()),
+    )
     assert api.calls["cancel"]
     api = _windows_api(monkeypatch, get_code=997, cancel_code=0)
-    with pytest.raises(DictionaryError) as failure:
-        network._query_windows(
-            "dictionary.example",
-            443,
-            monotonic() + 5,
-            Operation(cancelled=lambda: True),
-        )
-    assert failure.value.kind == ErrorKind.CANCELLED
+    failure = expect_error(
+        DictionaryError,
+        lambda: network._query_windows(
+            "dictionary.example", 443, monotonic() + 5, Operation(cancelled=lambda: True)
+        ),
+    )
+    assert failure.kind == ErrorKind.CANCELLED
     api = _windows_api(monkeypatch, get_code=997, wait_statuses=[0xFFFFFFFF])
-    with pytest.raises(OSError):
-        network._query_windows("dictionary.example", 443, monotonic() + 5, Operation())
+    expect_error(
+        OSError,
+        lambda: network._query_windows("dictionary.example", 443, monotonic() + 5, Operation()),
+    )
     assert api.calls["cancel"]
 
 
@@ -607,9 +620,11 @@ def test_windows_addresses_parse_ipv4_and_ipv6() -> None:
 
 def test_public_addresses_and_proxy_resolution_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(network, "_resolve", lambda *args: [])
-    with pytest.raises(DictionaryError) as failure:
-        network._public_addresses("dictionary.example", 443, monotonic() + 1, Operation())
-    assert failure.value.message == "DNS не вернул адресов"
+    failure = expect_error(
+        DictionaryError,
+        lambda: network._public_addresses("dictionary.example", 443, monotonic() + 1, Operation()),
+    )
+    assert failure.message == "DNS не вернул адресов"
     address = (
         socket.AF_INET,
         socket.SOCK_STREAM,
@@ -618,9 +633,11 @@ def test_public_addresses_and_proxy_resolution_errors(monkeypatch: pytest.Monkey
         ("127.0.0.1", 443),
     )
     proxy = proxy_policy.Proxy("http", "proxy.example", 8080)
-    with pytest.raises(DictionaryError) as failure:
-        network._connect_through_proxy(proxy, [address], 443, monotonic() + 1, Operation())
-    assert failure.value.message == "DNS не вернул адресов"
+    failure = expect_error(
+        DictionaryError,
+        lambda: network._connect_through_proxy(proxy, [address], 443, monotonic() + 1, Operation()),
+    )
+    assert failure.message == "DNS не вернул адресов"
 
 
 def test_socks5_protocol_errors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -634,38 +651,47 @@ def test_socks5_protocol_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     reply(b"\x05\x00\x00\x01", b"\x00" * 6)
     network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation())
     reply(b"\x04\x00\x00\x01")
-    with pytest.raises(DictionaryError) as failure:
-        network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation())
-    assert failure.value.message == "Не удалось установить туннель через прокси."
+    failure = expect_error(
+        DictionaryError,
+        lambda: network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation()),
+    )
+    assert failure.message == "Не удалось установить туннель через прокси."
     reply(b"\x05\x00\x00\x03", b"\x02", b"\x00\x00")
     network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation())
     reply(b"\x05\x00\x00\x09")
-    with pytest.raises(DictionaryError):
-        network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation())
-    with pytest.raises(DictionaryError):
-        network._socks5_target("not-an-ip")
+    expect_error(
+        DictionaryError,
+        lambda: network._socks5_connect(sock, "127.0.0.1", 443, monotonic() + 1, Operation()),
+    )
+    expect_error(DictionaryError, lambda: network._socks5_target("not-an-ip"))
     reply(b"\x05\x00")
     network._socks5_auth(
         sock, proxy_policy.Proxy("socks5", "h", 1080), monotonic() + 1, Operation()
     )
     reply(b"\x05\x02")
-    with pytest.raises(DictionaryError):
-        network._socks5_auth(
+    expect_error(
+        DictionaryError,
+        lambda: network._socks5_auth(
             sock, proxy_policy.Proxy("socks5", "h", 1080), monotonic() + 1, Operation()
-        )
+        ),
+    )
     reply(b"\x05\x02", b"\x01\x07")
-    with pytest.raises(DictionaryError):
-        network._socks5_auth(
+    expect_error(
+        DictionaryError,
+        lambda: network._socks5_auth(
             sock,
             proxy_policy.Proxy("socks5", "h", 1080, "user", "pass"),
             monotonic() + 1,
             Operation(),
-        )
+        ),
+    )
     reply(b"\x05\xff")
-    with pytest.raises(DictionaryError):
-        network._socks5_auth(
+    expect_error(
+        DictionaryError,
+        lambda: network._socks5_auth(
             sock, proxy_policy.Proxy("socks5", "h", 1080), monotonic() + 1, Operation()
-        )
+        ),
+    )
 
 
 def test_send_and_receive_errors() -> None:
@@ -701,60 +727,72 @@ def test_send_and_receive_errors() -> None:
                 raise OSError("recv")
             return b""
 
-    with pytest.raises(DictionaryError):
-        network._send_all(
+    expect_error(
+        DictionaryError,
+        lambda: network._send_all(
             cast(Any, FakeSocket(send_error=True)),
             b"x",
             monotonic() + 1,
             Operation(),
             timeout_message="timeout",
             failure_message="failure",
-        )
-    with pytest.raises(DictionaryError):
-        network._send_all(
+        ),
+    )
+    expect_error(
+        DictionaryError,
+        lambda: network._send_all(
             cast(Any, FakeSocket(send_limit=1)),
             b"xx",
             monotonic() + 1,
             Operation(),
             timeout_message="timeout",
             failure_message="failure",
-        )
-    with pytest.raises(DictionaryError):
-        network._send_all(
+        ),
+    )
+    expect_error(
+        DictionaryError,
+        lambda: network._send_all(
             cast(Any, FakeSocket()),
             b"x",
             monotonic() - 1,
             Operation(),
             timeout_message="timeout",
             failure_message="failure",
-        )
-    with pytest.raises(DictionaryError):
-        network._recv_exact(
+        ),
+    )
+    expect_error(
+        DictionaryError,
+        lambda: network._recv_exact(
             cast(Any, FakeSocket(receive_error=True)),
             1,
             monotonic() + 1,
             Operation(),
             timeout_message="timeout",
             failure_message="failure",
-        )
-    with pytest.raises(DictionaryError):
-        network._recv_exact(
+        ),
+    )
+    expect_error(
+        DictionaryError,
+        lambda: network._recv_exact(
             cast(Any, FakeSocket()),
             1,
             monotonic() + 1,
             Operation(),
             timeout_message="timeout",
             failure_message="failure",
-        )
-    with pytest.raises(DictionaryError):
-        network._recv_exact(
+        ),
+    )
+    expect_error(
+        DictionaryError,
+        lambda: network._recv_exact(
             cast(Any, FakeSocket()),
             1,
             monotonic() - 1,
             Operation(),
             timeout_message="timeout",
             failure_message="failure",
-        )
+        ),
+    )
 
 
 def test_direct_https_preserves_sni_and_host(
