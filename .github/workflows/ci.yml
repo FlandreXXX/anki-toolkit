@@ -464,13 +464,13 @@ jobs:
       - name: Библиотеки Qt и виртуальный экран
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
-      - name: Установка и два обновления активного дополнения
+      - name: Установка и нативная приёмка дополнения
         shell: bash
         run: |
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
-          uv sync --locked --no-build --python 3.13 --project tests/e2e/desktop/minimum
-          "${prefix[@]}" uv run --project tests/e2e/desktop --locked --no-build --python 3.13 python -I tests/e2e/desktop/accept.py candidate
+          uv sync --locked --no-build --project tests/e2e/desktop/minimum
+          "${prefix[@]}" uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/accept.py candidate
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'FlandreXXX/anki-toolkit'

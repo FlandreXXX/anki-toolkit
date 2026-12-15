@@ -37,6 +37,15 @@
       "enabled": false
     },
     {
+      "description": "Строка Python desktop-стендов Anki следует их декларации и lock-файлу",
+      "matchManagers": ["pyenv"],
+      "matchFileNames": [
+        "tests/e2e/desktop/.python-version",
+        "tests/e2e/desktop/minimum/.python-version"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Совместимые обновления инструмента сборки Hatchling",
       "matchManagers": [
         "pep621"

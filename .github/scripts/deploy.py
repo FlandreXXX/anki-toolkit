@@ -113,6 +113,7 @@ def eligible(values):
         return None
     if status not in (None, "failure"):
         raise ValueError("Неизвестный результат предыдущей попытки")
+    release.predecessor_releases("delivery")
     return sha, context
 
 

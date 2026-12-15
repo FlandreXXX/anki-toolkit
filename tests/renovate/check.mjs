@@ -31,6 +31,10 @@ const files = [
     ".python-version", "pyproject.toml", "frontend/package.json",
     "frontend/pnpm-workspace.yaml", ".github/workflows/ci.yml",
     "tests/e2e/Dockerfile", "tests/renovate/Dockerfile",
+    "tests/e2e/desktop/pyproject.toml", "tests/e2e/desktop/uv.lock",
+    "tests/e2e/desktop/.python-version",
+    "tests/e2e/desktop/minimum/pyproject.toml", "tests/e2e/desktop/minimum/uv.lock",
+    "tests/e2e/desktop/minimum/.python-version",
 ];
 // Независимое ожидание теста: без любого из этих менеджеров политика проекта не работает.
 const requiredManagers = ["dockerfile", "github-actions", "npm", "pep621", "pyenv"];
@@ -191,9 +195,67 @@ async function verifyPolicy(input) {
     const validator = dep("dockerfile", "tests/renovate/Dockerfile", d =>
         d.depName === "ghcr.io/renovatebot/renovate");
     const pnpm = dep("npm", "frontend/package.json", d => d.depName === "pnpm");
+    const isAqt = d => d.depName === "aqt" || d.packageName === "aqt";
+    const desktop = dep("pep621", "tests/e2e/desktop/pyproject.toml", isAqt);
+    const desktopMinimum = dep("pep621", "tests/e2e/desktop/minimum/pyproject.toml", isAqt);
     assert.equal((await effective(minimum)).enabled, false);
     assert.equal((await effective(python)).datasource, "python-version");
     assert.equal((await effective(node)).versioning, "npm");
+
+    // Оба aqt объявлены независимо: основной допускает обновления по общей
+    // выдержке и ручному слиянию, минимальный закреплён за приёмкой.
+    assert.equal((await effective(desktopMinimum)).enabled, false,
+        "Минимальный aqt не должен обновляться автоматически");
+    assert.notEqual((await effective(desktop)).enabled, false,
+        "Основной aqt должен быть доступен для обновления");
+    for (const type of ["patch", "minor"]) {
+        const rule = await effective(desktop, type);
+        assert.equal(rule.minimumReleaseAge, "3 days");
+        assert.equal(rule.dependencyDashboardApproval, false);
+        assert.equal(rule.groupName, null);
+        noMerge(rule);
+    }
+    const desktopMajor = await effective(desktop, "major");
+    assert.equal(desktopMajor.dependencyDashboardApproval, true);
+    noMerge(desktopMajor);
+    const desktopUpdates = await lookupOnControlledReleases(
+        desktop, desktop.currentValue, ["26.11", "27.01", "27.02"],
+    );
+    assert.ok(desktopUpdates.some(update => update.newValue === "27.02"),
+        "Основной aqt должен предлагать стабильное обновление после выдержки");
+    assert.equal((await effective(desktopMinimum)).enabled, false,
+        "Обновление основного aqt не должно снимать защиту минимума");
+    for (const path of [
+        "tests/e2e/desktop/.python-version", "tests/e2e/desktop/minimum/.python-version",
+    ]) {
+        assert.equal((await effective(dep("pyenv", path, d => d.depName === "python"))).enabled, false,
+            "Строка Python desktop-стенда меняется только вместе с его декларацией: " + path);
+    }
+
+    // Декларации aqt и anki обязаны совпадать с lock-файлами своих стендов.
+    const normalized = value => {
+        const parts = value.split(".").map(part => Number(part));
+        while (parts.length < 3) parts.push(0);
+        return parts;
+    };
+    function lockedVersion(path, name) {
+        const text = readFileSync(path, "utf8");
+        const match = new RegExp(`\\[\\[package\\]\\]\\nname = "${name}"\\nversion = "([^"]+)"`)
+            .exec(text);
+        assert.ok(match, "В lock-файле не найден пакет " + name + ": " + path);
+        return match[1];
+    }
+    for (const [project, lock] of [
+        ["tests/e2e/desktop/pyproject.toml", "tests/e2e/desktop/uv.lock"],
+        ["tests/e2e/desktop/minimum/pyproject.toml", "tests/e2e/desktop/minimum/uv.lock"],
+    ]) {
+        const pin = /aqt\[qt\]==([^"\s]+)/.exec(readFileSync(project, "utf8"));
+        assert.ok(pin, "В декларации не найден aqt: " + project);
+        for (const name of ["anki", "aqt"]) {
+            assert.deepEqual(normalized(lockedVersion(lock, name)), normalized(pin[1]),
+                "Lock-файл не совпадает с декларацией: " + lock + " (" + name + ")");
+        }
+    }
 
     const scenarios = [
         [python, "3.10.0", ["3.10.1", "3.11.0", "3.12.0", "4.0.0"], "4.1.0rc1"],
@@ -301,18 +363,25 @@ async function verifyPolicy(input) {
         assert.ok(found, "Ожидается выдержка в сутках: " + rule.minimumReleaseAge);
         return Number(found[1]) * 24 * 60;
     }
-    const pyproject = readFileSync("pyproject.toml", "utf8");
     // Проверка относится именно к корневой таблице [tool.uv]: параметр следующей таблицы
     // (например [tool.uv.pip]) задаёт другой уровень и на разрешение uv lock не влияет.
-    const uvTableStart = pyproject.indexOf("[tool.uv]");
-    assert.notEqual(uvTableStart, -1, "В pyproject.toml не найден раздел [tool.uv]");
-    const uvTable = pyproject.slice(uvTableStart);
-    const uvTableEnd = uvTable.slice(1).search(/^\[/m);
-    const uvSection = uvTableEnd === -1 ? uvTable : uvTable.slice(0, uvTableEnd + 1);
-    const uvExcludeNewer = /^exclude-newer\s*=\s*"(\d+) days?"$/m.exec(uvSection);
-    assert.ok(uvExcludeNewer, "В [tool.uv] не найден exclude-newer в сутках");
-    assert.equal(Number(uvExcludeNewer[1]) * 24 * 60, ageMinutes(await effective(pypi, "minor")),
-        "Окно uv должно совпадать с правилом PyPI");
+    function uvSection(path) {
+        const text = readFileSync(path, "utf8");
+        const start = text.indexOf("[tool.uv]");
+        assert.notEqual(start, -1, "В " + path + " не найден раздел [tool.uv]");
+        const table = text.slice(start);
+        const end = table.slice(1).search(/^\[/m);
+        return end === -1 ? table : table.slice(0, end + 1);
+    }
+    for (const path of [
+        "pyproject.toml", "tests/e2e/desktop/pyproject.toml",
+        "tests/e2e/desktop/minimum/pyproject.toml",
+    ]) {
+        const uvExcludeNewer = /^exclude-newer\s*=\s*"(\d+) days?"$/m.exec(uvSection(path));
+        assert.ok(uvExcludeNewer, "В [tool.uv] не найден exclude-newer в сутках: " + path);
+        assert.equal(Number(uvExcludeNewer[1]) * 24 * 60, ageMinutes(await effective(pypi, "minor")),
+            "Окно uv должно совпадать с правилом PyPI: " + path);
+    }
     const pnpmWorkspace = readFileSync("frontend/pnpm-workspace.yaml", "utf8");
     const pnpmAge = /^minimumReleaseAge:\s*(\d+)\s*(?:#.*)?$/m.exec(pnpmWorkspace);
     assert.ok(pnpmAge, "В frontend/pnpm-workspace.yaml не найден minimumReleaseAge");
@@ -486,6 +555,28 @@ try {
     await verifyPolicy(raw);
     await assert.rejects(
         () => verifyPolicy({ ...raw, automerge: true }), /Автоматическое слияние запрещено/,
+    );
+    await assert.rejects(
+        () => verifyPolicy({
+            ...raw,
+            packageRules: raw.packageRules.filter(rule => !(
+                rule.matchFileNames?.includes("tests/e2e/desktop/minimum/pyproject.toml") &&
+                rule.matchPackageNames?.includes("aqt")
+            )),
+        }),
+        /Минимальный aqt не должен обновляться автоматически/,
+        "Удаление защиты минимального aqt должно обнаруживаться",
+    );
+    await assert.rejects(
+        () => verifyPolicy({
+            ...raw,
+            packageRules: raw.packageRules.filter(rule => !(
+                rule.matchFileNames?.includes("tests/e2e/desktop/.python-version") ||
+                rule.matchFileNames?.includes("tests/e2e/desktop/minimum/.python-version")
+            )),
+        }),
+        /Строка Python desktop-стенда меняется только/,
+        "Удаление защиты строки Python desktop-стенда должно обнаруживаться",
     );
 } finally {
     rmSync(cache, { recursive: true, force: true });

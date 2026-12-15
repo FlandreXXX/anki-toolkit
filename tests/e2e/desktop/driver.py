@@ -478,6 +478,8 @@ def check():
         install(manager)
         return
     assert meta.compatible()
+    assert "anki_toolkit" in sys.modules, "Anki не загрузил дополнение штатным механизмом"
+    assert callable(manager.configAction(package)), "Окно настройки не зарегистрировано"
     toolkit = import_module("anki_toolkit")
     assert toolkit.__file__ and Path(toolkit.__file__).is_relative_to(folder)
     probe = folder / "probe.txt"

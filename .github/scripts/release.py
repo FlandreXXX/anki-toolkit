@@ -267,45 +267,58 @@ def unresolved_delivery(identifier):
     return False
 
 
-def predecessor_releases():
+def predecessor_releases(goal):
+    if goal not in {"acceptance", "delivery"}:
+        raise ValueError("Неизвестная цель выбора предшественников")
+    limit = semver(TAG)
     published = sorted(
-        (r for r in stable_releases() if not r["draft"] and semver(r["tag_name"]) < semver(TAG)),
+        (
+            r
+            for r in stable_releases()
+            if not r["draft"]
+            and (
+                semver(r["tag_name"]) <= limit
+                if goal == "acceptance"
+                else semver(r["tag_name"]) < limit
+            )
+        ),
         key=lambda r: semver(r["tag_name"]),
         reverse=True,
     )
     identifier = os.environ.get("ADDON_ID")
     selected = []
+    delivered = False
     for index, release in enumerate(published):
         tag = release["tag_name"]
         name = f"anki-toolkit-{tag[1:]}.ankiaddon"
         (asset,) = (a for a in release["assets"] if a["name"] == name)
         digest = asset["digest"]
-        delivered = False
+        confirmed = False
         if identifier:
             sha = release["target_commitish"]
             if not re.fullmatch("[0-9a-f]{40}", sha):
                 raise ValueError("Неверная ревизия выпуска")
             context = f"ankiweb/{tag}/{identifier}/{digest.removeprefix('sha256:')}"
-            delivered = delivery_state(sha, context) == "success"
-            if delivered and release.get("immutable") is not True:
+            confirmed = delivery_state(sha, context) == "success"
+            if confirmed and release.get("immutable") is not True:
                 raise ValueError("Не подтверждена неизменяемость выпуска AnkiWeb")
-        if not index or delivered:
+        if not index or confirmed:
             selected.append((release, name, digest))
-        if not identifier or delivered:
+        delivered = delivered or confirmed
+        if not identifier or confirmed:
             break
-    else:
-        if identifier:
-            raise ValueError("Нет подтверждённой доставки предшественника AnkiWeb")
+    if goal == "delivery" and identifier and not delivered:
+        raise ValueError("Нет подтверждённой доставки предшественника AnkiWeb")
     return selected
 
 
 def previous_packages():
-    for release, name, digest in predecessor_releases():
+    for release, name, digest in predecessor_releases("acceptance"):
         download_previous(release, name, digest)
 
 
 def verify_previous(folder=Path("previous")):
-    expected = {name: digest for _, name, digest in predecessor_releases()}
+    expected = {name: digest for _, name, digest in predecessor_releases("delivery")}
     actual = {path.name: "sha256:" + checksum(path) for path in folder.glob("*.ankiaddon")}
     if any(actual.get(name) != digest for name, digest in expected.items()):
         raise ValueError("Проверенный предшественник не совпадает с последней доставкой")
