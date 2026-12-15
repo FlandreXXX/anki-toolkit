@@ -13,6 +13,8 @@ from urllib.parse import unquote, urlsplit
 
 from .model import DictionaryError, ErrorKind
 
+_LOCAL = "<local>"
+
 type ProxyScheme = Literal["http", "socks5"]
 
 
@@ -60,6 +62,9 @@ class _Settings:
 
 
 def _windows_settings() -> _Settings:
+    if sys.platform != "win32":
+        return _Settings()
+
     class Config(ctypes.Structure):
         _fields_ = [
             ("detect", ctypes.c_int),
@@ -111,7 +116,7 @@ def _mac_policy(output: str) -> _Settings:
     if "<dictionary>" not in output:
         raise ValueError
     if values.get("ExcludeSimpleHostnames") == "1":
-        exceptions.append("<local>")
+        exceptions.append(_LOCAL)
     route = None
     if values.get("HTTPSEnable") == "1":
         host = values.get("HTTPSProxy", "")
@@ -127,11 +132,9 @@ def _mac_policy(output: str) -> _Settings:
 
 
 def _settings() -> _Settings:
-    if sys.platform == "win32":
-        return _windows_settings()
     if sys.platform == "darwin":
         return _mac_policy(_mac_settings())
-    return _Settings()
+    return _windows_settings()
 
 
 def _mac_settings() -> str:
@@ -140,20 +143,23 @@ def _mac_settings() -> str:
     )
 
 
+def _in_subnet(host: str, pattern: str) -> bool:
+    try:
+        return ip_address(host) in ip_network(pattern, strict=False)
+    except ValueError:
+        return False
+
+
 def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
     name = host.lower().rstrip(".")
     for item in exceptions:
         pattern, expected = _split_host_port(item.strip().lower())
         if expected is not None and expected != port:
             continue
-        if pattern == "<local>" and "." not in name and ":" not in name:
+        if pattern == _LOCAL and "." not in name and ":" not in name:
             return True
-        if "/" in pattern:
-            try:
-                if ip_address(name) in ip_network(pattern, strict=False):
-                    return True
-            except ValueError:
-                continue
+        if "/" in pattern and _in_subnet(name, pattern):
+            return True
         if pattern and fnmatchcase(name, pattern.rstrip(".")):
             return True
     return False
@@ -191,7 +197,7 @@ def _bypass(host: str, port: int, value: str) -> bool:
         if expected_port is not None and expected_port != port:
             continue
         candidate = candidate.removeprefix("*.").lstrip(".")
-        if not candidate or candidate == "<local>":
+        if not candidate or candidate == _LOCAL:
             continue
         candidate = candidate.rstrip(".")
         if name == candidate or name.endswith("." + candidate):

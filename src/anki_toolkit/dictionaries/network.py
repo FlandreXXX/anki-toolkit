@@ -208,17 +208,23 @@ def _resolver_command(host: str) -> list[str]:
     raise OSError(_RESOLVER)
 
 
+def _address_token(line: bytes) -> bytes:
+    if sys.platform == "darwin":
+        key, _, line = line.partition(b": ")
+        if key.strip() not in (b"ip_address", b"ipv6_address"):
+            return b""
+    fields = line.split(maxsplit=1)
+    return fields[0] if fields else b""
+
+
 def _system_addresses(output: bytes, port: int) -> list[_AddressInfo]:
     addresses: list[_AddressInfo] = []
     for line in output.splitlines():
-        if sys.platform == "darwin":
-            key, _, line = line.partition(b": ")
-            if key.strip() not in (b"ip_address", b"ipv6_address"):
-                continue
-        if not line.strip():
+        token = _address_token(line)
+        if not token:
             continue
         try:
-            ip = ip_address(line.split()[0].decode("ascii"))
+            ip = ip_address(token.decode("ascii"))
         except ValueError:
             raise OSError(_RESOLVER) from None
         address = (str(ip), port) if ip.version == 4 else (str(ip), port, 0, 0)
@@ -568,7 +574,7 @@ def _http_tunnel(
     )
     raw = _recv_headers(sock, deadline, operation)
     status_line = raw.split(b"\r\n", 1)[0]
-    match = re.fullmatch(rb"HTTP/1\.[01] ([0-9]{3}) [\t\x20-\x7e\x80-\xff]*", status_line)
+    match = re.fullmatch(rb"HTTP/1\.[01] (\d{3}) [\t\x20-\x7e\x80-\xff]*", status_line)
     if not match:
         raise _network(_PROXY_TUNNEL)
     status = int(match[1])
@@ -734,13 +740,9 @@ def _public_addresses(
     return addresses
 
 
-def _connect_through_proxy(
-    proxy: proxy_policy.Proxy,
-    addresses: list[_AddressInfo],
-    port: int,
-    deadline: float,
-    operation: Operation,
-) -> socket.socket:
+def _proxy_addresses(
+    proxy: proxy_policy.Proxy, deadline: float, operation: Operation
+) -> list[_AddressInfo]:
     try:
         proxy_addresses = _resolve(proxy.host, proxy.port, deadline, operation)
     except DictionaryError as error:
@@ -751,6 +753,17 @@ def _connect_through_proxy(
         raise _network("Не удалось разрешить имя прокси.") from error
     if not proxy_addresses:
         raise _network("DNS не вернул адресов прокси.")
+    return proxy_addresses
+
+
+def _connect_through_proxy(
+    proxy: proxy_policy.Proxy,
+    addresses: list[_AddressInfo],
+    port: int,
+    deadline: float,
+    operation: Operation,
+) -> socket.socket:
+    proxy_addresses = _proxy_addresses(proxy, deadline, operation)
     last_error: DictionaryError | None = None
     for _, _, _, _, target_address in addresses:
         sock = _connect_addresses(

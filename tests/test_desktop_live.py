@@ -109,7 +109,8 @@ def test_live_help_and_errors_are_localized(capsys: pytest.CaptureFixture[str]) 
         live.main(["--help"])
     assert result.value.code == 0
     help_text = capsys.readouterr().out
-    assert "использование:" in help_text and "ключи:" in help_text
+    assert "использование:" in help_text
+    assert "ключи:" in help_text
     for args in ([], [".", "--mode", "bad"], [".", "--timeout", "bad"]):
         with pytest.raises(SystemExit) as result:
             live.main(args)
@@ -147,4 +148,5 @@ def test_live_attempt_preserves_existing_work(
                 upstream=None,
             )
     assert marker.read_text(encoding="utf8") == "данные"
-    assert len(set(attempts)) == 2 and all(path.exists() for path in attempts)
+    assert len(set(attempts)) == 2
+    assert all(path.exists() for path in attempts)
