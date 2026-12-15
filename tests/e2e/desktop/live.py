@@ -436,6 +436,9 @@ def _run_mode(
         evidence["phase_run"] = run
         _assert_ok(run, "сетевая установка словарей")
         payload = run["result"]
+        # Через пять секунд без обслуживания очереди сообщений Windows считает окно зависшим.
+        if payload["qt_max_gap_ms"] >= 5000:
+            raise AssertionError(f"Окно Anki не отвечало {payload['qt_max_gap_ms']} мс")
         runtime = payload.get("runtime", {})
         assert runtime.get("aqt") is not None and runtime.get("anki") is not None
         for name in ("aqt", "anki"):

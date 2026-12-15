@@ -8,6 +8,7 @@ import ssl
 import sys
 import time
 import traceback
+from functools import partial
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -172,6 +173,12 @@ def _run_dialog(dialog) -> dict:
     return result
 
 
+def _background(function, *args):
+    task = aqt.mw.taskman.run_in_background(partial(function, *args), uses_collection=False)
+    _wait_until(task.done, 240)
+    return task.result()
+
+
 def _exercise(dialog, current):
     _note("dialog-opened")
     web = dialog.web
@@ -228,39 +235,36 @@ def _exercise(dialog, current):
         if status != "clicked":
             raise RuntimeError(f"Кнопка установки {source_id} недоступна: {status}")
 
-        def is_installed(target: str = source_id) -> bool:
-            try:
-                return any(
-                    item.source.id == target and item.state == "installed"
-                    for item in service.list()
-                )
-            except Exception:
-                return False
-
+        # Ответ установки приходит до обновления списка на странице.
         _wait_until(
-            lambda target=source_id: (
-                is_installed(target) or any(not item.get("ok") for item in replies)
+            lambda target=source_id: any(
+                not reply.get("ok")
+                or (
+                    isinstance(reply.get("value"), dict)
+                    and reply["value"].get("installation", {}).get("source", {}).get("id") == target
+                )
+                for reply in replies
             ),
             300,
         )
-        if not is_installed():
-            raise RuntimeError(
-                f"Установка {source_id} не удалась: replies={replies}, "
-                f"worker_errors={worker_errors}"
-            )
-        _wait_until(lambda: not dialog.jobs, 60)
-        _wait_until(lambda: bool(replies), 30)
         errors = [item for item in replies if not item.get("ok")]
         if errors:
             raise RuntimeError(f"Установка {source_id} завершилась ошибкой: {errors}")
+        _wait_until(
+            lambda target=source_id: (
+                not dialog.jobs
+                and _evaluate(web, f"!document.querySelector('[data-install={target}]')")
+            ),
+            60,
+        )
         _note(f"installed:{source_id}")
 
-    installed = service.list()
+    installed = _background(service.list)
     _note("verify-dictionaries")
     evidence = {}
     for item in installed:
         source_id = item.source.id
-        verified = service.verify(source_id)
+        verified = _background(service.verify, source_id)
         evidence[source_id] = {
             "state": item.state,
             "channel": item.source.channel,
@@ -273,8 +277,8 @@ def _exercise(dialog, current):
     assert set(evidence) == {"kanjium", "jmdict"}, evidence
     assert all(item["state"] == "installed" for item in evidence.values())
     assert all(item["archive_sha256"] == item["verified_sha256"] for item in evidence.values())
-    pitch = service.lookup("雨", "あめ")
-    readings = service.lookup_readings("雨")
+    pitch = _background(service.lookup, "雨", "あめ")
+    readings = _background(service.lookup_readings, "雨")
     _note("lookup-done")
     assert pitch.status == "match", pitch.status
     assert any(match.source_id == "kanjium" for match in pitch.matches), pitch
@@ -309,7 +313,7 @@ def _exercise(dialog, current):
             update
         )
         updates[source] = {"check": status, "result": result["status"] if result else None}
-        verified = service.verify(source).archive.sha256
+        verified = _background(service.verify, source).archive.sha256
         if status == "current":
             assert verified == evidence[source]["archive_sha256"]
         evidence[source]["updated_sha256"] = verified
@@ -318,7 +322,7 @@ def _exercise(dialog, current):
     repeat = request("install", "kanjium")
     assert repeat["status"] in {"installed", "unchanged"}
     for source_id, item in evidence.items():
-        assert service.verify(source_id).archive.sha256 == item["updated_sha256"]
+        assert _background(service.verify, source_id).archive.sha256 == item["updated_sha256"]
     _note("repeat-install-done")
     return {
         "runtime": {
@@ -379,7 +383,17 @@ def _run() -> dict:
             except RuntimeError:
                 continue
 
+    # Длительная синхронная проверка в главном потоке останавливает и WebEngine, и таймер Qt.
+    elapsed = qt.QElapsedTimer()
+    elapsed.start()
+    longest_gap = 0
+
+    def heartbeat():
+        nonlocal longest_gap
+        longest_gap = max(longest_gap, elapsed.restart())
+
     guard = QTimer()
+    guard.timeout.connect(heartbeat)
     guard.timeout.connect(close_messages)
     guard.start(100)
 
@@ -404,8 +418,11 @@ def _run() -> dict:
 
     QTimer.singleShot(2400, capture)
     manager.configAction(PACKAGE)()
+    heartbeat()
+    guard.stop()
     if failures:
         raise failures[0]
+    holder["qt_max_gap_ms"] = longest_gap
     if dismissed:
         holder["anki_dialogs"] = dismissed
     return holder
