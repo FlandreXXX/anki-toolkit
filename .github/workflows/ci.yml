@@ -464,16 +464,6 @@ jobs:
       - name: Библиотеки Qt и виртуальный экран
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
-      - name: Журнал аварий Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          try {
-            Start-Service WerSvc -ErrorAction Stop
-            Write-Output 'WerSvc запущен'
-          } catch {
-            Write-Output "Не удалось запустить WerSvc: $($_.Exception.Message)"
-          }
       - name: Установка и нативная приёмка дополнения
         shell: bash
         run: |
@@ -481,30 +471,6 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
           uv sync --locked --no-build --project tests/e2e/desktop/minimum
           "${prefix[@]}" uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/accept.py candidate
-
-      - name: Диагностика Windows
-        if: failure() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:GITHUB_WORKSPACE 'diagnostics'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $out = Join-Path $dir 'windows-application-errors.txt'
-          try {
-            Start-Sleep -Seconds 10
-            $start = (Get-Date).AddMinutes(-30)
-            $events = @()
-            foreach ($provider in 'Application Error','Windows Error Reporting') {
-              $events += Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName=$provider; StartTime=$start} -MaxEvents 50 -ErrorAction SilentlyContinue
-            }
-            $events = $events | Sort-Object TimeCreated -Unique
-            if ($events) {
-              $events | Format-List TimeCreated,ProviderName,Id,Message | Out-String | Set-Content -Encoding utf8 $out
-            } else {
-              'События Application Error/Windows Error Reporting для python/Anki не найдены.' | Set-Content -Encoding utf8 $out
-            }
-          } catch {
-            "Не удалось прочитать журнал Application: $($_.Exception.Message)" | Set-Content -Encoding utf8 $out
-          }
 
       - name: Диагностика Desktop E2E
         if: failure()
