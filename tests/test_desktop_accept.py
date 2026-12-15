@@ -164,6 +164,8 @@ def test_native_launch_failure_keeps_diagnostics_and_raises(tmp_path, monkeypatc
     assert payload["scenario"] == "clean"
     assert payload["mode"] == "server"
     assert payload["phase"] == "launch"
+    assert payload["child_phase"] == "launch"
+    assert (report.parent / "phase.txt").read_text("utf-8") == "launch"
 
 
 def test_reported_python_error_is_not_treated_as_success(tmp_path, monkeypatch):

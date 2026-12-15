@@ -393,6 +393,11 @@ def _save_failure(
         "executable": executable,
         "observed_host": observed_host,
         "phase": phase,
+        "child_phase": (
+            (root / "phase.txt").read_text("utf-8", errors="replace")
+            if (root / "phase.txt").is_file()
+            else None
+        ),
         "kind": kind,
         "error_type": type(error).__name__,
         "error": str(error),
@@ -405,6 +410,7 @@ def _save_failure(
     for name, source in (
         ("crash.log", root / "crash.log"),
         ("early-crash.log", root / "early-crash.log"),
+        ("phase.txt", root / "phase.txt"),
         ("result.txt", result),
         ("frame.png", frame),
     ):
@@ -470,6 +476,7 @@ def run(
         capture = diagnostics / f"capture-{uuid4().hex}"
         capture.mkdir(parents=True)
         phase = "launch"
+        (root / "phase.txt").write_text("launch", "utf8")
         exit_code: int | None = None
         try:
             startup = (
