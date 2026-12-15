@@ -464,6 +464,16 @@ jobs:
       - name: Библиотеки Qt и виртуальный экран
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+      - name: Журнал аварий Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Start-Service WerSvc -ErrorAction Stop
+            Write-Output 'WerSvc запущен'
+          } catch {
+            Write-Output "Не удалось запустить WerSvc: $($_.Exception.Message)"
+          }
       - name: Установка и нативная приёмка дополнения
         shell: bash
         run: |
