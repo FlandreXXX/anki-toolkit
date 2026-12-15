@@ -480,9 +480,13 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           $out = Join-Path $dir 'windows-application-errors.txt'
           try {
+            Start-Sleep -Seconds 10
             $start = (Get-Date).AddMinutes(-30)
-            $events = Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$start} -MaxEvents 100 -ErrorAction Stop |
-              Where-Object { $_.ProviderName -in 'Application Error','Windows Error Reporting' -and $_.Message -match 'python|Anki|QtWebEngine' }
+            $events = @()
+            foreach ($provider in 'Application Error','Windows Error Reporting') {
+              $events += Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName=$provider; StartTime=$start} -MaxEvents 50 -ErrorAction SilentlyContinue
+            }
+            $events = $events | Sort-Object TimeCreated -Unique
             if ($events) {
               $events | Format-List TimeCreated,ProviderName,Id,Message | Out-String | Set-Content -Encoding utf8 $out
             } else {
