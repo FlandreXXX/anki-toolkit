@@ -472,6 +472,26 @@ jobs:
           uv sync --locked --no-build --project tests/e2e/desktop/minimum
           "${prefix[@]}" uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/accept.py candidate
 
+      - name: Диагностика Windows
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'diagnostics'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $out = Join-Path $dir 'windows-application-errors.txt'
+          try {
+            $start = (Get-Date).AddMinutes(-30)
+            $events = Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$start} -MaxEvents 100 -ErrorAction Stop |
+              Where-Object { $_.ProviderName -in 'Application Error','Windows Error Reporting' -and $_.Message -match 'python|Anki|QtWebEngine' }
+            if ($events) {
+              $events | Format-List TimeCreated,ProviderName,Id,Message | Out-String | Set-Content -Encoding utf8 $out
+            } else {
+              'События Application Error/Windows Error Reporting для python/Anki не найдены.' | Set-Content -Encoding utf8 $out
+            }
+          } catch {
+            "Не удалось прочитать журнал Application: $($_.Exception.Message)" | Set-Content -Encoding utf8 $out
+          }
+
       - name: Диагностика Desktop E2E
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
