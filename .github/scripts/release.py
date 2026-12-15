@@ -331,7 +331,9 @@ def predecessor_releases(goal):
         if below:
             below_added = True
         delivered = delivered or confirmed
-        if not identifier or confirmed:
+        if not identifier:
+            break
+        if delivered and (goal == "delivery" or below_added):
             break
     if goal == "delivery" and identifier and not delivered:
         raise ValueError("Нет подтверждённой доставки предшественника AnkiWeb")

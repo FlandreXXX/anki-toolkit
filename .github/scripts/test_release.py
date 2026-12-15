@@ -471,6 +471,26 @@ class Publication(unittest.TestCase):
                 ["v0.0.3", "v0.0.2"],
             )
 
+        # Подтверждённая доставка текущего TAG не должна обрывать поиск выпуска ниже него.
+        def pages_current_delivered(path):
+            if path == "releases":
+                return after_publish
+            if path == f"commits/{'4' * 40}/statuses":
+                return [{"context": "ankiweb/v0.0.4/23/d", "state": "success"}]
+            return []
+
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages_current_delivered),
+        ):
+            self.assertEqual(
+                [item[0]["tag_name"] for item in release.predecessor_releases("acceptance")],
+                ["v0.0.4", "v0.0.3"],
+            )
+            with self.assertRaisesRegex(ValueError, "подтверждённой доставки"):
+                release.predecessor_releases("delivery")
+
         with (
             patch.dict(os.environ, ADDON_ID="23"),
             patch.object(release, "TAG", "v0.0.4"),
