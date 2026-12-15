@@ -394,10 +394,11 @@ class Publication(unittest.TestCase):
             self.assertEqual(len(releases), 1)
             self.assertFalse(releases[0]["draft"])
 
-    def test_previous_includes_last_delivery_or_manual_release(self):
+    def test_acceptance_and_delivery_select_predecessors_for_their_goal(self):
         def published(number):
             return {
                 "draft": False,
+                "immutable": True,
                 "tag_name": f"v0.0.{number}",
                 "target_commitish": str(number) * 40,
                 "assets": [{"name": f"anki-toolkit-0.0.{number}.ankiaddon", "digest": "sha256:d"}],
@@ -410,18 +411,146 @@ class Publication(unittest.TestCase):
                 return [{"context": "ankiweb/v0.0.2/23/d", "state": "success"}]
             return []
 
-        for identifier, expected in [("23", [3, 2]), ("24", [3, 1]), ("", [3])]:
+        # Обычная приёмка не требует подтверждения доставки AnkiWeb.
+        with (
+            patch.dict(os.environ, ADDON_ID="24"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages),
+            patch.object(release, "download_previous") as download,
+        ):
+            release.previous_packages()
+            self.assertEqual(
+                [call.args[0] for call in download.call_args_list],
+                [published(3)],
+            )
+
+        # Выпуск с подтверждением должен оставаться доступным для приёмки.
+        current = {
+            **published(4),
+            "tag_name": "v0.0.4",
+            "target_commitish": "4" * 40,
+            "assets": [{"name": "anki-toolkit-0.0.4.ankiaddon", "digest": "sha256:d"}],
+        }
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "stable_releases", return_value=[current]),
+            patch.object(
+                release,
+                "delivery_state",
+                side_effect=lambda sha, context: (
+                    "success" if sha == "4" * 40 and context == "ankiweb/v0.0.4/23/d" else None
+                ),
+            ),
+            patch.object(release, "download_previous") as download,
+        ):
+            release.previous_packages()
+            self.assertEqual([call.args[0] for call in download.call_args_list], [current])
+
+        # После публикации TAG приёмка сохраняет и последний выпуск строго ниже него.
+        after_publish = [current, published(3), published(2), published(1)]
+
+        def pages_after_publish(path):
+            if path == "releases":
+                return after_publish
+            if path == f"commits/{'2' * 40}/statuses":
+                return [{"context": "ankiweb/v0.0.2/23/d", "state": "success"}]
+            return []
+
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages_after_publish),
+        ):
+            self.assertEqual(
+                [item[0]["tag_name"] for item in release.predecessor_releases("acceptance")],
+                ["v0.0.4", "v0.0.3", "v0.0.2"],
+            )
+            self.assertEqual(
+                [item[0]["tag_name"] for item in release.predecessor_releases("delivery")],
+                ["v0.0.3", "v0.0.2"],
+            )
+
+        # Подтверждённая доставка текущего TAG не должна обрывать поиск выпуска ниже него.
+        def pages_current_delivered(path):
+            if path == "releases":
+                return after_publish
+            if path == f"commits/{'4' * 40}/statuses":
+                return [{"context": "ankiweb/v0.0.4/23/d", "state": "success"}]
+            return []
+
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages_current_delivered),
+        ):
+            self.assertEqual(
+                [item[0]["tag_name"] for item in release.predecessor_releases("acceptance")],
+                ["v0.0.4", "v0.0.3"],
+            )
+            with self.assertRaisesRegex(ValueError, "подтверждённой доставки"):
+                release.predecessor_releases("delivery")
+
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(
+                release, "stable_releases", return_value=[dict(published(2), immutable=False)]
+            ),
+            patch.object(release, "pages", pages),
+            self.assertRaisesRegex(ValueError, "неизменяемость"),
+        ):
+            release.predecessor_releases("acceptance")
+
+        for goal, identifier, expected in [
+            ("acceptance", "23", [3, 2]),
+            ("acceptance", "", [3]),
+            ("delivery", "23", [3, 2]),
+            ("delivery", "", [3]),
+        ]:
             with (
                 patch.dict(os.environ, ADDON_ID=identifier),
                 patch.object(release, "TAG", "v0.0.4"),
                 patch.object(release, "pages", pages),
-                patch.object(release, "download_previous") as download,
             ):
-                release.previous_packages()
                 self.assertEqual(
-                    [call.args[0] for call in download.call_args_list],
+                    [item[0] for item in release.predecessor_releases(goal)],
                     [published(i) for i in expected],
                 )
+
+        with (
+            patch.dict(os.environ, ADDON_ID="24"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages),
+            self.assertRaisesRegex(ValueError, "подтверждённой доставки"),
+        ):
+            release.predecessor_releases("delivery")
+
+        with (
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "stable_releases", return_value=[]),
+            patch.dict(os.environ, ADDON_ID="23"),
+        ):
+            self.assertEqual(release.predecessor_releases("acceptance"), [])
+            with self.assertRaisesRegex(ValueError, "подтверждённой доставки"):
+                release.predecessor_releases("delivery")
+
+    def test_release_list_is_retried_until_stable_and_fails_when_unstable(self):
+        first = [{"tag_name": "v0.0.1", "draft": False, "prerelease": False, "assets": []}]
+        second = [
+            {"tag_name": "v0.0.2", "draft": False, "prerelease": False, "assets": []},
+            *first,
+        ]
+        with patch.object(release, "pages", side_effect=[first, second, second, second]):
+            self.assertEqual(
+                [item["tag_name"] for item in release.stable_releases()],
+                ["v0.0.2", "v0.0.1"],
+            )
+        with (
+            patch.object(release, "pages", side_effect=[first, second] * 3),
+            self.assertRaisesRegex(ValueError, "менялся"),
+        ):
+            list(release.stable_releases())
 
     def test_retry_after_main_moves_requires_latest_release_and_exact_bytes(self):
         tags = [{"name": release.TAG, "commit": {"sha": "original"}}]
@@ -567,11 +696,83 @@ class Publication(unittest.TestCase):
             read.return_value = source * 2
             with self.assertRaises(ValueError):
                 package_addon.version()
+
+    def test_calendar_versions(self):
+        for value in ("26.9.5", "26.09.5"):
+            self.assertEqual(package_addon.point(value), 260905)
+        for value in ("26.11", "26.11.0"):
+            self.assertEqual(package_addon.point(value), 261100)
+        for value in ("26", "26.0", "26.13", "26.1.100", "26.11rc1", "26.11b1", "26.1.2.3"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                package_addon.point(value)
+
+    def test_desktop_update(self):
+        def project(root, pin, *, anki=None, aqt=None):
+            (root / "pyproject.toml").write_text(
+                f'[project]\ndependencies = ["aqt[qt]=={pin}"]', "utf8"
+            )
+            (root / "uv.lock").write_text(
+                f'package = [{{name="anki", version="{anki or pin}"}}, '
+                f'{{name="aqt", version="{aqt or pin}"}}]',
+                "utf8",
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "minimum").mkdir()
+            project(root / "minimum", "26.9.5")
+            with patch.object(package_addon, "DESKTOP", root):
+                for pin, expected in (("26.9.5", 260905), ("26.11", 261100)):
+                    project(root, pin)
+                    self.assertEqual(package_addon.bounds(), (260905, expected))
+                self.assertEqual(deploy.branches(), "26.09.5-26.11+")
+                package_addon.verify_host(root, "26.11", "26.11.0", "26.11")
+                with self.assertRaisesRegex(ValueError, "Фактическая версия"):
+                    package_addon.verify_host(root, "26.11", "26.9.5", "26.11")
+                for pin in ("26.11rc1", "26.12"):
+                    project(root, pin, anki="26.11", aqt="26.11")
+                    with self.assertRaises(ValueError):
+                        deploy.branches()
+                # Обновление основного закрепления меняет только верхнюю границу.
+                project(root, "27.01")
+                self.assertEqual(package_addon.bounds(), (260905, 270100))
+                self.assertEqual(deploy.branches(), "26.09.5-27.01+")
+                # Минимум меняется отдельно и не затрагивает верхнюю границу.
+                project(root / "minimum", "26.11")
+                self.assertEqual(package_addon.bounds(), (261100, 270100))
+                self.assertEqual(deploy.branches(), "26.11-27.01+")
+                project(root, "26.11")
+                project(root / "minimum", "26.12")
+                with self.assertRaisesRegex(ValueError, "Стенд старше"):
+                    package_addon.bounds()
+                project(root / "minimum", "26.9.5")
+                project(root, "26.11", anki="26.9.5")
+                with self.assertRaisesRegex(ValueError, "anki"):
+                    package_addon.bounds()
+                project(root, "26.11", aqt="26.9.5")
+                with self.assertRaisesRegex(ValueError, "aqt"):
+                    package_addon.bounds()
+
+    def test_prepare_blocks_unconfirmed_predecessor_before_fetch(self):
         with (
-            patch.object(package_addon, "SUPPORTED_DESKTOP", "1.2.3"),
-            self.assertRaises(ValueError),
+            patch.dict(os.environ, DEPLOY="true"),
+            patch.object(release, "state", return_value=("sha", None, None)),
+            patch.object(release, "main_push", return_value="sha"),
+            patch.object(release, "confirmed", return_value="sha"),
+            patch.object(deploy, "inputs", return_value={"addon-id": "23"}),
+            patch.object(release, "unresolved_delivery", return_value=False),
+            patch.object(release, "delivery_state", return_value=None),
+            patch.object(deploy, "checksum", return_value="digest"),
+            patch.object(
+                release,
+                "predecessor_releases",
+                side_effect=ValueError("Нет подтверждённой доставки предшественника AnkiWeb"),
+            ),
+            patch.object(deploy, "fetch") as fetch,
+            self.assertRaisesRegex(ValueError, "подтверждённой доставки"),
         ):
-            package_addon.desktop()
+            deploy.prepare()
+        fetch.assert_not_called()
 
     def test_invalid_command(self):
         with patch.object(release, "api") as api, patch.object(release, "verify") as verify:
@@ -617,6 +818,7 @@ class Publication(unittest.TestCase):
             patch.object(release, "confirmed", return_value="sha") as confirmed,
             patch.object(release, "unresolved_delivery", return_value=False),
             patch.object(release, "pages", return_value=statuses),
+            patch.object(release, "predecessor_releases", return_value=[]),
             patch.object(release, "api", record),
             patch.object(release, "verify_previous") as verify_previous,
             patch.object(deploy, "ensure_action") as ensure_action,

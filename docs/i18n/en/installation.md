@@ -8,9 +8,9 @@
 
 ## Installation and updates
 
-[Russian installation instructions at the revision used for this section](https://github.com/FlandreXXX/anki-toolkit/blob/e68cb2b75c6b6ff410c4d66c0eb3cda108dd518d/docs/installation.md). The CLI examples below retain their earlier review date.
+[Russian installation instructions at the revision used for this section](https://github.com/FlandreXXX/anki-toolkit/blob/92aefa2f4f1d3edbd357f87757870dfac6b61606/docs/installation.md). The CLI examples below retain their earlier review date.
 
-The supported host is Anki Desktop 26.09.5. Release checks currently cover Windows x64 and Linux x64 with official aqt and Qt; native acceptance for macOS arm64 is temporarily disabled because of GitHub Actions runner instability. No separate Python or Node.js installation is needed for the add-on.
+The minimum supported Anki Desktop version and the primary tested stable version are defined by the separate acceptance pins and the add-on manifest; current values are in the [release guide](../../release.md#сборка-и-приёмка) (Russian). The compatibility metadata does not block newer Anki Desktop releases, but their compatibility is not guaranteed until separately verified. If Anki reports that Toolkit 0.15.2 requires a different version, install the fixed release over the existing copy through the same channel and restart Anki. Release checks currently cover Windows x64 and Linux x64 with official aqt and Qt; native acceptance for macOS arm64 is temporarily disabled because of GitHub Actions runner instability. No separate Python or Node.js installation is needed for the add-on.
 
 1. Back up your collection, the add-on folder including `meta.json` and `user_files`, and any external `dictionaries.data_dir`. Stop all writers before copying databases.
 2. If a compatible [GitHub release](https://github.com/FlandreXXX/anki-toolkit/releases) is available, download its `.ankiaddon` and `SHA256SUMS`. Compare the `Get-FileHash -Algorithm SHA256` or `shasum -a 256` result with the archive line in `SHA256SUMS` before installing. In Tools → Add-ons, install from file and restart Anki. Repeat with the new file to update.

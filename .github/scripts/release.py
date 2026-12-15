@@ -89,8 +89,30 @@ def stable(tag):
     return True
 
 
+def release_snapshot():
+    def signature(items):
+        return [
+            (
+                item.get("tag_name"),
+                item.get("draft"),
+                item.get("prerelease"),
+                item.get("target_commitish"),
+                item.get("immutable"),
+                tuple((asset.get("name"), asset.get("digest")) for asset in item.get("assets", ())),
+            )
+            for item in items
+        ]
+
+    for _ in range(3):
+        first = list(pages("releases"))
+        second = list(pages("releases"))
+        if signature(first) == signature(second):
+            return second
+    raise ValueError("Список выпусков менялся во время чтения")
+
+
 def stable_releases():
-    for item in pages("releases"):
+    for item in release_snapshot():
         if stable(item["tag_name"]):
             if item.get("prerelease"):
                 raise ValueError("Стабильный тег занят предварительным выпуском")
@@ -267,41 +289,64 @@ def unresolved_delivery(identifier):
     return False
 
 
-def predecessor_releases():
+def predecessor_releases(goal):
+    if goal not in {"acceptance", "delivery"}:
+        raise ValueError("Неизвестная цель выбора предшественников")
+    limit = semver(TAG)
     published = sorted(
-        (r for r in stable_releases() if not r["draft"] and semver(r["tag_name"]) < semver(TAG)),
+        (
+            r
+            for r in stable_releases()
+            if not r["draft"]
+            and (
+                semver(r["tag_name"]) <= limit
+                if goal == "acceptance"
+                else semver(r["tag_name"]) < limit
+            )
+        ),
         key=lambda r: semver(r["tag_name"]),
         reverse=True,
     )
     identifier = os.environ.get("ADDON_ID")
     selected = []
+    delivered = False
+    below_added = False
     for index, release in enumerate(published):
         tag = release["tag_name"]
         name = f"anki-toolkit-{tag[1:]}.ankiaddon"
         (asset,) = (a for a in release["assets"] if a["name"] == name)
         digest = asset["digest"]
-        delivered = False
+        confirmed = False
         if identifier:
             sha = release["target_commitish"]
             if not re.fullmatch("[0-9a-f]{40}", sha):
                 raise ValueError("Неверная ревизия выпуска")
             context = f"ankiweb/{tag}/{identifier}/{digest.removeprefix('sha256:')}"
-            delivered = delivery_state(sha, context) == "success"
-        # При отсутствии подтверждённого CD проверяем также первый ручной выпуск.
-        if not index or delivered or index == len(published) - 1:
+            confirmed = delivery_state(sha, context) == "success"
+            if confirmed and release.get("immutable") is not True:
+                raise ValueError("Не подтверждена неизменяемость выпуска AnkiWeb")
+        below = identifier and semver(tag) < limit
+        if not index or confirmed or (below and not below_added):
             selected.append((release, name, digest))
-        if not identifier or delivered:
+        if below:
+            below_added = True
+        delivered = delivered or confirmed
+        if not identifier:
             break
+        if delivered and (goal == "delivery" or below_added):
+            break
+    if goal == "delivery" and identifier and not delivered:
+        raise ValueError("Нет подтверждённой доставки предшественника AnkiWeb")
     return selected
 
 
 def previous_packages():
-    for release, name, digest in predecessor_releases():
+    for release, name, digest in predecessor_releases("acceptance"):
         download_previous(release, name, digest)
 
 
 def verify_previous(folder=Path("previous")):
-    expected = {name: digest for _, name, digest in predecessor_releases()}
+    expected = {name: digest for _, name, digest in predecessor_releases("delivery")}
     actual = {path.name: "sha256:" + checksum(path) for path in folder.glob("*.ankiaddon")}
     if any(actual.get(name) != digest for name, digest in expected.items()):
         raise ValueError("Проверенный предшественник не совпадает с последней доставкой")

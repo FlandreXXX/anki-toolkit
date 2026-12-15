@@ -32,16 +32,15 @@ write_priority = tuple(os.environ["TOOLKIT_WRITE_PRIORITY"].split(","))
 
 
 def install(manager, dialog=None):
+    lower, upper = json.loads(os.environ["TOOLKIT_LIMITS"])
     if package.isdecimal():
         item = import_module("anki.collection").AddonInfo(id=int(package), modified=revision)
         if scenario != "clean":
             assert manager.get_updated_addons([item]) == [item]
-        with ZipFile(archive) as source:
-            point = json.loads(source.read("manifest.json"))["min_point_version"]
         response = SimpleNamespace(
             status_code=200,
             headers={"content-disposition": "attachment; filename=Toolkit.ankiaddon"},
-            url=f"https://example.invalid/?t={revision}&minpt={point}&maxpt={-point}&bidx=0",
+            url=f"https://example.invalid/?t={revision}&minpt={lower}&maxpt={upper}&bidx=0",
         )
         client = SimpleNamespace(
             get=lambda url: response, stream_content=lambda resp: archive.read_bytes()
@@ -54,6 +53,9 @@ def install(manager, dialog=None):
     else:
         result = manager.install(str(archive))
     assert isinstance(result, addons.InstallOk) and result.compatible, result
+    meta = manager.addon_meta(package)
+    assert (meta.min_version, meta.max_version) == (lower, upper)
+    assert meta.compatible()
 
 
 def dictionary_path(folder):
@@ -70,7 +72,7 @@ def check_data(manager, folder):
     marker = data / "личное.txt"
     path = dictionary_path(folder)
     service = dictionary.DictionaryService(path)
-    if scenario == "upgrade":
+    if scenario in {"upgrade", "seed"}:
         data.mkdir(exist_ok=True)
         marker.write_text("данные", encoding="utf8")
         config = manager.getConfig(package)
@@ -136,7 +138,7 @@ def check_data(manager, folder):
     card = col.get_card(cid)
     original = json.dumps(card.template(), sort_keys=True)
     template = output.parent / "template.json"
-    if scenario == "upgrade":
+    if scenario in {"upgrade", "seed"}:
         template.write_text(original, "utf8")
     assert template.read_text("utf8") == original
     for attempt in range(12):
@@ -465,6 +467,19 @@ def check():
     if scenario == "clean":
         install(manager)
         return
+    meta = manager.addon_meta(package)
+    if scenario == "migrate":
+        assert not meta.compatible() and "anki_toolkit" not in sys.modules
+        if package.isdecimal():
+            item = import_module("anki.collection").AddonInfo(
+                id=int(package), modified=meta.installed_at
+            )
+            assert manager.get_updated_addons([item]) == [item]
+        install(manager)
+        return
+    assert meta.compatible()
+    assert "anki_toolkit" in sys.modules, "Anki не загрузил дополнение штатным механизмом"
+    assert callable(manager.configAction(package)), "Окно настройки не зарегистрировано"
     toolkit = import_module("anki_toolkit")
     assert toolkit.__file__ and Path(toolkit.__file__).is_relative_to(folder)
     probe = folder / "probe.txt"
@@ -474,7 +489,6 @@ def check():
     else:
         assert not probe.exists()
     assert toolkit.__version__ == os.environ["TOOLKIT_VERSION"]
-    assert callable(manager.configAction(package))
     assert not list(folder.rglob("*.pyd"))
     check_data(manager, folder)
     print("Открытие окна настройки", flush=True)

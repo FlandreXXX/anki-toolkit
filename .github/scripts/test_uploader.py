@@ -1,5 +1,6 @@
-"""Исполняемый bundle с заменой обеих сетевых границ на синтетические ответы."""
+"""Исполняемая сборка загрузчика с заменой обеих сетевых границ на синтетические ответы."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import deploy
+import package_addon
 
 
 def probe():
@@ -30,7 +32,7 @@ def probe():
             "password": "synthetic-password",
             "addon-id": "23",
             "title": "Test",
-            "branches": f"{deploy.desktop()}-{deploy.desktop()}",
+            "branches": deploy.branches(),
             "addon-files": "test.zip",
             "description": "Test",
         }
@@ -81,7 +83,11 @@ def probe():
             bytes:async()=>new Uint8Array([8,1])};
           if(!req.headers.cookie.includes('ankiweb=test-cookie')||
              !req.headers.referer.endsWith('?id=23')) throw Error('ID');
+          const branches=fromBinary(UploadAddonRequestSchema,req.body).info.branches;
+          const limits=branches.map(b=>[b.minVersion,b.maxVersion]);
+          if(JSON.stringify(limits)!=="EXPECTED") throw Error("Диапазон AnkiWeb");
           return {ok:true,bytes:async()=>new Uint8Array([8,23])}})"""
+        fake = fake.replace("EXPECTED", json.dumps([package_addon.bounds()], separators=(",", ":")))
         values["addon-files"] = str(path)
         for returned in (23, 24):
             path.write_text(script.replace(call, fake.replace("[8,23]", f"[8,{returned}]")), "utf8")

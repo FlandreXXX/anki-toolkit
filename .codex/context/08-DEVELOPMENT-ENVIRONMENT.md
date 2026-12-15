@@ -6,6 +6,7 @@
 | --- | --- |
 | Python supported version, dev/runtime/visual groups, Ruff, Pyright, pytest, Hatchling distribution config | [pyproject.toml](../../pyproject.toml) |
 | Development interpreter | [.python-version](../../.python-version) |
+| Desktop acceptance interpreters | [tests/e2e/desktop/.python-version](../../tests/e2e/desktop/.python-version), [tests/e2e/desktop/minimum/.python-version](../../tests/e2e/desktop/minimum/.python-version); each agrees with its `pyproject.toml` and `uv.lock` |
 | Resolved Python dependencies | [uv.lock](../../uv.lock) |
 | Frontend scripts, dependencies, package manager, resolution and TypeScript | [package.json](../../frontend/package.json), [pnpm-lock.yaml](../../frontend/pnpm-lock.yaml), [pnpm-workspace.yaml](../../frontend/pnpm-workspace.yaml), [tsconfig.json](../../frontend/tsconfig.json) |
 | Vite build and resource path | [vite.config.ts](../../frontend/vite.config.ts) |

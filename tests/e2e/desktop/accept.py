@@ -1,26 +1,92 @@
 """Приёмка в отдельном профиле штатного Anki Desktop."""
 
+import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZipFile
 
 INITIAL_PRIORITY = "user,sample,jmdict"
 WRITE_PRIORITY = "jmdict,user,sample"
+NAME = "Проверка"
+PROFILE = """
+import sys
+from importlib import import_module
+from pathlib import Path
+from aqt.profiles import ProfileManager
+
+root, name, locale, theme, create = sys.argv[1:6]
+manager = ProfileManager(Path(root))
+manager.setupMeta()
+if create == "1":
+    manager.set_update_check(False)
+    manager.set_check_for_addon_updates(False)
+    manager.setLang("ru_RU")
+    manager.create(name)
+    manager.addonFolder()
+if locale:
+    manager.setLang(locale)
+    manager.load(name)
+    theme_module = import_module("aqt.theme")
+    manager.set_theme(theme_module.Theme.DARK if theme == "dark" else theme_module.Theme.LIGHT)
+    manager.save()
+manager.db.close()
+"""
 
 
-def variant(archive: Path, root: Path, label: str) -> Path:
+@dataclass(frozen=True)
+class Package:
+    archive: Path
+    marker: str
+    version: str
+    bounds: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """Шаг приёмки: archive сверяется после запуска, marker ожидается до него."""
+
+    name: str
+    archive: Path | None
+    locale: str | None
+    marker: str
+    version: str
+    bounds: tuple[int, int]
+    host: str
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    candidate: Package
+    scenarios: tuple[Scenario, ...]
+    label: str
+
+
+@dataclass(frozen=True)
+class Case:
+    kind: str
+    initial: Path | None
+
+
+def variant(archive: Path, root: Path, label: str, bounds: tuple[int, int] | None = None) -> Path:
     path = root / f"{label}.zip"
     with ZipFile(archive) as source, ZipFile(path, "w") as target:
         for member in source.namelist():
             data = source.read(member)
+            if member == "manifest.json" and bounds is not None:
+                manifest = json.loads(data)
+                manifest["min_point_version"], manifest["max_point_version"] = bounds
+                data = json.dumps(manifest, sort_keys=True).encode()
             if member.endswith("/configuration.js"):
                 data += f"\n/* {label} */\n".encode()
             target.writestr(member, data)
@@ -28,58 +94,283 @@ def variant(archive: Path, root: Path, label: str) -> Path:
     return path
 
 
-def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | None) -> None:
-    name = "Проверка"
-    manager = import_module("aqt.profiles").ProfileManager(root)
-    manager.setupMeta()
-    manager.set_update_check(False)
-    manager.set_check_for_addon_updates(False)
-    manager.setLang("ru_RU")
-    manager.create(name)
-    driver = Path(manager.addonFolder()) / "acceptance"
-    driver.mkdir()
-    manager.db.close()
+def limits(archive: Path) -> tuple[int, int]:
+    with ZipFile(archive) as source:
+        manifest = json.loads(source.read("manifest.json"))
+    return manifest["min_point_version"], manifest["max_point_version"]
+
+
+def compatible(archive: Path, host: int) -> bool:
+    lower, upper = limits(archive)
+    return lower <= host and (upper >= 0 or host <= -upper)
+
+
+def archive_version(archive: Path) -> str:
+    return archive.stem.removeprefix("anki-toolkit-")
+
+
+def plan_cases(
+    previous: list[Path],
+    *,
+    low: int,
+    current: int,
+    minimum: bool,
+    target_available: bool,
+) -> list[Case]:
+    cases = [Case("full", None)]
+    transition = target_available and low < current
+    if minimum and transition:
+        cases.extend([Case("recovery", None), Case("continue", None)])
+    for archive in sorted(previous):
+        lower, upper = limits(archive)
+        if minimum:
+            if compatible(archive, low):
+                cases.append(Case("upgrade", archive))
+                if transition and upper < 0 and current > -upper:
+                    cases.append(Case("recovery", archive))
+        elif compatible(archive, current):
+            cases.append(Case("upgrade", archive))
+        elif not (transition and low >= lower and upper < 0 and low <= -upper):
+            raise ValueError(f"Нет совместимого стенда для {archive}")
+    return cases
+
+
+def profile_argument(
+    executable: str | Path, root: Path, *, create: bool = False, locale=None, theme=None
+):
+    subprocess.run(
+        [
+            str(executable),
+            "-I",
+            "-c",
+            PROFILE,
+            str(root),
+            NAME,
+            locale or "",
+            theme or "",
+            "1" if create else "0",
+        ],
+        check=True,
+        timeout=100,
+    )
+
+
+def full_sequence(
+    initial: Package,
+    candidate: Package,
+    variant_c: Package,
+    *,
+    server: bool,
+) -> tuple[Scenario, ...]:
+    read = "read" if server else "confirm"
+    write = "write" if server else "locked"
+    bounds = candidate.bounds
+    common = (
+        Scenario(
+            read,
+            variant_c.archive,
+            "en_US",
+            "",
+            candidate.version,
+            bounds,
+            "source",
+        ),
+        Scenario(
+            write,
+            candidate.archive,
+            "zh_CN",
+            "C",
+            candidate.version,
+            bounds,
+            "source",
+        ),
+        Scenario(
+            "recovery",
+            candidate.archive,
+            "en_US",
+            "",
+            candidate.version,
+            bounds,
+            "source",
+        ),
+        Scenario(
+            "remove",
+            None,
+            "ru_RU",
+            "",
+            candidate.version,
+            bounds,
+            "source",
+        ),
+    )
+    return (
+        Scenario("clean", initial.archive, None, "", initial.version, initial.bounds, "source"),
+        Scenario(
+            "upgrade", candidate.archive, "ru_RU", initial.marker, initial.version, bounds, "source"
+        ),
+        *common,
+    )
+
+
+def recovery_sequence(initial: Package, candidate: Package) -> tuple[Scenario, ...]:
+    return (
+        Scenario("clean", initial.archive, None, "", initial.version, initial.bounds, "source"),
+        Scenario(
+            "seed",
+            initial.archive,
+            "ru_RU",
+            initial.marker,
+            initial.version,
+            initial.bounds,
+            "source",
+        ),
+        Scenario(
+            "migrate", candidate.archive, None, "", candidate.version, candidate.bounds, "target"
+        ),
+        Scenario(
+            "continue",
+            candidate.archive,
+            "en_US",
+            "",
+            candidate.version,
+            candidate.bounds,
+            "target",
+        ),
+    )
+
+
+def continue_sequence(initial: Package, candidate: Package) -> tuple[Scenario, ...]:
+    return (
+        Scenario("clean", initial.archive, None, "", initial.version, initial.bounds, "source"),
+        Scenario(
+            "seed",
+            initial.archive,
+            "ru_RU",
+            initial.marker,
+            initial.version,
+            initial.bounds,
+            "source",
+        ),
+        Scenario(
+            "continue",
+            initial.archive,
+            "en_US",
+            initial.marker,
+            candidate.version,
+            candidate.bounds,
+            "target",
+        ),
+    )
+
+
+def upgrade_sequence(initial: Package, candidate: Package) -> tuple[Scenario, ...]:
+    return (
+        Scenario("clean", initial.archive, None, "", initial.version, initial.bounds, "source"),
+        Scenario(
+            "upgrade",
+            candidate.archive,
+            "ru_RU",
+            initial.marker,
+            initial.version,
+            candidate.bounds,
+            "source",
+        ),
+        Scenario(
+            "continue",
+            candidate.archive,
+            "en_US",
+            "",
+            candidate.version,
+            candidate.bounds,
+            "source",
+        ),
+    )
+
+
+def build_plan(
+    case: Case,
+    archive: Path,
+    root: Path,
+    *,
+    minimum: bool,
+    low: int,
+    current: int,
+    server: bool,
+    candidate_version: str,
+) -> RunPlan:
+    candidate = Package(archive, "", candidate_version, (low, current))
+    if case.initial is not None:
+        initial = Package(case.initial, "", archive_version(case.initial), limits(case.initial))
+    elif case.kind == "full":
+        if minimum:
+            path = variant(archive, root, "A")
+            initial = Package(path, "A", candidate_version, (low, current))
+        else:
+            initial = candidate
+    elif case.kind == "recovery":
+        bounds = (low, -low)
+        initial = Package(variant(archive, root, "R", bounds), "R", candidate_version, bounds)
+    elif case.kind == "continue":
+        bounds = (low, low)
+        initial = Package(variant(archive, root, "K", bounds), "K", candidate_version, bounds)
+    else:
+        raise ValueError(f"Неизвестный сценарий {case.kind}")
+    if case.kind == "full":
+        variant_c = Package(variant(archive, root, "C"), "C", candidate_version, (low, current))
+        scenarios = full_sequence(initial, candidate, variant_c, server=server)
+    elif case.kind == "recovery":
+        scenarios = recovery_sequence(initial, candidate)
+    elif case.kind == "continue":
+        scenarios = continue_sequence(initial, candidate)
+    elif case.kind == "upgrade":
+        scenarios = upgrade_sequence(initial, candidate)
+    else:
+        raise ValueError(f"Неизвестный сценарий {case.kind}")
+    return RunPlan(candidate, scenarios, initial.archive.stem)
+
+
+def run(
+    root: Path,
+    plan: RunPlan,
+    server: bool,
+    *,
+    source_executable: str,
+    target_executable: str | None,
+) -> None:
+    profile_argument(source_executable, root, create=True)
+    driver = root / "addons21" / "acceptance"
+    driver.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name("driver.py"), driver / "__init__.py")
     shutil.copyfile(Path(__file__).parents[2] / "dictionary_fixtures.py", driver / "fixtures.py")
-    (archive,) = folder.glob("*.ankiaddon")
-    old = previous or variant(archive, root, "A")
     installed = driver.parent / ("12345678" if server else "anki_toolkit_local")
-    variant_c = variant(archive, root, "C")
-    frames = folder.parent / f"desktop-{old.stem}-{'download' if server else 'local'}-{uuid4().hex}"
+    frames = plan.candidate.archive.parent / (
+        f"desktop-{plan.label}-{'download' if server else 'local'}-{uuid4().hex}"
+    )
     frames.mkdir()
-    scenarios = [
-        ("clean", old, None, ""),
-        ("upgrade", archive, "ru_RU", "" if previous else "A"),
-        ("read" if server else "confirm", variant_c, "en_US", ""),
-        ("write" if server else "locked", archive, "zh_CN", "C"),
-        ("recovery", archive, "en_US", ""),
-        ("remove", None, "ru_RU", ""),
-    ]
+    executables = {"source": source_executable, "target": target_executable}
     expected_priority = INITIAL_PRIORITY
-    for revision, (scenario, package, locale, probe) in enumerate(scenarios, 1):
-        print(root, scenario, package, flush=True)
-        if locale:
-            profile = import_module("aqt.profiles").ProfileManager(root)
-            profile.setupMeta()
-            profile.setLang(locale)
-            profile.load(name)
-            theme = import_module("aqt.theme").Theme
-            profile.set_theme(theme.DARK if server else theme.LIGHT)
-            profile.save()
-            profile.db.close()
-        result = root / f"{scenario}.txt"
+    for revision, scenario in enumerate(plan.scenarios, 1):
+        executable = executables[scenario.host]
+        if not executable:
+            raise ValueError("Не задан исполняемый файл целевого хоста")
+        print(root, scenario.name, scenario.archive, executable, flush=True)
+        if scenario.locale:
+            profile_argument(
+                executable,
+                root,
+                locale=scenario.locale,
+                theme="dark" if server else "light",
+            )
+        result = root / f"{scenario.name}.txt"
         env = dict(
             os.environ,
             ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
-            TOOLKIT_VERSION=(
-                previous.stem.removeprefix("anki-toolkit-")
-                if previous and scenario == "upgrade"
-                else expected
-            ),
-            TOOLKIT_PROBE=probe,
+            TOOLKIT_VERSION=scenario.version,
+            TOOLKIT_PROBE=scenario.marker,
+            TOOLKIT_LIMITS=json.dumps(scenario.bounds),
             TOOLKIT_REVISION=str(revision),
-            TOOLKIT_FRAME=str(frames / f"{scenario}.png"),
-            TOOLKIT_ARCHIVE=str(package) if package else "",
+            TOOLKIT_FRAME=str(frames / f"{scenario.name}.png"),
+            TOOLKIT_ARCHIVE=str(scenario.archive) if scenario.archive else "",
             TOOLKIT_RESULT=str(result),
             TOOLKIT_ID=installed.name,
             TOOLKIT_PRIORITY=expected_priority,
@@ -87,7 +378,7 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
         )
         startup = "import faulthandler,aqt; faulthandler.dump_traceback_later(75); aqt.run()"
         subprocess.run(
-            [sys.executable, "-I", "-u", "-c", startup, "-b", str(root), "-p", name],
+            [executable, "-I", "-u", "-c", startup, "-b", str(root), "-p", NAME],
             cwd=root,
             env=env,
             check=True,
@@ -96,8 +387,8 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
         report = result.read_text("utf8")
         if report != "ok":
             raise RuntimeError(report)
-        if package:
-            with ZipFile(package) as source:
+        if scenario.archive:
+            with ZipFile(scenario.archive) as source:
                 actual = {
                     file.relative_to(installed).as_posix()
                     for file in (installed / "vendor").rglob("*")
@@ -109,19 +400,86 @@ def run(folder: Path, root: Path, server: bool, expected: str, previous: Path | 
                         assert (installed / member).read_bytes() == source.read(member), member
         else:
             assert not installed.exists()
-        if scenario == "write":
+        if scenario.name == "write":
             expected_priority = WRITE_PRIORITY
 
 
-if __name__ == "__main__":
-    folder = Path(sys.argv[1]).resolve()
+def check_compatibility(low: int, current: int) -> None:
+    addons = import_module("aqt.addons")
+    meta = SimpleNamespace(min_version=low, max_version=current)
+    for host in (low - 1, low, current, current + 1):
+        with patch.object(addons, "_current_version", host):
+            assert addons.AddonMeta.compatible(meta) == (host >= low)
+    meta.max_version = -current
+    with patch.object(addons, "_current_version", current + 1):
+        assert not addons.AddonMeta.compatible(meta)
+
+
+def main(args):
+    if len(args) == 1:
+        minimum, target = False, None
+    elif len(args) == 3 and args[1] == "--minimum":
+        minimum, target = True, args[2]
+    else:
+        raise SystemExit("Ожидался каталог кандидата или --minimum <интерпретатор>")
+    folder = Path(args[0]).resolve()
     sys.path.insert(0, str(Path(".github/scripts").resolve()))
     build = import_module("package_addon")
     build.verify(folder)
-    assert list(map(int, version("aqt").split("."))) == list(map(int, build.desktop().split(".")))
-    print(platform.platform(), platform.machine(), sys.version, version("aqt"), build.sums(folder))
-    predecessors = sorted((folder.parent / "previous").glob("*.ankiaddon"))
-    for previous in predecessors or [None]:
+    project = build.DESKTOP / "minimum" if minimum else build.DESKTOP
+    qt = import_module("PyQt6.QtCore")
+    runtime = import_module("anki.buildinfo").version
+    print(platform.platform(), sys.version, runtime, version("aqt"), qt.qVersion(), flush=True)
+    build.verify_host(project, runtime, version("anki"), version("aqt"))
+    low, current = build.bounds()
+    (candidate,) = folder.glob("*.ankiaddon")
+    assert limits(candidate) == (low, current)
+    print(build.sums(folder), flush=True)
+    check_compatibility(low, current)
+    previous = sorted((folder.parent / "previous").glob("*.ankiaddon"))
+    if not minimum:
+        if low < current:
+            python = Path(sys.executable)
+            interpreter = project / "minimum" / ".venv" / python.parent.name / python.name
+            subprocess.run(
+                [str(interpreter), "-I", __file__, str(folder), "--minimum", sys.executable],
+                check=True,
+            )
+        else:
+            print(
+                "Минимальная и основная версии Anki совпадают: "
+                "межверсионный переход не выполняется",
+                flush=True,
+            )
+    target_available = (target is not None) if minimum else (low < current)
+    for case in plan_cases(
+        previous,
+        low=low,
+        current=current,
+        minimum=minimum,
+        target_available=target_available,
+    ):
         for remote in (True, False):
             with tempfile.TemporaryDirectory(prefix="Приёмка Anki ") as directory:
-                run(folder, Path(directory), remote, build.version(), previous)
+                root = Path(directory)
+                plan = build_plan(
+                    case,
+                    candidate,
+                    root,
+                    minimum=minimum,
+                    low=low,
+                    current=current,
+                    server=remote,
+                    candidate_version=build.version(),
+                )
+                run(
+                    root,
+                    plan,
+                    remote,
+                    source_executable=sys.executable,
+                    target_executable=target,
+                )
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
