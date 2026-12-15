@@ -238,13 +238,17 @@ def _failed_run(root, plan, diagnostics, monkeypatch, error, **act):
         raise error
 
     monkeypatch.setattr(accept.subprocess, "run", fail)
-    with pytest.raises(type(error)) as raised:
+    expected = type(error)
+    server = act.get("server", True)
+    source = str(act.get("source", "python"))
+    target = act.get("target")
+    with pytest.raises(expected) as raised:
         accept.run(
             root,
             plan,
-            act.get("server", True),
-            source_executable=str(act.get("source", "python")),
-            target_executable=act.get("target"),
+            server,
+            source_executable=source,
+            target_executable=target,
             diagnostics=diagnostics,
         )
     assert raised.value is error
