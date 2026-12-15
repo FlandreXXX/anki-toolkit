@@ -9,7 +9,8 @@ import pytest
 def load_accept():
     path = Path(__file__).parent / "e2e/desktop/accept.py"
     spec = importlib.util.spec_from_file_location("desktop_accept", path)
-    assert spec and spec.loader
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -69,9 +70,10 @@ def test_real_predecessor_transition_is_additional_to_controlled_scenarios(tmp_p
     assert accept.plan_cases(
         [previous], low=260905, current=261100, minimum=False, target_available=True
     ) == [accept.Case("full", None)]
+    unsupported = make_archive(tmp_path / "old.ankiaddon", 270100, 270100)
     with pytest.raises(ValueError, match="Нет совместимого стенда"):
         accept.plan_cases(
-            [make_archive(tmp_path / "old.ankiaddon", 270100, 270100)],
+            [unsupported],
             low=260905,
             current=261100,
             minimum=False,
