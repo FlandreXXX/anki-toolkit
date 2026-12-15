@@ -125,7 +125,7 @@ def _https_parts(url: str) -> tuple[str, int, str]:
         if port == 0:
             raise _unsafe()
         return host, 443 if port is None else port, path
-    except (ValueError, UnicodeError) as error:
+    except ValueError as error:
         raise _unsafe() from error
 
 
@@ -176,15 +176,65 @@ def _query(host: str, port: int, deadline: float, operation: Operation) -> list[
     raise OSError(_RESOLVER) from unusable
 
 
+def _dns_address(row: object) -> _AddressInfo:
+    if not isinstance(row, list) or len(row) != 5:
+        raise _UnusableInterpreter
+    family, kind, protocol, name, address = row
+    if (
+        not isinstance(family, int)
+        or not isinstance(kind, int)
+        or not isinstance(protocol, int)
+        or not isinstance(name, str)
+        or not isinstance(address, list)
+        or not 2 <= len(address) <= 4
+        or not isinstance(address[0], str)
+        or not isinstance(address[1], int)
+    ):
+        raise _UnusableInterpreter
+    return cast("_AddressInfo", (family, kind, protocol, name, tuple(address)))
+
+
+def _dns_output(output: bytes) -> list[_AddressInfo]:
+    try:
+        document = json.loads(output)
+    except ValueError as error:
+        raise _UnusableInterpreter from error
+    rows = document
+    if isinstance(document, dict):
+        if document.get("error"):
+            raise OSError(_RESOLVER)
+        rows = document.get("addresses")
+    if not isinstance(rows, list):
+        raise _UnusableInterpreter
+    return [_dns_address(row) for row in rows]
+
+
+def _wait_process(process: subprocess.Popen[bytes], deadline: float, operation: Operation) -> bytes:
+    while True:
+        operation.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(_DNS_FAILED)
+        try:
+            output, _ = process.communicate(timeout=min(remaining, _POLL))
+        except subprocess.TimeoutExpired:
+            continue
+        operation.check()
+        if time.monotonic() >= deadline:
+            raise TimeoutError(_DNS_FAILED)
+        return output
+
+
 def _query_process(
     executable: str, host: str, port: int, deadline: float, operation: Operation
 ) -> list[_AddressInfo]:
     path = Path(executable)
     try:
-        if not path.is_file():
-            raise _UnusableInterpreter
-    except (OSError, ValueError) as error:
-        raise _UnusableInterpreter from error
+        available = path.is_file()
+    except (OSError, ValueError):
+        available = False
+    if not available:
+        raise _UnusableInterpreter
     try:
         # Относительный argv[0] указывает CPython каталог для поиска стандартной библиотеки.
         process = subprocess.Popen(
@@ -200,62 +250,10 @@ def _query_process(
     except (OSError, ValueError) as error:
         raise _UnusableInterpreter from error
     try:
-        while True:
-            operation.check()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(_DNS_FAILED)
-            try:
-                output, _ = process.communicate(timeout=min(remaining, _POLL))
-            except subprocess.TimeoutExpired:
-                continue
-            break
-        operation.check()
-        if time.monotonic() >= deadline:
-            raise TimeoutError(_DNS_FAILED)
+        output = _wait_process(process, deadline, operation)
         if process.returncode:
             raise _UnusableInterpreter
-        try:
-            document = json.loads(output)
-        except (UnicodeError, ValueError) as error:
-            raise _UnusableInterpreter from error
-        if isinstance(document, dict):
-            if document.get("error"):
-                raise OSError(_RESOLVER)
-            rows = document.get("addresses")
-        else:
-            rows = document
-        if not isinstance(rows, list):
-            raise _UnusableInterpreter
-        addresses: list[_AddressInfo] = []
-        for row in rows:
-            if not isinstance(row, list) or len(row) != 5:
-                raise _UnusableInterpreter
-            family, kind, protocol, name, address = row
-            if (
-                not isinstance(family, int)
-                or not isinstance(kind, int)
-                or not isinstance(protocol, int)
-                or not isinstance(name, str)
-                or not isinstance(address, list)
-                or not 2 <= len(address) <= 4
-                or not isinstance(address[0], str)
-                or not isinstance(address[1], int)
-            ):
-                raise _UnusableInterpreter
-            addresses.append(
-                cast(
-                    "_AddressInfo",
-                    (
-                        family,
-                        kind,
-                        protocol,
-                        name,
-                        tuple(address),
-                    ),
-                )
-            )
-        return addresses
+        return _dns_output(output)
     finally:
         if process.returncode is None:
             process.kill()
@@ -345,13 +343,6 @@ def _query_windows(
     overlapped.hEvent = event
     handle = wintypes.HANDLE()
 
-    def stop() -> None:
-        if cancel(ctypes.byref(handle)) == 0:
-            # Документированный контракт: отмена немедленно запускает механизм завершения.
-            wait(event, _INFINITE)
-        else:
-            wait(event, 0)
-
     try:
         code = get(
             host,
@@ -366,67 +357,107 @@ def _query_windows(
             ctypes.byref(handle),
         )
         if code == _WSA_IO_PENDING:
-            while True:
-                try:
-                    operation.check()
-                except BaseException:
-                    stop()
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    stop()
-                    raise TimeoutError(_DNS_FAILED)
-                status = wait(event, max(1, int(min(remaining, _POLL) * 1000)))
-                if status == _WAIT_OBJECT_0:
-                    break
-                if status == _WAIT_TIMEOUT:
-                    continue
-                stop()
-                raise OSError(ctypes.get_last_error(), _RESOLVER)
-            code = overlapped_result(ctypes.byref(overlapped))
+            code = _windows_wait(
+                wait,
+                event,
+                handle,
+                cancel,
+                overlapped_result,
+                overlapped,
+                deadline,
+                operation,
+                ctypes,
+            )
         if code:
             raise OSError(code, _RESOLVER)
         operation.check()
-        addresses: list[_AddressInfo] = []
-        node = result
-        while node:
-            item = node.contents
-            address: _SocketAddress | None = None
-            try:
-                raw = ctypes.string_at(item.ai_addr, item.ai_addrlen)
-                if item.ai_family == socket.AF_INET and len(raw) >= 8:
-                    address = (
-                        socket.inet_ntop(socket.AF_INET, raw[4:8]),
-                        int.from_bytes(raw[2:4], "big"),
-                    )
-                elif item.ai_family == socket.AF_INET6 and len(raw) >= 28:
-                    address = (
-                        socket.inet_ntop(socket.AF_INET6, raw[8:24]),
-                        int.from_bytes(raw[2:4], "big"),
-                        int.from_bytes(raw[4:8], "little"),
-                        int.from_bytes(raw[24:28], "little"),
-                    )
-            except (OSError, ValueError):
-                address = None
-            if address is not None:
-                addresses.append(
-                    cast(
-                        "_AddressInfo",
-                        (
-                            cast("socket.AddressFamily", item.ai_family),
-                            cast("socket.SocketKind", item.ai_socktype),
-                            item.ai_protocol,
-                            item.ai_canonname or "",
-                            address,
-                        ),
-                    )
-                )
-            node = item.ai_next
-        return addresses
+        return _windows_addresses(result, ctypes)
     finally:
         if result:
             free(result)
         close_handle(event)
+
+
+def _windows_cancel(cancel, wait, event, handle, ctypes) -> None:
+    if cancel(ctypes.byref(handle)) == 0:
+        # Документированный контракт: отмена немедленно запускает механизм завершения.
+        wait(event, _INFINITE)
+    else:
+        wait(event, 0)
+
+
+def _windows_wait(
+    wait,
+    event,
+    handle,
+    cancel,
+    overlapped_result,
+    overlapped,
+    deadline: float,
+    operation: Operation,
+    ctypes,
+) -> int:
+    while True:
+        try:
+            operation.check()
+        except BaseException:
+            _windows_cancel(cancel, wait, event, handle, ctypes)
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _windows_cancel(cancel, wait, event, handle, ctypes)
+            raise TimeoutError(_DNS_FAILED)
+        status = wait(event, max(1, int(min(remaining, _POLL) * 1000)))
+        if status == _WAIT_OBJECT_0:
+            return overlapped_result(ctypes.byref(overlapped))
+        if status == _WAIT_TIMEOUT:
+            continue
+        _windows_cancel(cancel, wait, event, handle, ctypes)
+        raise OSError(ctypes.get_last_error(), _RESOLVER)
+
+
+def _windows_address(item, ctypes) -> _AddressInfo | None:
+    try:
+        raw = ctypes.string_at(item.ai_addr, item.ai_addrlen)
+    except (OSError, ValueError):
+        return None
+    address: _SocketAddress
+    if item.ai_family == socket.AF_INET and len(raw) >= 8:
+        address = (
+            socket.inet_ntop(socket.AF_INET, raw[4:8]),
+            int.from_bytes(raw[2:4], "big"),
+        )
+    elif item.ai_family == socket.AF_INET6 and len(raw) >= 28:
+        address = (
+            socket.inet_ntop(socket.AF_INET6, raw[8:24]),
+            int.from_bytes(raw[2:4], "big"),
+            int.from_bytes(raw[4:8], "little"),
+            int.from_bytes(raw[24:28], "little"),
+        )
+    else:
+        return None
+    return cast(
+        "_AddressInfo",
+        (
+            cast("socket.AddressFamily", item.ai_family),
+            cast("socket.SocketKind", item.ai_socktype),
+            item.ai_protocol,
+            item.ai_canonname or "",
+            address,
+        ),
+    )
+
+
+def _windows_addresses(head, ctypes) -> list[_AddressInfo]:
+    addresses: list[_AddressInfo] = []
+    node = head
+    while node:
+        item = node.contents
+        parsed = _windows_address(item, ctypes)
+        if parsed is not None:
+            addresses.append(parsed)
+        node = item.ai_next
+    return addresses
 
 
 def _resolve(host: str, port: int, deadline: float, operation: Operation) -> list[_AddressInfo]:
@@ -623,10 +654,8 @@ def _http_tunnel(
         raise _network(_PROXY_TUNNEL)
 
 
-def _socks5_tunnel(
+def _socks5_auth(
     sock: socket.socket,
-    target: str,
-    port: int,
     proxy: proxy_policy.Proxy,
     deadline: float,
     operation: Operation,
@@ -675,15 +704,23 @@ def _socks5_tunnel(
             raise _network(_PROXY_AUTH)
     elif reply[1] != 0:
         raise _network(_PROXY_AUTH)
+
+
+def _socks5_target(target: str) -> tuple[bytes, int]:
     try:
-        packed = socket.inet_pton(socket.AF_INET, target)
-        atyp = 1
+        return socket.inet_pton(socket.AF_INET, target), 1
     except OSError:
-        try:
-            packed = socket.inet_pton(socket.AF_INET6, target)
-            atyp = 4
-        except OSError as error:
-            raise _network(_PROXY_TUNNEL) from error
+        pass
+    try:
+        return socket.inet_pton(socket.AF_INET6, target), 4
+    except OSError as error:
+        raise _network(_PROXY_TUNNEL) from error
+
+
+def _socks5_connect(
+    sock: socket.socket, target: str, port: int, deadline: float, operation: Operation
+) -> None:
+    packed, atyp = _socks5_target(target)
     _send_all(
         sock,
         bytes((5, 1, 0, atyp)) + packed + port.to_bytes(2, "big"),
@@ -703,9 +740,9 @@ def _socks5_tunnel(
     if head[0] != 5 or head[1] != 0:
         raise _network(_PROXY_TUNNEL)
     if head[3] == 1:
-        remaining = 4 + 2
+        remaining = 6
     elif head[3] == 4:
-        remaining = 16 + 2
+        remaining = 18
     elif head[3] == 3:
         length = _recv_exact(
             sock,
@@ -728,10 +765,38 @@ def _socks5_tunnel(
     )
 
 
+def _socks5_tunnel(
+    sock: socket.socket,
+    target: str,
+    port: int,
+    proxy: proxy_policy.Proxy,
+    deadline: float,
+    operation: Operation,
+) -> None:
+    _socks5_auth(sock, proxy, deadline, operation)
+    _socks5_connect(sock, target, port, deadline, operation)
+
+
 def _connect_public(host: str, port: int, timeout: float, operation: Operation) -> socket.socket:
     # Суффикс точки запрещает подстановку поискового домена. Подключение использует
     # конкретный проверенный sockaddr, поэтому второго DNS-разрешения между проверкой и TCP нет.
     deadline = time.monotonic() + timeout
+    addresses = _public_addresses(host, port, deadline, operation)
+    proxy = proxy_policy.select(host, port)
+    if proxy is None:
+        return _connect_addresses(
+            addresses,
+            deadline,
+            operation,
+            timeout_message=_CONNECTION_TIMEOUT,
+            failure_message=_CONNECTION,
+        )
+    return _connect_through_proxy(proxy, addresses, port, deadline, operation)
+
+
+def _public_addresses(
+    host: str, port: int, deadline: float, operation: Operation
+) -> list[_AddressInfo]:
     target = host
     try:
         ip_address(target)
@@ -742,15 +807,16 @@ def _connect_public(host: str, port: int, timeout: float, operation: Operation) 
         raise _network(_DNS_EMPTY)
     for _, _, _, _, address in addresses:
         _require_public(str(address[0]))
-    proxy = proxy_policy.select(host, port)
-    if proxy is None:
-        return _connect_addresses(
-            addresses,
-            deadline,
-            operation,
-            timeout_message=_CONNECTION_TIMEOUT,
-            failure_message=_CONNECTION,
-        )
+    return addresses
+
+
+def _connect_through_proxy(
+    proxy: proxy_policy.Proxy,
+    addresses: list[_AddressInfo],
+    port: int,
+    deadline: float,
+    operation: Operation,
+) -> socket.socket:
     proxy_addresses = _resolve(proxy.host, proxy.port, deadline, operation)
     if not proxy_addresses:
         raise _network(_DNS_EMPTY)
@@ -765,10 +831,7 @@ def _connect_public(host: str, port: int, timeout: float, operation: Operation) 
         )
         try:
             target_ip = str(target_address[0])
-            if proxy.scheme == "http":
-                _http_tunnel(sock, target_ip, port, proxy, deadline, operation)
-            else:
-                _socks5_tunnel(sock, target_ip, port, proxy, deadline, operation)
+            _tunnel(sock, target_ip, port, proxy, deadline, operation)
         except DictionaryError as error:
             sock.close()
             if error.kind == ErrorKind.CANCELLED:
@@ -780,6 +843,20 @@ def _connect_public(host: str, port: int, timeout: float, operation: Operation) 
         else:
             return sock
     raise last_error or _network(_PROXY_TUNNEL)
+
+
+def _tunnel(
+    sock: socket.socket,
+    target: str,
+    port: int,
+    proxy: proxy_policy.Proxy,
+    deadline: float,
+    operation: Operation,
+) -> None:
+    if proxy.scheme == "http":
+        _http_tunnel(sock, target, port, proxy, deadline, operation)
+    else:
+        _socks5_tunnel(sock, target, port, proxy, deadline, operation)
 
 
 def _budget(started: float) -> float:
@@ -885,7 +962,7 @@ class _PublicHTTPS(http.client.HTTPSConnection):
                 )
             except ssl.SSLCertVerificationError as error:
                 raise _network(_TLS_CERTIFICATE) from error
-            except (ssl.SSLError, OSError) as error:
+            except OSError as error:
                 raise _network(_TLS_HANDSHAKE) from error
             if not isinstance(sock, _TimedMixin):
                 sock.close()
@@ -899,76 +976,103 @@ class _PublicHTTPS(http.client.HTTPSConnection):
                 raise _network(_TLS_TIMEOUT) from error
             except ssl.SSLCertVerificationError as error:
                 raise _network(_TLS_CERTIFICATE) from error
-            except (ssl.SSLError, OSError) as error:
+            except OSError as error:
                 raise _network(_TLS_HANDSHAKE) from error
+
+
+def _send_request(connection: http.client.HTTPSConnection, path: str) -> None:
+    try:
+        connection.request(
+            "GET",
+            path,
+            headers={"User-Agent": "anki-toolkit", "Accept-Encoding": "identity"},
+        )
+    except (OSError, http.client.HTTPException) as error:
+        raise _network(_HTTP_SEND) from error
+
+
+def _read_response(connection: http.client.HTTPSConnection) -> http.client.HTTPResponse:
+    try:
+        return connection.getresponse()
+    except TimeoutError as error:
+        raise _network(_HTTP_TIMEOUT) from error
+    except (OSError, http.client.HTTPException) as error:
+        raise _network(_HTTP_READ) from error
+
+
+def _read_body(
+    response: http.client.HTTPResponse,
+    target: IO[bytes],
+    limit: int,
+    started: float,
+    operation: Operation,
+) -> None:
+    try:
+        _receive(response, target, limit, started, operation)
+    except TimeoutError as error:
+        raise _network(_BODY_TIMEOUT) from error
+    except (OSError, http.client.HTTPException) as error:
+        raise _network(_HTTP_READ) from error
+
+
+def _redirect_target(url: str, response: http.client.HTTPResponse, allowed: bool) -> str | None:
+    if response.status not in {301, 302, 303, 307, 308}:
+        return None
+    location = response.getheader("Location")
+    if not location or not allowed:
+        raise DictionaryError(ErrorKind.NETWORK, "Цепочка перенаправлений недопустима.")
+    if "\\" in location or any(not char.isprintable() or char.isspace() for char in location):
+        raise _unsafe()
+    try:
+        target = urljoin(url, location)
+    except ValueError as error:
+        raise _unsafe() from error
+    validate_url(target)
+    return target
+
+
+def _fetch_once(
+    url: str,
+    target: IO[bytes],
+    limit: int,
+    started: float,
+    operation: Operation,
+    allowed: bool,
+) -> str | None:
+    host, port, path = _https_parts(url)
+    with closing(_PublicHTTPS(host, port, started=started, operation=operation)) as connection:
+        connection.connect()
+        operation.check()
+        _budget(started)
+        _send_request(connection, path)
+        response = _read_response(connection)
+        with response:
+            operation.check()
+            _budget(started)
+            redirected = _redirect_target(url, response, allowed)
+            if redirected is not None:
+                return redirected
+            if response.status != 200:
+                raise DictionaryError(
+                    ErrorKind.NETWORK,
+                    Message("Сервер вернул HTTP {status}.", {"status": response.status}),
+                )
+            _read_body(response, target, limit, started, operation)
+            return None
 
 
 class PublicTransport:
     def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None:
         started = time.monotonic()
         try:
+            current = url
             for hop in range(REDIRECTS + 1):
                 operation.check()
                 _budget(started)
-                host, port, path = _https_parts(url)
-                with closing(
-                    _PublicHTTPS(host, port, started=started, operation=operation)
-                ) as connection:
-                    connection.connect()
-                    operation.check()
-                    _budget(started)
-                    try:
-                        connection.request(
-                            "GET",
-                            path,
-                            headers={"User-Agent": "anki-toolkit", "Accept-Encoding": "identity"},
-                        )
-                    except (
-                        TimeoutError,
-                        OSError,
-                        ssl.SSLError,
-                        http.client.HTTPException,
-                    ) as error:
-                        raise _network(_HTTP_SEND) from error
-                    try:
-                        response = connection.getresponse()
-                    except TimeoutError as error:
-                        raise _network(_HTTP_TIMEOUT) from error
-                    except (OSError, ssl.SSLError, http.client.HTTPException) as error:
-                        raise _network(_HTTP_READ) from error
-                    with response:
-                        operation.check()
-                        _budget(started)
-                        if response.status in {301, 302, 303, 307, 308}:
-                            location = response.getheader("Location")
-                            if not location or hop == REDIRECTS:
-                                raise DictionaryError(
-                                    ErrorKind.NETWORK, "Цепочка перенаправлений недопустима."
-                                )
-                            if "\\" in location or any(
-                                not char.isprintable() or char.isspace() for char in location
-                            ):
-                                raise _unsafe()
-                            try:
-                                url = urljoin(url, location)
-                            except ValueError as error:
-                                raise _unsafe() from error
-                            validate_url(url)
-                            continue
-                        if response.status != 200:
-                            raise DictionaryError(
-                                ErrorKind.NETWORK,
-                                Message(
-                                    "Сервер вернул HTTP {status}.", {"status": response.status}
-                                ),
-                            )
-                        try:
-                            _receive(response, target, limit, started, operation)
-                        except TimeoutError as error:
-                            raise _network(_BODY_TIMEOUT) from error
-                        except (OSError, ssl.SSLError, http.client.HTTPException) as error:
-                            raise _network(_HTTP_READ) from error
-                break
+                next_url = _fetch_once(current, target, limit, started, operation, hop < REDIRECTS)
+                if next_url is None:
+                    break
+                current = next_url
             operation.check()
             _budget(started)
         except DictionaryError:

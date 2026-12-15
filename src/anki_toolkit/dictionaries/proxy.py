@@ -113,30 +113,8 @@ def _bypass(host: str, port: int, value: str) -> bool:
     return False
 
 
-def _parse(raw: str) -> Proxy:
-    text = raw.strip()
-    if not text:
-        raise _invalid()
-    if "://" not in text:
-        text = "http://" + text
-    try:
-        parsed = urlsplit(text)
-        scheme = parsed.scheme.lower()
-        hostname = parsed.hostname
-        port = parsed.port
-        username = parsed.username
-        password = parsed.password
-        path, query, fragment = parsed.path, parsed.query, parsed.fragment
-    except (ValueError, UnicodeError):
-        # Исходная строка прокси может содержать пароль: её не помещаем в причину.
-        raise _invalid() from None
-    if scheme == "socks5h":
-        raise DictionaryError(
-            ErrorKind.NETWORK, "Прокси с удалённым разрешением DNS не поддерживается."
-        )
-    if scheme not in {"http", "socks5"}:
-        raise _unsupported()
-    if not hostname or port == 0 or path not in {"", "/"} or query or fragment:
+def _proxy_host(hostname: str | None) -> str:
+    if not hostname:
         raise _invalid()
     try:
         host = hostname.encode("idna").decode("ascii").removesuffix(".")
@@ -144,8 +122,20 @@ def _parse(raw: str) -> Proxy:
         raise _invalid() from None
     if not host:
         raise _invalid()
-    if port is None:
-        port = 1080 if scheme == "socks5" else 80
+    return host
+
+
+def _proxy_port(port: int | None, scheme: ProxyScheme) -> int:
+    if port == 0:
+        raise _invalid()
+    if port is not None:
+        return port
+    return 1080 if scheme == "socks5" else 80
+
+
+def _proxy_credentials(
+    username: str | None, password: str | None, scheme: ProxyScheme
+) -> tuple[str | None, str | None]:
     if username is not None:
         username = unquote(username)
         password = "" if password is None else unquote(password)
@@ -156,8 +146,36 @@ def _parse(raw: str) -> Proxy:
         or (password is not None and len(password.encode("utf-8")) > 255)
     ):
         raise _invalid()
+    return username, password
+
+
+def _parse(raw: str) -> Proxy:
+    text = raw.strip()
+    if not text:
+        raise _invalid()
+    try:
+        parsed = urlsplit(text if "://" in text else "//" + text)
+        scheme = (parsed.scheme or "http").lower()
+        hostname = parsed.hostname
+        port = parsed.port
+        username = parsed.username
+        password = parsed.password
+        path, query, fragment = parsed.path, parsed.query, parsed.fragment
+    except ValueError:
+        # Исходная строка прокси может содержать пароль: её не помещаем в причину.
+        raise _invalid() from None
+    if scheme == "socks5h":
+        raise DictionaryError(
+            ErrorKind.NETWORK, "Прокси с удалённым разрешением DNS не поддерживается."
+        )
+    if scheme not in {"http", "socks5"}:
+        raise _unsupported()
+    if path not in {"", "/"} or query or fragment:
+        raise _invalid()
     proxy_scheme: ProxyScheme = "socks5" if scheme == "socks5" else "http"
-    return Proxy(proxy_scheme, host, port, username, password)
+    host = _proxy_host(hostname)
+    username, password = _proxy_credentials(username, password, proxy_scheme)
+    return Proxy(proxy_scheme, host, _proxy_port(port, proxy_scheme), username, password)
 
 
 def select(host: str, port: int) -> Proxy | None:

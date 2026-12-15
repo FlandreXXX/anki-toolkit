@@ -10,7 +10,8 @@ import pytest
 def load_live():
     path = Path(__file__).parent / "e2e/desktop/live.py"
     spec = importlib.util.spec_from_file_location("desktop_live", path)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -44,8 +45,10 @@ def test_live_direct_and_proxy_environment_are_isolated(
     monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@127.0.0.1:10809")
     monkeypatch.setenv("NO_PROXY", "example.invalid")
     direct = live._environment("direct", None)
-    assert "HTTPS_PROXY" not in direct and "NO_PROXY" in direct
-    assert direct["NO_PROXY"] == "*" and direct["no_proxy"] == "*"
+    assert "HTTPS_PROXY" not in direct
+    assert "NO_PROXY" in direct
+    assert direct["NO_PROXY"] == "*"
+    assert direct["no_proxy"] == "*"
     observer = SimpleNamespace(port=12345)
     proxied = live._environment("proxy", observer)
     assert proxied["HTTPS_PROXY"] == proxied["https_proxy"] == "http://127.0.0.1:12345"
