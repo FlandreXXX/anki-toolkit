@@ -202,7 +202,9 @@ def evaluate(web, script):
 
 def render(shown, count):
     record_phase("render")
-    web = import_module("aqt.webview").AnkiWebView()
+    # Без родителя временный WebView может пережить QApplication при выходе.
+    web = import_module("aqt.webview").AnkiWebView(parent=aqt.mw)
+    web.setWindowFlags(web.windowFlags() | qt.Qt.WindowType.Window)
     try:
         web.stdHtml(f'<div id="qa">{shown}</div>', context=aqt.mw.reviewer)
         web.show()
