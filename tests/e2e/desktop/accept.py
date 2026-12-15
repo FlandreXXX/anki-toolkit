@@ -329,6 +329,96 @@ def build_plan(
     return RunPlan(candidate, scenarios, initial.archive.stem)
 
 
+def _package_version(name: str) -> str | None:
+    try:
+        return version(name)
+    except Exception:
+        return None
+
+
+def _qt_version() -> str | None:
+    try:
+        return import_module("PyQt6.QtCore").qVersion()
+    except Exception:
+        return None
+
+
+def _save_failure(
+    directory: Path,
+    *,
+    plan: RunPlan,
+    scenario: Scenario,
+    revision: int,
+    server: bool,
+    executable: str,
+    phase: str,
+    error: BaseException,
+    exit_code: int | None,
+    root: Path,
+    result: Path,
+    frame: Path,
+) -> None:
+    stdout_path = directory / "stdout.txt"
+    stderr_path = directory / "stderr.txt"
+    output = ""
+    for path in (stdout_path, stderr_path):
+        if path.is_file():
+            output += path.read_text("utf-8", errors="replace")
+    observed_host = next(
+        (line.strip() for line in output.splitlines() if line.startswith("Starting Anki ")),
+        None,
+    )
+    if isinstance(error, subprocess.TimeoutExpired):
+        kind = "timeout"
+    elif exit_code is not None and (exit_code < 0 or exit_code & 0xC0000000 == 0xC0000000):
+        kind = "native_exit"
+    elif exit_code is not None and exit_code != 0:
+        kind = "process_exit"
+    else:
+        kind = {"result": "result", "verify": "verification"}.get(phase, "python_error")
+    metadata = {
+        "mode": "server" if server else "local",
+        "scenario": scenario.name,
+        "scenario_host": scenario.host,
+        "plan": plan.label,
+        "revision": revision,
+        "host": {
+            "platform": platform.platform(),
+            "python": sys.version,
+            "executable": sys.executable,
+            "aqt": _package_version("aqt"),
+            "anki": _package_version("anki"),
+            "qt": _qt_version(),
+        },
+        "executable": executable,
+        "observed_host": observed_host,
+        "phase": phase,
+        "kind": kind,
+        "error_type": type(error).__name__,
+        "error": str(error),
+        "exit_code": exit_code,
+        "exit_code_hex": None if exit_code is None else f"0x{exit_code & 0xFFFFFFFF:08X}",
+        "result_exists": result.is_file(),
+        "result": result.read_text("utf-8", errors="replace") if result.is_file() else None,
+        "crash_log_exists": (root / "crash.log").is_file(),
+    }
+    for name, source in (
+        ("crash.log", root / "crash.log"),
+        ("early-crash.log", root / "early-crash.log"),
+        ("result.txt", result),
+        ("frame.png", frame),
+    ):
+        if source.is_file():
+            shutil.copyfile(source, directory / name)
+    (directory / "report.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2), "utf-8"
+    )
+    for path, stream in ((stdout_path, sys.stdout), (stderr_path, sys.stderr)):
+        if path.is_file():
+            stream.write(path.read_text("utf-8", errors="replace"))
+            stream.flush()
+
+
 def run(
     root: Path,
     plan: RunPlan,
@@ -336,6 +426,7 @@ def run(
     *,
     source_executable: str,
     target_executable: str | None,
+    diagnostics: Path,
 ) -> None:
     profile_argument(source_executable, root, create=True)
     driver = root / "addons21" / "acceptance"
@@ -376,30 +467,76 @@ def run(
             TOOLKIT_PRIORITY=expected_priority,
             TOOLKIT_WRITE_PRIORITY=WRITE_PRIORITY,
         )
-        startup = "import faulthandler,aqt; faulthandler.dump_traceback_later(75); aqt.run()"
-        subprocess.run(
-            [executable, "-I", "-u", "-c", startup, "-b", str(root), "-p", NAME],
-            cwd=root,
-            env=env,
-            check=True,
-            timeout=100,
-        )
-        report = result.read_text("utf8")
-        if report != "ok":
-            raise RuntimeError(report)
-        if scenario.archive:
-            with ZipFile(scenario.archive) as source:
-                actual = {
-                    file.relative_to(installed).as_posix()
-                    for file in (installed / "vendor").rglob("*")
-                    if file.is_file() and "__pycache__" not in file.parts
-                }
-                assert actual == {n for n in source.namelist() if n.startswith("vendor/")}
-                for member in source.namelist():
-                    if member.startswith("vendor/") or member == "__init__.py":
-                        assert (installed / member).read_bytes() == source.read(member), member
+        capture = diagnostics / f"capture-{uuid4().hex}"
+        capture.mkdir(parents=True)
+        phase = "launch"
+        exit_code: int | None = None
+        try:
+            startup = (
+                "import faulthandler; "
+                "_early = open('early-crash.log', 'a'); "
+                "faulthandler.enable(_early); "
+                "faulthandler.dump_traceback_later(75); "
+                "import aqt; aqt.run()"
+            )
+            with (
+                (capture / "stdout.txt").open("wb") as stdout,
+                (capture / "stderr.txt").open("wb") as stderr,
+            ):
+                subprocess.run(
+                    [executable, "-I", "-u", "-c", startup, "-b", str(root), "-p", NAME],
+                    cwd=root,
+                    env=env,
+                    check=True,
+                    timeout=100,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            exit_code = 0
+            phase = "result"
+            report = result.read_text("utf8")
+            if report != "ok":
+                raise RuntimeError(report)
+            phase = "verify"
+            if scenario.archive:
+                with ZipFile(scenario.archive) as source:
+                    actual = {
+                        file.relative_to(installed).as_posix()
+                        for file in (installed / "vendor").rglob("*")
+                        if file.is_file() and "__pycache__" not in file.parts
+                    }
+                    assert actual == {n for n in source.namelist() if n.startswith("vendor/")}
+                    for member in source.namelist():
+                        if member.startswith("vendor/") or member == "__init__.py":
+                            assert (installed / member).read_bytes() == source.read(member), member
+            else:
+                assert not installed.exists()
+        except BaseException as error:
+            if exit_code is None and isinstance(error, subprocess.CalledProcessError):
+                exit_code = error.returncode
+            _save_failure(
+                capture,
+                plan=plan,
+                scenario=scenario,
+                revision=revision,
+                server=server,
+                executable=executable,
+                phase=phase,
+                error=error,
+                exit_code=exit_code,
+                root=root,
+                result=result,
+                frame=frames / f"{scenario.name}.png",
+            )
+            raise
         else:
-            assert not installed.exists()
+            for path, stream in (
+                (capture / "stdout.txt", sys.stdout),
+                (capture / "stderr.txt", sys.stderr),
+            ):
+                stream.write(path.read_text("utf-8", errors="replace"))
+                stream.flush()
+            shutil.rmtree(capture)
         if scenario.name == "write":
             expected_priority = WRITE_PRIORITY
 
@@ -423,6 +560,7 @@ def main(args):
     else:
         raise SystemExit("Ожидался каталог кандидата или --minimum <интерпретатор>")
     folder = Path(args[0]).resolve()
+    diagnostics = folder.parent / "diagnostics"
     sys.path.insert(0, str(Path(".github/scripts").resolve()))
     build = import_module("package_addon")
     build.verify(folder)
@@ -478,6 +616,7 @@ def main(args):
                     remote,
                     source_executable=sys.executable,
                     target_executable=target,
+                    diagnostics=diagnostics,
                 )
 
 

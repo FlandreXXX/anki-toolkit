@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -116,3 +117,110 @@ def test_controlled_variants_keep_candidate_and_use_stand_bounds(tmp_path):
     assert recovery.scenarios[-1].host == "target"
     assert continued.scenarios[-1].host == "target"
     assert continued.scenarios[-1].marker == continued.scenarios[1].marker == "K"
+
+
+def _plan_for_run(tmp_path: Path):
+    candidate = make_archive(tmp_path / "candidate.ankiaddon", 260905, 261100)
+    root = tmp_path / "root"
+    root.mkdir()
+    plan = accept.build_plan(
+        accept.Case("full", None),
+        candidate,
+        root,
+        minimum=True,
+        low=260905,
+        current=261100,
+        server=True,
+        candidate_version="1.2.3",
+    )
+    return root, plan
+
+
+def test_native_launch_failure_keeps_diagnostics_and_raises(tmp_path, monkeypatch):
+    root, plan = _plan_for_run(tmp_path)
+    diagnostics = tmp_path / "diagnostics"
+    error = subprocess.CalledProcessError(0xC0000005, ["anki"])
+    monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(accept.subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        accept.run(
+            root,
+            plan,
+            True,
+            source_executable="python",
+            target_executable=None,
+            diagnostics=diagnostics,
+        )
+    assert raised.value is error
+    (report,) = diagnostics.glob("capture-*/report.json")
+    payload = json.loads(report.read_text("utf-8"))
+    assert payload["kind"] == "native_exit"
+    assert payload["exit_code"] == 0xC0000005
+    assert payload["exit_code_hex"] == "0xC0000005"
+    assert payload["scenario"] == "clean"
+    assert payload["mode"] == "server"
+    assert payload["phase"] == "launch"
+
+
+def test_reported_python_error_is_not_treated_as_success(tmp_path, monkeypatch):
+    root, plan = _plan_for_run(tmp_path)
+    diagnostics = tmp_path / "diagnostics"
+    monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
+
+    def fail_after_report(command, *, cwd, **kwargs):
+        (Path(cwd) / "clean.txt").write_text("Python traceback", "utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(accept.subprocess, "run", fail_after_report)
+    with pytest.raises(RuntimeError, match="Python traceback"):
+        accept.run(
+            root,
+            plan,
+            True,
+            source_executable="python",
+            target_executable=None,
+            diagnostics=diagnostics,
+        )
+    (report,) = diagnostics.glob("capture-*/report.json")
+    payload = json.loads(report.read_text("utf-8"))
+    assert payload["kind"] == "result"
+    assert payload["phase"] == "result"
+    assert payload["result"] == "Python traceback"
+    assert (report.parent / "result.txt").read_text("utf-8") == "Python traceback"
+
+
+def test_successful_run_echoes_output_and_removes_capture(tmp_path, monkeypatch, capsys):
+    candidate = make_archive(tmp_path / "candidate.ankiaddon", 260905, 261100)
+    root = tmp_path / "root"
+    root.mkdir()
+    plan = accept.RunPlan(
+        accept.Package(candidate, "", "1.2.3", (260905, 261100)),
+        (accept.Scenario("remove", None, None, "", "1.2.3", (260905, 261100), "source"),),
+        "test",
+    )
+    diagnostics = tmp_path / "diagnostics"
+    monkeypatch.setattr(accept, "profile_argument", lambda *args, **kwargs: None)
+
+    def succeed(command, *, cwd, stdout, stderr, **kwargs):
+        stdout.write(b"stdout line\n")
+        stderr.write(b"stderr line\n")
+        (Path(cwd) / "remove.txt").write_text("ok", "utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(accept.subprocess, "run", succeed)
+    accept.run(
+        root,
+        plan,
+        True,
+        source_executable="python",
+        target_executable=None,
+        diagnostics=diagnostics,
+    )
+    captured = capsys.readouterr()
+    assert "stdout line" in captured.out
+    assert "stderr line" in captured.err
+    assert not list(diagnostics.iterdir())
