@@ -54,6 +54,8 @@ class Package:
 
 @dataclass(frozen=True)
 class Scenario:
+    """Шаг приёмки: archive сверяется после запуска, marker ожидается до него."""
+
     name: str
     archive: Path | None
     locale: str | None
@@ -219,7 +221,7 @@ def recovery_sequence(initial: Package, candidate: Package) -> tuple[Scenario, .
             "ru_RU",
             initial.marker,
             initial.version,
-            candidate.bounds,
+            initial.bounds,
             "source",
         ),
         Scenario(
@@ -246,7 +248,7 @@ def continue_sequence(initial: Package, candidate: Package) -> tuple[Scenario, .
             "ru_RU",
             initial.marker,
             initial.version,
-            candidate.bounds,
+            initial.bounds,
             "source",
         ),
         Scenario(

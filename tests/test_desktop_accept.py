@@ -109,6 +109,8 @@ def test_controlled_variants_keep_candidate_and_use_stand_bounds(tmp_path):
     assert candidate.read_bytes() == original
     assert accept.limits(recovery.scenarios[0].archive) == (260905, -260905)
     assert accept.limits(continued.scenarios[0].archive) == (260905, 260905)
+    assert recovery.scenarios[1].bounds == recovery.scenarios[0].bounds
+    assert continued.scenarios[1].bounds == continued.scenarios[0].bounds
     assert recovery.scenarios[1].host == "source"
     assert recovery.scenarios[2].host == "target"
     assert recovery.scenarios[-1].host == "target"

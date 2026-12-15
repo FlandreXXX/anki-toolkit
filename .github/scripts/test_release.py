@@ -447,6 +447,30 @@ class Publication(unittest.TestCase):
             release.previous_packages()
             self.assertEqual([call.args[0] for call in download.call_args_list], [current])
 
+        # После публикации TAG приёмка сохраняет и последний выпуск строго ниже него.
+        after_publish = [current, published(3), published(2), published(1)]
+
+        def pages_after_publish(path):
+            if path == "releases":
+                return after_publish
+            if path == f"commits/{'2' * 40}/statuses":
+                return [{"context": "ankiweb/v0.0.2/23/d", "state": "success"}]
+            return []
+
+        with (
+            patch.dict(os.environ, ADDON_ID="23"),
+            patch.object(release, "TAG", "v0.0.4"),
+            patch.object(release, "pages", pages_after_publish),
+        ):
+            self.assertEqual(
+                [item[0]["tag_name"] for item in release.predecessor_releases("acceptance")],
+                ["v0.0.4", "v0.0.3", "v0.0.2"],
+            )
+            self.assertEqual(
+                [item[0]["tag_name"] for item in release.predecessor_releases("delivery")],
+                ["v0.0.3", "v0.0.2"],
+            )
+
         with (
             patch.dict(os.environ, ADDON_ID="23"),
             patch.object(release, "TAG", "v0.0.4"),
@@ -490,6 +514,23 @@ class Publication(unittest.TestCase):
             self.assertEqual(release.predecessor_releases("acceptance"), [])
             with self.assertRaisesRegex(ValueError, "подтверждённой доставки"):
                 release.predecessor_releases("delivery")
+
+    def test_release_list_is_retried_until_stable_and_fails_when_unstable(self):
+        first = [{"tag_name": "v0.0.1", "draft": False, "prerelease": False, "assets": []}]
+        second = [
+            {"tag_name": "v0.0.2", "draft": False, "prerelease": False, "assets": []},
+            *first,
+        ]
+        with patch.object(release, "pages", side_effect=[first, second, second, second]):
+            self.assertEqual(
+                [item["tag_name"] for item in release.stable_releases()],
+                ["v0.0.2", "v0.0.1"],
+            )
+        with (
+            patch.object(release, "pages", side_effect=[first, second] * 3),
+            self.assertRaisesRegex(ValueError, "менялся"),
+        ):
+            list(release.stable_releases())
 
     def test_retry_after_main_moves_requires_latest_release_and_exact_bytes(self):
         tags = [{"name": release.TAG, "commit": {"sha": "original"}}]

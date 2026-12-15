@@ -89,8 +89,30 @@ def stable(tag):
     return True
 
 
+def release_snapshot():
+    def signature(items):
+        return [
+            (
+                item.get("tag_name"),
+                item.get("draft"),
+                item.get("prerelease"),
+                item.get("target_commitish"),
+                item.get("immutable"),
+                tuple((asset.get("name"), asset.get("digest")) for asset in item.get("assets", ())),
+            )
+            for item in items
+        ]
+
+    for _ in range(3):
+        first = list(pages("releases"))
+        second = list(pages("releases"))
+        if signature(first) == signature(second):
+            return second
+    raise ValueError("Список выпусков менялся во время чтения")
+
+
 def stable_releases():
-    for item in pages("releases"):
+    for item in release_snapshot():
         if stable(item["tag_name"]):
             if item.get("prerelease"):
                 raise ValueError("Стабильный тег занят предварительным выпуском")
@@ -288,6 +310,7 @@ def predecessor_releases(goal):
     identifier = os.environ.get("ADDON_ID")
     selected = []
     delivered = False
+    below_added = False
     for index, release in enumerate(published):
         tag = release["tag_name"]
         name = f"anki-toolkit-{tag[1:]}.ankiaddon"
@@ -302,8 +325,11 @@ def predecessor_releases(goal):
             confirmed = delivery_state(sha, context) == "success"
             if confirmed and release.get("immutable") is not True:
                 raise ValueError("Не подтверждена неизменяемость выпуска AnkiWeb")
-        if not index or confirmed:
+        below = identifier and semver(tag) < limit
+        if not index or confirmed or (below and not below_added):
             selected.append((release, name, digest))
+        if below:
+            below_added = True
         delivered = delivered or confirmed
         if not identifier or confirmed:
             break
