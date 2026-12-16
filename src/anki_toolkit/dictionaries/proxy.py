@@ -312,29 +312,33 @@ def _same_ip(host: str, candidate: str) -> bool:
         return False
 
 
-def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
+def _idna_name(value: str) -> str | None:
     try:
-        name = host.encode("idna").decode("ascii").lower().rstrip(".")
+        return value.encode("idna").decode("ascii")
     except UnicodeError:
+        return None
+
+
+def _system_bypass_entry(name: str, port: int, item: str) -> bool:
+    pattern, expected = _split_host_port(item.strip().lower())
+    if expected is not None and expected != port:
         return False
-    for item in exceptions:
-        pattern, expected = _split_host_port(item.strip().lower())
-        if expected is not None and expected != port:
-            continue
-        if pattern == _LOCAL and "." not in name and ":" not in name:
-            return True
-        if "/" in pattern and _in_subnet(name, pattern):
-            return True
-        if _same_ip(name, pattern):
-            return True
-        if pattern:
-            try:
-                pattern = pattern.encode("idna").decode("ascii")
-            except UnicodeError:
-                continue
-            if fnmatchcase(name, pattern.rstrip(".")):
-                return True
-    return False
+    if pattern == _LOCAL and "." not in name and ":" not in name:
+        return True
+    if "/" in pattern and _in_subnet(name, pattern):
+        return True
+    if _same_ip(name, pattern):
+        return True
+    pattern = _idna_name(pattern)
+    return pattern is not None and fnmatchcase(name, pattern.rstrip("."))
+
+
+def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
+    encoded_name = _idna_name(host)
+    if encoded_name is None:
+        return False
+    name = encoded_name.lower().rstrip(".")
+    return any(_system_bypass_entry(name, port, item) for item in exceptions)
 
 
 def _split_host_port(item: str) -> tuple[str, int | None]:
@@ -356,34 +360,32 @@ def _split_host_port(item: str) -> tuple[str, int | None]:
     return item, None
 
 
+def _bypass_entry(name: str, port: int, raw: str) -> bool:
+    item = raw.strip().lower()
+    if not item:
+        return False
+    if item == "*":
+        return True
+    candidate, expected_port = _split_host_port(item)
+    if expected_port is not None and expected_port != port:
+        return False
+    candidate = candidate.removeprefix("*.").lstrip(".")
+    if not candidate or candidate == _LOCAL:
+        return False
+    candidate = candidate.rstrip(".")
+    if _same_ip(name, candidate):
+        return True
+    candidate = _idna_name(candidate)
+    return candidate is not None and (name == candidate or name.endswith("." + candidate))
+
+
 def _bypass(host: str, port: int, value: str) -> bool:
     """Сопоставление NO_PROXY: регистр, ведущая точка, порт, IPv6 в скобках и «*»."""
-    try:
-        name = host.encode("idna").decode("ascii").lower().rstrip(".")
-    except UnicodeError:
+    encoded_name = _idna_name(host)
+    if encoded_name is None:
         return False
-    for raw in value.split(","):
-        item = raw.strip().lower()
-        if not item:
-            continue
-        if item == "*":
-            return True
-        candidate, expected_port = _split_host_port(item)
-        if expected_port is not None and expected_port != port:
-            continue
-        candidate = candidate.removeprefix("*.").lstrip(".")
-        if not candidate or candidate == _LOCAL:
-            continue
-        candidate = candidate.rstrip(".")
-        if _same_ip(name, candidate):
-            return True
-        try:
-            candidate = candidate.encode("idna").decode("ascii")
-        except UnicodeError:
-            continue
-        if name == candidate or name.endswith("." + candidate):
-            return True
-    return False
+    name = encoded_name.lower().rstrip(".")
+    return any(_bypass_entry(name, port, raw) for raw in value.split(","))
 
 
 def _proxy_host(hostname: str | None) -> str:
