@@ -1626,8 +1626,10 @@ def test_mac_settings_obey_deadline_and_cancel(monkeypatch: pytest.MonkeyPatch) 
 
     process = Process()
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    deadline = monotonic() - 1
+    operation = Operation()
     with pytest.raises(TimeoutError):
-        proxy_policy._run_limited(["scutil"], monotonic() - 1, Operation())
+        proxy_policy._run_limited(["scutil"], deadline, operation)
     assert process.returncode == -9
 
     process = Process()
@@ -1637,15 +1639,17 @@ def test_mac_settings_obey_deadline_and_cancel(monkeypatch: pytest.MonkeyPatch) 
         return process.polls >= cancel_after
 
     operation = Operation(cancelled=cancelled)
+    deadline = monotonic() + 5
     with pytest.raises(DictionaryError) as failure:
-        proxy_policy._run_limited(["scutil"], monotonic() + 5, operation)
+        proxy_policy._run_limited(["scutil"], deadline, operation)
     assert failure.value.kind == ErrorKind.CANCELLED
     assert process.returncode == -9
 
     monkeypatch.setattr(proxy_policy.sys, "platform", "darwin")
     monkeypatch.setattr(proxy_policy, "_mac_settings", lambda deadline, operation: _raise_timeout())
+    deadline = monotonic() + 1
     with pytest.raises(DictionaryError, match="время загрузки"):
-        proxy_policy.select("dictionary.example", 443, deadline=monotonic() + 1)
+        proxy_policy.select("dictionary.example", 443, deadline=deadline)
 
 
 def _raise_timeout() -> str:
