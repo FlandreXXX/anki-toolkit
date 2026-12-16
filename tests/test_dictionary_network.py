@@ -2459,11 +2459,14 @@ def test_mac_settings_limit_pending_processes(monkeypatch: pytest.MonkeyPatch) -
         return process
 
     monkeypatch.setattr(subprocess, "Popen", start)
+    deadline = monotonic() + 0.05
+    operation = Operation()
     with pytest.raises(TimeoutError):
-        proxy_policy._run_limited(["scutil"], monotonic() + 0.05, Operation())
+        proxy_policy._run_limited(["scutil"], deadline, operation)
     assert process in proxy_policy._PENDING
+    second_deadline = monotonic() + 0.05
     with pytest.raises(TimeoutError):
-        proxy_policy._run_limited(["scutil"], monotonic() + 0.05, Operation())
+        proxy_policy._run_limited(["scutil"], second_deadline, operation)
     assert spawned == [process]
     process.completed = True
     proxy_policy._reap_settings()

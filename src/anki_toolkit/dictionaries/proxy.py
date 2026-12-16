@@ -236,50 +236,90 @@ def _mac_route(settings: _Settings) -> tuple[str | None, bool, bool, bool]:
 def _mac_policy(output: str, *, use_route: bool = True, use_bypass: bool = True) -> _Settings:
     if "<dictionary>" not in output:
         raise ValueError
+    values, exceptions, scopes = _mac_scan(output)
+    settings = _settings_from_mac(values, exceptions)
+    _mac_validate_scopes(scopes, settings, use_route=use_route, use_bypass=use_bypass)
+    return settings
+
+
+def _mac_scan(output: str) -> tuple[dict[str, str], list[str], dict[tuple[str, str], _MacScope]]:
     values: dict[str, str] = {}
     exceptions: list[str] = []
     scopes: dict[tuple[str, str], _MacScope] = {}
     for path, key, value in _mac_entries(output):
-        if path == ("",):
-            if key not in _MAC_SECTIONS and not value.endswith("{"):
-                values[key] = value
-            continue
-        if path == ("", "ExceptionsList") and key.isdecimal():
-            exceptions.append(value)
-            continue
-        if len(path) < 2 or path[0] != "" or path[1] not in _MAC_SECTIONS:
-            continue
-        section = path[1]
-        if len(path) == 2:
-            if value.endswith("{"):
-                scopes.setdefault((section, key), _MacScope())
-            continue
-        if len(path) == 3:
-            scope = scopes.setdefault((section, path[2]), _MacScope())
-            if value.endswith("{"):
-                continue
-            if key == "ExcludeSimpleHostnames":
-                scope.simple = value == "1"
-            elif key in _MAC_KEYS:
-                scope.values[key] = value
-            continue
-        if len(path) == 4 and path[3] == "ExceptionsList" and key.isdecimal():
-            scopes.setdefault((section, path[2]), _MacScope()).exceptions.append(value)
-    settings = _settings_from_mac(values, exceptions)
+        _mac_collect(path, key, value, values, exceptions, scopes)
+    return values, exceptions, scopes
+
+
+def _mac_collect(
+    path: tuple[str, ...],
+    key: str,
+    value: str,
+    values: dict[str, str],
+    exceptions: list[str],
+    scopes: dict[tuple[str, str], _MacScope],
+) -> None:
+    if path == ("",):
+        if key not in _MAC_SECTIONS and not value.endswith("{"):
+            values[key] = value
+        return
+    if path == ("", "ExceptionsList") and key.isdecimal():
+        exceptions.append(value)
+        return
+    if path[0] == "" and len(path) > 1 and path[1] in _MAC_SECTIONS:
+        _mac_collect_scope(path, key, value, scopes)
+
+
+def _mac_collect_scope(
+    path: tuple[str, ...],
+    key: str,
+    value: str,
+    scopes: dict[tuple[str, str], _MacScope],
+) -> None:
+    section = path[1]
+    if len(path) == 2:
+        if value.endswith("{"):
+            scopes.setdefault((section, key), _MacScope())
+        return
+    if len(path) not in (3, 4):
+        return
+    scope = scopes.setdefault((section, path[2]), _MacScope())
+    if len(path) == 4:
+        if path[3] == "ExceptionsList" and key.isdecimal():
+            scope.exceptions.append(value)
+        return
+    if value.endswith("{"):
+        return
+    if key == "ExcludeSimpleHostnames":
+        scope.simple = value == "1"
+    elif key in _MAC_KEYS:
+        scope.values[key] = value
+
+
+def _mac_scope_settings(scope: _MacScope) -> _Settings:
+    values = dict(scope.values)
+    if scope.simple:
+        values["ExcludeSimpleHostnames"] = "1"
+    return _settings_from_mac(values, list(scope.exceptions))
+
+
+def _mac_validate_scopes(
+    scopes: dict[tuple[str, str], _MacScope],
+    settings: _Settings,
+    *,
+    use_route: bool,
+    use_bypass: bool,
+) -> None:
     route = _mac_route(settings)
     bypass = frozenset(settings.exceptions)
     for scope in scopes.values():
-        scope_values = dict(scope.values)
-        if scope.simple:
-            scope_values["ExcludeSimpleHostnames"] = "1"
-        scoped = _settings_from_mac(scope_values, list(scope.exceptions))
+        scoped = _mac_scope_settings(scope)
         if _mac_route(scoped) == (None, False, False, False):
             continue
         if use_route and _mac_route(scoped) != route:
             raise _unsupported()
         if use_bypass and frozenset(scoped.exceptions) != bypass:
             raise _unsupported()
-    return settings
 
 
 def _settings_from_mac(values: dict[str, str], exceptions: list[str]) -> _Settings:
