@@ -14,8 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from select import select
-from threading import BoundedSemaphore, Event, Thread
-from time import monotonic
+from threading import BoundedSemaphore, Event, Lock, Thread
+from time import monotonic, sleep
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -89,7 +89,9 @@ class _TLSServer:
 
             def get_request(self):
                 sock, address = super().get_request()
+                sock.settimeout(5)
                 wrapped = server.context.wrap_socket(sock, server_side=True)
+                wrapped.settimeout(None)
                 return wrapped, address
 
             def handle_error(self, request, client_address) -> None:
@@ -525,32 +527,50 @@ def test_hung_interpreter_and_started_dns(monkeypatch: pytest.MonkeyPatch) -> No
         network._resolve("localhost", 443, deadline, op)
 
 
-def test_parallel_dns_workers_are_reaped(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_parallel_dns_workers_are_reaped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     real = subprocess.Popen
     workers = []
+    lock = Lock()
+    four_started = Event()
+    start_count = 0
 
     def start(*args, **kwargs):
+        nonlocal start_count
         process = real(*args, **kwargs)
-        workers.append(process)
-        assert sum(p.poll() is None for p in workers) <= 4
+        with lock:
+            workers.append(process)
+            start_count += 1
+            if start_count == 4:
+                four_started.set()
         return process
 
     def resolve(_: int):
-        deadline = monotonic() + 0.5
-        op = Operation()
-        with pytest.raises(DictionaryError):
-            network._resolve("localhost", 443, deadline, op)
+        return network._resolve("localhost", 443, monotonic() + 5, Operation())
 
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "Popen", start)
+        release_file = tmp_path / "release-dns-workers"
+        patch.setenv("ANKI_TOOLKIT_TEST_DNS_RELEASE", str(release_file))
         patch.setattr(
             network,
             "_DNS_QUERY",
-            "import sys,time;sys.stderr.write('ready');sys.stderr.flush();time.sleep(30)",
+            "import json,os,sys,time;sys.stderr.write('ready');sys.stderr.flush();"
+            "path=os.environ['ANKI_TOOLKIT_TEST_DNS_RELEASE'];"
+            'exec("while not os.path.exists(path): time.sleep(.01)");'
+            "sys.stdout.write(json.dumps({'addresses': [[2,1,6,'localhost',"
+            "['127.0.0.1',443,0,0]]]}))",
         )
         with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(resolve, range(16)))
-    assert len(workers) > 4
+            futures = [pool.submit(resolve, index) for index in range(16)]
+            try:
+                assert four_started.wait(2)
+                sleep(0.1)
+                with lock:
+                    assert start_count == 4
+            finally:
+                release_file.write_text("release", "utf8")
+            results = [future.result(timeout=10) for future in futures]
+    assert len(results) == 16
     assert all(worker.poll() is not None for worker in workers)
     assert network._resolve("localhost", 443, monotonic() + 5, Operation())
 
@@ -654,6 +674,76 @@ def test_tcp_cause_keeps_errno(monkeypatch: pytest.MonkeyPatch) -> None:
     cause = failure.value.__cause__
     assert isinstance(cause, ConnectionRefusedError)
     assert cause.errno == errno.ECONNREFUSED
+
+
+def test_socket_creation_failure_retries_next_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Socket:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    rows: list[network._AddressInfo] = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443)),
+    ]
+    created: list[Socket] = []
+    attempted = []
+
+    def create(family, *_args):
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "IPv6 unavailable")
+        sock = Socket()
+        created.append(sock)
+        return sock
+
+    monkeypatch.setattr(network.socket, "socket", create)
+    monkeypatch.setattr(
+        network, "_connect", lambda _sock, address, *_args: attempted.append(address)
+    )
+    result = network._connect_addresses(
+        rows,
+        monotonic() + 1,
+        Operation(),
+        timeout_message="тайм-аут",
+        failure_message="отказ",
+    )
+    assert result is created[0]
+    assert attempted == [rows[1][4]]
+
+
+def test_http_tunnel_accepts_interim_responses() -> None:
+    client, server = socket.socketpair()
+    failures: list[BaseException] = []
+
+    def reply() -> None:
+        try:
+            with server:
+                request = bytearray()
+                while not request.endswith(b"\r\n\r\n"):
+                    request.extend(server.recv(1024))
+                server.sendall(
+                    b"HTTP/1.1 100 Continue\r\n\r\n"
+                    b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+                    b"HTTP/1.1 200 Connection Established\r\n\r\n"
+                )
+        except BaseException as error:
+            failures.append(error)
+
+    worker = Thread(target=reply, daemon=True)
+    worker.start()
+    with client:
+        network._http_tunnel(
+            client,
+            "8.8.8.8",
+            443,
+            proxy_policy.Proxy("http", "proxy.example", 80),
+            monotonic() + 2,
+            Operation(),
+        )
+    worker.join(2)
+    assert not worker.is_alive()
+    assert not failures
 
 
 def test_proxy_tunnel_transport_failure_retries_next_proxy_address(
@@ -1162,9 +1252,9 @@ def test_unreachable_proxy_has_no_direct_fallback(
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         closed_port = probe.getsockname()[1]
-    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{closed_port}")
-    with pytest.raises(DictionaryError) as failure:
-        fetch(f"https://dictionary.example:{tls_server.port}/ok")
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{closed_port}")
+        with pytest.raises(DictionaryError) as failure:
+            fetch(f"https://dictionary.example:{tls_server.port}/ok")
     assert failure.value.kind == ErrorKind.NETWORK
     assert failure.value.message == "Не удалось подключиться к прокси."
     assert not tls_server.requests
@@ -1495,8 +1585,8 @@ def test_proxy_failure_preserves_installed_dictionary(
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         closed_port = probe.getsockname()[1]
-    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{closed_port}")
-    result = service.update("demo")
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{closed_port}")
+        result = service.update("demo")
     assert result.result is None
     assert result.check.status == "unknown"
     assert result.check.error == {
@@ -1544,6 +1634,10 @@ def test_proxy_bypass_and_parsing_rules() -> None:
     assert proxy_policy._bypass("dictionary.example", 443, "dictionary.example:443")
     assert not proxy_policy._bypass("dictionary.example", 443, "dictionary.example:8443")
     assert proxy_policy._bypass("::1", 443, "[::1]:443")
+    assert proxy_policy._bypass("2001:4860:4860::8888", 443, "[2001:4860:4860:0:0:0:0:8888]:443")
+    assert proxy_policy._system_bypass(
+        "2001:4860:4860::8888", 443, ("[2001:4860:4860:0:0:0:0:8888]:443",)
+    )
     assert not proxy_policy._bypass("dictionary.example", 443, "other.example")
     assert proxy_policy._parse("socks5://user:pass@proxy.example:1080") == proxy_policy.Proxy(
         "socks5", "proxy.example", 1080, "user", "pass"

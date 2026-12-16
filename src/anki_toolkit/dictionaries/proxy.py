@@ -299,6 +299,13 @@ def _in_subnet(host: str, pattern: str) -> bool:
         return False
 
 
+def _same_ip(host: str, candidate: str) -> bool:
+    try:
+        return ip_address(host) == ip_address(candidate)
+    except ValueError:
+        return False
+
+
 def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
     name = host.lower().rstrip(".")
     for item in exceptions:
@@ -308,6 +315,8 @@ def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
         if pattern == _LOCAL and "." not in name and ":" not in name:
             return True
         if "/" in pattern and _in_subnet(name, pattern):
+            return True
+        if _same_ip(name, pattern):
             return True
         if pattern and fnmatchcase(name, pattern.rstrip(".")):
             return True
@@ -349,7 +358,7 @@ def _bypass(host: str, port: int, value: str) -> bool:
         if not candidate or candidate == _LOCAL:
             continue
         candidate = candidate.rstrip(".")
-        if name == candidate or name.endswith("." + candidate):
+        if _same_ip(name, candidate) or name == candidate or name.endswith("." + candidate):
             return True
     return False
 

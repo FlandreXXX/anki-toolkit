@@ -233,6 +233,7 @@ def _is_public_https_target(target: str) -> bool:
     return (
         port == 443
         and address.is_global
+        and not getattr(address, "is_site_local", False)
         and not address.is_multicast
         and not address.is_reserved
         and getattr(address, "ipv4_mapped", None) is None

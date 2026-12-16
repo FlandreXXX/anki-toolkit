@@ -440,7 +440,11 @@ def _connect_addresses(
         operation.check()
         if time.monotonic() >= deadline:
             raise _network(timeout_message)
-        sock = socket.socket(family, kind, protocol)
+        try:
+            sock = socket.socket(family, kind, protocol)
+        except OSError as error:
+            last_error = error
+            continue
         try:
             _connect(sock, address, deadline, operation)
         except DictionaryError:
@@ -519,10 +523,10 @@ def _authority(address: str, port: int) -> str:
     return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
 
 
-def _recv_headers(sock: socket.socket, deadline: float, operation: Operation) -> bytes:
+def _recv_headers(sock: socket.socket, deadline: float, operation: Operation, limit: int) -> bytes:
     data = bytearray()
     while not data.endswith(b"\r\n\r\n"):
-        if len(data) >= 8192:
+        if len(data) >= limit:
             raise _network(_PROXY_TUNNEL)
         data.extend(
             _recv_exact(
@@ -559,16 +563,22 @@ def _http_tunnel(
         timeout_message=_PROXY_TUNNEL_TIMEOUT,
         failure_message=_PROXY_TUNNEL,
     )
-    raw = _recv_headers(sock, deadline, operation)
-    status_line = raw.split(b"\r\n", 1)[0]
-    match = re.fullmatch(rb"HTTP/1\.[01] (\d{3}) [\t\x20-\x7e\x80-\xff]*", status_line)
-    if not match:
-        raise _network(_PROXY_TUNNEL)
-    status = int(match[1])
-    if status == 407:
-        raise _network(_PROXY_AUTH)
-    if not 200 <= status < 300:
-        raise _network(_PROXY_TUNNEL)
+    remaining = 8192
+    while True:
+        raw = _recv_headers(sock, deadline, operation, remaining)
+        remaining -= len(raw)
+        status_line = raw.split(b"\r\n", 1)[0]
+        match = re.fullmatch(rb"HTTP/1\.[01] (\d{3}) [\t\x20-\x7e\x80-\xff]*", status_line)
+        if not match:
+            raise _network(_PROXY_TUNNEL)
+        status = int(match[1])
+        if 100 <= status < 200 and status != 101:
+            continue
+        if status == 407:
+            raise _network(_PROXY_AUTH)
+        if not 200 <= status < 300:
+            raise _network(_PROXY_TUNNEL)
+        return
 
 
 def _socks5_auth(

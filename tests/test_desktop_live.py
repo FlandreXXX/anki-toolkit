@@ -72,6 +72,7 @@ def load_live_driver(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     [
         ("8.8.8.8:443", True),
         ("[2606:4700:4700::1111]:443", True),
+        ("[fec0::1]:443", False),
         ("192.0.2.1:443", False),
         ("127.0.0.1:443", False),
         ("169.254.1.1:443", False),

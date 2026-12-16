@@ -114,7 +114,10 @@ def _verify_tls_waits(network, context):
                 assert not cancel
             else:
                 raise AssertionError("TLS завершился без ответа сервера")
-            assert received() and time.monotonic() - start < 2
+            elapsed = time.monotonic() - start
+            assert received() and elapsed < 2
+            if not cancel:
+                assert elapsed >= 0.2
 
 
 def _run_dialog(dialog) -> dict:
@@ -252,6 +255,17 @@ def _exercise(dialog, current):
         original_send(name, data)
 
     dialog._send = record_send
+    install_requests: list[dict] = []
+    original_dispatch = dialog._dispatch
+
+    def capture_install(command: str):
+        if command.startswith("anki-toolkit:"):
+            request = json.loads(command.removeprefix("anki-toolkit:"))
+            if request.get("action") == "install":
+                install_requests.append(request)
+        return original_dispatch(command)
+
+    dialog._dispatch = capture_install
     service = dialog.model.service
     worker_errors: list[dict] = []
     original_finish = dialog._finish
@@ -290,6 +304,7 @@ def _exercise(dialog, current):
     )
     for source_id in SOURCES:
         replies.clear()
+        request_count = len(install_requests)
         current.action = f"install:{source_id}"
         _note(f"click-install:{source_id}")
         status = _click_install(web, source_id)
@@ -298,19 +313,20 @@ def _exercise(dialog, current):
 
         # Ответ установки приходит до обновления списка на странице.
         _wait_until(
-            lambda target=source_id: any(
-                not reply.get("ok")
-                or (
-                    isinstance(reply.get("value"), dict)
-                    and reply["value"].get("installation", {}).get("source", {}).get("id") == target
-                )
-                for reply in replies
-            ),
+            lambda count=request_count: len(install_requests) > count,
+            30,
+        )
+        rid = install_requests[request_count]["id"]
+        _wait_until(
+            lambda request_id=rid: any(reply.get("id") == request_id for reply in replies),
             300,
         )
-        errors = [item for item in replies if not item.get("ok")]
-        if errors:
-            raise RuntimeError(f"Установка {source_id} завершилась ошибкой: {errors}")
+        reply = next(item for item in replies if item.get("id") == rid)
+        if not reply.get("ok"):
+            raise RuntimeError(f"Установка {source_id} завершилась ошибкой: {reply}")
+        actual_source = reply.get("value", {}).get("installation", {}).get("source", {}).get("id")
+        if actual_source != source_id:
+            raise AssertionError(f"Установка вернула источник {actual_source}: {reply}")
         _wait_until(
             lambda target=source_id: (
                 not dialog.jobs
@@ -376,6 +392,8 @@ def _exercise(dialog, current):
         updates[source] = {"check": status, "result": result["status"] if result else None}
         updates[source]["scenario"] = _update_scenario(status, result)
         verified = _background(service.verify, source).archive.sha256
+        if result:
+            assert verified == result["installation"]["archive"]["sha256"]
         if status == "current":
             assert verified == evidence[source]["archive_sha256"]
         evidence[source]["updated_sha256"] = verified
@@ -384,7 +402,13 @@ def _exercise(dialog, current):
     repeat = request("install", "kanjium")
     assert repeat["status"] in {"installed", "unchanged"}
     for source_id, item in evidence.items():
-        assert _background(service.verify, source_id).archive.sha256 == item["updated_sha256"]
+        verified = _background(service.verify, source_id).archive.sha256
+        expected = (
+            repeat["installation"]["archive"]["sha256"]
+            if source_id == "kanjium"
+            else item["updated_sha256"]
+        )
+        assert verified == expected
     _note("repeat-install-done")
     return {
         "runtime": {
