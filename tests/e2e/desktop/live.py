@@ -345,6 +345,30 @@ def _verify_routes(routes: list[dict], observer: _RecordingProxy | None) -> None
             raise AssertionError("Адрес соединения не входит в проверенный ответ DNS")
 
 
+def _verify_embedded_regression(payload: dict) -> None:
+    embedded = payload.get("embedded_regression")
+    if not isinstance(embedded, dict) or not isinstance(embedded.get("variants"), dict):
+        raise AssertionError("Live-отчёт не содержит проверки без пригодного интерпретатора")
+    runtime = payload.get("runtime", {})
+    routes = payload.get("routes", [])
+    actions = {route.get("action") for route in routes if isinstance(route, dict)}
+    for name in ("empty", "missing", "unusable"):
+        variant = embedded["variants"].get(name)
+        if (
+            not isinstance(variant, dict)
+            or not variant.get("ok")
+            or not variant.get("addresses")
+            or f"embedded:{name}" not in actions
+        ):
+            raise AssertionError(f"Не подтверждена работа без интерпретатора: {name}")
+        if runtime.get("platform") == "win32":
+            system_dns = variant.get("system_dns")
+            if not isinstance(system_dns, list) or not any(
+                isinstance(row, dict) and _hostname(str(row.get("host", ""))) for row in system_dns
+            ):
+                raise AssertionError(f"Не подтверждён системный resolver: {name}")
+
+
 def _hostname(host: str) -> bool:
     name = host.rstrip(".")
     if not name or ":" in name or all(char in "0123456789." for char in name):
@@ -368,7 +392,7 @@ def _run_mode(
     workroot: Path,
     timeout: float,
     keep_workdir: bool,
-    upstream: str | None,
+    upstream_proxy: str | None,
 ) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     work: Path | None = None
@@ -387,12 +411,16 @@ def _run_mode(
         "profile": {"base": None, "name": PROFILE},
         "proxy_route": {
             "observer": None,
-            "upstream": upstream if mode == "proxy" else None,
+            "upstream": None,
         },
         "phase_install": {},
         "phase_run": {},
     }
     try:
+        evidence["stage"] = "upstream"
+        upstream = _upstream_proxy(upstream_proxy) if mode == "proxy" else None
+        evidence["proxy_route"]["upstream"] = upstream
+        evidence["stage"] = "prepare"
         work = Path(tempfile.mkdtemp(prefix=mode + "-", dir=workroot))
         base = work / "base"
         evidence["profile"]["base"] = str(base)
@@ -464,19 +492,7 @@ def _run_mode(
                 raise AssertionError(
                     f"Версия {name} {actual} расходится с закреплением {expected_version}"
                 )
-        if runtime.get("executable") != "":
-            raise AssertionError(
-                "Приёмка требует официальную сборку Anki без отдельного интерпретатора: "
-                f"sys.executable={runtime.get('executable')!r}"
-            )
-        system_dns = payload.get("system_dns")
-        if not isinstance(system_dns, list) or not any(
-            isinstance(row, dict) and _hostname(str(row.get("host", ""))) for row in system_dns
-        ):
-            raise AssertionError(
-                "Не подтверждено разрешение имени системным резолвером "
-                "без отдельного интерпретатора"
-            )
+        _verify_embedded_regression(payload)
         phases = payload.get("progress_phases", {})
         for action in ("install:kanjium", "install:jmdict"):
             observed = phases.get(action, []) if isinstance(phases, dict) else []
@@ -635,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
                 workroot=workroot,
                 timeout=args.timeout,
                 keep_workdir=args.keep_workdir,
-                upstream=_upstream_proxy(args.upstream_proxy) if mode == "proxy" else None,
+                upstream_proxy=args.upstream_proxy,
             )
             print(
                 json.dumps({"mode": mode, "ok": evidence["ok"], "output": str(output)}), flush=True

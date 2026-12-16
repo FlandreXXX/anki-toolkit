@@ -11,14 +11,22 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from ipaddress import ip_address, ip_network
+from threading import Lock
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from .model import DictionaryError, ErrorKind, Operation
+from .processes import POLL as _POLL
+from .processes import reap as _reap_processes
+from .processes import stop as _stop
 
 _LOCAL = "<local>"
-_POLL = 0.05
 _SETTINGS_TIMEOUT = 8.0
+_WINHTTP_AUTO_DETECT = 3
+_WINHTTP_AUTODETECTION_FAILED = 12180
+_MAC_UNSUPPORTED = {"__SCOPED__", "__SERVICES__", "__SUPPLEMENTAL__"}
+_PENDING: set[subprocess.Popen[str]] = set()
+_PENDING_LOCK = Lock()
 
 type ProxyScheme = Literal["http", "socks5"]
 
@@ -108,21 +116,67 @@ def _windows_policy(raw: str, bypass: str, *, detect: bool = False, pac: bool = 
         route = routes.get("https")
         if route is None and "socks" in routes:
             socks = True  # Версия SOCKS в системной настройке не указана.
-    return _Settings(route, tuple(bypass.split(";")), pac, detect, socks)
+    wpad = detect and not pac and route is None and not socks and _windows_wpad()
+    return _Settings(route, tuple(bypass.split(";")), pac, wpad, socks)
+
+
+def _windows_wpad() -> bool:
+    """Проверить фактическую WPAD-политику через WinHTTP, а не флаг её включения."""
+    if sys.platform != "win32":
+        return False
+    winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
+    detect = winhttp.WinHttpDetectAutoProxyConfigUrl
+    detect.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+    detect.restype = ctypes.c_int
+    url = ctypes.c_void_p()
+    if detect(_WINHTTP_AUTO_DETECT, ctypes.byref(url)):
+        found = bool(url.value)
+        if url.value:
+            ctypes.windll.kernel32.GlobalFree(url)
+        return found
+    code = ctypes.get_last_error()
+    if code == _WINHTTP_AUTODETECTION_FAILED:
+        return False
+    raise OSError(code)
 
 
 def _mac_policy(output: str) -> _Settings:
-    values = {}
-    exceptions = []
-    for line in output.splitlines():
-        key, sep, value = line.strip().partition(" : ")
-        if sep:
-            if key.isdecimal():
-                exceptions.append(value)
-            else:
-                values[key] = value
     if "<dictionary>" not in output:
         raise ValueError
+    values: dict[str, str] = {}
+    exceptions: list[str] = []
+    stack = [""]
+    unsupported = False
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("<dictionary>") and line.endswith("{"):
+            stack = [""]
+            continue
+        if line == "}":
+            if len(stack) > 1:
+                stack.pop()
+            continue
+        key, sep, value = line.partition(" : ")
+        if not sep:
+            continue
+        value = value.strip()
+        if value.endswith("{"):
+            if key in _MAC_UNSUPPORTED or (len(stack) > 1 and stack[1] in _MAC_UNSUPPORTED):
+                unsupported = True
+            stack.append(key)
+            continue
+        if len(stack) == 1:
+            values[key] = value
+            if key in _MAC_UNSUPPORTED:
+                unsupported = True
+        elif len(stack) == 2 and stack[1] == "ExceptionsList" and key.isdecimal():
+            exceptions.append(value)
+        elif len(stack) > 1 and stack[1] in _MAC_UNSUPPORTED:
+            unsupported = True
+    if unsupported:
+        raise _unsupported()
     if values.get("ExcludeSimpleHostnames") == "1":
         exceptions.append(_LOCAL)
     route = None
@@ -152,11 +206,12 @@ def _settings(deadline: float, operation: Operation) -> _Settings:
 
 
 def _mac_settings(deadline: float, operation: Operation) -> str:
-    return _run_limited(["/usr/sbin/scutil", "--proxy"], deadline, operation)
+    return _run_limited(["/usr/sbin/scutil", "-d", "--proxy"], deadline, operation)
 
 
 def _run_limited(command: list[str], deadline: float, operation: Operation) -> str:
     operation.check()
+    _reap_settings()
     with tempfile.TemporaryFile("w+") as output:
         process = subprocess.Popen(command, stdout=output, stderr=subprocess.DEVNULL, text=True)
         try:
@@ -170,12 +225,15 @@ def _run_limited(command: list[str], deadline: float, operation: Operation) -> s
             if process.returncode:
                 raise subprocess.CalledProcessError(process.returncode, command)
         finally:
-            if process.poll() is None:
-                process.kill()
-                with suppress(OSError, subprocess.TimeoutExpired):
-                    process.wait(timeout=0.2)
+            if process.returncode is None and not _stop(process):
+                with _PENDING_LOCK:
+                    _PENDING.add(process)
         output.seek(0)
         return output.read()
+
+
+def _reap_settings() -> None:
+    _reap_processes(_PENDING, _PENDING_LOCK)
 
 
 def _in_subnet(host: str, pattern: str) -> bool:

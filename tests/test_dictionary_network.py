@@ -1471,6 +1471,7 @@ def test_proxy_environment_empty_value_and_system_fallbacks(
 
 def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(proxy_policy, "_windows_wpad", lambda: True)
     monkeypatch.setattr(
         proxy_policy,
         "_windows_settings",
@@ -1492,6 +1493,108 @@ def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(proxy_policy, "_windows_settings", lambda selected=settings: selected)
         with pytest.raises(DictionaryError):
             proxy_policy.select("other.invalid", 443)
+    monkeypatch.setattr(proxy_policy, "_windows_wpad", lambda: False)
+    monkeypatch.setattr(
+        proxy_policy,
+        "_windows_settings",
+        lambda: proxy_policy._windows_policy("", "", detect=True),
+    )
+    assert proxy_policy.select("other.invalid", 443) is None
+
+
+def test_windows_wpad_detection_distinguishes_inactive_and_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(proxy_policy, "_windows_wpad", lambda: False)
+    inactive = proxy_policy._windows_policy("", "", detect=True)
+    assert inactive.wpad is False
+    monkeypatch.setattr(proxy_policy, "_windows_settings", lambda: inactive)
+    assert proxy_policy.select("dictionary.example", 443) is None
+
+    monkeypatch.setattr(proxy_policy, "_windows_wpad", lambda: True)
+    active = proxy_policy._windows_policy("", "", detect=True)
+    assert active.wpad is True
+    monkeypatch.setattr(proxy_policy, "_windows_settings", lambda: active)
+    with pytest.raises(DictionaryError, match="не поддерживается"):
+        proxy_policy.select("dictionary.example", 443)
+
+    def failed() -> bool:
+        raise OSError(12004)
+
+    monkeypatch.setattr(proxy_policy, "_windows_wpad", failed)
+    monkeypatch.setattr(
+        proxy_policy,
+        "_windows_settings",
+        lambda: proxy_policy._windows_policy("", "", detect=True),
+    )
+    with pytest.raises(DictionaryError, match="определить настройки"):
+        proxy_policy.select("dictionary.example", 443)
+
+
+def test_windows_manual_https_skips_wpad_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected() -> bool:
+        raise AssertionError("WPAD не должен обнаруживаться при ручном HTTPS-прокси")
+
+    monkeypatch.setattr(proxy_policy, "_windows_wpad", unexpected)
+    settings = proxy_policy._windows_policy("https=manual:8443", "", detect=True)
+    assert settings.https == "manual:8443"
+    assert not settings.wpad
+
+
+def test_windows_wpad_detection_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    freed = []
+    last_error = 12180
+
+    class Detect:
+        def __init__(self, result: int, url: int | None) -> None:
+            self.result = result
+            self.url = url
+            self.argtypes: list[object] = []
+            self.restype: object = None
+
+        def __call__(self, flags: int, pointer) -> int:
+            calls.append(flags)
+            if self.url is not None:
+                pointer._obj.value = self.url
+            return self.result
+
+    class WinHttp:
+        def __init__(self, result: int, url: int | None) -> None:
+            self.WinHttpDetectAutoProxyConfigUrl = Detect(result, url)
+
+    monkeypatch.setattr(proxy_policy.sys, "platform", "win32")
+    monkeypatch.setattr(
+        proxy_policy.ctypes,
+        "windll",
+        SimpleNamespace(
+            kernel32=SimpleNamespace(GlobalFree=lambda pointer: freed.append(pointer.value))
+        ),
+        raising=False,
+    )
+
+    def run(result: int, url: int | None, error: int) -> bool | None:
+        nonlocal last_error
+        last_error = error
+        monkeypatch.setattr(
+            proxy_policy.ctypes,
+            "WinDLL",
+            lambda *args, **kwargs: WinHttp(result, url),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            proxy_policy.ctypes, "get_last_error", lambda: last_error, raising=False
+        )
+        try:
+            return proxy_policy._windows_wpad()
+        except OSError as failure:
+            assert failure.args == (error,)
+            return None
+
+    assert run(1, 123, 0) is True
+    assert calls == [3] and freed == [123]
+    assert run(0, None, 12180) is False
+    assert run(0, None, 12004) is None
 
 
 def test_mac_system_routes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1515,6 +1618,36 @@ def test_mac_system_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proxy_policy.select("repository.invalid", 443) == proxy_policy.Proxy("http", "::1", 8080)
     for host in ("dictionary.example", "192.0.2.3", "local"):
         assert proxy_policy.select(host, 443) is None
+
+
+@pytest.mark.parametrize("key", sorted(proxy_policy._MAC_UNSUPPORTED))
+def test_mac_scoped_configuration_is_rejected(key: str) -> None:
+    output = f"""<dictionary> {{
+    HTTPSEnable : 1
+    HTTPSProxy : manual
+    HTTPSPort : 8443
+    {key} : <dictionary> {{
+        0 : <dictionary> {{
+            HTTPSEnable : 0
+        }}
+    }}
+}}"""
+    with pytest.raises(DictionaryError, match="не поддерживается"):
+        proxy_policy._mac_policy(output)
+
+
+def test_mac_settings_request_full_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+
+    def run(command, deadline, operation):
+        calls.append(command)
+        return "<dictionary> {}"
+
+    monkeypatch.setattr(proxy_policy, "_run_limited", run)
+    assert proxy_policy._mac_settings(monotonic() + 5, Operation()) == "<dictionary> {}"
+    assert calls == [["/usr/sbin/scutil", "-d", "--proxy"]]
 
 
 def test_proxy_bypass_edge_cases() -> None:
@@ -1601,6 +1734,7 @@ def test_manual_system_route_survives_wpad_and_pac_is_rejected(
     monkeypatch.setattr(proxy_policy, "_windows_settings", lambda: pac)
     with pytest.raises(DictionaryError, match="не поддерживается"):
         proxy_policy.select("dictionary.example", 443)
+    monkeypatch.setattr(proxy_policy, "_windows_wpad", lambda: True)
     wpad_only = proxy_policy._windows_policy("", "", detect=True)
     monkeypatch.setattr(proxy_policy, "_windows_settings", lambda: wpad_only)
     with pytest.raises(DictionaryError, match="не поддерживается"):
@@ -1611,39 +1745,37 @@ def test_mac_settings_obey_deadline_and_cancel(monkeypatch: pytest.MonkeyPatch) 
     class Process:
         returncode: int | None = None
 
-        def __init__(self) -> None:
+        def __init__(self, *, kill_error: bool = False, complete_on_wait: bool = False) -> None:
             self.polls = 0
+            self.kill_error = kill_error
+            self.complete_on_wait = complete_on_wait
+            self.completed = False
 
         def poll(self) -> int | None:
             self.polls += 1
             return self.returncode
 
         def wait(self, timeout: float) -> int:
+            if self.completed:
+                self.returncode = 0
+                return 0
             raise subprocess.TimeoutExpired("scutil", timeout)
 
         def kill(self) -> None:
-            self.returncode = -9
+            if self.kill_error:
+                raise OSError
+            if self.complete_on_wait:
+                self.completed = True
 
-    process = Process()
+    monkeypatch.setattr(proxy_policy, "_PENDING", set())
+    process = Process(complete_on_wait=True)
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
     deadline = monotonic() - 1
     operation = Operation()
     with pytest.raises(TimeoutError):
         proxy_policy._run_limited(["scutil"], deadline, operation)
-    assert process.returncode == -9
-
-    process = Process()
-    cancel_after = 2
-
-    def cancelled() -> bool:
-        return process.polls >= cancel_after
-
-    operation = Operation(cancelled=cancelled)
-    deadline = monotonic() + 5
-    with pytest.raises(DictionaryError) as failure:
-        proxy_policy._run_limited(["scutil"], deadline, operation)
-    assert failure.value.kind == ErrorKind.CANCELLED
-    assert process.returncode == -9
+    assert process.returncode == 0
+    assert process not in proxy_policy._PENDING
 
     monkeypatch.setattr(proxy_policy.sys, "platform", "darwin")
     monkeypatch.setattr(proxy_policy, "_mac_settings", lambda deadline, operation: _raise_timeout())
@@ -1652,8 +1784,68 @@ def test_mac_settings_obey_deadline_and_cancel(monkeypatch: pytest.MonkeyPatch) 
         proxy_policy.select("dictionary.example", 443, deadline=deadline)
 
 
+@pytest.mark.parametrize("cancel", [True, False])
+@pytest.mark.parametrize("kill_error", [True, False])
+def test_mac_settings_retain_unstopped_process_and_original_error(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool, kill_error: bool
+) -> None:
+    class Process:
+        def __init__(self, kill_error: bool) -> None:
+            self.returncode: int | None = None
+            self.polls = 0
+            self.completed = False
+            self.kill_error = kill_error
+
+        def poll(self) -> int | None:
+            self.polls += 1
+            return self.returncode
+
+        def wait(self, timeout: float) -> int:
+            if self.completed:
+                self.returncode = 0
+                return 0
+            raise subprocess.TimeoutExpired("scutil", timeout)
+
+        def kill(self) -> None:
+            if self.kill_error:
+                raise OSError
+
+    process = Process(kill_error)
+    cancel_after = 2
+
+    def cancelled() -> bool:
+        return process.polls >= cancel_after
+
+    monkeypatch.setattr(proxy_policy, "_PENDING", set())
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    operation = Operation(cancelled=cancelled if cancel else None)
+    deadline = monotonic() + 5 if cancel else monotonic() - 1
+    if cancel:
+        with pytest.raises(DictionaryError) as failure:
+            proxy_policy._run_limited(["scutil"], deadline, operation)
+        assert failure.value.kind == ErrorKind.CANCELLED
+    else:
+        with pytest.raises(TimeoutError):
+            proxy_policy._run_limited(["scutil"], deadline, operation)
+    assert process in proxy_policy._PENDING
+    process.completed = True
+    proxy_policy._reap_settings()
+    assert process not in proxy_policy._PENDING
+
+
 def _raise_timeout() -> str:
     raise TimeoutError
+
+
+def test_run_limited_returns_output_without_pending_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(proxy_policy, "_PENDING", set())
+    output = proxy_policy._run_limited(
+        [sys.executable, "-c", "print('ok')"], monotonic() + 5, Operation()
+    )
+    assert output.strip() == "ok"
+    assert not proxy_policy._PENDING
 
 
 @pytest.mark.parametrize("auth", ["user", "user:", ":pass", "ю" * 128 + ":p", "user:" + "ю" * 128])

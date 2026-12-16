@@ -146,7 +146,7 @@ def test_live_attempt_preserves_existing_work(
                 workroot=tmp_path,
                 timeout=1,
                 keep_workdir=False,
-                upstream=None,
+                upstream_proxy=None,
             )
     assert marker.read_text(encoding="utf8") == "данные"
     assert len(set(attempts)) == 2
@@ -168,6 +168,58 @@ def test_live_hostname_requires_domain_name() -> None:
     assert not live._hostname("127.0.0.1")
     assert not live._hostname("::1")
     assert not live._hostname("localhost")
+
+
+def test_live_embedded_regression_requires_each_variant() -> None:
+    routes = [{"action": f"embedded:{name}"} for name in ("empty", "missing", "unusable")]
+    row = {
+        "ok": True,
+        "addresses": ["192.0.2.1"],
+        "system_dns": [{"host": "api.github.com.", "addresses": ["192.0.2.1"]}],
+    }
+    payload = {
+        "runtime": {"platform": "win32", "executable": "C:/Python/python.exe"},
+        "routes": routes,
+        "embedded_regression": {
+            "variants": {name: row for name in ("empty", "missing", "unusable")}
+        },
+    }
+    live._verify_embedded_regression(payload)
+    incomplete = {
+        **payload,
+        "embedded_regression": {"variants": {"empty": row, "missing": row}},
+    }
+    with pytest.raises(AssertionError, match="unusable"):
+        live._verify_embedded_regression(incomplete)
+    no_resolver = {name: {**row, "system_dns": []} for name in ("empty", "missing", "unusable")}
+    with pytest.raises(AssertionError, match="системный resolver"):
+        live._verify_embedded_regression(
+            {**payload, "embedded_regression": {"variants": no_resolver}}
+        )
+
+
+def test_live_upstream_failure_writes_report(tmp_path: Path) -> None:
+    with pytest.raises((DictionaryError, ValueError)):
+        live._run_mode(
+            executable=tmp_path,
+            candidate=tmp_path,
+            candidate_sha="",
+            version="",
+            expected_version=0,
+            mode="proxy",
+            output=tmp_path,
+            workroot=tmp_path,
+            timeout=1,
+            keep_workdir=False,
+            upstream_proxy="http://user:secret@host:bad",
+        )
+    text = (tmp_path / "live-proxy.json").read_text("utf8")
+    report = json.loads(text)
+    assert report["ok"] is False
+    assert report["stage"] == "upstream"
+    assert report["profile"]["base"] is None
+    assert report["proxy_route"]["upstream"] is None
+    assert "secret" not in text
 
 
 def test_live_upstream_uses_shared_proxy_policy(

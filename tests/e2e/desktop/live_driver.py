@@ -1,6 +1,7 @@
 """Контрольный аддон live-приёмки сетевой установки словарей в штатном Anki."""
 
 import hashlib
+import io
 import json
 import os
 import socket
@@ -28,6 +29,7 @@ aqt = import_module("aqt")
 qt = import_module("aqt.qt")
 QTimer = qt.QTimer
 SOURCES = ("kanjium", "jmdict")
+EMBEDDED_URL = "https://api.github.com/rate_limit"
 
 
 def _version(name: str) -> str | None:
@@ -171,6 +173,7 @@ def _run_dialog(dialog) -> dict:
         patch.object(network._PublicHTTPS, "connect", observed),
     ):
         result = _exercise(dialog, current)
+        embedded = _embedded_regression(network, routes, system_dns, current)
     result.update(
         module=module_file,
         version=toolkit.__version__,
@@ -178,8 +181,39 @@ def _run_dialog(dialog) -> dict:
         tls_context=type(context).__module__,
         tls_waits=["deadline", "cancelled"],
         system_dns=system_dns,
+        embedded_regression=embedded,
     )
     return result
+
+
+def _embedded_regression(network, routes, system_dns, current) -> dict:
+    variants = {}
+    for name, executable in (
+        ("empty", ""),
+        ("missing", None),
+        ("unusable", str(RESULT.with_name("missing-python"))),
+    ):
+        current.action = f"embedded:{name}"
+        start_routes = len(routes)
+        start_dns = len(system_dns)
+        body = io.BytesIO()
+        with patch.object(sys, "executable", executable):
+            network.PublicTransport().fetch(EMBEDDED_URL, body, 1 << 18, network.Operation())
+        addresses = sorted(
+            {
+                str(address)
+                for route in routes[start_routes:]
+                for address in route.get("validated", [])
+            }
+        )
+        variants[name] = {
+            "executable": executable,
+            "ok": True,
+            "addresses": addresses,
+            "bytes": len(body.getvalue()),
+            "system_dns": list(system_dns[start_dns:]),
+        }
+    return {"url": EMBEDDED_URL, "variants": variants}
 
 
 def _background(function, *args):

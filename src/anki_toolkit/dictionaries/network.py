@@ -26,6 +26,8 @@ from anki_toolkit.core.errors import Message
 from . import proxy as proxy_policy
 from .archive import CHUNK
 from .model import DictionaryError, ErrorKind, Operation, Progress
+from .processes import reap as _reap_processes
+from .processes import stop as _stop
 
 TIMEOUT = 8.0
 DEADLINE = 60.0
@@ -277,24 +279,9 @@ def _dns_output(output: bytes) -> list[_AddressInfo]:
     return [_dns_address(row) for row in rows]
 
 
-def _stop(process: subprocess.Popen[bytes], timeout: float = _POLL) -> bool:
-    if process.returncode is not None:
-        return True
-    with suppress(OSError):
-        process.kill()
-    try:
-        process.wait(timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return True
-
-
 def _reap() -> None:
-    with _PENDING_LOCK:
-        for process in tuple(_PENDING):
-            if _stop(process, 0):
-                _PENDING.remove(process)
-                _DNS_SLOTS.release()
+    for _ in _reap_processes(_PENDING, _PENDING_LOCK):
+        _DNS_SLOTS.release()
 
 
 def _wait_process(
