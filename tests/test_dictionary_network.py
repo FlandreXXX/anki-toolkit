@@ -1903,6 +1903,27 @@ def test_macos_truststore_async_verification(
     resolver: SimpleNamespace,
 ) -> None:
     truststore = pytest.importorskip("truststore")
+    original_callback = network._trust_evaluation_callback
+
+    def trace_callback(
+        block_pointer: int,
+        trust_pointer: int | None,
+        trusted: bool,
+        error_pointer: int | None,
+    ) -> None:
+        print("native trust callback entered", flush=True)
+        original_callback(block_pointer, trust_pointer, trusted, error_pointer)
+        print("native trust callback returned", flush=True)
+
+    callback = network._TrustWithErrorCallback(trace_callback)
+    callback_pointer = ctypes.cast(callback, ctypes.c_void_p).value
+    assert callback_pointer is not None
+    print(
+        f"native trust callback pointer: {callback_pointer:#x}",
+        flush=True,
+    )
+    monkeypatch.setattr(network, "_TRUST_RUNTIME", None)
+    monkeypatch.setattr(network, "_TRUST_EVALUATION_CALLBACK", callback)
 
     def create_context() -> ssl.SSLContext:
         context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
