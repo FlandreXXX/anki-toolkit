@@ -1,20 +1,30 @@
 """Изоляция сетевых тестов от прокси-настроек машины запуска."""
 
+import os
+from collections.abc import Mapping
+
 import pytest
 
 from anki_toolkit.dictionaries import proxy
 
-_PROXY_VARIABLES = (
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
+_PROXY_VARIABLES = frozenset(
+    name.casefold()
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    )
 )
 _ORIGINAL_RUN_LIMITED = proxy._run_limited
+
+
+def _proxy_environment_names(environment: Mapping[str, str]) -> tuple[str, ...]:
+    return tuple(name for name in environment if name.casefold() in _PROXY_VARIABLES)
 
 
 def _mac_settings(command, deadline, operation):
@@ -25,7 +35,7 @@ def _mac_settings(command, deadline, operation):
 
 @pytest.fixture(autouse=True)
 def _isolate_host_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in _PROXY_VARIABLES:
+    for name in _proxy_environment_names(os.environ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(proxy, "_windows_settings", proxy._Settings)
     monkeypatch.setattr(proxy, "_run_limited", _mac_settings)

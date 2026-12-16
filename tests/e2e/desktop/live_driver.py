@@ -173,7 +173,7 @@ def _run_dialog(dialog) -> dict:
         patch.object(network._PublicHTTPS, "connect", observed),
     ):
         result = _exercise(dialog, current)
-        embedded = _embedded_regression(network, routes, system_dns, current)
+        embedded = _background(_embedded_regression, network, routes, system_dns, current)
     result.update(
         module=module_file,
         version=toolkit.__version__,
@@ -220,6 +220,17 @@ def _background(function, *args):
     task = aqt.mw.taskman.run_in_background(partial(function, *args), uses_collection=False)
     _wait_until(task.done, 240)
     return task.result()
+
+
+def _update_scenario(status: str, result: dict | None) -> str:
+    if status == "current":
+        assert result is not None and result.get("status") == "unchanged", (status, result)
+        return "current-verified"
+    if result is None:
+        return "check-only"
+    if result["status"] == "installed":
+        return "archive-replaced"
+    return "unchanged"
 
 
 def _exercise(dialog, current):
@@ -363,14 +374,7 @@ def _exercise(dialog, current):
             update
         )
         updates[source] = {"check": status, "result": result["status"] if result else None}
-        if status == "current":
-            updates[source]["scenario"] = "current-verified"
-        elif result is None:
-            updates[source]["scenario"] = "check-only"
-        elif result["status"] == "installed":
-            updates[source]["scenario"] = "archive-replaced"
-        else:
-            updates[source]["scenario"] = "unchanged"
+        updates[source]["scenario"] = _update_scenario(status, result)
         verified = _background(service.verify, source).archive.sha256
         if status == "current":
             assert verified == evidence[source]["archive_sha256"]

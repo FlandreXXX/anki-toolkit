@@ -171,6 +171,7 @@ class JMdictArchive:
                 else nullcontext(self.stream)
             ) as document:
                 while chunk := document.read(CHUNK):
+                    self.operation.check()
                     size += len(chunk)
                     if size > MAX_UNPACKED:
                         raise _invalid("Превышен допустимый размер распакованного XML.")

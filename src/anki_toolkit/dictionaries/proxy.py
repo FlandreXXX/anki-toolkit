@@ -8,9 +8,10 @@ import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from ipaddress import ip_address, ip_network
+from pathlib import Path
 from threading import Lock
 from typing import Literal
 from urllib.parse import unquote, urlsplit
@@ -22,8 +23,6 @@ from .processes import stop as _stop
 
 _LOCAL = "<local>"
 _SETTINGS_TIMEOUT = 8.0
-_WINHTTP_AUTO_DETECT = 3
-_WINHTTP_AUTODETECTION_FAILED = 12180
 _MAC_UNSUPPORTED = {"__SCOPED__", "__SERVICES__", "__SUPPLEMENTAL__"}
 _PENDING: set[subprocess.Popen[str]] = set()
 _PENDING_LOCK = Lock()
@@ -74,6 +73,7 @@ class _Settings:
     pac: bool = False
     wpad: bool = False
     socks: bool = False
+    detect_wpad: bool = False
 
 
 def _windows_settings() -> _Settings:
@@ -105,7 +105,14 @@ def _windows_settings() -> _Settings:
                 ctypes.windll.kernel32.GlobalFree(ctypes.c_void_p(pointer))
 
 
-def _windows_policy(raw: str, bypass: str, *, detect: bool = False, pac: bool = False) -> _Settings:
+def _windows_policy(
+    raw: str,
+    bypass: str,
+    *,
+    detect: bool = False,
+    pac: bool = False,
+    wpad: bool = False,
+) -> _Settings:
     route = raw or None
     socks = False
     if "=" in raw and "://" not in raw.split("=", 1)[0]:
@@ -116,28 +123,66 @@ def _windows_policy(raw: str, bypass: str, *, detect: bool = False, pac: bool = 
         route = routes.get("https")
         if route is None and "socks" in routes:
             socks = True  # Версия SOCKS в системной настройке не указана.
-    wpad = detect and not pac and route is None and not socks and _windows_wpad()
-    return _Settings(route, tuple(bypass.split(";")), pac, wpad, socks)
+    detect_wpad = detect and not pac and route is None and not socks
+    return _Settings(route, tuple(bypass.split(";")), pac, wpad and detect_wpad, socks, detect_wpad)
 
 
-def _windows_wpad() -> bool:
-    """Проверить фактическую WPAD-политику через WinHTTP, а не флаг её включения."""
+_WINDOWS_WPAD_QUERY = r"""
+$source = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class ToolkitWinHttpWpad {
+    [DllImport("winhttp", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool WinHttpDetectAutoProxyConfigUrl(uint flags, out IntPtr url);
+    [DllImport("kernel32", SetLastError = true)]
+    private static extern IntPtr GlobalFree(IntPtr memory);
+    public static bool Detect() {
+        IntPtr url;
+        bool found = WinHttpDetectAutoProxyConfigUrl(3, out url);
+        int error = Marshal.GetLastWin32Error();
+        try {
+            if (found) return url != IntPtr.Zero;
+            if (error == 12180) return false;
+            throw new Win32Exception(error);
+        } finally {
+            if (url != IntPtr.Zero) GlobalFree(url);
+        }
+    }
+}
+'@
+Add-Type -TypeDefinition $source
+[Console]::WriteLine([ToolkitWinHttpWpad]::Detect().ToString())
+"""
+
+
+def _windows_powershell() -> str:
+    folder = ctypes.create_unicode_buffer(32768)
+    if not ctypes.windll.kernel32.GetSystemDirectoryW(folder, len(folder)):
+        raise OSError(ctypes.get_last_error())
+    return str(Path(folder.value) / "WindowsPowerShell/v1.0/powershell.exe")
+
+
+def _windows_wpad(deadline: float, operation: Operation) -> bool:
+    """Ограниченно проверить фактическую WPAD-политику через WinHTTP."""
     if sys.platform != "win32":
         return False
-    winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
-    detect = winhttp.WinHttpDetectAutoProxyConfigUrl
-    detect.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
-    detect.restype = ctypes.c_int
-    url = ctypes.c_void_p()
-    if detect(_WINHTTP_AUTO_DETECT, ctypes.byref(url)):
-        found = bool(url.value)
-        if url.value:
-            ctypes.windll.kernel32.GlobalFree(url)
-        return found
-    code = ctypes.get_last_error()
-    if code == _WINHTTP_AUTODETECTION_FAILED:
+    output = _run_limited(
+        [
+            _windows_powershell(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            _WINDOWS_WPAD_QUERY,
+        ],
+        deadline,
+        operation,
+    ).strip()
+    if output == "True":
+        return True
+    if output == "False":
         return False
-    raise OSError(code)
+    raise OSError("Не удалось определить политику WPAD.")
 
 
 def _mac_entries(output: str) -> Iterator[tuple[tuple[str, ...], str, str]]:
@@ -198,7 +243,7 @@ def _settings_from_mac(values: dict[str, str], exceptions: list[str]) -> _Settin
     return _Settings(route, tuple(exceptions), pac, wpad, socks)
 
 
-def _settings(deadline: float, operation: Operation) -> _Settings:
+def _settings(deadline: float, operation: Operation, discover_wpad: bool = True) -> _Settings:
     operation.check()
     if time.monotonic() >= deadline:
         raise TimeoutError
@@ -206,6 +251,8 @@ def _settings(deadline: float, operation: Operation) -> _Settings:
         settings = _mac_policy(_mac_settings(deadline, operation))
     else:
         settings = _windows_settings()
+        if discover_wpad and settings.detect_wpad:
+            settings = replace(settings, wpad=_windows_wpad(deadline, operation))
     operation.check()
     if time.monotonic() >= deadline:
         raise TimeoutError
@@ -425,7 +472,7 @@ def select(
         if no_proxy and _bypass(host, port, no_proxy):
             return None
         if raw is None or not no_proxy:
-            settings = _settings(deadline, operation)
+            settings = _settings(deadline, operation, raw is None)
             if not no_proxy and _system_bypass(host, port, settings.exceptions):
                 return None
             if raw is None:

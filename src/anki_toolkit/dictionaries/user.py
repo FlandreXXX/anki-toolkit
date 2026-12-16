@@ -141,7 +141,7 @@ class UserArchive:
     ) -> ArchiveReport:
         total = len(self.entries)
         if phase is not None:
-            self.operation.report(Progress(phase, 0, total))
+            self.operation.report(Progress(phase, 0, total, unit="records"))
         variants = 0
         for index, entry in enumerate(self.entries, start=1):
             self.operation.check()
@@ -154,7 +154,7 @@ class UserArchive:
                 consume((entry.term, entry.reading, [Pitch(position=p) for p in entry.positions]))
         count = len(self.entries)
         if phase is not None:
-            self.operation.report(Progress(phase, count, count))
+            self.operation.report(Progress(phase, count, count, unit="records"))
         return ArchiveReport(
             self.index,
             self.digest,

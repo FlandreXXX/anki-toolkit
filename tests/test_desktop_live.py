@@ -1,9 +1,16 @@
 """Проверки вспомогательной логики live-приёмки сети в официальном Anki."""
 
+import importlib.metadata
 import importlib.util
 import json
+import ssl
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -23,18 +30,89 @@ def load_live():
 live = load_live()
 
 
+def load_live_driver(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    package_name = "desktop_live_driver_test"
+    package = ModuleType(package_name)
+    package.__path__ = []
+    helpers = ModuleType(f"{package_name}.web_helpers")
+
+    def wait_until(predicate, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not predicate():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Истекло время ожидания теста")
+            time.sleep(0.001)
+
+    helpers.__dict__["wait_until"] = wait_until
+    helpers.__dict__["evaluate"] = lambda *_: None
+    qt = ModuleType("aqt.qt")
+    qt.__dict__["QTimer"] = object()
+    aqt = ModuleType("aqt")
+    aqt.__dict__["qt"] = qt
+    aqt.__dict__["mw"] = SimpleNamespace(taskman=None)
+    aqt.__dict__["gui_hooks"] = SimpleNamespace(profile_did_open=[])
+    monkeypatch.setitem(sys.modules, package_name, package)
+    monkeypatch.setitem(sys.modules, f"{package_name}.web_helpers", helpers)
+    monkeypatch.setitem(sys.modules, "aqt", aqt)
+    monkeypatch.setitem(sys.modules, "aqt.qt", qt)
+    monkeypatch.setenv("TOOLKIT_PHASE", "run")
+    monkeypatch.setenv("TOOLKIT_ARCHIVE", str(tmp_path / "candidate.ankiaddon"))
+    monkeypatch.setenv("TOOLKIT_RESULT", str(tmp_path / "result.json"))
+    path = Path(__file__).parent / "e2e/desktop/live_driver.py"
+    spec = importlib.util.spec_from_file_location(f"{package_name}.live_driver", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, aqt
+
+
 @pytest.mark.parametrize(
     ("target", "expected"),
     [
-        ("192.0.2.1:443", True),
-        ("[2001:db8::1]:443", True),
+        ("8.8.8.8:443", True),
+        ("[2606:4700:4700::1111]:443", True),
+        ("192.0.2.1:443", False),
+        ("127.0.0.1:443", False),
+        ("169.254.1.1:443", False),
+        ("[::ffff:8.8.8.8]:443", False),
+        ("8.8.8.8:80", False),
+        ("8.8.8.8:65536", False),
         ("api.github.com:443", False),
         ("127.0.0.1", False),
         ("127.0.0.1:ноль", False),
     ],
 )
-def test_live_proxy_target_must_be_numeric(target: str, expected: bool) -> None:
-    assert live._is_numeric_target(target) is expected
+def test_live_proxy_target_must_be_public_https(target: str, expected: bool) -> None:
+    assert live._is_public_https_target(target) is expected
+
+
+@pytest.mark.parametrize("upstream", [None, "http://127.0.0.1:8080"])
+def test_live_proxy_rejects_private_connect_before_outbound(upstream: str | None) -> None:
+    class Client:
+        closed = False
+
+        def settimeout(self, _timeout: float) -> None:
+            pass
+
+        def recv(self, _size: int) -> bytes:
+            return b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n"
+
+        def close(self) -> None:
+            self.closed = True
+
+    proxy = object.__new__(live._RecordingProxy)
+    proxy.upstream = upstream
+    proxy.targets = []
+    proxy.tunnels = {}
+    proxy.errors = []
+    proxy.stop = threading.Event()
+    proxy._connect_upstream = lambda _target: pytest.fail("Запрещён CONNECT до назначения")
+    client = Client()
+    proxy._handle(client)
+    assert client.closed
+    assert proxy.targets == []
+    assert proxy.errors and "публичному HTTPS-адресу" in proxy.errors[0]
 
 
 @pytest.mark.parametrize(
@@ -85,7 +163,7 @@ def test_live_routes_detect_partial_bypass() -> None:
     ]
     rows = [
         dict(
-            validated=["192.0.2.1"],
+            validated=["8.8.8.8"],
             action=action,
             peer="127.0.0.1",
             peer_port=8080,
@@ -95,12 +173,12 @@ def test_live_routes_detect_partial_bypass() -> None:
         for i, action in enumerate(actions, 10000)
     ]
     observer = SimpleNamespace(
-        port=8080, tunnels={row["local_port"]: "192.0.2.1:443" for row in rows}
+        port=8080, tunnels={row["local_port"]: "8.8.8.8:443" for row in rows}
     )
     live._verify_routes(rows, observer)
     with pytest.raises(AssertionError, match="Нет соединений"):
         live._verify_routes(rows[:-1], observer)
-    rows.append({**rows[1], "peer": "192.0.2.1"})
+    rows.append({**rows[1], "peer": "8.8.8.8"})
     with pytest.raises(AssertionError, match="мимо"):
         live._verify_routes(rows, observer)
 
@@ -112,11 +190,200 @@ def test_live_help_and_errors_are_localized(capsys: pytest.CaptureFixture[str]) 
     help_text = capsys.readouterr().out
     assert "использование:" in help_text
     assert "ключи:" in help_text
+    for candidate_file in (".ankiaddon", ".whl", ".tar.gz", "SHA256SUMS"):
+        assert candidate_file in help_text
     for args in ([], [".", "--mode", "bad"], [".", "--timeout", "bad"]):
         with pytest.raises(SystemExit) as result:
             live.main(args)
         assert result.value.code == 2
         assert "Ошибка аргументов" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("timeout_during_terminate", [False, True])
+def test_live_launch_terminates_and_reaps_after_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timeout_during_terminate: bool
+) -> None:
+    class Process:
+        def __init__(self) -> None:
+            self.wait_calls = 0
+            self.terminated = False
+            self.killed = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                raise KeyboardInterrupt
+            if timeout_during_terminate and self.wait_calls == 2:
+                raise subprocess.TimeoutExpired("anki", 10 if timeout is None else timeout)
+            return -9 if self.killed else -15
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+    process = Process()
+    monkeypatch.setattr(live.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    with pytest.raises(KeyboardInterrupt):
+        live._launch(
+            executable=tmp_path / "Anki.exe",
+            base=tmp_path,
+            profile="live",
+            env={},
+            result=tmp_path / "result.json",
+            timeout=30,
+            capture=tmp_path / "capture",
+        )
+    assert process.terminated
+    assert process.killed is timeout_during_terminate
+    assert process.wait_calls == (3 if timeout_during_terminate else 2)
+
+
+def _configure_live_main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_mode) -> Path:
+    folder = tmp_path / "candidate"
+    folder.mkdir()
+    archive = folder / "anki-toolkit.ankiaddon"
+    with ZipFile(archive, "w") as candidate:
+        candidate.writestr(
+            "manifest.json", json.dumps({"min_point_version": 1, "max_point_version": 2})
+        )
+    package = SimpleNamespace(
+        verify=lambda _folder: None,
+        version=lambda: "1.0",
+        bounds=lambda: (1, 2),
+        desktop=lambda _root: 2,
+        point=lambda _value: 2,
+    )
+    monkeypatch.setattr(live, "_package_module", lambda: package)
+    monkeypatch.setattr(live, "import_module", lambda _name: object())
+    monkeypatch.setattr(live, "_find_anki", lambda _path: tmp_path / "Anki.exe")
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "26.11.0")
+    monkeypatch.setattr(live, "_run_mode", run_mode)
+    return folder
+
+
+def test_live_main_continues_after_ordinary_mode_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    modes = []
+
+    def run_mode(**arguments):
+        modes.append(arguments["mode"])
+        if arguments["mode"] == "direct":
+            raise RuntimeError("ошибка режима")
+        return {"ok": True}
+
+    folder = _configure_live_main(monkeypatch, tmp_path, run_mode)
+    assert live.main([str(folder)]) == 1
+    assert modes == ["direct", "proxy"]
+
+
+def test_live_main_propagates_keyboard_interrupt_without_starting_next_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    modes = []
+
+    def run_mode(**arguments):
+        modes.append(arguments["mode"])
+        raise KeyboardInterrupt
+
+    folder = _configure_live_main(monkeypatch, tmp_path, run_mode)
+    with pytest.raises(KeyboardInterrupt):
+        live.main([str(folder)])
+    assert modes == ["direct"]
+
+
+def test_live_driver_current_scenario_requires_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, _aqt = load_live_driver(monkeypatch, tmp_path)
+    assert driver._update_scenario("current", {"status": "unchanged"}) == "current-verified"
+    with pytest.raises(AssertionError):
+        driver._update_scenario("current", None)
+    with pytest.raises(AssertionError):
+        driver._update_scenario("current", {"status": "installed"})
+
+
+def test_live_driver_embedded_probe_runs_in_background_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, aqt = load_live_driver(monkeypatch, tmp_path)
+
+    class Task:
+        def __init__(self, function) -> None:
+            self.completed = threading.Event()
+            self.value = None
+            self.error = None
+
+            def execute() -> None:
+                try:
+                    self.value = function()
+                except BaseException as error:
+                    self.error = error
+                finally:
+                    self.completed.set()
+
+            threading.Thread(target=execute).start()
+
+        def done(self) -> bool:
+            return self.completed.is_set()
+
+        def result(self):
+            if not self.completed.wait(5):
+                raise TimeoutError("Фоновая задача не завершилась")
+            if self.error is not None:
+                raise self.error
+            return self.value
+
+    def run_in_background(function, *, uses_collection):
+        assert uses_collection is False
+        return Task(function)
+
+    aqt.mw.taskman = SimpleNamespace(run_in_background=run_in_background)
+
+    class TimedMixin:
+        pass
+
+    class TimedSocket(TimedMixin):
+        pass
+
+    context = SimpleNamespace(
+        _ctx=SimpleNamespace(
+            minimum_version=ssl.TLSVersion.TLSv1_2,
+            sslsocket_class=TimedSocket,
+        ),
+        check_hostname=True,
+        verify_mode=ssl.CERT_REQUIRED,
+    )
+    network = SimpleNamespace(
+        _PublicHTTPS=SimpleNamespace(connect=lambda _connection: None),
+        _TimedMixin=TimedMixin,
+        _tls_context=lambda: context,
+        _system_query=lambda *_args: [],
+        _public_addresses=lambda *_args: [],
+    )
+    toolkit = SimpleNamespace(
+        __file__="C:/Anki/addons21/anki_toolkit/__init__.py", __version__="1.0"
+    )
+    monkeypatch.setattr(driver, "_verify_tls_waits", lambda *_args: None)
+    monkeypatch.setattr(driver, "_exercise", lambda *_args: {"exercise": True})
+    probe_threads = []
+
+    def embedded_probe(*_args):
+        probe_threads.append(threading.get_ident())
+        return {"ok": True}
+
+    monkeypatch.setattr(driver, "_embedded_regression", embedded_probe)
+    monkeypatch.setattr(
+        driver,
+        "import_module",
+        lambda name: toolkit if name == "anki_toolkit" else network,
+    )
+    caller_thread = threading.get_ident()
+    result = driver._run_dialog(object())
+    assert result["embedded_regression"] == {"ok": True}
+    assert probe_threads and probe_threads[0] != caller_thread
 
 
 def test_live_attempt_preserves_existing_work(

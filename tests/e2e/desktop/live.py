@@ -172,8 +172,8 @@ class _RecordingProxy:
                 self.errors.append(f"Неожиданный метод прокси: {method}")
                 client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
                 return
-            if not _is_numeric_target(target):
-                raise OSError("Не указан числовой адрес CONNECT")
+            if not _is_public_https_target(target):
+                raise OSError("CONNECT должен вести к публичному HTTPS-адресу")
             self.targets.append(target)
             upstream = self._connect_upstream(target)
             with client, upstream:
@@ -219,7 +219,7 @@ def _split_authority(authority: str) -> tuple[str, int]:
     return host, int(port)
 
 
-def _is_numeric_target(target: str) -> bool:
+def _is_public_https_target(target: str) -> bool:
     try:
         host, port = _split_authority(target)
     except (ValueError, IndexError):
@@ -227,13 +227,16 @@ def _is_numeric_target(target: str) -> bool:
     if not re.fullmatch(r"(?:\[[0-9A-Fa-f:.]+\]|[0-9.]+):[0-9]{1,5}", target):
         return False
     try:
-        socket.inet_pton(socket.AF_INET, host)
-    except OSError:
-        try:
-            socket.inet_pton(socket.AF_INET6, host)
-        except OSError:
-            return False
-    return 0 < port <= 65535
+        address = ip_address(host)
+    except ValueError:
+        return False
+    return (
+        port == 443
+        and address.is_global
+        and not address.is_multicast
+        and not address.is_reserved
+        and getattr(address, "ipv4_mapped", None) is None
+    )
 
 
 def _environment(mode: str, observer: _RecordingProxy | None) -> dict[str, str]:
@@ -280,6 +283,14 @@ def _launch(
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(10)
+            raise
+        except KeyboardInterrupt:
+            process.terminate()
+            try:
+                process.wait(10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(10)
             raise
     payload = None
     if result.is_file():
@@ -331,10 +342,10 @@ def _verify_routes(routes: list[dict], observer: _RecordingProxy | None) -> None
             target = observer.tunnels.get(route["local_port"])
             if (
                 not target
-                or not _is_numeric_target(target)
+                or not _is_public_https_target(target)
                 or _split_authority(target)[1] != route["port"]
             ):
-                raise AssertionError("Нет соответствующего числового CONNECT")
+                raise AssertionError("Нет соответствующего публичного HTTPS CONNECT")
             route["target"] = target
             peer = _split_authority(target)[0]
         elif not ip_address(route["peer"]).is_global or route["peer_port"] != route["port"]:
@@ -519,15 +530,15 @@ def _run_mode(
                     "targets": list(observer.targets),
                     "connections": len(observer.targets),
                     "errors": list(observer.errors),
-                    "all_targets_numeric": all(
-                        _is_numeric_target(target) for target in observer.targets
+                    "all_targets_public_https": all(
+                        _is_public_https_target(target) for target in observer.targets
                     ),
                 }
             )
             if not observer.targets:
                 raise AssertionError("Live-запросы не прошли через наблюдаемый прокси")
-            if not all(_is_numeric_target(target) for target in observer.targets):
-                raise AssertionError("CONNECT выполнялся не к проверенному числовому адресу")
+            if not all(_is_public_https_target(target) for target in observer.targets):
+                raise AssertionError("CONNECT выполнялся не к публичному HTTPS-адресу")
             if observer.errors:
                 evidence["proxy_route"]["nonfatal_errors"] = list(observer.errors)
         evidence["ok"] = True
@@ -582,7 +593,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-h", "--help", action="help", help="показать справку и выйти")
     parser._positionals.title = "позиции"
     parser._optionals.title = "ключи"
-    parser.add_argument("folder", type=Path, help="каталог кандидата с .ankiaddon и SHA256SUMS")
+    parser.add_argument(
+        "folder",
+        type=Path,
+        help="каталог кандидата с .ankiaddon, .whl, .tar.gz и SHA256SUMS",
+    )
     parser.add_argument("--anki-exe", help="путь к установленному Anki.exe")
     parser.add_argument(
         "--mode",
@@ -656,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 json.dumps({"mode": mode, "ok": evidence["ok"], "output": str(output)}), flush=True
             )
-        except BaseException as error:
+        except Exception as error:
             exit_code = 1
             print(
                 json.dumps(

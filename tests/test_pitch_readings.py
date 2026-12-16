@@ -5,9 +5,9 @@ from unittest.mock import Mock, call, patch
 import pytest
 
 from anki_toolkit.cli.main import main
-from anki_toolkit.dictionaries import DictionaryError, DictionaryService
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, Operation
 from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
-from anki_toolkit.dictionaries.model import ErrorKind, LookupResult, Match
+from anki_toolkit.dictionaries.model import ErrorKind, LookupResult, Match, Progress
 from anki_toolkit.dictionaries.user import UserEntry
 from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis, analyze_request
 from tests.dictionary_fixtures import READING_ARTICLES, archive, index, jmdict_file, pitch
@@ -304,6 +304,17 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     service.remove_user_entry(edited)
     result = analyze_request("もんく{文句}", service)
     assert isinstance(result, Analysis) and result.variants[0].match.source_id == "external"
+
+
+def test_user_archive_progress_counts_records(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path / "data")
+    service.save_user_entry("語", "ご", (0,))
+    events: list[Progress] = []
+
+    service.verify("user", operation=Operation(progress=events.append))
+
+    archive_events = [event for event in events if event.total is not None]
+    assert [event.unit for event in archive_events] == ["records", "records"]
 
 
 def test_batch_installs_atomically_using_the_same_validation(tmp_path: Path) -> None:

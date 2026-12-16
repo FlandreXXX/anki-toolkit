@@ -751,29 +751,47 @@ def _connect_through_proxy(
     operation: Operation,
 ) -> socket.socket:
     proxy_addresses = _proxy_addresses(proxy, deadline, operation)
-    last_error: DictionaryError | None = None
+    last_connect_error: DictionaryError | None = None
+    last_tunnel_error: DictionaryError | None = None
     for _, _, _, _, target_address in addresses:
-        sock = _connect_addresses(
-            proxy_addresses,
-            deadline,
-            operation,
-            timeout_message=_PROXY_CONNECT_TIMEOUT,
-            failure_message=_PROXY_CONNECT,
-        )
-        try:
-            target_ip = str(target_address[0])
-            _tunnel(sock, target_ip, port, proxy, deadline, operation)
-        except DictionaryError as error:
-            sock.close()
-            if error.kind == ErrorKind.CANCELLED:
+        for proxy_address in proxy_addresses:
+            operation.check()
+            if time.monotonic() >= deadline:
+                if last_tunnel_error is not None:
+                    raise _network(_PROXY_TUNNEL_TIMEOUT) from last_tunnel_error
+                if last_connect_error is not None:
+                    raise last_connect_error
+                raise _network(_PROXY_CONNECT_TIMEOUT)
+            try:
+                sock = _connect_addresses(
+                    [proxy_address],
+                    deadline,
+                    operation,
+                    timeout_message=_PROXY_CONNECT_TIMEOUT,
+                    failure_message=_PROXY_CONNECT,
+                )
+            except DictionaryError as error:
+                if error.kind != ErrorKind.NETWORK or error.message == _PROXY_CONNECT_TIMEOUT:
+                    raise
+                last_connect_error = error
+                continue
+            try:
+                target_ip = str(target_address[0])
+                _tunnel(sock, target_ip, port, proxy, deadline, operation)
+            except DictionaryError as error:
+                sock.close()
+                if error.kind != ErrorKind.NETWORK or error.message in {
+                    _PROXY_AUTH,
+                    _PROXY_TUNNEL_TIMEOUT,
+                }:
+                    raise
+                last_tunnel_error = error
+            except BaseException:
+                sock.close()
                 raise
-            last_error = error
-        except BaseException:
-            sock.close()
-            raise
-        else:
-            return sock
-    raise last_error or _network(_PROXY_TUNNEL)
+            else:
+                return sock
+    raise last_tunnel_error or last_connect_error or _network(_PROXY_TUNNEL)
 
 
 def _tunnel(
