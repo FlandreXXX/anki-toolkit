@@ -1470,6 +1470,98 @@ def _wait_for_native_trust_result(
         raise ssl.SSLCertVerificationError(_CERTIFICATE_VERIFICATION_FAILED)
 
 
+def _acquire_native_trust_slot(deadline: float, operation: Operation) -> None:
+    while not _TRUST_EVALUATION_SLOTS.acquire(timeout=_POLL):
+        operation.check()
+        if time.monotonic() >= deadline:
+            raise TimeoutError(_TLS_TIMEOUT)
+
+
+def _native_trust_policies(context: ssl.SSLContext, server_hostname: str, macos: Any) -> Any:
+    core = macos.CoreFoundation
+    security = macos.Security
+    ssl_policy = _macos_ssl_policy(context, server_hostname, macos)
+    policies = None
+    revocation_policy = None
+    try:
+        if not ssl_policy:
+            raise OSError("Не удалось создать политику проверки TLS.")
+        if context.verify_flags & ssl.VERIFY_CRL_CHECK_CHAIN:
+            policies = core.CFArrayCreateMutable(
+                core.kCFAllocatorDefault, 0, ctypes.byref(core.kCFTypeArrayCallBacks)
+            )
+            if not policies:
+                raise OSError("Не удалось создать список политик проверки TLS.")
+            core.CFArrayAppendValue(policies, ssl_policy)
+            revocation_policy = security.SecPolicyCreateRevocation(
+                macos.kSecRevocationUseAnyAvailableMethod
+                | macos.kSecRevocationRequirePositiveResponse
+            )
+            if not revocation_policy:
+                raise OSError("Не удалось создать политику проверки отзыва сертификата.")
+            core.CFArrayAppendValue(policies, revocation_policy)
+            core.CFRelease(ssl_policy)
+            ssl_policy = None
+            return policies
+        if context.verify_flags & ssl.VERIFY_CRL_CHECK_LEAF:
+            raise NotImplementedError("VERIFY_CRL_CHECK_LEAF not implemented for macOS")
+        policies = ssl_policy
+        ssl_policy = None
+        return policies
+    finally:
+        if revocation_policy:
+            core.CFRelease(revocation_policy)
+        if policies and ssl_policy:
+            core.CFRelease(policies)
+        if ssl_policy:
+            core.CFRelease(ssl_policy)
+
+
+def _create_native_trust(cert_chain: list[bytes], policies: Any, macos: Any) -> Any:
+    core = macos.CoreFoundation
+    security = macos.Security
+    certificates = macos._der_certs_to_cf_cert_array(cert_chain)
+    if not certificates:
+        raise OSError("Не удалось преобразовать цепочку сертификатов TLS.")
+    trust = security.SecTrustRef()
+    try:
+        status = security.SecTrustCreateWithCertificates(
+            certificates, policies, ctypes.byref(trust)
+        )
+        if status:
+            macos._handle_osstatus(status, None, ())
+        if not trust:
+            raise OSError("Не удалось создать объект проверки сертификата.")
+        result = trust
+        trust = None
+        return result
+    finally:
+        try:
+            core.CFRelease(certificates)
+        finally:
+            if trust:
+                core.CFRelease(trust)
+
+
+def _configure_native_trust_anchors(trust: Any, context: ssl.SSLContext, macos: Any) -> None:
+    security = macos.Security
+    core = macos.CoreFoundation
+    context_certificates = context.get_ca_certs(binary_form=True)
+    if context_certificates:
+        anchors = macos._der_certs_to_cf_cert_array(context_certificates)
+        if not anchors:
+            raise OSError("Не удалось преобразовать доверенные сертификаты TLS.")
+        try:
+            status = security.SecTrustSetAnchorCertificates(trust, anchors)
+            if status:
+                macos._handle_osstatus(status, None, ())
+        finally:
+            core.CFRelease(anchors)
+    status = security.SecTrustSetAnchorCertificatesOnly(trust, False)
+    if status:
+        macos._handle_osstatus(status, None, ())
+
+
 def _verify_macos_truststore_peer(
     sock: ssl.SSLSocket, server_hostname: str, deadline: float, operation: Operation
 ) -> None:
@@ -1482,78 +1574,18 @@ def _verify_macos_truststore_peer(
     context = sock.context
     if context.check_hostname and not server_hostname:
         raise ValueError("check_hostname requires server_hostname")
-    cert_chain = chain_reader(sock)
-    while not _TRUST_EVALUATION_SLOTS.acquire(timeout=_POLL):
-        operation.check()
-        if time.monotonic() >= deadline:
-            raise TimeoutError(_TLS_TIMEOUT)
+    cert_chain = cast(list[bytes], chain_reader(sock))
+    _acquire_native_trust_slot(deadline, operation)
 
-    ssl_policy = None
     policies = None
     trust = None
     core: Any = None
     transferred = False
     try:
-        security = macos.Security
         core = macos.CoreFoundation
-        ssl_policy = _macos_ssl_policy(context, server_hostname, macos)
-        if not ssl_policy:
-            raise OSError("Не удалось создать политику проверки TLS.")
-
-        if context.verify_flags & ssl.VERIFY_CRL_CHECK_CHAIN:
-            policies = core.CFArrayCreateMutable(
-                core.kCFAllocatorDefault, 0, ctypes.byref(core.kCFTypeArrayCallBacks)
-            )
-            if not policies:
-                raise OSError("Не удалось создать список политик проверки TLS.")
-            core.CFArrayAppendValue(policies, ssl_policy)
-            core.CFRelease(ssl_policy)
-            ssl_policy = None
-            revocation_policy = security.SecPolicyCreateRevocation(
-                macos.kSecRevocationUseAnyAvailableMethod
-                | macos.kSecRevocationRequirePositiveResponse
-            )
-            if not revocation_policy:
-                raise OSError("Не удалось создать политику проверки отзыва сертификата.")
-            try:
-                core.CFArrayAppendValue(policies, revocation_policy)
-            finally:
-                core.CFRelease(revocation_policy)
-        elif context.verify_flags & ssl.VERIFY_CRL_CHECK_LEAF:
-            raise NotImplementedError("VERIFY_CRL_CHECK_LEAF not implemented for macOS")
-        else:
-            policies = ssl_policy
-            ssl_policy = None
-
-        certificates = macos._der_certs_to_cf_cert_array(cert_chain)
-        if not certificates:
-            raise OSError("Не удалось преобразовать цепочку сертификатов TLS.")
-        try:
-            trust = security.SecTrustRef()
-            status = security.SecTrustCreateWithCertificates(
-                certificates, policies, ctypes.byref(trust)
-            )
-            if status:
-                macos._handle_osstatus(status, None, ())
-        finally:
-            core.CFRelease(certificates)
-        if not trust:
-            raise OSError("Не удалось создать объект проверки сертификата.")
-
-        context_certificates = context.get_ca_certs(binary_form=True)
-        if context_certificates:
-            anchors = macos._der_certs_to_cf_cert_array(context_certificates)
-            if not anchors:
-                raise OSError("Не удалось преобразовать доверенные сертификаты TLS.")
-            try:
-                status = security.SecTrustSetAnchorCertificates(trust, anchors)
-                if status:
-                    macos._handle_osstatus(status, None, ())
-            finally:
-                core.CFRelease(anchors)
-        status = security.SecTrustSetAnchorCertificatesOnly(trust, False)
-        if status:
-            macos._handle_osstatus(status, None, ())
+        policies = _native_trust_policies(context, server_hostname, macos)
+        trust = _create_native_trust(cert_chain, policies, macos)
+        _configure_native_trust_anchors(trust, context, macos)
 
         state = _NativeTrustEvaluation(macos, context, trust, policies, deadline, operation)
         with _TRUST_EVALUATIONS_LOCK:
@@ -1563,8 +1595,6 @@ def _verify_macos_truststore_peer(
         transferred = True
         _evaluate_native_trust(state, deadline, operation)
     finally:
-        if ssl_policy and core:
-            core.CFRelease(ssl_policy)
         if not transferred:
             if policies and core:
                 core.CFRelease(policies)
