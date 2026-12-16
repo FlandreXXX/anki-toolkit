@@ -785,6 +785,38 @@ def _raise_proxy_deadline(
     raise _network(_PROXY_CONNECT_TIMEOUT)
 
 
+def _connect_target_through_proxy_addresses(
+    proxy_addresses: list[_AddressInfo],
+    target_address: _SocketAddress,
+    port: int,
+    proxy: proxy_policy.Proxy,
+    deadline: float,
+    operation: Operation,
+    last_connect_error: DictionaryError | None,
+    last_tunnel_error: DictionaryError | None,
+) -> tuple[socket.socket | None, DictionaryError | None, DictionaryError | None]:
+    for proxy_address in proxy_addresses:
+        operation.check()
+        if time.monotonic() >= deadline:
+            _raise_proxy_deadline(last_tunnel_error, last_connect_error)
+        try:
+            return (
+                _connect_proxy_address(
+                    proxy_address, target_address, port, proxy, deadline, operation
+                ),
+                last_connect_error,
+                last_tunnel_error,
+            )
+        except DictionaryError as error:
+            if not _retryable_proxy_error(error):
+                raise
+            if error.message == _PROXY_CONNECT:
+                last_connect_error = error
+            else:
+                last_tunnel_error = error
+    return None, last_connect_error, last_tunnel_error
+
+
 def _connect_through_proxy(
     proxy: proxy_policy.Proxy,
     addresses: list[_AddressInfo],
@@ -796,21 +828,18 @@ def _connect_through_proxy(
     last_connect_error: DictionaryError | None = None
     last_tunnel_error: DictionaryError | None = None
     for _, _, _, _, target_address in addresses:
-        for proxy_address in proxy_addresses:
-            operation.check()
-            if time.monotonic() >= deadline:
-                _raise_proxy_deadline(last_tunnel_error, last_connect_error)
-            try:
-                return _connect_proxy_address(
-                    proxy_address, target_address, port, proxy, deadline, operation
-                )
-            except DictionaryError as error:
-                if not _retryable_proxy_error(error):
-                    raise
-                if error.message == _PROXY_CONNECT:
-                    last_connect_error = error
-                else:
-                    last_tunnel_error = error
+        sock, last_connect_error, last_tunnel_error = _connect_target_through_proxy_addresses(
+            proxy_addresses,
+            target_address,
+            port,
+            proxy,
+            deadline,
+            operation,
+            last_connect_error,
+            last_tunnel_error,
+        )
+        if sock is not None:
+            return sock
     raise last_tunnel_error or last_connect_error or _network(_PROXY_TUNNEL)
 
 
