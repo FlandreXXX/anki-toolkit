@@ -1928,7 +1928,7 @@ def test_macos_truststore_async_verification(
 
     def create_context() -> ssl.SSLContext:
         context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cafile=str(CERTS / "ca.pem"))
+        context.load_verify_locations(cafile=str(CERTS / "server.pem"))
         return context
 
     monkeypatch.setattr(ssl, "create_default_context", create_context)
