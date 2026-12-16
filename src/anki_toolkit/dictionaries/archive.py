@@ -15,7 +15,7 @@ from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import IO, Any, cast
+from typing import IO, Any, Literal, cast
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 from jsonschema import Draft7Validator, validators
@@ -486,7 +486,11 @@ class Archive:
             return bytes(output)
 
     def scan(
-        self, consume: Callable[[Record], None] | None = None, *, row_limit: int | None = None
+        self,
+        consume: Callable[[Record], None] | None = None,
+        *,
+        row_limit: int | None = None,
+        phase: Literal["validate", "verify"] | None = "validate",
     ) -> ArchiveReport:
         records = variants = 0
         skipped: Counter[str] = Counter()
@@ -504,7 +508,8 @@ class Archive:
         bank_names = {info.filename for _, _, info in self.banks}
         total = len(self.names) - 1
         completed = 0
-        self.operation.report(Progress("validate", completed, total))
+        if phase is not None:
+            self.operation.report(Progress(phase, completed, total))
         for kind, _, info in sorted(self.banks, key=lambda bank: (bank[0], bank[1])):
             if kind == "tag":
                 content = self._read(info, min(MAX_BANK, MAX_TAG_BYTES - tag_bytes))
@@ -545,12 +550,14 @@ class Archive:
                 skipped[kind] += len(document)
             del document
             completed += 1
-            self.operation.report(Progress("validate", completed, total))
+            if phase is not None:
+                self.operation.report(Progress(phase, completed, total))
         for name, info in self.names.items():
             if name != "index.json" and name not in bank_names:
                 self._read(info, MAX_UNPACKED, keep=False)
                 completed += 1
-                self.operation.report(Progress("validate", completed, total))
+                if phase is not None:
+                    self.operation.report(Progress(phase, completed, total))
         if not records:
             raise _invalid("Архив не содержит пригодных записей pitch.")
         return ArchiveReport(

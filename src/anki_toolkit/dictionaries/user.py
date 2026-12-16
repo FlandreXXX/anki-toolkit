@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import IO
+from typing import IO, Literal
 
 from anki_toolkit.core.errors import Message
 from anki_toolkit.core.text import reading_key, term_key
@@ -132,7 +132,11 @@ class UserArchive:
         return tuple(entries)
 
     def scan(
-        self, consume: Callable[[Record], None] | None = None, *, row_limit: int | None = None
+        self,
+        consume: Callable[[Record], None] | None = None,
+        *,
+        row_limit: int | None = None,
+        phase: Literal["validate", "verify"] | None = "validate",
     ) -> ArchiveReport:
         variants = 0
         for index, entry in enumerate(self.entries, start=1):

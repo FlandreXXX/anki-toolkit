@@ -133,10 +133,17 @@ def _run_dialog(dialog) -> dict:
     _verify_tls_waits(network, context)
     validated = local()
     public_addresses = network._public_addresses
+    system_queries = network._system_query
+    system_dns = []
 
     def track_addresses(*args, **kwargs):
         rows = public_addresses(*args, **kwargs)
         validated.ips = [row[4][0] for row in rows]
+        return rows
+
+    def track_system_dns(host, port, deadline, operation):
+        rows = system_queries(host, port, deadline, operation)
+        system_dns.append({"host": host, "addresses": sorted({str(row[4][0]) for row in rows})})
         return rows
 
     def observed(connection):
@@ -159,6 +166,7 @@ def _run_dialog(dialog) -> dict:
         )
 
     with (
+        patch.object(network, "_system_query", track_system_dns),
         patch.object(network, "_public_addresses", track_addresses),
         patch.object(network._PublicHTTPS, "connect", observed),
     ):
@@ -169,6 +177,7 @@ def _run_dialog(dialog) -> dict:
         routes=routes,
         tls_context=type(context).__module__,
         tls_waits=["deadline", "cancelled"],
+        system_dns=system_dns,
     )
     return result
 
@@ -183,11 +192,18 @@ def _exercise(dialog, current):
     _note("dialog-opened")
     web = dialog.web
     replies: list[dict] = []
+    progress_phases: dict[str, list[str]] = {}
     original_send = dialog._send
 
     def record_send(name: str, data) -> None:
         if name == "reply":
             replies.append(data)
+        elif name == "progress" and isinstance(data, dict):
+            phase = data.get("phase")
+            if isinstance(phase, str):
+                phases = progress_phases.setdefault(current.action, [])
+                if not phases or phases[-1] != phase:
+                    phases.append(phase)
         original_send(name, data)
 
     dialog._send = record_send
@@ -313,6 +329,14 @@ def _exercise(dialog, current):
             update
         )
         updates[source] = {"check": status, "result": result["status"] if result else None}
+        if status == "current":
+            updates[source]["scenario"] = "current-verified"
+        elif result is None:
+            updates[source]["scenario"] = "check-only"
+        elif result["status"] == "installed":
+            updates[source]["scenario"] = "archive-replaced"
+        else:
+            updates[source]["scenario"] = "unchanged"
         verified = _background(service.verify, source).archive.sha256
         if status == "current":
             assert verified == evidence[source]["archive_sha256"]
@@ -344,6 +368,7 @@ def _exercise(dialog, current):
         "check_updates": check_statuses,
         "repeat_install": repeat["status"],
         "updates": updates,
+        "progress_phases": progress_phases,
         "reply_count": len(replies),
         "worker_errors": worker_errors,
     }
@@ -397,29 +422,58 @@ def _run() -> dict:
     guard.timeout.connect(close_messages)
     guard.start(100)
 
-    def capture() -> None:
-        dialog = next(
+    dialog_class = import_module("anki_toolkit.anki.config_dialog").ConfigDialog
+    deadline = time.monotonic() + 60
+    state = {"finished": False}
+
+    def find_dialog():
+        return next(
             (
                 widget
                 for widget in qt.QApplication.topLevelWidgets()
-                if widget.windowTitle() == "Anki Toolkit" and widget.isVisible()
+                if isinstance(widget, dialog_class) and widget.isVisible()
             ),
             None,
         )
+
+    def capture() -> None:
+        if state["finished"]:
+            return
+        dialog = find_dialog()
+        ready = False
+        if dialog is not None:
+            try:
+                ready = bool(
+                    _evaluate(
+                        dialog.web,
+                        "!!document.querySelector('[data-section=dictionaries]')",
+                    )
+                )
+            except (RuntimeError, TimeoutError):
+                ready = False
+        if dialog is None or not ready:
+            if time.monotonic() < deadline:
+                QTimer.singleShot(100, capture)
+                return
+            failures.append(RuntimeError("Окно Anki Toolkit не открылось"))
+            for widget in qt.QApplication.topLevelWidgets():
+                if isinstance(widget, qt.QDialog):
+                    widget.done(0)
+            return
         try:
-            if dialog is None:
-                raise RuntimeError("Окно Anki Toolkit не открылось")
             holder.update(_run_dialog(dialog))
         except BaseException as error:
             failures.append(error)
         finally:
-            if dialog is not None:
-                dialog.done(0)
+            dialog.done(0)
 
-    QTimer.singleShot(2400, capture)
+    QTimer.singleShot(0, capture)
     manager.configAction(PACKAGE)()
+    state["finished"] = True
     heartbeat()
     guard.stop()
+    if not holder and not failures:
+        failures.append(RuntimeError("Окно Anki Toolkit не открылось"))
     if failures:
         raise failures[0]
     holder["qt_max_gap_ms"] = longest_gap

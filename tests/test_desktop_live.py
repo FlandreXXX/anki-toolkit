@@ -1,6 +1,7 @@
 """Проверки вспомогательной логики live-приёмки сети в официальном Anki."""
 
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -150,3 +151,32 @@ def test_live_attempt_preserves_existing_work(
     assert marker.read_text(encoding="utf8") == "данные"
     assert len(set(attempts)) == 2
     assert all(path.exists() for path in attempts)
+    report = json.loads((tmp_path / "live-direct.json").read_text("utf8"))
+    assert report["ok"] is False
+    assert report["stage"] == "profile"
+    assert "прервано" in report["error"]
+    assert report["profile"]["base"] in attempt_paths(tmp_path)
+
+
+def attempt_paths(root: Path) -> set[str]:
+    return {str(path / "base") for path in root.iterdir() if path.is_dir()}
+
+
+def test_live_hostname_requires_domain_name() -> None:
+    assert live._hostname("dictionary.example.")
+    assert live._hostname("source.example")
+    assert not live._hostname("127.0.0.1")
+    assert not live._hostname("::1")
+    assert not live._hostname("localhost")
+
+
+def test_live_upstream_uses_shared_proxy_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anki_toolkit.dictionaries import proxy as proxy_policy
+
+    for name in live.PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    settings = proxy_policy._windows_policy("https=manual:8443", "", detect=True)
+    monkeypatch.setattr(proxy_policy, "_settings", lambda *_: settings)
+    assert live._upstream_proxy(None) == "http://manual:8443"

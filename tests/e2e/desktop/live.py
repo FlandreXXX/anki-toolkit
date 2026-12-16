@@ -87,18 +87,9 @@ def _upstream_proxy(explicit: str | None) -> str | None:
         policy = import_module("anki_toolkit.dictionaries.proxy")
     finally:
         sys.path.pop(0)
-    raw = explicit
-    if raw is None:
-        env = policy._environment()
-        raw = env.get("https") or env.get("all")
-        if not raw:
-            settings = policy._settings()
-            if settings.automatic:
-                raise ValueError("Автоматический выбор внешнего прокси не поддерживается")
-            raw = settings.https
-    if raw is None:
+    proxy = policy._parse(explicit) if explicit is not None else policy.configured()
+    if proxy is None:
         return None
-    proxy = policy._parse(raw)
     if proxy.scheme != "http" or proxy.username is not None:
         raise ValueError("Для внешнего прокси поддерживается только HTTP без аутентификации")
     host = f"[{proxy.host}]" if ":" in proxy.host else proxy.host
@@ -144,7 +135,7 @@ class _RecordingProxy:
                 self.upstream if "://" in self.upstream else "http://" + self.upstream
             )
             if parsed.scheme not in {"http"} or not parsed.hostname:
-                raise OSError("Неподдерживаемый upstream-прокси")
+                raise OSError("Не поддерживается этот тип внешнего прокси")
             upstream = socket.create_connection((parsed.hostname, parsed.port or 80), timeout=10)
             authority = target
             upstream.sendall(
@@ -354,6 +345,17 @@ def _verify_routes(routes: list[dict], observer: _RecordingProxy | None) -> None
             raise AssertionError("Адрес соединения не входит в проверенный ответ DNS")
 
 
+def _hostname(host: str) -> bool:
+    name = host.rstrip(".")
+    if not name or ":" in name or all(char in "0123456789." for char in name):
+        return False
+    try:
+        ip_address(name)
+    except ValueError:
+        return "." in name
+    return False
+
+
 def _run_mode(
     *,
     executable: Path,
@@ -368,23 +370,13 @@ def _run_mode(
     keep_workdir: bool,
     upstream: str | None,
 ) -> dict:
-    work = Path(tempfile.mkdtemp(prefix=mode + "-", dir=workroot))
-    base = work / "base"
-    base.mkdir(parents=True)
-    temp = work / "tmp"
-    temp.mkdir()
-    _create_profile(base, PROFILE)
-    addon = base / "addons21" / "atk_live"
-    addon.mkdir(parents=True)
-    shutil.copyfile(DESKTOP / "live_driver.py", addon / "__init__.py")
-    shutil.copyfile(DESKTOP / "web_helpers.py", addon / "web_helpers.py")
     output.mkdir(parents=True, exist_ok=True)
-    capture = output / f"capture-{mode}"
-    capture.mkdir(exist_ok=True)
-    observer = _RecordingProxy(upstream) if mode == "proxy" else None
+    work: Path | None = None
+    observer: _RecordingProxy | None = None
     evidence: dict = {
         "schema": 1,
         "mode": mode,
+        "stage": "prepare",
         "anki_exe": str(executable),
         "candidate": {
             "path": str(candidate),
@@ -392,15 +384,35 @@ def _run_mode(
             "version": version,
             "expected_anki": expected_version,
         },
-        "profile": {"base": str(base), "name": PROFILE},
+        "profile": {"base": None, "name": PROFILE},
         "proxy_route": {
-            "observer": f"http://127.0.0.1:{observer.port}" if observer else None,
-            "upstream": upstream if observer else None,
+            "observer": None,
+            "upstream": upstream if mode == "proxy" else None,
         },
         "phase_install": {},
         "phase_run": {},
     }
     try:
+        work = Path(tempfile.mkdtemp(prefix=mode + "-", dir=workroot))
+        base = work / "base"
+        evidence["profile"]["base"] = str(base)
+        base.mkdir(parents=True)
+        temp = work / "tmp"
+        temp.mkdir()
+        evidence["stage"] = "profile"
+        _create_profile(base, PROFILE)
+        addon = base / "addons21" / "atk_live"
+        addon.mkdir(parents=True)
+        evidence["stage"] = "addon"
+        shutil.copyfile(DESKTOP / "live_driver.py", addon / "__init__.py")
+        shutil.copyfile(DESKTOP / "web_helpers.py", addon / "web_helpers.py")
+        capture = output / f"capture-{mode}"
+        capture.mkdir(exist_ok=True)
+        if mode == "proxy":
+            evidence["stage"] = "observer"
+            observer = _RecordingProxy(upstream)
+            evidence["proxy_route"]["observer"] = f"http://127.0.0.1:{observer.port}"
+        evidence["stage"] = "install"
         result_install = work / "install.json"
         env = _environment(mode, None)
         env["TEMP"] = env["TMP"] = str(temp)
@@ -423,6 +435,7 @@ def _run_mode(
             env = _environment(mode, observer)
         else:
             env = _environment(mode, None)
+        evidence["stage"] = "run"
         env["TEMP"] = env["TMP"] = str(temp)
         env["TMPDIR"] = str(temp)
         result_run = work / "run.json"
@@ -436,6 +449,7 @@ def _run_mode(
         evidence["phase_run"] = run
         _assert_ok(run, "сетевая установка словарей")
         payload = run["result"]
+        evidence["stage"] = "verify"
         # Через пять секунд без обслуживания очереди сообщений Windows считает окно зависшим.
         if payload["qt_max_gap_ms"] >= 5000:
             raise AssertionError(f"Окно Anki не отвечало {payload['qt_max_gap_ms']} мс")
@@ -450,8 +464,29 @@ def _run_mode(
                 raise AssertionError(
                     f"Версия {name} {actual} расходится с закреплением {expected_version}"
                 )
-        if payload.get("runtime", {}).get("executable") != "":
-            evidence["runtime_note"] = "sys.executable непустой; embedded-режим отдельно не доказан"
+        if runtime.get("executable") != "":
+            raise AssertionError(
+                "Приёмка требует официальную сборку Anki без отдельного интерпретатора: "
+                f"sys.executable={runtime.get('executable')!r}"
+            )
+        system_dns = payload.get("system_dns")
+        if not isinstance(system_dns, list) or not any(
+            isinstance(row, dict) and _hostname(str(row.get("host", ""))) for row in system_dns
+        ):
+            raise AssertionError(
+                "Не подтверждено разрешение имени системным резолвером "
+                "без отдельного интерпретатора"
+            )
+        phases = payload.get("progress_phases", {})
+        for action in ("install:kanjium", "install:jmdict"):
+            observed = phases.get(action, []) if isinstance(phases, dict) else []
+            if (
+                not isinstance(observed, list)
+                or not observed
+                or observed[-1] != "import"
+                or len(observed) != len(set(observed))
+            ):
+                raise AssertionError(f"Непоследовательные фазы индексации {action}: {observed}")
         folder = base / "addons21" / PACKAGE
         _verify_installed_files(candidate, folder)
         module = Path(payload["module"])
@@ -480,6 +515,7 @@ def _run_mode(
             if observer.errors:
                 evidence["proxy_route"]["nonfatal_errors"] = list(observer.errors)
         evidence["ok"] = True
+        evidence["stage"] = "complete"
         return evidence
     except BaseException as error:
         evidence["ok"] = False
@@ -494,7 +530,7 @@ def _run_mode(
         (output / f"live-{mode}.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2), "utf8"
         )
-        if evidence.get("ok") and not keep_workdir:
+        if evidence.get("ok") and not keep_workdir and work is not None:
             shutil.rmtree(work, ignore_errors=True)
 
 

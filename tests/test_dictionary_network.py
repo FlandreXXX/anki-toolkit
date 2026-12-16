@@ -427,19 +427,49 @@ def test_real_https_without_sys_executable(
     allow_loopback: None,
 ) -> None:
     monkeypatch.setattr(tls_server, "routes", {"/ok": (200, b"ok", {})})
+    calls = []
+
+    def system_query(host: str, port: int, deadline: float, operation: Operation):
+        calls.append(host)
+        assert host == "dictionary.example."
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("127.0.0.1", port),
+            )
+        ]
+
+    monkeypatch.setattr(network, "_system_query", system_query)
     missing = str(CERTS / "missing-python")
     for executable in (None, "", missing, str(Path(sys.executable).with_name("missing.exe"))):
         monkeypatch.setattr(sys, "executable", executable)
-        assert fetch(f"https://127.0.0.1:{tls_server.port}/ok") == b"ok"
+        assert fetch(f"https://dictionary.example:{tls_server.port}/ok") == b"ok"
+    assert calls == ["dictionary.example."] * 4
 
 
-@pytest.mark.parametrize("executable", [None, "", "нет-такого-интерпретатора"])
+@pytest.mark.parametrize(
+    "executable",
+    [None, "", "нет-такого-интерпретатора", str(Path(sys.executable).with_name("missing.exe"))],
+)
 def test_resolver_works_without_usable_sys_executable(
     monkeypatch: pytest.MonkeyPatch, executable: str | None
 ) -> None:
     monkeypatch.setattr(sys, "executable", executable)
-    addresses = network._resolve("127.0.0.1", 443, monotonic() + 5, Operation())
-    assert {address[4][0] for address in addresses} == {"127.0.0.1"}
+    system_query = network._system_query
+    calls = []
+
+    def query(host: str, port: int, deadline: float, operation: Operation):
+        calls.append(host)
+        return system_query(host, port, deadline, operation)
+
+    monkeypatch.setattr(network, "_system_query", query)
+    addresses = network._resolve("localhost", 443, monotonic() + 6, Operation())
+    assert {address[4][0] for address in addresses} <= {"127.0.0.1", "::1"}
+    assert addresses
+    assert calls == ["localhost"]
 
 
 def test_dns_output_errors() -> None:
@@ -886,7 +916,7 @@ def test_proxy_selection_priority_and_http_proxy_semantics(
     monkeypatch.setattr(
         proxy_policy,
         "_settings",
-        lambda: proxy_policy._Settings(f"http://127.0.0.1:{system_proxy.port}"),
+        lambda *_: proxy_policy._Settings(f"http://127.0.0.1:{system_proxy.port}"),
     )
     assert fetch(url) == b"ok"
     assert len(env_proxy.requests) == 1
@@ -951,7 +981,7 @@ def test_no_proxy_port_and_system_bypass(
     assert len(proxy.requests) == 1
     monkeypatch.delenv("NO_PROXY")
     monkeypatch.setattr(
-        proxy_policy, "_settings", lambda: proxy_policy._Settings(exceptions=("*.example",))
+        proxy_policy, "_settings", lambda *_: proxy_policy._Settings(exceptions=("*.example",))
     )
     assert fetch(url) == b"ok"
     assert len(proxy.requests) == 1
@@ -1423,9 +1453,9 @@ def test_proxy_environment_empty_value_and_system_fallbacks(
     parsed = proxy_policy._environment({"HTTPS_PROXY": "http://upper:1", "https_proxy": ""})
     assert "https" not in parsed
     monkeypatch.setattr(proxy_policy.sys, "platform", "linux")
-    assert proxy_policy._settings() == proxy_policy._Settings()
+    assert proxy_policy._settings(monotonic() + 5, Operation()) == proxy_policy._Settings()
 
-    def broken():
+    def broken(*args):
         raise OSError("secret")
 
     monkeypatch.setattr(proxy_policy, "_settings", broken)
@@ -1438,7 +1468,7 @@ def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         proxy_policy,
         "_windows_settings",
-        lambda: proxy_policy._windows_policy("system:3128", "<local>;*.example:443", False),
+        lambda: proxy_policy._windows_policy("system:3128", "<local>;*.example:443"),
     )
     assert proxy_policy.select("other.invalid", 443) == proxy_policy.Proxy("http", "system", 3128)
     monkeypatch.setenv("HTTPS_PROXY", "proxy:8080")
@@ -1446,8 +1476,13 @@ def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proxy_policy.select("x.example", 443) is None
     assert proxy_policy.select("x.example", 8443) == proxy_policy.Proxy("http", "proxy", 8080)
     monkeypatch.delenv("HTTPS_PROXY")
-    for raw, auto in (("", True), ("socks=proxy:1080", False), ("https=", False)):
-        settings = proxy_policy._windows_policy(raw, "", auto)
+    for raw, flags in (
+        ("", {"detect": True}),
+        ("socks=proxy:1080", {}),
+        ("https=", {}),
+        ("", {"pac": True}),
+    ):
+        settings = proxy_policy._windows_policy(raw, "", **flags)
         monkeypatch.setattr(proxy_policy, "_windows_settings", lambda selected=settings: selected)
         with pytest.raises(DictionaryError):
             proxy_policy.select("other.invalid", 443)
@@ -1458,7 +1493,7 @@ def test_mac_system_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         proxy_policy,
         "_mac_settings",
-        lambda: (
+        lambda *_: (
             """<dictionary> {
     ExceptionsList : <array> {
         0 : *.example
@@ -1526,7 +1561,7 @@ def test_system_proxies_do_not_override_environment(
     monkeypatch.setattr(
         proxy_policy,
         "_settings",
-        lambda: proxy_policy._windows_policy("http=other:1;https=system:2", "*.example", False),
+        lambda *_: proxy_policy._windows_policy("http=other:1;https=system:2", "*.example"),
     )
     monkeypatch.setenv(key, "other.invalid")
     assert proxy_policy.select("dictionary.invalid", 443) == proxy_policy.Proxy("http", "system", 2)
@@ -1538,13 +1573,77 @@ def test_system_proxies_do_not_override_environment(
 @pytest.mark.parametrize("key", ["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"])
 def test_automatic_policy(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
     settings = proxy_policy._mac_policy("<dictionary> {\n" + key + " : 1\n}")
-    monkeypatch.setattr(proxy_policy, "_settings", lambda: settings)
+    monkeypatch.setattr(proxy_policy, "_settings", lambda *_: settings)
     with pytest.raises(DictionaryError, match="не поддерживается"):
         proxy_policy.select("dictionary.example", 443)
     monkeypatch.setenv("HTTPS_PROXY", "override:3")
     assert proxy_policy.select("dictionary.example", 443) == proxy_policy.Proxy(
         "http", "override", 3
     )
+
+
+def test_manual_system_route_survives_wpad_and_pac_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    manual = proxy_policy._windows_policy("https=manual:8443", "", detect=True)
+    monkeypatch.setattr(proxy_policy, "_windows_settings", lambda: manual)
+    assert proxy_policy.select("dictionary.example", 443) == proxy_policy.Proxy(
+        "http", "manual", 8443
+    )
+    pac = proxy_policy._windows_policy("https=manual:8443", "", pac=True)
+    monkeypatch.setattr(proxy_policy, "_windows_settings", lambda: pac)
+    with pytest.raises(DictionaryError, match="не поддерживается"):
+        proxy_policy.select("dictionary.example", 443)
+    wpad_only = proxy_policy._windows_policy("", "", detect=True)
+    monkeypatch.setattr(proxy_policy, "_windows_settings", lambda: wpad_only)
+    with pytest.raises(DictionaryError, match="не поддерживается"):
+        proxy_policy.select("dictionary.example", 443)
+
+
+def test_mac_settings_obey_deadline_and_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Process:
+        returncode: int | None = None
+
+        def __init__(self) -> None:
+            self.polls = 0
+
+        def poll(self) -> int | None:
+            self.polls += 1
+            return self.returncode
+
+        def wait(self, timeout: float) -> int:
+            raise subprocess.TimeoutExpired("scutil", timeout)
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+    process = Process()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    with pytest.raises(TimeoutError):
+        proxy_policy._run_limited(["scutil"], monotonic() - 1, Operation())
+    assert process.returncode == -9
+
+    process = Process()
+    cancel_after = 2
+
+    def cancelled() -> bool:
+        return process.polls >= cancel_after
+
+    operation = Operation(cancelled=cancelled)
+    with pytest.raises(DictionaryError) as failure:
+        proxy_policy._run_limited(["scutil"], monotonic() + 5, operation)
+    assert failure.value.kind == ErrorKind.CANCELLED
+    assert process.returncode == -9
+
+    monkeypatch.setattr(proxy_policy.sys, "platform", "darwin")
+    monkeypatch.setattr(proxy_policy, "_mac_settings", lambda deadline, operation: _raise_timeout())
+    with pytest.raises(DictionaryError, match="время загрузки"):
+        proxy_policy.select("dictionary.example", 443, deadline=monotonic() + 1)
+
+
+def _raise_timeout() -> str:
+    raise TimeoutError
 
 
 @pytest.mark.parametrize("auth", ["user", "user:", ":pass", "ю" * 128 + ":p", "user:" + "ю" * 128])

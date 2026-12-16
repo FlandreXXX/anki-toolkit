@@ -4,16 +4,21 @@ import ctypes
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from ipaddress import ip_address, ip_network
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
-from .model import DictionaryError, ErrorKind
+from .model import DictionaryError, ErrorKind, Operation
 
 _LOCAL = "<local>"
+_POLL = 0.05
+_SETTINGS_TIMEOUT = 8.0
 
 type ProxyScheme = Literal["http", "socks5"]
 
@@ -58,7 +63,9 @@ def _environment(environment: Mapping[str, str] | None = None) -> dict[str, str]
 class _Settings:
     https: str | None = field(default=None, repr=False)
     exceptions: tuple[str, ...] = ()
-    automatic: bool = False
+    pac: bool = False
+    wpad: bool = False
+    socks: bool = False
 
 
 def _windows_settings() -> _Settings:
@@ -83,15 +90,16 @@ def _windows_settings() -> _Settings:
     try:
         raw = ctypes.wstring_at(config.proxy) if config.proxy else ""
         bypass = ctypes.wstring_at(config.bypass) if config.bypass else ""
-        return _windows_policy(raw, bypass, bool(config.detect or config.pac))
+        return _windows_policy(raw, bypass, detect=bool(config.detect), pac=bool(config.pac))
     finally:
         for pointer in (config.pac, config.proxy, config.bypass):
             if pointer:
                 ctypes.windll.kernel32.GlobalFree(ctypes.c_void_p(pointer))
 
 
-def _windows_policy(raw: str, bypass: str, automatic: bool) -> _Settings:
+def _windows_policy(raw: str, bypass: str, *, detect: bool = False, pac: bool = False) -> _Settings:
     route = raw or None
+    socks = False
     if "=" in raw and "://" not in raw.split("=", 1)[0]:
         routes = {}
         for part in raw.split(";"):
@@ -99,8 +107,8 @@ def _windows_policy(raw: str, bypass: str, automatic: bool) -> _Settings:
             routes[name.strip().lower()] = value.strip()
         route = routes.get("https")
         if route is None and "socks" in routes:
-            automatic = True  # Версия SOCKS в системной настройке не указана.
-    return _Settings(route, tuple(bypass.split(";")), automatic)
+            socks = True  # Версия SOCKS в системной настройке не указана.
+    return _Settings(route, tuple(bypass.split(";")), pac, detect, socks)
 
 
 def _mac_policy(output: str) -> _Settings:
@@ -123,24 +131,51 @@ def _mac_policy(output: str) -> _Settings:
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
         route = f"{host}:{values.get('HTTPSPort', '80')}"
-    automatic = any(
-        values.get(key) == "1" for key in ("ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable")
-    )
-    return _Settings(
-        route, tuple(exceptions), automatic or (route is None and values.get("SOCKSEnable") == "1")
-    )
+    pac = values.get("ProxyAutoConfigEnable") == "1"
+    wpad = values.get("ProxyAutoDiscoveryEnable") == "1"
+    socks = route is None and values.get("SOCKSEnable") == "1"
+    return _Settings(route, tuple(exceptions), pac, wpad, socks)
 
 
-def _settings() -> _Settings:
+def _settings(deadline: float, operation: Operation) -> _Settings:
+    operation.check()
+    if time.monotonic() >= deadline:
+        raise TimeoutError
     if sys.platform == "darwin":
-        return _mac_policy(_mac_settings())
-    return _windows_settings()
+        settings = _mac_policy(_mac_settings(deadline, operation))
+    else:
+        settings = _windows_settings()
+    operation.check()
+    if time.monotonic() >= deadline:
+        raise TimeoutError
+    return settings
 
 
-def _mac_settings() -> str:
-    return subprocess.check_output(
-        ["/usr/sbin/scutil", "--proxy"], text=True, timeout=1, stderr=subprocess.DEVNULL
-    )
+def _mac_settings(deadline: float, operation: Operation) -> str:
+    return _run_limited(["/usr/sbin/scutil", "--proxy"], deadline, operation)
+
+
+def _run_limited(command: list[str], deadline: float, operation: Operation) -> str:
+    operation.check()
+    with tempfile.TemporaryFile("w+") as output:
+        process = subprocess.Popen(command, stdout=output, stderr=subprocess.DEVNULL, text=True)
+        try:
+            while process.poll() is None:
+                operation.check()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=min(remaining, _POLL))
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, command)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    process.wait(timeout=0.2)
+        output.seek(0)
+        return output.read()
 
 
 def _in_subnet(host: str, pattern: str) -> bool:
@@ -270,13 +305,54 @@ def _parse(raw: str) -> Proxy:
     return Proxy(proxy_scheme, host, _proxy_port(port, proxy_scheme), username, password)
 
 
-def select(host: str, port: int) -> Proxy | None:
+def _system_route(settings: _Settings) -> str | None:
+    if settings.pac:
+        raise _unsupported()
+    if settings.https is not None:
+        return settings.https
+    if settings.wpad or settings.socks:
+        raise _unsupported()
+    return None
+
+
+def _deadline(deadline: float | None) -> float:
+    return time.monotonic() + _SETTINGS_TIMEOUT if deadline is None else deadline
+
+
+def configured(
+    *, deadline: float | None = None, operation: Operation | None = None
+) -> Proxy | None:
+    """Выбрать прокси без учёта исключений конкретного назначения."""
+    operation = operation or Operation()
+    deadline = _deadline(deadline)
+    environment = _environment()
+    raw = environment.get("https") or environment.get("all")
+    try:
+        if raw is None:
+            raw = _system_route(_settings(deadline, operation))
+            operation.check()
+    except TimeoutError:
+        raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.") from None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise DictionaryError(
+            ErrorKind.NETWORK, "Не удалось определить настройки прокси."
+        ) from None
+    return _parse(raw) if raw is not None else None
+
+
+def select(
+    host: str, port: int, *, deadline: float | None = None, operation: Operation | None = None
+) -> Proxy | None:
     """Выбрать прокси для HTTPS-назначения или вернуть None для прямого соединения.
 
     Приоритет: HTTPS_PROXY, затем ALL_PROXY из окружения; иначе системный HTTPS-прокси.
     HTTP_PROXY для HTTPS не применяется. NO_PROXY из окружения важнее системных
     исключений; без него действует системный bypass (Windows ProxyOverride, macOS).
+    Ручной системный HTTPS-прокси используется и при включённом автоопределении WPAD;
+    явный PAC и WPAD без ручного системного HTTPS-прокси отклоняются.
     """
+    operation = operation or Operation()
+    deadline = _deadline(deadline)
     environment = _environment()
     raw = environment.get("https") or environment.get("all")
     no_proxy = environment.get("no")
@@ -284,13 +360,14 @@ def select(host: str, port: int) -> Proxy | None:
         if no_proxy and _bypass(host, port, no_proxy):
             return None
         if raw is None or not no_proxy:
-            settings = _settings()
+            settings = _settings(deadline, operation)
             if not no_proxy and _system_bypass(host, port, settings.exceptions):
                 return None
             if raw is None:
-                if settings.automatic:
-                    raise _unsupported()
-                raw = settings.https
+                raw = _system_route(settings)
+            operation.check()
+    except TimeoutError:
+        raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.") from None
     except (OSError, ValueError, subprocess.SubprocessError):
         raise DictionaryError(
             ErrorKind.NETWORK, "Не удалось определить настройки прокси."

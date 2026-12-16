@@ -81,7 +81,11 @@ class _Archive(Protocol):
     size: int
 
     def scan(
-        self, consume: Callable[[_Record], None] | None = None, *, row_limit: int | None = None
+        self,
+        consume: Callable[[_Record], None] | None = None,
+        *,
+        row_limit: int | None = None,
+        phase: Literal["validate", "verify"] | None = "validate",
     ) -> ArchiveReport: ...
 
 
@@ -481,7 +485,10 @@ class DictionaryService:
             if writer.ordinal % 512 == 0:
                 operation.report(Progress(phase, writer.ordinal, unit="records"))
 
-        report = archive.scan(consume, row_limit=MAX_INDEX_ROWS if phase == "import" else None)
+        operation.report(Progress(phase, 0, unit="records"))
+        report = archive.scan(
+            consume, row_limit=MAX_INDEX_ROWS if phase == "import" else None, phase=None
+        )
         operation.report(Progress(phase, writer.ordinal, writer.ordinal, "records"))
         return report
 
@@ -797,7 +804,7 @@ class DictionaryService:
 
                     with self._verified_archive(db, current, operation) as archive:
                         operation.report(Progress("verify", 0))
-                        report = archive.scan(compare)
+                        report = archive.scan(compare, phase="verify")
                     if pending is not None or next(rows, None) is not None:
                         raise DictionaryError(ErrorKind.INDEX_MISMATCH, "В индексе лишние записи.")
                 self._match_report(current, report)

@@ -712,7 +712,7 @@ def _connect_public(host: str, port: int, timeout: float, operation: Operation) 
     # конкретный проверенный sockaddr, поэтому второго DNS-разрешения между проверкой и TCP нет.
     deadline = time.monotonic() + timeout
     addresses = _public_addresses(host, port, deadline, operation)
-    proxy = proxy_policy.select(host, port)
+    proxy = proxy_policy.select(host, port, deadline=deadline, operation=operation)
     if proxy is None:
         return _connect_addresses(
             addresses,
