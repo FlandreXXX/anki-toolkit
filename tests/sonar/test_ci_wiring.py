@@ -295,5 +295,8 @@ def test_live_profile_is_outside_uploaded_diagnostics() -> None:
     steps = live["jobs"]["live"]["steps"]
     run = next(step for step in steps if step.get("name") == "Live-приёмка установленных словарей")
     upload = action_step(live["jobs"]["live"], "actions/upload-artifact")
-    assert "$env:RUNNER_TEMP/live-dictionary-network-work" in run["run"]
+    command = next(
+        line.strip() for line in run["run"].splitlines() if line.strip().startswith("uv run ")
+    )
+    assert '--workdir "$env:RUNNER_TEMP/live-dictionary-network-work"' in command
     assert upload["with"]["path"] == "diagnostics-live"

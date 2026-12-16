@@ -327,7 +327,7 @@ def test_live_main_continues_after_ordinary_mode_failure(
         return {"ok": True}
 
     folder = _configure_live_main(monkeypatch, tmp_path, run_mode)
-    assert live.main([str(folder)]) == 1
+    assert live.main([str(folder), "--workdir", str(tmp_path / "work")]) == 1
     assert modes == ["direct", "proxy"]
 
 
@@ -342,7 +342,7 @@ def test_live_main_propagates_keyboard_interrupt_without_starting_next_mode(
 
     folder = _configure_live_main(monkeypatch, tmp_path, run_mode)
     with pytest.raises(KeyboardInterrupt):
-        live.main([str(folder)])
+        live.main([str(folder), "--workdir", str(tmp_path / "work")])
     assert modes == ["direct"]
 
 

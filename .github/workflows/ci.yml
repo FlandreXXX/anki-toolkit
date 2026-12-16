@@ -207,6 +207,24 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "import json,pathlib,subprocess,sys,zipfile; cli=[sys.executable,'-m','anki_toolkit','dictionary']; catalog=json.loads(subprocess.check_output(cli+['catalog','--json'],encoding='utf-8')); assert catalog['sources'][0]['id']=='kanjium'; p=pathlib.Path('проверка словаря.zip'); z=zipfile.ZipFile(p,'w'); z.writestr('index.json',json.dumps(dict(title='Проверка',format=3,revision='x'))); z.writestr('term_meta_bank_1.json',json.dumps([['語','pitch',dict(reading='ご',pitches=[dict(position=0)])]])); z.close(); result=json.loads(subprocess.check_output(cli+['verify','--archive',str(p),'--json'],encoding='utf-8')); assert result['archive']['statistics']['variants']==1"
 
+  # Одноразовая точечная проверка native TLS по требованию владельца.
+  macos-native-tls:
+    name: Проверка системного TLS (macOS)
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - name: Синхронизация окружения из uv.lock
+        run: uv sync --locked --group visual
+      - name: Проверка native trust, deadline и позднего callback
+        run: uv run --locked --group visual --with truststore==0.10.5 pytest --basetemp "$RUNNER_TEMP/anki-toolkit-native-tls" -q tests/test_dictionary_network.py -k 'native_trust or macos_truststore_async_verification'
+
   # CI-based анализ SonarQube Cloud. Задание отделено от матрицы проверок, потому
   # что ему нужен `id-token: write`: ни тесты, ни сборка не должны исполняться с
   # правом получить токен. Право выдаётся заданию целиком, а не отдельному шагу,

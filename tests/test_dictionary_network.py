@@ -1,6 +1,7 @@
 """Детерминированные проверки сетевой политики словарного транспорта."""
 
 import base64
+import ctypes
 import errno
 import json
 import socket
@@ -451,6 +452,55 @@ def truststore_0105_tls(
     return calls
 
 
+def _native_trust_state() -> tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]]:
+    released: list[ctypes.c_void_p] = []
+
+    def handle_status(status: int, _message: object, _args: tuple[object, ...]) -> None:
+        raise OSError(f"native status {status}")
+
+    macos = SimpleNamespace(
+        CoreFoundation=SimpleNamespace(
+            CFRelease=released.append,
+            CFErrorGetCode=lambda _error: 0,
+            CFErrorCopyDescription=lambda _error: None,
+        ),
+        Security=SimpleNamespace(
+            SecTrustRef=ctypes.c_void_p,
+            SecTrustResultType=ctypes.c_int,
+            SecTrustGetTrustResult=lambda _trust, _result: 0,
+        ),
+        CFErrorRef=ctypes.c_void_p,
+        CFConst=SimpleNamespace(errSecNotTrusted=-25293, errSecCertificateExpired=-67818),
+        _cf_string_ref_to_str=lambda _value: None,
+        _handle_osstatus=handle_status,
+    )
+    assert network._TRUST_EVALUATION_SLOTS.acquire(timeout=0)
+    state = network._NativeTrustEvaluation(
+        macos,
+        SimpleNamespace(verify_mode=ssl.CERT_REQUIRED),
+        ctypes.c_void_p(id(released)),
+        ctypes.c_void_p(id(macos)),
+        monotonic() + 1,
+        Operation(),
+    )
+    with network._TRUST_EVALUATIONS_LOCK:
+        assert state.key not in network._TRUST_EVALUATIONS
+        network._TRUST_EVALUATIONS[state.key] = state
+    return state, released
+
+
+@pytest.fixture
+def native_trust_state() -> Iterator[tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]]]:
+    state, released = _native_trust_state()
+    try:
+        yield state, released
+    finally:
+        if not state.retired:
+            with network._TRUST_EVALUATIONS_LOCK:
+                state.start_returned = True
+            network._release_native_trust(state)
+
+
 @pytest.fixture
 def resolver(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     mapping: dict[str, str | list[str]] = {}
@@ -868,17 +918,21 @@ def test_proxy_tunnel_transport_failure_retries_next_proxy_address(
         def close(self) -> None:
             self.closed = True
 
+        def settimeout(self, _timeout: float) -> None:
+            pass
+
     sockets = [Socket(), Socket()]
     attempted_addresses = []
+    connect_deadlines = []
     tunnel_attempts = []
     deadline = monotonic() + 1
     operation = Operation()
     monkeypatch.setattr(network, "_proxy_addresses", lambda *_: proxy_addresses)
 
     def connect(addresses, selected_deadline, selected_operation, **_kwargs):
-        assert selected_deadline == deadline
         assert selected_operation is operation
         attempted_addresses.append(addresses[0])
+        connect_deadlines.append(selected_deadline)
         return sockets[len(attempted_addresses) - 1]
 
     def tunnel(sock, *_args):
@@ -894,7 +948,50 @@ def test_proxy_tunnel_transport_failure_retries_next_proxy_address(
     assert sockets[0].closed
     assert not sockets[1].closed
     assert attempted_addresses == proxy_addresses
+    assert connect_deadlines[0] < deadline
+    assert connect_deadlines[1] == deadline
     assert tunnel_attempts == sockets
+
+
+def test_proxy_connect_timeout_retries_next_proxy_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proxy = proxy_policy.Proxy("http", "proxy.example", 8080)
+    proxy_addresses: list[network._AddressInfo] = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 8080)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.2", 8080)),
+    ]
+    target_addresses: list[network._AddressInfo] = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.1", 443)),
+    ]
+
+    class Socket:
+        def settimeout(self, _timeout: float) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    sock = Socket()
+    attempts = []
+    deadline = monotonic() + 1
+    operation = Operation()
+    monkeypatch.setattr(network, "_proxy_addresses", lambda *_: proxy_addresses)
+
+    def connect(addresses, selected_deadline, selected_operation, **_kwargs):
+        assert selected_operation is operation
+        attempts.append((addresses[0], selected_deadline))
+        if addresses[0] == proxy_addresses[0]:
+            raise DictionaryError(ErrorKind.NETWORK, network._PROXY_CONNECT_TIMEOUT)
+        return sock
+
+    monkeypatch.setattr(network, "_connect_addresses", connect)
+    monkeypatch.setattr(network, "_tunnel", lambda *_args: None)
+
+    assert network._connect_through_proxy(proxy, target_addresses, 443, deadline, operation) is sock
+    assert [address for address, _ in attempts] == proxy_addresses
+    assert attempts[0][1] < deadline
+    assert attempts[1][1] == deadline
 
 
 @pytest.mark.parametrize(
@@ -922,6 +1019,9 @@ def test_proxy_tunnel_retry_preserves_cancel_auth_and_deadline(
 
         def close(self) -> None:
             self.closed = True
+
+        def settimeout(self, _timeout: float) -> None:
+            pass
 
     sock = Socket()
     attempted_addresses = []
@@ -1510,6 +1610,200 @@ def test_untrusted_certificate_is_rejected(
     with pytest.raises(DictionaryError) as failure:
         fetch(f"https://dictionary.example:{tls_server.port}/ok")
     assert failure.value.kind == ErrorKind.NETWORK
+    assert failure.value.message == "Не удалось проверить сертификат или имя сервера."
+
+
+def test_native_trust_deadline_keeps_resources_until_late_callback(
+    monkeypatch: pytest.MonkeyPatch,
+    native_trust_state: tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]],
+) -> None:
+    state, released = native_trust_state
+
+    def started(evaluation: network._NativeTrustEvaluation) -> None:
+        evaluation.scheduled = True
+        evaluation.api_status = 0
+        evaluation.start_returned = True
+        evaluation.started.set()
+
+    monkeypatch.setattr(network, "_start_native_trust_evaluation", started)
+    deadline = monotonic() + 0.02
+    with pytest.raises(TimeoutError, match=network._TLS_TIMEOUT):
+        network._evaluate_native_trust(state, deadline, state.operation)
+
+    assert not state.retired
+    assert network._TRUST_EVALUATIONS[state.key] is state
+    assert released == []
+
+    network._trust_evaluation_callback(0, state.key, True, None)
+
+    assert state.retired
+    assert state.key not in network._TRUST_EVALUATIONS
+    assert len(released) == 3
+    assert released[0].value == state.key
+
+
+def test_native_trust_queue_deadline_skips_expired_evaluation(
+    monkeypatch: pytest.MonkeyPatch,
+    native_trust_state: tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]],
+) -> None:
+    state, _released = native_trust_state
+    evaluated: list[bool] = []
+    state.deadline = monotonic() + 0.02
+    state.runtime = cast(
+        network._NativeTrustRuntime,
+        SimpleNamespace(
+            queue=1,
+            block=ctypes.c_int(),
+            evaluate=lambda *_args: evaluated.append(True),
+        ),
+    )
+    monkeypatch.setattr(
+        network,
+        "_start_native_trust_evaluation",
+        lambda evaluation: setattr(evaluation, "scheduled", True),
+    )
+    with pytest.raises(TimeoutError, match=network._TLS_TIMEOUT):
+        network._evaluate_native_trust(state, state.deadline, state.operation)
+
+    dispatch_context = ctypes.cast(state.dispatch_pointer, ctypes.c_void_p).value
+    assert dispatch_context is not None
+    network._dispatch_evaluate_trust(dispatch_context)
+
+    assert evaluated == []
+    assert state.retired
+    assert state.started.is_set()
+
+
+def test_native_trust_api_status_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    native_trust_state: tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]],
+) -> None:
+    state, _released = native_trust_state
+    state.runtime = cast(
+        network._NativeTrustRuntime,
+        SimpleNamespace(queue=1, block=ctypes.c_int(), evaluate=lambda *_args: -50),
+    )
+
+    def start(evaluation: network._NativeTrustEvaluation) -> None:
+        evaluation.scheduled = True
+        dispatch_context = ctypes.cast(evaluation.dispatch_pointer, ctypes.c_void_p).value
+        assert dispatch_context is not None
+        network._dispatch_evaluate_trust(dispatch_context)
+
+    monkeypatch.setattr(network, "_start_native_trust_evaluation", start)
+    with pytest.raises(OSError, match="native status -50"):
+        network._evaluate_native_trust(state, monotonic() + 1, state.operation)
+
+    assert state.retired
+    assert state.started.is_set()
+
+
+def test_native_trust_setup_error_releases_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(network, "_TRUST_EVALUATION_SLOTS", slots)
+    api = ModuleType("truststore._api")
+    api.__dict__["_get_unverified_chain_bytes"] = lambda _sock: []
+    macos = ModuleType("truststore._macos")
+    macos.__dict__["Security"] = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "truststore._api", api)
+    monkeypatch.setitem(sys.modules, "truststore._macos", macos)
+    context = cast(ssl.SSLContext, SimpleNamespace(check_hostname=False))
+    sock = cast(ssl.SSLSocket, SimpleNamespace(context=context))
+
+    with pytest.raises(AttributeError, match="CoreFoundation"):
+        network._verify_macos_truststore_peer(sock, "", monotonic() + 1, Operation())
+
+    assert slots.acquire(timeout=0)
+    slots.release()
+
+
+def test_native_trust_rejects_untrusted_certificate(
+    monkeypatch: pytest.MonkeyPatch,
+    native_trust_state: tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]],
+) -> None:
+    state, _released = native_trust_state
+
+    def start(evaluation: network._NativeTrustEvaluation) -> None:
+        evaluation.scheduled = True
+        evaluation.api_status = 0
+        evaluation.start_returned = True
+        evaluation.started.set()
+        network._trust_evaluation_callback(0, evaluation.key, False, None)
+
+    monkeypatch.setattr(network, "_start_native_trust_evaluation", start)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        network._evaluate_native_trust(state, monotonic() + 1, state.operation)
+
+    assert state.retired
+
+
+def test_native_trust_releases_callback_error_and_trust(
+    monkeypatch: pytest.MonkeyPatch,
+    native_trust_state: tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]],
+) -> None:
+    state, released = native_trust_state
+    error_pointer = id(state.macos)
+
+    def start(evaluation: network._NativeTrustEvaluation) -> None:
+        evaluation.scheduled = True
+        evaluation.api_status = 0
+        evaluation.start_returned = True
+        evaluation.started.set()
+        network._trust_evaluation_callback(0, evaluation.key, False, error_pointer)
+
+    monkeypatch.setattr(network, "_start_native_trust_evaluation", start)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        network._evaluate_native_trust(state, monotonic() + 1, state.operation)
+
+    assert state.retired
+    assert len(released) == 4
+    assert released[0].value == error_pointer
+    assert released[1].value == state.key
+
+
+def test_native_trust_pending_evaluations_are_bounded() -> None:
+    evaluations: list[tuple[network._NativeTrustEvaluation, list[ctypes.c_void_p]]] = []
+    try:
+        evaluations.extend(_native_trust_state() for _ in range(4))
+        assert not network._TRUST_EVALUATION_SLOTS.acquire(timeout=0)
+        for state, _released in evaluations:
+            state.start_returned = True
+            network._trust_evaluation_callback(0, state.key, True, None)
+        assert all(state.retired for state, _released in evaluations)
+        assert network._TRUST_EVALUATION_SLOTS.acquire(timeout=0)
+        network._TRUST_EVALUATION_SLOTS.release()
+    finally:
+        for state, _released in evaluations:
+            if not state.retired:
+                with network._TRUST_EVALUATIONS_LOCK:
+                    state.start_returned = True
+                network._release_native_trust(state)
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin", reason="Требуется системная проверка сертификатов macOS."
+)
+def test_macos_truststore_async_verification(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+) -> None:
+    truststore = pytest.importorskip("truststore")
+
+    def create_context() -> ssl.SSLContext:
+        context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=str(CERTS / "ca.pem"))
+        return context
+
+    monkeypatch.setattr(ssl, "create_default_context", create_context)
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    tls_server.routes["/ok"] = (200, b"ok", {})
+    assert fetch(f"https://dictionary.example:{tls_server.port}/ok") == b"ok"
+
+    resolver.mapping["wrong.example"] = "127.0.0.1"
+    with pytest.raises(DictionaryError) as failure:
+        fetch(f"https://wrong.example:{tls_server.port}/ok")
     assert failure.value.message == "Не удалось проверить сертификат или имя сервера."
 
 
