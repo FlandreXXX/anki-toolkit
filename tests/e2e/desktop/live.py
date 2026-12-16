@@ -81,6 +81,12 @@ def _create_profile(base: Path, name: str) -> None:
     )
 
 
+def _work_directory(requested: Path | None) -> Path:
+    if requested is not None:
+        return requested.resolve()
+    return Path(tempfile.mkdtemp(prefix="anki-toolkit-live-work-"))
+
+
 def _upstream_proxy(explicit: str | None) -> str | None:
     sys.path.insert(0, str(ROOT / "src"))
     try:
@@ -102,7 +108,7 @@ class _RecordingProxy:
     def __init__(self, upstream: str | None) -> None:
         self.upstream = upstream
         self.targets: list[str] = []
-        self.tunnels: dict[int, str] = {}
+        self.tunnels: list[tuple[int, str]] = []
         self.errors: list[str] = []
         self.stop = threading.Event()
         self._sockets: list[socket.socket] = []
@@ -177,7 +183,7 @@ class _RecordingProxy:
             self.targets.append(target)
             upstream = self._connect_upstream(target)
             with client, upstream:
-                self.tunnels[client.getpeername()[1]] = target
+                self.tunnels.append((client.getpeername()[1], target))
                 client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 while not self.stop.is_set():
                     readable, _, _ = select([client, upstream], [], [], 0.05)
@@ -336,17 +342,25 @@ def _verify_routes(routes: list[dict], observer: _RecordingProxy | None) -> None
     missing = required.difference(row["action"] for row in routes)
     if missing:
         raise AssertionError(f"Нет соединений для операций {sorted(missing)}")
+    tunnels = list(observer.tunnels) if observer else []
     for route in routes:
         if observer:
             if (route["peer"], route["peer_port"]) != ("127.0.0.1", observer.port):
                 raise AssertionError("Соединение прошло мимо наблюдаемого прокси")
-            target = observer.tunnels.get(route["local_port"])
-            if (
-                not target
-                or not _is_public_https_target(target)
-                or _split_authority(target)[1] != route["port"]
-            ):
+            target_index = None
+            target = None
+            validated = {ip_address(address) for address in route["validated"]}
+            for index, (local_port, candidate) in enumerate(tunnels):
+                if local_port != route["local_port"] or not _is_public_https_target(candidate):
+                    continue
+                host, port = _split_authority(candidate)
+                if port == route["port"] and ip_address(host) in validated:
+                    target_index = index
+                    target = candidate
+                    break
+            if target_index is None or target is None:
                 raise AssertionError("Нет соответствующего публичного HTTPS CONNECT")
+            tunnels.pop(target_index)
             route["target"] = target
             peer = _split_authority(target)[0]
         elif not ip_address(route["peer"]).is_global or route["peer_port"] != route["port"]:
@@ -379,6 +393,17 @@ def _verify_embedded_regression(payload: dict) -> None:
                 isinstance(row, dict) and _hostname(str(row.get("host", ""))) for row in system_dns
             ):
                 raise AssertionError(f"Не подтверждён системный resolver: {name}")
+
+
+def _verify_progress_phases(action: str, observed: object) -> None:
+    order = ("download", "validate", "import")
+    if (
+        not isinstance(observed, list)
+        or not observed
+        or observed[-1] != "import"
+        or observed != [phase for phase in order if phase in observed]
+    ):
+        raise AssertionError(f"Непоследовательные фазы индексации {action}: {observed}")
 
 
 def _hostname(host: str) -> bool:
@@ -508,13 +533,7 @@ def _run_mode(
         phases = payload.get("progress_phases", {})
         for action in ("install:kanjium", "install:jmdict"):
             observed = phases.get(action, []) if isinstance(phases, dict) else []
-            if (
-                not isinstance(observed, list)
-                or not observed
-                or observed[-1] != "import"
-                or len(observed) != len(set(observed))
-            ):
-                raise AssertionError(f"Непоследовательные фазы индексации {action}: {observed}")
+            _verify_progress_phases(action, observed)
         folder = base / "addons21" / PACKAGE
         _verify_installed_files(candidate, folder)
         module = Path(payload["module"])
@@ -644,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     executable = _find_anki(args.anki_exe)
     output = (args.output or folder.parent / "live-diagnostics").resolve() / uuid4().hex[:12]
-    workroot = (args.workdir or output / "work").resolve()
+    workroot = _work_directory(args.workdir)
     output.mkdir(parents=True)
     workroot.mkdir(parents=True, exist_ok=True)
     modes = ("direct", "proxy") if args.mode == "both" else (args.mode,)

@@ -120,7 +120,7 @@ def _verify_tls_waits(network, context):
                 assert elapsed >= 0.2
 
 
-def _run_dialog(dialog) -> dict:
+def _run_dialog(dialog, worker_errors: list[dict]) -> dict:
     toolkit = import_module("anki_toolkit")
     module_file = toolkit.__file__
     if not module_file:
@@ -175,7 +175,7 @@ def _run_dialog(dialog) -> dict:
         patch.object(network, "_public_addresses", track_addresses),
         patch.object(network._PublicHTTPS, "connect", observed),
     ):
-        result = _exercise(dialog, current)
+        result = _exercise(dialog, current, worker_errors)
         embedded = _background(_embedded_regression, network, routes, system_dns, current)
     result.update(
         module=module_file,
@@ -236,7 +236,7 @@ def _update_scenario(status: str, result: dict | None) -> str:
     return "unchanged"
 
 
-def _exercise(dialog, current):
+def _exercise(dialog, current, worker_errors: list[dict]):
     _note("dialog-opened")
     web = dialog.web
     replies: list[dict] = []
@@ -267,7 +267,6 @@ def _exercise(dialog, current):
 
     dialog._dispatch = capture_install
     service = dialog.model.service
-    worker_errors: list[dict] = []
     original_finish = dialog._finish
 
     def finish(rid: int, cancelled, trace, task) -> None:
@@ -436,7 +435,7 @@ def _exercise(dialog, current):
     }
 
 
-def _run() -> dict:
+def _run(worker_errors: list[dict]) -> dict:
     _note("run-start")
     manager = aqt.mw.addonManager
     folder = Path(manager.addonsFolder(PACKAGE))
@@ -523,7 +522,7 @@ def _run() -> dict:
                     widget.done(0)
             return
         try:
-            holder.update(_run_dialog(dialog))
+            holder.update(_run_dialog(dialog, worker_errors))
         except BaseException as error:
             failures.append(error)
         finally:
@@ -546,17 +545,20 @@ def _run() -> dict:
 
 def start() -> None:
     result: dict = {"stage": PHASE}
+    worker_errors: list[dict] = []
     try:
         if PHASE == "install":
             result.update(_install_candidate())
         elif PHASE == "run":
-            result.update(_run())
+            result.update(_run(worker_errors))
         else:
             raise ValueError(f"Неизвестный этап: {PHASE}")
         result["ok"] = True
     except BaseException:
         result["ok"] = False
         result["traceback"] = traceback.format_exc()
+        if worker_errors:
+            result["worker_errors"] = worker_errors
     _write(result)
     QTimer.singleShot(500, _leave)
 

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Buffer, Callable
-from contextlib import closing, suppress
+from contextlib import AbstractContextManager, closing, suppress
 from ipaddress import ip_address
 from pathlib import Path
 from select import select
@@ -944,6 +944,40 @@ def _timed_socket_class(base: type[ssl.SSLSocket]) -> type[ssl.SSLSocket]:
     )
 
 
+def _wrap_tls_socket(
+    context: ssl.SSLContext, transport: socket.socket, server_hostname: str
+) -> tuple[ssl.SSLSocket, Callable[..., None] | None]:
+    inner = getattr(context, "_ctx", None)
+    if inner is not None:
+        socket_class = getattr(inner, "sslsocket_class", None)
+        api = sys.modules.get(type(context).__module__)
+        configure = cast(
+            Callable[[ssl.SSLContext], AbstractContextManager[None]] | None,
+            getattr(api, "_configure_context", None),
+        )
+        verify = cast(Callable[..., None] | None, getattr(api, "_verify_peercerts", None))
+        lock = getattr(context, "_ctx_lock", None)
+        if (
+            isinstance(socket_class, type)
+            and socket_class.do_handshake is ssl.SSLSocket.do_handshake
+            and lock is not None
+            and callable(configure)
+            and callable(verify)
+        ):
+            # truststore 0.10.4 проверяет сертификат до отложенного TLS handshake.
+            with cast(AbstractContextManager[None], lock), configure(inner):
+                wrapped = inner.wrap_socket(
+                    transport, server_hostname=server_hostname, do_handshake_on_connect=False
+                )
+            return wrapped, verify
+    return (
+        context.wrap_socket(
+            transport, server_hostname=server_hostname, do_handshake_on_connect=False
+        ),
+        None,
+    )
+
+
 class _PublicHTTPS(http.client.HTTPSConnection):
     def __init__(self, host: str, port: int, *, started: float, operation: Operation) -> None:
         context = _tls_context()
@@ -965,9 +999,7 @@ class _PublicHTTPS(http.client.HTTPSConnection):
             raise _network(_CONNECTION) from error
         with closing(transport):
             try:
-                sock = self._tls_context.wrap_socket(
-                    transport, server_hostname=self.host, do_handshake_on_connect=False
-                )
+                sock, verify_peer = _wrap_tls_socket(self._tls_context, transport, self.host)
             except ssl.SSLCertVerificationError as error:
                 raise _network(_TLS_CERTIFICATE) from error
             except OSError as error:
@@ -978,6 +1010,12 @@ class _PublicHTTPS(http.client.HTTPSConnection):
             self.sock = sock
             try:
                 sock.handshake(self._started, self._operation)
+                if verify_peer is not None:
+                    try:
+                        verify_peer(sock, server_hostname=self.host)
+                    except Exception:
+                        sock.close()
+                        raise
             except DictionaryError:
                 raise
             except TimeoutError as error:

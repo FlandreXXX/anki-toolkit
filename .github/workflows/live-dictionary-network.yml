@@ -79,7 +79,7 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "msiexec завершился с кодом $($process.ExitCode)" }
 
       - name: Live-приёмка установленных словарей
-        run: uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/live.py candidate --mode ${{ inputs.mode }} --output diagnostics-live
+        run: uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/live.py candidate --mode ${{ inputs.mode }} --output diagnostics-live --workdir "$env:RUNNER_TEMP/live-dictionary-network-work"
 
       - name: Сохранение диагностики
         if: always()

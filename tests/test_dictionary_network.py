@@ -16,7 +16,7 @@ from pathlib import Path
 from select import select
 from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic, sleep
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -334,13 +334,40 @@ def trusted_tls(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def truststore_style_tls(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Имитация подмены ssl.SSLContext встроенным в Anki truststore."""
+def truststore_0104_tls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[ssl.SSLSocket, str | None, str | None]]:
+    """Имитация truststore 0.10.4 с ранней проверкой peer certificate."""
     original = ssl.create_default_context
+    calls: list[tuple[ssl.SSLSocket, str | None, str | None]] = []
+
+    @contextmanager
+    def configure(inner: ssl.SSLContext) -> Iterator[None]:
+        check_hostname = inner.check_hostname
+        inner.check_hostname = False
+        try:
+            yield
+        finally:
+            inner.check_hostname = check_hostname
+
+    def verify(sock: ssl.SSLSocket, server_hostname: str | None) -> None:
+        version = sock.version()
+        calls.append((sock, version, server_hostname))
+        if version is None or not sock.getpeercert(binary_form=True):
+            raise ssl.SSLCertVerificationError("Peer sent no certificates to verify")
+        if server_hostname != "dictionary.example":
+            raise ssl.SSLCertVerificationError("hostname mismatch")
+
+    api = ModuleType("truststore._api")
+    api.__dict__.update({"_configure_context": configure, "_verify_peercerts": verify})
+    monkeypatch.setitem(sys.modules, "truststore._api", api)
 
     class Wrapper:
+        __module__ = "truststore._api"
+
         def __init__(self, inner: ssl.SSLContext) -> None:
             self._ctx = inner
+            self._ctx_lock = Lock()
             self.check_hostname = inner.check_hostname
 
         @property
@@ -352,7 +379,9 @@ def truststore_style_tls(monkeypatch: pytest.MonkeyPatch) -> None:
             self._ctx.minimum_version = value
 
         def wrap_socket(self, sock, **kwargs):
-            return self._ctx.wrap_socket(sock, **kwargs)
+            wrapped = self._ctx.wrap_socket(sock, **kwargs)
+            verify(wrapped, kwargs.get("server_hostname"))
+            return wrapped
 
     def create(*args, **kwargs):
         inner = original(cafile=str(CERTS / "ca.pem"))
@@ -360,6 +389,66 @@ def truststore_style_tls(monkeypatch: pytest.MonkeyPatch) -> None:
         return Wrapper(inner)
 
     monkeypatch.setattr(ssl, "create_default_context", create)
+    return calls
+
+
+@pytest.fixture
+def truststore_0105_tls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[ssl.SSLSocket, str | None, str | None]]:
+    original = ssl.create_default_context
+    calls: list[tuple[ssl.SSLSocket, str | None, str | None]] = []
+
+    def verify(sock: ssl.SSLSocket, server_hostname: str | None) -> None:
+        version = sock.version()
+        calls.append((sock, version, server_hostname))
+        if version is None or not sock.getpeercert(binary_form=True):
+            raise ssl.SSLCertVerificationError("Peer sent no certificates to verify")
+        if server_hostname != "dictionary.example":
+            raise ssl.SSLCertVerificationError("hostname mismatch")
+
+    api = ModuleType("truststore._api")
+
+    @contextmanager
+    def configure(_inner: ssl.SSLContext) -> Iterator[None]:
+        yield
+
+    api.__dict__.update({"_configure_context": configure, "_verify_peercerts": verify})
+    monkeypatch.setitem(sys.modules, "truststore._api", api)
+
+    class TruststoreSocket(ssl.SSLSocket):
+        def do_handshake(self, block: bool = False) -> None:
+            super().do_handshake(block)
+            verify(self, self.server_hostname)
+
+    class Wrapper:
+        __module__ = "truststore._api"
+
+        def __init__(self, inner: ssl.SSLContext) -> None:
+            self._ctx = inner
+            self._ctx.sslsocket_class = TruststoreSocket
+            self._ctx_lock = Lock()
+            self.check_hostname = inner.check_hostname
+
+        @property
+        def minimum_version(self):
+            return self._ctx.minimum_version
+
+        @minimum_version.setter
+        def minimum_version(self, value):
+            self._ctx.minimum_version = value
+
+        def wrap_socket(self, sock, **kwargs):
+            with self._ctx_lock, configure(self._ctx):
+                return self._ctx.wrap_socket(sock, **kwargs)
+
+    def create(*args, **kwargs):
+        inner = original(cafile=str(CERTS / "ca.pem"))
+        inner.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        return Wrapper(inner)
+
+    monkeypatch.setattr(ssl, "create_default_context", create)
+    return calls
 
 
 @pytest.fixture
@@ -712,6 +801,16 @@ def test_socket_creation_failure_retries_next_address(monkeypatch: pytest.Monkey
     assert attempted == [rows[1][4]]
 
 
+def _read_proxy_request_headers(connection: socket.socket) -> bytearray:
+    request = bytearray()
+    while not request.endswith(b"\r\n\r\n"):
+        chunk = connection.recv(1024)
+        if not chunk:
+            raise EOFError("Запрос CONNECT завершился до конца заголовков")
+        request.extend(chunk)
+    return request
+
+
 def test_http_tunnel_accepts_interim_responses() -> None:
     client, server = socket.socketpair()
     failures: list[BaseException] = []
@@ -719,9 +818,7 @@ def test_http_tunnel_accepts_interim_responses() -> None:
     def reply() -> None:
         try:
             with server:
-                request = bytearray()
-                while not request.endswith(b"\r\n\r\n"):
-                    request.extend(server.recv(1024))
+                _read_proxy_request_headers(server)
                 server.sendall(
                     b"HTTP/1.1 100 Continue\r\n\r\n"
                     b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
@@ -744,6 +841,13 @@ def test_http_tunnel_accepts_interim_responses() -> None:
     worker.join(2)
     assert not worker.is_alive()
     assert not failures
+
+
+def test_proxy_request_reader_stops_on_eof_before_headers() -> None:
+    client, server = socket.socketpair()
+    client.close()
+    with server, pytest.raises(EOFError, match="до конца заголовков"):
+        _read_proxy_request_headers(server)
 
 
 def test_proxy_tunnel_transport_failure_retries_next_proxy_address(
@@ -1411,7 +1515,7 @@ def test_untrusted_certificate_is_rejected(
 
 def test_truststore_wrapped_context_keeps_timed_tls(
     tls_server: _TLSServer,
-    truststore_style_tls: None,
+    truststore_0104_tls: list[tuple[ssl.SSLSocket, str | None, str | None]],
     allow_loopback: None,
     resolver: SimpleNamespace,
 ) -> None:
@@ -1424,11 +1528,46 @@ def test_truststore_wrapped_context_keeps_timed_tls(
     tls_server.routes["/ok"] = (200, b"ok", {})
     assert fetch(f"https://dictionary.example:{tls_server.port}/ok") == b"ok"
     assert tls_server.sni == ["dictionary.example"]
+    assert len(truststore_0104_tls) == 1
+    assert truststore_0104_tls[0][1] is not None
+    assert truststore_0104_tls[0][2] == "dictionary.example"
+
+
+def test_truststore_0104_checks_hostname_after_handshake(
+    tls_server: _TLSServer,
+    truststore_0104_tls: list[tuple[ssl.SSLSocket, str | None, str | None]],
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+) -> None:
+    resolver.mapping["wrong.example"] = "127.0.0.1"
+    with pytest.raises(DictionaryError) as failure:
+        fetch(f"https://wrong.example:{tls_server.port}/ok")
+    assert failure.value.message == "Не удалось проверить сертификат или имя сервера."
+    assert len(truststore_0104_tls) == 1
+    assert truststore_0104_tls[0][1] is not None
+    assert truststore_0104_tls[0][2] == "wrong.example"
+    assert truststore_0104_tls[0][0].fileno() == -1
+
+
+def test_truststore_0105_keeps_socket_handshake_verifier(
+    tls_server: _TLSServer,
+    truststore_0105_tls: list[tuple[ssl.SSLSocket, str | None, str | None]],
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    tls_server.routes["/ok"] = (200, b"ok", {})
+    assert fetch(f"https://dictionary.example:{tls_server.port}/ok") == b"ok"
+    assert len(truststore_0105_tls) == 1
+    assert truststore_0105_tls[0][1] is not None
+    assert truststore_0105_tls[0][2] == "dictionary.example"
 
 
 @pytest.mark.parametrize("cancel", [True, False])
 def test_wrapped_tls_stalled_handshake(
-    monkeypatch: pytest.MonkeyPatch, truststore_style_tls: None, cancel: bool
+    monkeypatch: pytest.MonkeyPatch,
+    truststore_0104_tls: list[tuple[ssl.SSLSocket, str | None, str | None]],
+    cancel: bool,
 ) -> None:
     client, server = socket.socketpair()
     with client, server:
@@ -1638,6 +1777,10 @@ def test_proxy_bypass_and_parsing_rules() -> None:
     assert proxy_policy._system_bypass(
         "2001:4860:4860::8888", 443, ("[2001:4860:4860:0:0:0:0:8888]:443",)
     )
+    assert proxy_policy._bypass("xn--bcher-kva.example", 443, "bücher.example")
+    assert proxy_policy._bypass("bücher.example", 443, "xn--bcher-kva.example")
+    assert proxy_policy._system_bypass("xn--bcher-kva.example", 443, ("bücher.example",))
+    assert proxy_policy._system_bypass("bücher.example", 443, ("xn--bcher-kva.example",))
     assert not proxy_policy._bypass("dictionary.example", 443, "other.example")
     assert proxy_policy._parse("socks5://user:pass@proxy.example:1080") == proxy_policy.Proxy(
         "socks5", "proxy.example", 1080, "user", "pass"
@@ -1893,6 +2036,9 @@ def test_proxy_parse_helpers_and_unsupported_scheme() -> None:
     with pytest.raises(DictionaryError):
         proxy_policy._proxy_credentials("u", "p" * 256, "socks5")
     assert proxy_policy._proxy_credentials("user", None, "http") == ("user", "")
+    assert proxy_policy._parse("http://proxy.example.") == proxy_policy.Proxy(
+        "http", "proxy.example.", 80
+    )
     with pytest.raises(DictionaryError) as failure:
         proxy_policy._parse("ftp://proxy.example:21")
     assert failure.value.message == "Прокси этого типа не поддерживается."
@@ -2047,10 +2193,19 @@ def test_run_limited_returns_output_without_pending_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(proxy_policy, "_PENDING", set())
+    popen = subprocess.Popen
+    options = {}
+
+    def run(*args, **kwargs):
+        options.update(kwargs)
+        return popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", run)
     output = proxy_policy._run_limited(
         [sys.executable, "-c", "print('ok')"], monotonic() + 5, Operation()
     )
     assert output.strip() == "ok"
+    assert options["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
     assert not proxy_policy._PENDING
 
 

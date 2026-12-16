@@ -269,7 +269,13 @@ def _run_limited(command: list[str], deadline: float, operation: Operation) -> s
     operation.check()
     _reap_settings()
     with tempfile.TemporaryFile("w+") as output:
-        process = subprocess.Popen(command, stdout=output, stderr=subprocess.DEVNULL, text=True)
+        process = subprocess.Popen(
+            command,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         try:
             while process.poll() is None:
                 operation.check()
@@ -307,7 +313,10 @@ def _same_ip(host: str, candidate: str) -> bool:
 
 
 def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
-    name = host.lower().rstrip(".")
+    try:
+        name = host.encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError:
+        return False
     for item in exceptions:
         pattern, expected = _split_host_port(item.strip().lower())
         if expected is not None and expected != port:
@@ -318,8 +327,13 @@ def _system_bypass(host: str, port: int, exceptions: tuple[str, ...]) -> bool:
             return True
         if _same_ip(name, pattern):
             return True
-        if pattern and fnmatchcase(name, pattern.rstrip(".")):
-            return True
+        if pattern:
+            try:
+                pattern = pattern.encode("idna").decode("ascii")
+            except UnicodeError:
+                continue
+            if fnmatchcase(name, pattern.rstrip(".")):
+                return True
     return False
 
 
@@ -344,7 +358,10 @@ def _split_host_port(item: str) -> tuple[str, int | None]:
 
 def _bypass(host: str, port: int, value: str) -> bool:
     """Сопоставление NO_PROXY: регистр, ведущая точка, порт, IPv6 в скобках и «*»."""
-    name = host.lower().rstrip(".")
+    try:
+        name = host.encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError:
+        return False
     for raw in value.split(","):
         item = raw.strip().lower()
         if not item:
@@ -358,7 +375,13 @@ def _bypass(host: str, port: int, value: str) -> bool:
         if not candidate or candidate == _LOCAL:
             continue
         candidate = candidate.rstrip(".")
-        if _same_ip(name, candidate) or name == candidate or name.endswith("." + candidate):
+        if _same_ip(name, candidate):
+            return True
+        try:
+            candidate = candidate.encode("idna").decode("ascii")
+        except UnicodeError:
+            continue
+        if name == candidate or name.endswith("." + candidate):
             return True
     return False
 
@@ -367,10 +390,10 @@ def _proxy_host(hostname: str | None) -> str:
     if not hostname:
         raise _invalid()
     try:
-        host = hostname.encode("idna").decode("ascii").removesuffix(".")
+        host = hostname.encode("idna").decode("ascii")
     except UnicodeError:
         raise _invalid() from None
-    if not host or "%" in host:
+    if not host or host == "." or host.endswith("..") or "%" in host:
         raise _invalid()
     return host
 

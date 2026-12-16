@@ -105,7 +105,7 @@ def test_live_proxy_rejects_private_connect_before_outbound(upstream: str | None
     proxy = object.__new__(live._RecordingProxy)
     proxy.upstream = upstream
     proxy.targets = []
-    proxy.tunnels = {}
+    proxy.tunnels = []
     proxy.errors = []
     proxy.stop = threading.Event()
     proxy._connect_upstream = lambda _target: pytest.fail("Запрещён CONNECT до назначения")
@@ -153,6 +153,17 @@ def test_live_upstream_prefers_http_environment_without_leaking(
     assert live._upstream_proxy("http://explicit:8080") == "http://explicit:8080"
 
 
+def test_live_default_work_directory_is_separate_from_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "diagnostics"
+    workroot = tmp_path / "runner-temp"
+    monkeypatch.setattr(live.tempfile, "mkdtemp", lambda **_: str(workroot))
+    result = live._work_directory(None)
+    assert result == workroot
+    assert not result.is_relative_to(output)
+
+
 def test_live_routes_detect_partial_bypass() -> None:
     actions = [
         "install:kanjium",
@@ -163,26 +174,65 @@ def test_live_routes_detect_partial_bypass() -> None:
         "update:jmdict",
         "repeat",
     ]
+    addresses = [
+        "8.8.8.8",
+        "1.1.1.1",
+        "9.9.9.9",
+        "208.67.222.222",
+        "8.26.56.26",
+        "94.140.14.14",
+        "76.76.2.0",
+    ]
     rows = [
         dict(
-            validated=["8.8.8.8"],
+            validated=[address],
             action=action,
             peer="127.0.0.1",
             peer_port=8080,
-            local_port=i,
+            local_port=12345 if i < 2 else i,
             port=443,
         )
-        for i, action in enumerate(actions, 10000)
+        for i, (action, address) in enumerate(zip(actions, addresses, strict=True))
     ]
     observer = SimpleNamespace(
-        port=8080, tunnels={row["local_port"]: "8.8.8.8:443" for row in rows}
+        port=8080,
+        tunnels=[
+            (12345, "1.1.1.1:443"),
+            (12345, "8.8.8.8:443"),
+            *[
+                (row["local_port"], f"{address}:443")
+                for row, address in zip(rows[2:], addresses[2:], strict=True)
+            ],
+        ],
     )
     live._verify_routes(rows, observer)
+    assert rows[0]["target"] == "8.8.8.8:443"
+    assert rows[1]["target"] == "1.1.1.1:443"
     with pytest.raises(AssertionError, match="Нет соединений"):
         live._verify_routes(rows[:-1], observer)
     rows.append({**rows[1], "peer": "8.8.8.8"})
     with pytest.raises(AssertionError, match="мимо"):
         live._verify_routes(rows, observer)
+
+
+@pytest.mark.parametrize(
+    ("observed", "valid"),
+    [
+        (["import"], True),
+        (["download", "import"], True),
+        (["validate", "import"], True),
+        (["download", "validate", "import"], True),
+        (["validate", "download", "import"], False),
+        (["download", "import", "validate"], False),
+        (["download", "download", "import"], False),
+    ],
+)
+def test_live_progress_phases_follow_operation_order(observed: list[str], valid: bool) -> None:
+    if valid:
+        live._verify_progress_phases("install:kanjium", observed)
+    else:
+        with pytest.raises(AssertionError, match="Непоследовательные фазы"):
+            live._verify_progress_phases("install:kanjium", observed)
 
 
 def test_live_help_and_errors_are_localized(capsys: pytest.CaptureFixture[str]) -> None:
@@ -383,10 +433,32 @@ def test_live_driver_embedded_probe_runs_in_background_thread(
         lambda name: toolkit if name == "anki_toolkit" else network,
     )
     caller_thread = threading.get_ident()
-    result = driver._run_dialog(object())
+    result = driver._run_dialog(object(), [])
     assert result["embedded_regression"] == {"ok": True}
     assert probe_threads
     assert probe_threads[0] != caller_thread
+
+
+def test_live_driver_preserves_worker_tracebacks_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, _ = load_live_driver(monkeypatch, tmp_path)
+    worker_error = {
+        "error": "OSError: DNS завершился ошибкой",
+        "traceback": "Стек вызовов фоновой операции",
+    }
+    result = {}
+
+    def fail(worker_errors):
+        worker_errors.append(worker_error)
+        raise RuntimeError("network operation failed")
+
+    monkeypatch.setattr(driver, "_run", fail)
+    monkeypatch.setattr(driver, "_write", result.update)
+    monkeypatch.setattr(driver, "QTimer", SimpleNamespace(singleShot=lambda *_args: None))
+    driver.start()
+    assert result["worker_errors"] == [worker_error]
+    assert "network operation failed" in result["traceback"]
 
 
 def test_live_attempt_preserves_existing_work(
