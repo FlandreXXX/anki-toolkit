@@ -347,22 +347,26 @@ def _verify_routes(routes: list[dict], observer: _RecordingProxy | None) -> None
         if observer:
             if (route["peer"], route["peer_port"]) != ("127.0.0.1", observer.port):
                 raise AssertionError("Соединение прошло мимо наблюдаемого прокси")
-            target_index = None
-            target = None
             validated = {ip_address(address) for address in route["validated"]}
-            for index, (local_port, candidate) in enumerate(tunnels):
-                if local_port != route["local_port"] or not _is_public_https_target(candidate):
-                    continue
-                host, port = _split_authority(candidate)
-                if port == route["port"] and ip_address(host) in validated:
-                    target_index = index
-                    target = candidate
-                    break
-            if target_index is None or target is None:
+            target = route.get("tunnel_target")
+            if not isinstance(target, str) or not _is_public_https_target(target):
+                raise AssertionError("Нет соответствующего публичного HTTPS CONNECT")
+            host, port = _split_authority(target)
+            if port != route["port"] or ip_address(host) not in validated:
+                raise AssertionError("CONNECT не соответствует проверенному ответу DNS")
+            target_index = next(
+                (
+                    index
+                    for index, (local_port, candidate) in enumerate(tunnels)
+                    if local_port == route["local_port"] and candidate == target
+                ),
+                None,
+            )
+            if target_index is None:
                 raise AssertionError("Нет соответствующего публичного HTTPS CONNECT")
             tunnels.pop(target_index)
             route["target"] = target
-            peer = _split_authority(target)[0]
+            peer = host
         elif not ip_address(route["peer"]).is_global or route["peer_port"] != route["port"]:
             raise AssertionError("Не подтверждено прямое соединение")
         else:

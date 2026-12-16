@@ -758,24 +758,22 @@ def _connect_proxy_address(
     target_address: _SocketAddress,
     port: int,
     proxy: proxy_policy.Proxy,
-    deadline: float,
+    attempt_deadline: float,
     operation: Operation,
-    *,
-    connect_deadline: float,
 ) -> socket.socket:
     sock = _connect_addresses(
         [proxy_address],
-        connect_deadline,
+        attempt_deadline,
         operation,
         timeout_message=_PROXY_CONNECT_TIMEOUT,
         failure_message=_PROXY_CONNECT,
     )
     try:
-        remaining = deadline - time.monotonic()
+        remaining = attempt_deadline - time.monotonic()
         if remaining <= 0:
-            raise _network(_PROXY_CONNECT_TIMEOUT)
+            raise _network(_PROXY_TUNNEL_TIMEOUT)
         sock.settimeout(remaining)
-        _tunnel(sock, str(target_address[0]), port, proxy, deadline, operation)
+        _tunnel(sock, str(target_address[0]), port, proxy, attempt_deadline, operation)
     except BaseException:
         sock.close()
         raise
@@ -794,7 +792,7 @@ def _proxy_timeout_can_try_next(
     error: DictionaryError, index: int, count: int, deadline: float
 ) -> bool:
     return (
-        error.message == _PROXY_CONNECT_TIMEOUT
+        error.message in {_PROXY_CONNECT_TIMEOUT, _PROXY_TUNNEL_TIMEOUT}
         and index + 1 < count
         and time.monotonic() < deadline
     )
@@ -839,7 +837,7 @@ def _connect_target_through_proxy_addresses(
         if now >= deadline:
             _raise_proxy_deadline(last_tunnel_error, last_connect_error)
         remaining = len(proxy_addresses) - index
-        connect_deadline = deadline - (deadline - now) * (remaining - 1) / remaining
+        attempt_deadline = deadline - (deadline - now) * (remaining - 1) / remaining
         try:
             return (
                 _connect_proxy_address(
@@ -847,16 +845,18 @@ def _connect_target_through_proxy_addresses(
                     target_address,
                     port,
                     proxy,
-                    deadline,
+                    attempt_deadline,
                     operation,
-                    connect_deadline=connect_deadline,
                 ),
                 last_connect_error,
                 last_tunnel_error,
             )
         except DictionaryError as error:
             if _proxy_timeout_can_try_next(error, index, len(proxy_addresses), deadline):
-                last_connect_error = error
+                if error.message == _PROXY_TUNNEL_TIMEOUT:
+                    last_tunnel_error = error
+                else:
+                    last_connect_error = error
                 continue
             last_connect_error, last_tunnel_error = _record_proxy_address_error(
                 error, last_connect_error, last_tunnel_error

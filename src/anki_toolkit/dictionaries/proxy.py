@@ -143,7 +143,6 @@ public static class ToolkitWinHttpWpad {
         int error = Marshal.GetLastWin32Error();
         try {
             if (found) return url != IntPtr.Zero;
-            if (error == 12180) return false;
             throw new Win32Exception(error);
         } finally {
             if (url != IntPtr.Zero) GlobalFree(url);
@@ -509,10 +508,10 @@ def select(
             return None
         if raw is None or not no_proxy:
             settings = _settings(deadline, operation, raw is None)
-            if not no_proxy and _system_bypass(host, port, settings.exceptions):
-                return None
             if raw is None:
                 raw = _system_route(settings)
+            if not no_proxy and _system_bypass(host, port, settings.exceptions):
+                return None
             operation.check()
     except TimeoutError:
         raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.") from None

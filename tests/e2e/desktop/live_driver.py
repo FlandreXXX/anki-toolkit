@@ -140,6 +140,7 @@ def _run_dialog(dialog, worker_errors: list[dict]) -> dict:
     public_addresses = network._public_addresses
     system_queries = network._system_query
     system_dns = []
+    tunnel = network._tunnel
 
     def track_addresses(*args, **kwargs):
         rows = public_addresses(*args, **kwargs)
@@ -151,8 +152,13 @@ def _run_dialog(dialog, worker_errors: list[dict]) -> dict:
         system_dns.append({"host": host, "addresses": sorted({str(row[4][0]) for row in rows})})
         return rows
 
+    def track_tunnel(sock, target, port, proxy, deadline, operation):
+        tunnel(sock, target, port, proxy, deadline, operation)
+        validated.authority = network._authority(target, port)
+
     def observed(connection):
         validated.ips = []
+        validated.authority = None
         connect(connection)
         sock = connection.sock
         assert isinstance(sock, network._TimedMixin)
@@ -163,6 +169,7 @@ def _run_dialog(dialog, worker_errors: list[dict]) -> dict:
                 "host": connection.host,
                 "port": connection.port,
                 "validated": validated.ips,
+                "tunnel_target": validated.authority,
                 "peer": peer[0],
                 "peer_port": peer[1],
                 "local_port": sock.getsockname()[1],
@@ -173,6 +180,7 @@ def _run_dialog(dialog, worker_errors: list[dict]) -> dict:
     with (
         patch.object(network, "_system_query", track_system_dns),
         patch.object(network, "_public_addresses", track_addresses),
+        patch.object(network, "_tunnel", track_tunnel),
         patch.object(network._PublicHTTPS, "connect", observed),
     ):
         result = _exercise(dialog, current, worker_errors)
@@ -200,8 +208,22 @@ def _embedded_regression(network, routes, system_dns, current) -> dict:
         start_routes = len(routes)
         start_dns = len(system_dns)
         body = io.BytesIO()
-        with patch.object(sys, "executable", executable):
-            network.PublicTransport().fetch(EMBEDDED_URL, body, 1 << 18, network.Operation())
+        if name == "missing":
+            absent = object()
+            original = getattr(sys, "executable", absent)
+            if original is not absent:
+                del sys.executable
+            try:
+                network.PublicTransport().fetch(EMBEDDED_URL, body, 1 << 18, network.Operation())
+            finally:
+                if original is absent:
+                    if hasattr(sys, "executable"):
+                        del sys.executable
+                else:
+                    sys.executable = original
+        else:
+            with patch.object(sys, "executable", executable):
+                network.PublicTransport().fetch(EMBEDDED_URL, body, 1 << 18, network.Operation())
         addresses = sorted(
             {
                 str(address)

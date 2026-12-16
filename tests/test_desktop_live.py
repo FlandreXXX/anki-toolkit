@@ -186,6 +186,7 @@ def test_live_routes_detect_partial_bypass() -> None:
     rows = [
         dict(
             validated=[address],
+            tunnel_target=f"{address}:443",
             action=action,
             peer="127.0.0.1",
             peer_port=8080,
@@ -208,11 +209,61 @@ def test_live_routes_detect_partial_bypass() -> None:
     live._verify_routes(rows, observer)
     assert rows[0]["target"] == "8.8.8.8:443"
     assert rows[1]["target"] == "1.1.1.1:443"
+    crossed = [dict(row) for row in rows]
+    crossed[0]["tunnel_target"] = "1.1.1.1:443"
+    with pytest.raises(AssertionError, match="проверенному ответу DNS"):
+        live._verify_routes(crossed, observer)
     with pytest.raises(AssertionError, match="Нет соединений"):
         live._verify_routes(rows[:-1], observer)
     rows.append({**rows[1], "peer": "8.8.8.8"})
     with pytest.raises(AssertionError, match="мимо"):
         live._verify_routes(rows, observer)
+
+
+@pytest.mark.parametrize("fail_at_missing", [False, True])
+def test_embedded_missing_executable_is_absent_and_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at_missing: bool
+) -> None:
+    driver, _ = load_live_driver(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "executable", "original-python")
+    current = SimpleNamespace(action="automatic")
+    observed = []
+
+    def fetch(_url, body, _limit, _operation):
+        observed.append(
+            (current.action, hasattr(sys, "executable"), getattr(sys, "executable", None))
+        )
+        if fail_at_missing and current.action == "embedded:missing":
+            raise RuntimeError("missing probe failed")
+        body.write(b"ok")
+
+    network = SimpleNamespace(
+        Operation=lambda: None,
+        PublicTransport=lambda: SimpleNamespace(fetch=fetch),
+    )
+    routes = []
+    system_dns = []
+
+    if fail_at_missing:
+        with pytest.raises(RuntimeError, match="missing probe failed"):
+            driver._embedded_regression(network, routes, system_dns, current)
+    else:
+        driver._embedded_regression(network, routes, system_dns, current)
+
+    expected = [
+        ("embedded:empty", True, ""),
+        ("embedded:missing", False, None),
+    ]
+    if not fail_at_missing:
+        expected.append(
+            (
+                "embedded:unusable",
+                True,
+                str(driver.RESULT.with_name("missing-python")),
+            )
+        )
+    assert observed == expected
+    assert sys.executable == "original-python"
 
 
 @pytest.mark.parametrize(
@@ -414,6 +465,8 @@ def test_live_driver_embedded_probe_runs_in_background_thread(
         _tls_context=lambda: context,
         _system_query=lambda *_args: [],
         _public_addresses=lambda *_args: [],
+        _tunnel=lambda *_args: None,
+        _authority=lambda target, port: f"{target}:{port}",
     )
     toolkit = SimpleNamespace(
         __file__="C:/Anki/addons21/anki_toolkit/__init__.py", __version__="1.0"

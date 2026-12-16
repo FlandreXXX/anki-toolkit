@@ -944,6 +944,61 @@ def test_proxy_connect_timeout_retries_next_proxy_address(
     assert attempts[1][1] == deadline
 
 
+def test_proxy_tunnel_timeout_retries_next_address_with_reserved_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proxy = proxy_policy.Proxy("http", "proxy.example", 8080)
+    proxy_addresses: list[network._AddressInfo] = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 8080)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.2", 8080)),
+    ]
+    target_addresses: list[network._AddressInfo] = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.1", 443)),
+    ]
+
+    class Socket:
+        def __init__(self) -> None:
+            self.closed = False
+            self.timeouts: list[float] = []
+
+        def settimeout(self, timeout: float) -> None:
+            self.timeouts.append(timeout)
+
+        def close(self) -> None:
+            self.closed = True
+
+    sockets = [Socket(), Socket()]
+    now = [10.0]
+    deadline = 20.0
+    connect_deadlines = []
+    tunnel_deadlines = []
+    monkeypatch.setattr(network.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(network, "_proxy_addresses", lambda *_: proxy_addresses)
+
+    def connect(_addresses, selected_deadline, _operation, **_kwargs):
+        connect_deadlines.append(selected_deadline)
+        return sockets[len(connect_deadlines) - 1]
+
+    def tunnel(sock, _target, _port, _proxy, selected_deadline, _operation):
+        tunnel_deadlines.append(selected_deadline)
+        if sock is sockets[0]:
+            now[0] = selected_deadline + 0.01
+            raise DictionaryError(ErrorKind.NETWORK, network._PROXY_TUNNEL_TIMEOUT)
+
+    monkeypatch.setattr(network, "_connect_addresses", connect)
+    monkeypatch.setattr(network, "_tunnel", tunnel)
+
+    result = network._connect_through_proxy(proxy, target_addresses, 443, deadline, Operation())
+
+    assert result is sockets[1]
+    assert sockets[0].closed
+    assert not sockets[1].closed
+    assert connect_deadlines == [15.0, deadline]
+    assert tunnel_deadlines == [15.0, deadline]
+    assert sockets[0].timeouts == [5.0]
+    assert sockets[1].timeouts == [deadline - now[0]]
+
+
 @pytest.mark.parametrize(
     ("kind", "message"),
     [
@@ -975,7 +1030,9 @@ def test_proxy_tunnel_retry_preserves_cancel_auth_and_deadline(
 
     sock = Socket()
     attempted_addresses = []
-    deadline = monotonic() + 1
+    now = [10.0]
+    deadline = 20.0
+    monkeypatch.setattr(network.time, "monotonic", lambda: now[0])
     operation = Operation()
     monkeypatch.setattr(network, "_proxy_addresses", lambda *_: proxy_addresses)
 
@@ -984,6 +1041,8 @@ def test_proxy_tunnel_retry_preserves_cancel_auth_and_deadline(
         return sock
 
     def tunnel(*_args):
+        if message == network._PROXY_TUNNEL_TIMEOUT:
+            now[0] = deadline
         raise DictionaryError(kind, message)
 
     monkeypatch.setattr(network, "_connect_addresses", connect)
@@ -1900,8 +1959,23 @@ def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     assert proxy_policy.select("other.invalid", 443) is None
 
 
+def test_system_exception_cannot_bypass_explicit_pac(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(proxy_policy, "_environment", lambda: {})
+    settings = proxy_policy._windows_policy("https=manual:3128", "dictionary.example", pac=True)
+    monkeypatch.setattr(proxy_policy, "_settings", lambda *_args, **_kwargs: settings)
+
+    with pytest.raises(DictionaryError, match="не поддерживается"):
+        proxy_policy.select("dictionary.example", 443)
+
+    manual = proxy_policy._windows_policy("https=manual:3128", "dictionary.example")
+    monkeypatch.setattr(proxy_policy, "_settings", lambda *_args, **_kwargs: manual)
+    assert proxy_policy.select("dictionary.example", 443) is None
+
+
+@pytest.mark.parametrize("code", [12004, 12180])
 def test_windows_wpad_detection_distinguishes_inactive_and_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(proxy_policy, "_windows_wpad", lambda *_: False)
@@ -1918,7 +1992,7 @@ def test_windows_wpad_detection_distinguishes_inactive_and_error(
         proxy_policy.select("dictionary.example", 443)
 
     def failed(*_: object) -> bool:
-        raise OSError(12004)
+        raise OSError(code)
 
     monkeypatch.setattr(proxy_policy, "_windows_wpad", failed)
     monkeypatch.setattr(
@@ -1971,6 +2045,8 @@ def test_windows_wpad_detection_is_limited_and_reports_policy(
         "-Command",
     ]
     assert command[4] == proxy_policy._WINDOWS_WPAD_QUERY
+    assert "if (error == 12180)" not in command[4]
+    assert "throw new Win32Exception(error)" in command[4]
     assert selected_deadline == deadline
     assert selected_operation is operation
 
