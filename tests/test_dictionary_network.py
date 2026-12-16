@@ -1904,6 +1904,7 @@ def test_macos_truststore_async_verification(
 ) -> None:
     truststore = pytest.importorskip("truststore")
     original_callback = network._trust_evaluation_callback
+    monkeypatch.setattr(network, "_release_callback_reference", lambda *_args: None)
 
     def trace_callback(
         block_pointer: int,
