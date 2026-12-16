@@ -221,9 +221,9 @@ jobs:
         with:
           enable-cache: false
       - name: Синхронизация окружения из uv.lock
-        run: uv sync --locked --group visual
+        run: uv sync --locked --no-build --group visual
       - name: Проверка native trust, deadline и позднего callback
-        run: uv run --locked --group visual --with truststore==0.10.5 pytest --basetemp "$RUNNER_TEMP/anki-toolkit-native-tls" -q tests/test_dictionary_network.py -k 'native_trust or macos_truststore_async_verification'
+        run: uv run --locked --no-build --group visual --with truststore==0.10.4 pytest --basetemp "$RUNNER_TEMP/anki-toolkit-native-tls" -vv -s tests/test_dictionary_network.py -k 'native_trust or macos_truststore_async_verification'
 
   # CI-based анализ SonarQube Cloud. Задание отделено от матрицы проверок, потому
   # что ему нужен `id-token: write`: ни тесты, ни сборка не должны исполняться с

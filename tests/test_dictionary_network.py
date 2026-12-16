@@ -1691,8 +1691,9 @@ def test_native_trust_api_status_is_reported(
         network._dispatch_evaluate_trust(dispatch_context)
 
     monkeypatch.setattr(network, "_start_native_trust_evaluation", start)
+    deadline = monotonic() + 1
     with pytest.raises(OSError, match="native status -50"):
-        network._evaluate_native_trust(state, monotonic() + 1, state.operation)
+        network._evaluate_native_trust(state, deadline, state.operation)
 
     assert state.retired
     assert state.started.is_set()
@@ -1710,9 +1711,119 @@ def test_native_trust_setup_error_releases_capacity(monkeypatch: pytest.MonkeyPa
     context = cast(ssl.SSLContext, SimpleNamespace(check_hostname=False))
     sock = cast(ssl.SSLSocket, SimpleNamespace(context=context))
 
+    deadline = monotonic() + 1
+    operation = Operation()
     with pytest.raises(AttributeError, match="CoreFoundation"):
-        network._verify_macos_truststore_peer(sock, "", monotonic() + 1, Operation())
+        network._verify_macos_truststore_peer(sock, "", deadline, operation)
 
+    assert slots.acquire(timeout=0)
+    slots.release()
+
+
+@pytest.mark.parametrize(
+    ("check_hostname", "verify_flags"),
+    [
+        (True, 0),
+        (False, 0),
+        (True, ssl.VERIFY_CRL_CHECK_CHAIN),
+    ],
+)
+def test_native_trust_preserves_tls_policy_and_releases_objects(
+    monkeypatch: pytest.MonkeyPatch, check_hostname: bool, verify_flags: int
+) -> None:
+    class NativeArray:
+        def __init__(self) -> None:
+            self.values: list[object] = []
+
+        def __bool__(self) -> bool:
+            return True
+
+    released: list[object] = []
+    policies: list[tuple[bool, object]] = []
+    arrays: list[NativeArray] = []
+    certificate_calls: list[list[bytes]] = []
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(network, "_TRUST_EVALUATION_SLOTS", slots)
+    api = ModuleType("truststore._api")
+    api.__dict__["_get_unverified_chain_bytes"] = lambda _sock: [b"chain"]
+    core = SimpleNamespace(
+        kCFAllocatorDefault=ctypes.c_void_p(),
+        kCFTypeArrayCallBacks=ctypes.c_void_p(),
+        CFRelease=released.append,
+        CFArrayCreateMutable=lambda *_args: arrays.append(NativeArray()) or arrays[-1],
+        CFArrayAppendValue=lambda array, value: array.values.append(value),
+    )
+
+    def create_trust(_certificates: object, _policies: object, output: Any) -> int:
+        ctypes.cast(output, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(0x50)
+        return 0
+
+    security = SimpleNamespace(
+        SecTrustRef=ctypes.c_void_p,
+        OSStatus=ctypes.c_int,
+        SecPolicyCreateSSL=lambda hostname, value: (
+            policies.append((hostname, value)) or ctypes.c_void_p(0x10)
+        ),
+        SecPolicyCreateRevocation=lambda _flags: ctypes.c_void_p(0x20),
+        SecTrustCreateWithCertificates=create_trust,
+        SecTrustSetAnchorCertificates=lambda *_args: 0,
+        SecTrustSetAnchorCertificatesOnly=lambda *_args: 0,
+        SecTrustResultType=ctypes.c_int,
+        SecTrustGetTrustResult=lambda *_args: 0,
+    )
+    macos = ModuleType("truststore._macos")
+    macos.__dict__.update(
+        CoreFoundation=core,
+        Security=security,
+        CFErrorRef=ctypes.c_void_p,
+        CFConst=SimpleNamespace(errSecNotTrusted=-25293, errSecCertificateExpired=-67818),
+        kSecRevocationUseAnyAvailableMethod=1,
+        kSecRevocationRequirePositiveResponse=2,
+        _bytes_to_cf_string=lambda _value: ctypes.c_void_p(0x11),
+        _der_certs_to_cf_cert_array=lambda certs: (
+            certificate_calls.append(certs) or ctypes.c_void_p(0x30 + len(certificate_calls))
+        ),
+        _cf_string_ref_to_str=lambda _value: None,
+        _handle_osstatus=lambda status, _message, _args: (_ for _ in ()).throw(
+            OSError(f"native status {status}")
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "truststore._api", api)
+    monkeypatch.setitem(sys.modules, "truststore._macos", macos)
+    context = cast(
+        ssl.SSLContext,
+        SimpleNamespace(
+            check_hostname=check_hostname,
+            verify_mode=ssl.CERT_REQUIRED,
+            verify_flags=verify_flags,
+            get_ca_certs=lambda **_kwargs: [b"ca"],
+        ),
+    )
+    sock = cast(ssl.SSLSocket, SimpleNamespace(context=context))
+
+    def evaluate(state: network._NativeTrustEvaluation) -> None:
+        state.scheduled = True
+        state.start_returned = True
+        state.api_status = 0
+        state.started.set()
+        network._trust_evaluation_callback(0, state.key, True, None)
+
+    monkeypatch.setattr(network, "_start_native_trust_evaluation", evaluate)
+    network._verify_macos_truststore_peer(
+        sock,
+        "dictionary.example" if check_hostname else "",
+        monotonic() + 1,
+        Operation(),
+    )
+
+    assert policies[0][0] is True
+    policy_hostname = cast(ctypes.c_void_p, policies[0][1])
+    assert (policy_hostname.value if policy_hostname else None) == (
+        0x11 if check_hostname else None
+    )
+    assert certificate_calls == [[b"chain"], [b"ca"]]
+    assert any(value.value == 0x50 for value in released if isinstance(value, ctypes.c_void_p))
+    assert not network._TRUST_EVALUATIONS
     assert slots.acquire(timeout=0)
     slots.release()
 
@@ -1731,8 +1842,9 @@ def test_native_trust_rejects_untrusted_certificate(
         network._trust_evaluation_callback(0, evaluation.key, False, None)
 
     monkeypatch.setattr(network, "_start_native_trust_evaluation", start)
+    deadline = monotonic() + 1
     with pytest.raises(ssl.SSLCertVerificationError):
-        network._evaluate_native_trust(state, monotonic() + 1, state.operation)
+        network._evaluate_native_trust(state, deadline, state.operation)
 
     assert state.retired
 
@@ -1752,8 +1864,9 @@ def test_native_trust_releases_callback_error_and_trust(
         network._trust_evaluation_callback(0, evaluation.key, False, error_pointer)
 
     monkeypatch.setattr(network, "_start_native_trust_evaluation", start)
+    deadline = monotonic() + 1
     with pytest.raises(ssl.SSLCertVerificationError):
-        network._evaluate_native_trust(state, monotonic() + 1, state.operation)
+        network._evaluate_native_trust(state, deadline, state.operation)
 
     assert state.retired
     assert len(released) == 4
