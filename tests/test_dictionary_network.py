@@ -420,6 +420,10 @@ def expect_error(error_type: type[BaseException], action: Callable[[], Any]) -> 
     return failure.value
 
 
+def _unusable_query_process(*args: Any) -> None:
+    raise network._UnusableInterpreter
+
+
 def test_real_https_without_sys_executable(
     monkeypatch: pytest.MonkeyPatch,
     tls_server: _TLSServer,
@@ -443,6 +447,7 @@ def test_real_https_without_sys_executable(
         ]
 
     monkeypatch.setattr(network, "_system_query", system_query)
+    monkeypatch.setattr(network, "_query_process", _unusable_query_process)
     missing = str(CERTS / "missing-python")
     for executable in (None, "", missing, str(Path(sys.executable).with_name("missing.exe"))):
         monkeypatch.setattr(sys, "executable", executable)
@@ -465,6 +470,7 @@ def test_resolver_works_without_usable_sys_executable(
         calls.append(host)
         return system_query(host, port, deadline, operation)
 
+    monkeypatch.setattr(network, "_query_process", _unusable_query_process)
     monkeypatch.setattr(network, "_system_query", query)
     addresses = network._resolve("localhost", 443, monotonic() + 6, Operation())
     assert {address[4][0] for address in addresses} <= {"127.0.0.1", "::1"}
