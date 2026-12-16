@@ -1592,7 +1592,8 @@ def test_windows_wpad_detection_api(monkeypatch: pytest.MonkeyPatch) -> None:
             return None
 
     assert run(1, 123, 0) is True
-    assert calls == [3] and freed == [123]
+    assert calls == [3]
+    assert freed == [123]
     assert run(0, None, 12180) is False
     assert run(0, None, 12004) is None
 

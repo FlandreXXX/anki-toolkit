@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -140,13 +140,10 @@ def _windows_wpad() -> bool:
     raise OSError(code)
 
 
-def _mac_policy(output: str) -> _Settings:
+def _mac_entries(output: str) -> Iterator[tuple[tuple[str, ...], str, str]]:
     if "<dictionary>" not in output:
         raise ValueError
-    values: dict[str, str] = {}
-    exceptions: list[str] = []
     stack = [""]
-    unsupported = False
     for raw_line in output.splitlines():
         line = raw_line.strip()
         if not line:
@@ -162,21 +159,34 @@ def _mac_policy(output: str) -> _Settings:
         if not sep:
             continue
         value = value.strip()
+        yield tuple(stack), key, value
         if value.endswith("{"):
-            if key in _MAC_UNSUPPORTED or (len(stack) > 1 and stack[1] in _MAC_UNSUPPORTED):
-                unsupported = True
             stack.append(key)
+    return
+
+
+def _mac_scope_is_unsupported(path: tuple[str, ...], key: str) -> bool:
+    if len(path) > 1 and path[1] in _MAC_UNSUPPORTED:
+        return True
+    return len(path) == 1 and key in _MAC_UNSUPPORTED
+
+
+def _mac_policy(output: str) -> _Settings:
+    values: dict[str, str] = {}
+    exceptions: list[str] = []
+    for path, key, value in _mac_entries(output):
+        if _mac_scope_is_unsupported(path, key):
+            raise _unsupported()
+        if value.endswith("{"):
             continue
-        if len(stack) == 1:
+        if path == ("",):
             values[key] = value
-            if key in _MAC_UNSUPPORTED:
-                unsupported = True
-        elif len(stack) == 2 and stack[1] == "ExceptionsList" and key.isdecimal():
+        elif path == ("", "ExceptionsList") and key.isdecimal():
             exceptions.append(value)
-        elif len(stack) > 1 and stack[1] in _MAC_UNSUPPORTED:
-            unsupported = True
-    if unsupported:
-        raise _unsupported()
+    return _settings_from_mac(values, exceptions)
+
+
+def _settings_from_mac(values: dict[str, str], exceptions: list[str]) -> _Settings:
     if values.get("ExcludeSimpleHostnames") == "1":
         exceptions.append(_LOCAL)
     route = None
