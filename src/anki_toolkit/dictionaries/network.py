@@ -743,6 +743,29 @@ def _proxy_addresses(
     return proxy_addresses
 
 
+def _connect_proxy_address(
+    proxy_address: _AddressInfo,
+    target_address: _SocketAddress,
+    port: int,
+    proxy: proxy_policy.Proxy,
+    deadline: float,
+    operation: Operation,
+) -> socket.socket:
+    sock = _connect_addresses(
+        [proxy_address],
+        deadline,
+        operation,
+        timeout_message=_PROXY_CONNECT_TIMEOUT,
+        failure_message=_PROXY_CONNECT,
+    )
+    try:
+        _tunnel(sock, str(target_address[0]), port, proxy, deadline, operation)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
 def _connect_through_proxy(
     proxy: proxy_policy.Proxy,
     addresses: list[_AddressInfo],
@@ -763,34 +786,20 @@ def _connect_through_proxy(
                     raise last_connect_error
                 raise _network(_PROXY_CONNECT_TIMEOUT)
             try:
-                sock = _connect_addresses(
-                    [proxy_address],
-                    deadline,
-                    operation,
-                    timeout_message=_PROXY_CONNECT_TIMEOUT,
-                    failure_message=_PROXY_CONNECT,
+                return _connect_proxy_address(
+                    proxy_address, target_address, port, proxy, deadline, operation
                 )
             except DictionaryError as error:
-                if error.kind != ErrorKind.NETWORK or error.message == _PROXY_CONNECT_TIMEOUT:
-                    raise
-                last_connect_error = error
-                continue
-            try:
-                target_ip = str(target_address[0])
-                _tunnel(sock, target_ip, port, proxy, deadline, operation)
-            except DictionaryError as error:
-                sock.close()
                 if error.kind != ErrorKind.NETWORK or error.message in {
+                    _PROXY_CONNECT_TIMEOUT,
                     _PROXY_AUTH,
                     _PROXY_TUNNEL_TIMEOUT,
                 }:
                     raise
-                last_tunnel_error = error
-            except BaseException:
-                sock.close()
-                raise
-            else:
-                return sock
+                if error.message == _PROXY_CONNECT:
+                    last_connect_error = error
+                else:
+                    last_tunnel_error = error
     raise last_tunnel_error or last_connect_error or _network(_PROXY_TUNNEL)
 
 

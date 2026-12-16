@@ -112,7 +112,8 @@ def test_live_proxy_rejects_private_connect_before_outbound(upstream: str | None
     proxy._handle(client)
     assert client.closed
     assert proxy.targets == []
-    assert proxy.errors and "публичному HTTPS-адресу" in proxy.errors[0]
+    assert proxy.errors
+    assert "публичному HTTPS-адресу" in proxy.errors[0]
 
 
 @pytest.mark.parametrize(
@@ -383,7 +384,8 @@ def test_live_driver_embedded_probe_runs_in_background_thread(
     caller_thread = threading.get_ident()
     result = driver._run_dialog(object())
     assert result["embedded_regression"] == {"ok": True}
-    assert probe_threads and probe_threads[0] != caller_thread
+    assert probe_threads
+    assert probe_threads[0] != caller_thread
 
 
 def test_live_attempt_preserves_existing_work(

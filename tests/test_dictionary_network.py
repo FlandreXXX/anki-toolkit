@@ -731,6 +731,8 @@ def test_proxy_tunnel_retry_preserves_cancel_auth_and_deadline(
 
     sock = Socket()
     attempted_addresses = []
+    deadline = monotonic() + 1
+    operation = Operation()
     monkeypatch.setattr(network, "_proxy_addresses", lambda *_: proxy_addresses)
 
     def connect(addresses, *_args, **_kwargs):
@@ -743,7 +745,7 @@ def test_proxy_tunnel_retry_preserves_cancel_auth_and_deadline(
     monkeypatch.setattr(network, "_connect_addresses", connect)
     monkeypatch.setattr(network, "_tunnel", tunnel)
     with pytest.raises(DictionaryError) as failure:
-        network._connect_through_proxy(proxy, target_addresses, 443, monotonic() + 1, Operation())
+        network._connect_through_proxy(proxy, target_addresses, 443, deadline, operation)
 
     assert failure.value.kind == kind
     assert failure.value.message == message

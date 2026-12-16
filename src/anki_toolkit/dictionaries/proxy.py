@@ -157,10 +157,12 @@ Add-Type -TypeDefinition $source
 
 
 def _windows_powershell() -> str:
+    if sys.platform != "win32":
+        raise OSError("Путь системного PowerShell доступен только в Windows.")
     folder = ctypes.create_unicode_buffer(32768)
     if not ctypes.windll.kernel32.GetSystemDirectoryW(folder, len(folder)):
         raise OSError(ctypes.get_last_error())
-    return str(Path(folder.value) / "WindowsPowerShell/v1.0/powershell.exe")
+    return str(Path(folder.value) / "WindowsPowerShell" / "v1.0" / "powershell.exe")
 
 
 def _windows_wpad(deadline: float, operation: Operation) -> bool:
