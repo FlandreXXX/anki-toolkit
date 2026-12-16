@@ -18,7 +18,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from select import select
 from threading import BoundedSemaphore, Lock
-from typing import IO, Any, Protocol, cast
+from typing import IO, Any, NoReturn, Protocol, cast
 from urllib.parse import quote, urljoin, urlsplit
 
 from anki_toolkit.core.errors import Message
@@ -766,6 +766,25 @@ def _connect_proxy_address(
     return sock
 
 
+def _retryable_proxy_error(error: DictionaryError) -> bool:
+    return error.kind == ErrorKind.NETWORK and error.message not in {
+        _PROXY_CONNECT_TIMEOUT,
+        _PROXY_AUTH,
+        _PROXY_TUNNEL_TIMEOUT,
+    }
+
+
+def _raise_proxy_deadline(
+    last_tunnel_error: DictionaryError | None,
+    last_connect_error: DictionaryError | None,
+) -> NoReturn:
+    if last_tunnel_error is not None:
+        raise _network(_PROXY_TUNNEL_TIMEOUT) from last_tunnel_error
+    if last_connect_error is not None:
+        raise last_connect_error
+    raise _network(_PROXY_CONNECT_TIMEOUT)
+
+
 def _connect_through_proxy(
     proxy: proxy_policy.Proxy,
     addresses: list[_AddressInfo],
@@ -780,21 +799,13 @@ def _connect_through_proxy(
         for proxy_address in proxy_addresses:
             operation.check()
             if time.monotonic() >= deadline:
-                if last_tunnel_error is not None:
-                    raise _network(_PROXY_TUNNEL_TIMEOUT) from last_tunnel_error
-                if last_connect_error is not None:
-                    raise last_connect_error
-                raise _network(_PROXY_CONNECT_TIMEOUT)
+                _raise_proxy_deadline(last_tunnel_error, last_connect_error)
             try:
                 return _connect_proxy_address(
                     proxy_address, target_address, port, proxy, deadline, operation
                 )
             except DictionaryError as error:
-                if error.kind != ErrorKind.NETWORK or error.message in {
-                    _PROXY_CONNECT_TIMEOUT,
-                    _PROXY_AUTH,
-                    _PROXY_TUNNEL_TIMEOUT,
-                }:
+                if not _retryable_proxy_error(error):
                     raise
                 if error.message == _PROXY_CONNECT:
                     last_connect_error = error
