@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from ipaddress import ip_address, ip_network
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
@@ -23,7 +23,18 @@ from .processes import stop as _stop
 
 _LOCAL = "<local>"
 _SETTINGS_TIMEOUT = 8.0
-_MAC_UNSUPPORTED = {"__SCOPED__", "__SERVICES__", "__SUPPLEMENTAL__"}
+_MAC_SECTIONS = frozenset({"__SCOPED__", "__SERVICES__", "__SUPPLEMENTAL__"})
+_MAC_KEYS = frozenset(
+    {
+        "HTTPSEnable",
+        "HTTPSProxy",
+        "HTTPSPort",
+        "ProxyAutoConfigEnable",
+        "ProxyAutoDiscoveryEnable",
+        "SOCKSEnable",
+    }
+)
+_SETTINGS_SLOTS = BoundedSemaphore(4)
 _PENDING: set[subprocess.Popen[str]] = set()
 _PENDING_LOCK = Lock()
 
@@ -138,11 +149,16 @@ public static class ToolkitWinHttpWpad {
     [DllImport("kernel32", SetLastError = true)]
     private static extern IntPtr GlobalFree(IntPtr memory);
     public static bool Detect() {
-        IntPtr url;
+        IntPtr url = IntPtr.Zero;
         bool found = WinHttpDetectAutoProxyConfigUrl(3, out url);
         int error = Marshal.GetLastWin32Error();
         try {
-            if (found) return url != IntPtr.Zero;
+            if (found) {
+                if (url == IntPtr.Zero)
+                    throw new InvalidOperationException("WinHTTP did not return a PAC URL.");
+                return true;
+            }
+            if (error == 12180) return false;
             throw new Win32Exception(error);
         } finally {
             if (url != IntPtr.Zero) GlobalFree(url);
@@ -206,27 +222,64 @@ def _mac_entries(output: str) -> Iterator[tuple[tuple[str, ...], str, str]]:
             stack.append(key)
 
 
-def _mac_scope_is_unsupported(path: tuple[str, ...], key: str) -> bool:
-    if len(path) > 1 and path[1] in _MAC_UNSUPPORTED:
-        return True
-    return len(path) == 1 and key in _MAC_UNSUPPORTED
+@dataclass(slots=True)
+class _MacScope:
+    values: dict[str, str] = field(default_factory=dict)
+    exceptions: list[str] = field(default_factory=list)
+    simple: bool = False
 
 
-def _mac_policy(output: str) -> _Settings:
+def _mac_route(settings: _Settings) -> tuple[str | None, bool, bool, bool]:
+    return settings.https, settings.pac, settings.wpad, settings.socks
+
+
+def _mac_policy(output: str, *, use_route: bool = True, use_bypass: bool = True) -> _Settings:
     if "<dictionary>" not in output:
         raise ValueError
     values: dict[str, str] = {}
     exceptions: list[str] = []
+    scopes: dict[tuple[str, str], _MacScope] = {}
     for path, key, value in _mac_entries(output):
-        if _mac_scope_is_unsupported(path, key):
-            raise _unsupported()
-        if value.endswith("{"):
-            continue
         if path == ("",):
-            values[key] = value
-        elif path == ("", "ExceptionsList") and key.isdecimal():
+            if key not in _MAC_SECTIONS and not value.endswith("{"):
+                values[key] = value
+            continue
+        if path == ("", "ExceptionsList") and key.isdecimal():
             exceptions.append(value)
-    return _settings_from_mac(values, exceptions)
+            continue
+        if len(path) < 2 or path[0] != "" or path[1] not in _MAC_SECTIONS:
+            continue
+        section = path[1]
+        if len(path) == 2:
+            if value.endswith("{"):
+                scopes.setdefault((section, key), _MacScope())
+            continue
+        if len(path) == 3:
+            scope = scopes.setdefault((section, path[2]), _MacScope())
+            if value.endswith("{"):
+                continue
+            if key == "ExcludeSimpleHostnames":
+                scope.simple = value == "1"
+            elif key in _MAC_KEYS:
+                scope.values[key] = value
+            continue
+        if len(path) == 4 and path[3] == "ExceptionsList" and key.isdecimal():
+            scopes.setdefault((section, path[2]), _MacScope()).exceptions.append(value)
+    settings = _settings_from_mac(values, exceptions)
+    route = _mac_route(settings)
+    bypass = frozenset(settings.exceptions)
+    for scope in scopes.values():
+        scope_values = dict(scope.values)
+        if scope.simple:
+            scope_values["ExcludeSimpleHostnames"] = "1"
+        scoped = _settings_from_mac(scope_values, list(scope.exceptions))
+        if _mac_route(scoped) == (None, False, False, False):
+            continue
+        if use_route and _mac_route(scoped) != route:
+            raise _unsupported()
+        if use_bypass and frozenset(scoped.exceptions) != bypass:
+            raise _unsupported()
+    return settings
 
 
 def _settings_from_mac(values: dict[str, str], exceptions: list[str]) -> _Settings:
@@ -244,15 +297,23 @@ def _settings_from_mac(values: dict[str, str], exceptions: list[str]) -> _Settin
     return _Settings(route, tuple(exceptions), pac, wpad, socks)
 
 
-def _settings(deadline: float, operation: Operation, discover_wpad: bool = True) -> _Settings:
+def _settings(
+    deadline: float,
+    operation: Operation,
+    *,
+    use_route: bool = True,
+    use_bypass: bool = True,
+) -> _Settings:
     operation.check()
     if time.monotonic() >= deadline:
         raise TimeoutError
     if sys.platform == "darwin":
-        settings = _mac_policy(_mac_settings(deadline, operation))
+        settings = _mac_policy(
+            _mac_settings(deadline, operation), use_route=use_route, use_bypass=use_bypass
+        )
     else:
         settings = _windows_settings()
-        if discover_wpad and settings.detect_wpad:
+        if use_route and settings.detect_wpad:
             settings = replace(settings, wpad=_windows_wpad(deadline, operation))
     operation.check()
     if time.monotonic() >= deadline:
@@ -265,36 +326,56 @@ def _mac_settings(deadline: float, operation: Operation) -> str:
 
 
 def _run_limited(command: list[str], deadline: float, operation: Operation) -> str:
-    operation.check()
-    _reap_settings()
-    with tempfile.TemporaryFile("w+") as output:
-        process = subprocess.Popen(
-            command,
-            stdout=output,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        try:
-            while process.poll() is None:
-                operation.check()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError
-                with suppress(subprocess.TimeoutExpired):
-                    process.wait(timeout=min(remaining, _POLL))
-            if process.returncode:
-                raise subprocess.CalledProcessError(process.returncode, command)
-        finally:
-            if process.returncode is None and not _stop(process):
-                with _PENDING_LOCK:
-                    _PENDING.add(process)
-        output.seek(0)
-        return output.read()
+    _acquire_settings_slot(deadline, operation)
+    release = True
+    try:
+        operation.check()
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        with tempfile.TemporaryFile("w+") as output:
+            process = subprocess.Popen(
+                command,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            try:
+                while process.poll() is None:
+                    operation.check()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(timeout=min(remaining, _POLL))
+                if process.returncode:
+                    raise subprocess.CalledProcessError(process.returncode, command)
+            finally:
+                if process.returncode is None and not _stop(process):
+                    with _PENDING_LOCK:
+                        _PENDING.add(process)
+                    release = False
+            output.seek(0)
+            return output.read()
+    finally:
+        if release:
+            _SETTINGS_SLOTS.release()
+
+
+def _acquire_settings_slot(deadline: float, operation: Operation) -> None:
+    while True:
+        operation.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        _reap_settings()
+        if _SETTINGS_SLOTS.acquire(timeout=min(remaining, _POLL)):
+            return
 
 
 def _reap_settings() -> None:
-    _reap_processes(_PENDING, _PENDING_LOCK)
+    for _ in _reap_processes(_PENDING, _PENDING_LOCK):
+        _SETTINGS_SLOTS.release()
 
 
 def _in_subnet(host: str, pattern: str) -> bool:
@@ -476,7 +557,7 @@ def configured(
     raw = environment.get("https") or environment.get("all")
     try:
         if raw is None:
-            raw = _system_route(_settings(deadline, operation))
+            raw = _system_route(_settings(deadline, operation, use_bypass=False))
             operation.check()
     except TimeoutError:
         raise DictionaryError(ErrorKind.NETWORK, "Истекло время загрузки.") from None
@@ -507,7 +588,9 @@ def select(
         if no_proxy and _bypass(host, port, no_proxy):
             return None
         if raw is None or not no_proxy:
-            settings = _settings(deadline, operation, raw is None)
+            settings = _settings(
+                deadline, operation, use_route=raw is None, use_bypass=not no_proxy
+            )
             if raw is None:
                 raw = _system_route(settings)
             if not no_proxy and _system_bypass(host, port, settings.exceptions):

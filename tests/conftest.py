@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Mapping
+from threading import BoundedSemaphore
 
 import pytest
 
@@ -39,3 +40,4 @@ def _isolate_host_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(proxy, "_windows_settings", proxy._Settings)
     monkeypatch.setattr(proxy, "_run_limited", _mac_settings)
+    monkeypatch.setattr(proxy, "_SETTINGS_SLOTS", BoundedSemaphore(4))

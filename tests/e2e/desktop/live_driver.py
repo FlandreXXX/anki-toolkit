@@ -88,32 +88,36 @@ def _install_candidate() -> dict:
     }
 
 
-def _verify_tls_waits(network, context):
+def _verify_tls_waits(network):
     for cancel in (False, True):
         client, server = socket.socketpair()
-        with (
-            client,
-            server,
-            context.wrap_socket(
-                client, server_hostname="dictionary.example", do_handshake_on_connect=False
-            ) as wrapped,
-        ):
+        with client, server:
 
             def received(server=server):
                 return bool(select([server], [], [], 0)[0])
 
+            started = time.monotonic() if cancel else time.monotonic() - network.DEADLINE + 0.3
             operation = network.Operation(cancelled=received if cancel else None)
             start = time.monotonic()
+            connection = network._PublicHTTPS(
+                "dictionary.example", 443, started=started, operation=operation
+            )
             try:
-                wrapped.handshake(start if cancel else start - network.DEADLINE + 0.3, operation)
-            except network.DictionaryError as error:
-                assert error.kind == (
-                    network.ErrorKind.CANCELLED if cancel else network.ErrorKind.NETWORK
-                )
-            except TimeoutError:
-                assert not cancel
-            else:
-                raise AssertionError("TLS завершился без ответа сервера")
+                with patch.object(
+                    network, "_connect_public", lambda *_args, _client=client, **_kwargs: _client
+                ):
+                    try:
+                        connection.connect()
+                    except network.DictionaryError as error:
+                        assert error.kind == (
+                            network.ErrorKind.CANCELLED if cancel else network.ErrorKind.NETWORK
+                        )
+                    except TimeoutError:
+                        assert not cancel
+                    else:
+                        raise AssertionError("TLS завершился без ответа сервера")
+            finally:
+                connection.close()
             elapsed = time.monotonic() - start
             assert received() and elapsed < 2
             if not cancel:
@@ -135,7 +139,7 @@ def _run_dialog(dialog, worker_errors: list[dict]) -> dict:
     assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
     assert issubclass(inner.sslsocket_class, network._TimedMixin)
 
-    _verify_tls_waits(network, context)
+    _verify_tls_waits(network)
     validated = local()
     public_addresses = network._public_addresses
     system_queries = network._system_query

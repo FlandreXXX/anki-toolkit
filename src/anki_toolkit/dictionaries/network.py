@@ -14,6 +14,7 @@ import tempfile
 import time
 from collections.abc import Buffer, Callable
 from contextlib import AbstractContextManager, closing, suppress
+from enum import StrEnum
 from ipaddress import ip_address
 from pathlib import Path
 from select import select
@@ -73,6 +74,30 @@ _PROXY_CONNECT_TIMEOUT = "Истекло время подключения к п
 _PROXY_AUTH = "Прокси отклонил аутентификацию."
 _PROXY_TUNNEL = "Не удалось установить туннель через прокси."
 _PROXY_TUNNEL_TIMEOUT = "Истекло время установления туннеля через прокси."
+
+
+class _ProxyFailure(StrEnum):
+    CONNECT = "connect"
+    CONNECT_TIMEOUT = "connect_timeout"
+    AUTH = "authentication"
+    TUNNEL = "tunnel"
+    TUNNEL_TIMEOUT = "tunnel_timeout"
+
+
+_PROXY_MESSAGES = {
+    _ProxyFailure.CONNECT: _PROXY_CONNECT,
+    _ProxyFailure.CONNECT_TIMEOUT: _PROXY_CONNECT_TIMEOUT,
+    _ProxyFailure.AUTH: _PROXY_AUTH,
+    _ProxyFailure.TUNNEL: _PROXY_TUNNEL,
+    _ProxyFailure.TUNNEL_TIMEOUT: _PROXY_TUNNEL_TIMEOUT,
+}
+
+
+class _ProxyError(DictionaryError):
+    def __init__(self, failure: _ProxyFailure) -> None:
+        super().__init__(ErrorKind.NETWORK, _PROXY_MESSAGES[failure])
+        self.failure = failure
+
 
 type _SocketAddress = tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes]
 type _AddressInfo = tuple[
@@ -432,14 +457,14 @@ def _connect_addresses(
     deadline: float,
     operation: Operation,
     *,
-    timeout_message: str,
-    failure_message: str,
+    timeout_error: Callable[[], DictionaryError],
+    failure_error: Callable[[], DictionaryError],
 ) -> socket.socket:
     last_error: OSError | None = None
     for family, kind, protocol, _, address in addresses:
         operation.check()
         if time.monotonic() >= deadline:
-            raise _network(timeout_message)
+            raise timeout_error()
         try:
             sock = socket.socket(family, kind, protocol)
         except OSError as error:
@@ -459,8 +484,8 @@ def _connect_addresses(
         else:
             return sock
     if isinstance(last_error, TimeoutError):
-        raise _network(timeout_message) from last_error
-    raise _network(failure_message) from last_error
+        raise timeout_error() from last_error
+    raise failure_error() from last_error
 
 
 def _send_all(
@@ -468,9 +493,6 @@ def _send_all(
     data: bytes,
     deadline: float,
     operation: Operation,
-    *,
-    timeout_message: str,
-    failure_message: str,
 ) -> None:
     sock.setblocking(False)
     view = memoryview(data)
@@ -478,16 +500,16 @@ def _send_all(
         operation.check()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise _network(timeout_message)
+            raise _ProxyError(_ProxyFailure.TUNNEL_TIMEOUT)
         try:
             sent = sock.send(view)
         except (BlockingIOError, InterruptedError):
             select([], [sock], [], min(remaining, _POLL))
             continue
         except OSError as error:
-            raise _network(failure_message) from error
+            raise _ProxyError(_ProxyFailure.TUNNEL) from error
         if sent == 0:
-            raise _network(failure_message)
+            raise _ProxyError(_ProxyFailure.TUNNEL)
         view = view[sent:]
 
 
@@ -496,25 +518,22 @@ def _recv_exact(
     count: int,
     deadline: float,
     operation: Operation,
-    *,
-    timeout_message: str,
-    failure_message: str,
 ) -> bytes:
     data = bytearray()
     while len(data) < count:
         operation.check()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise _network(timeout_message)
+            raise _ProxyError(_ProxyFailure.TUNNEL_TIMEOUT)
         try:
             chunk = sock.recv(count - len(data))
         except (BlockingIOError, InterruptedError):
             select([sock], [], [], min(remaining, _POLL))
             continue
         except OSError as error:
-            raise _network(failure_message) from error
+            raise _ProxyError(_ProxyFailure.TUNNEL) from error
         if not chunk:
-            raise _network(failure_message)
+            raise _ProxyError(_ProxyFailure.TUNNEL)
         data.extend(chunk)
     return bytes(data)
 
@@ -527,15 +546,13 @@ def _recv_headers(sock: socket.socket, deadline: float, operation: Operation, li
     data = bytearray()
     while not data.endswith(b"\r\n\r\n"):
         if len(data) >= limit:
-            raise _network(_PROXY_TUNNEL)
+            raise _ProxyError(_ProxyFailure.TUNNEL)
         data.extend(
             _recv_exact(
                 sock,
                 1,
                 deadline,
                 operation,
-                timeout_message=_PROXY_TUNNEL_TIMEOUT,
-                failure_message=_PROXY_TUNNEL,
             )
         )
     return bytes(data)
@@ -560,8 +577,6 @@ def _http_tunnel(
         ("\r\n".join(lines) + "\r\n\r\n").encode("ascii"),
         deadline,
         operation,
-        timeout_message=_PROXY_TUNNEL_TIMEOUT,
-        failure_message=_PROXY_TUNNEL,
     )
     remaining = 8192
     while True:
@@ -570,14 +585,14 @@ def _http_tunnel(
         status_line = raw.split(b"\r\n", 1)[0]
         match = re.fullmatch(rb"HTTP/1\.[01] (\d{3}) [\t\x20-\x7e\x80-\xff]*", status_line)
         if not match:
-            raise _network(_PROXY_TUNNEL)
+            raise _ProxyError(_ProxyFailure.TUNNEL)
         status = int(match[1])
         if 100 <= status < 200 and status != 101:
             continue
         if status == 407:
-            raise _network(_PROXY_AUTH)
+            raise _ProxyError(_ProxyFailure.AUTH)
         if not 200 <= status < 300:
-            raise _network(_PROXY_TUNNEL)
+            raise _ProxyError(_ProxyFailure.TUNNEL)
         return
 
 
@@ -593,22 +608,18 @@ def _socks5_auth(
         bytes((5, len(methods))) + methods,
         deadline,
         operation,
-        timeout_message=_PROXY_TUNNEL_TIMEOUT,
-        failure_message=_PROXY_TUNNEL,
     )
     reply = _recv_exact(
         sock,
         2,
         deadline,
         operation,
-        timeout_message=_PROXY_TUNNEL_TIMEOUT,
-        failure_message=_PROXY_TUNNEL,
     )
     if reply[0] != 5:
-        raise _network(_PROXY_TUNNEL)
+        raise _ProxyError(_ProxyFailure.TUNNEL)
     if reply[1] == 2:
         if proxy.username is None:
-            raise _network(_PROXY_AUTH)
+            raise _ProxyError(_ProxyFailure.AUTH)
         user = proxy.username.encode("utf-8")
         password = (proxy.password or "").encode("utf-8")
         _send_all(
@@ -616,21 +627,17 @@ def _socks5_auth(
             bytes((1, len(user))) + user + bytes((len(password),)) + password,
             deadline,
             operation,
-            timeout_message=_PROXY_TUNNEL_TIMEOUT,
-            failure_message=_PROXY_TUNNEL,
         )
         auth = _recv_exact(
             sock,
             2,
             deadline,
             operation,
-            timeout_message=_PROXY_TUNNEL_TIMEOUT,
-            failure_message=_PROXY_TUNNEL,
         )
         if auth[0] != 1 or auth[1] != 0:
-            raise _network(_PROXY_AUTH)
+            raise _ProxyError(_ProxyFailure.AUTH)
     elif reply[1] != 0:
-        raise _network(_PROXY_AUTH)
+        raise _ProxyError(_ProxyFailure.AUTH)
 
 
 def _socks5_target(target: str) -> tuple[bytes, int]:
@@ -641,7 +648,7 @@ def _socks5_target(target: str) -> tuple[bytes, int]:
     try:
         return socket.inet_pton(socket.AF_INET6, target), 4
     except OSError as error:
-        raise _network(_PROXY_TUNNEL) from error
+        raise _ProxyError(_ProxyFailure.TUNNEL) from error
 
 
 def _socks5_connect(
@@ -653,19 +660,15 @@ def _socks5_connect(
         bytes((5, 1, 0, atyp)) + packed + port.to_bytes(2, "big"),
         deadline,
         operation,
-        timeout_message=_PROXY_TUNNEL_TIMEOUT,
-        failure_message=_PROXY_TUNNEL,
     )
     head = _recv_exact(
         sock,
         4,
         deadline,
         operation,
-        timeout_message=_PROXY_TUNNEL_TIMEOUT,
-        failure_message=_PROXY_TUNNEL,
     )
     if head[:3] != b"\x05\x00\x00":
-        raise _network(_PROXY_TUNNEL)
+        raise _ProxyError(_ProxyFailure.TUNNEL)
     if head[3] == 1:
         remaining = 6
     elif head[3] == 4:
@@ -676,19 +679,15 @@ def _socks5_connect(
             1,
             deadline,
             operation,
-            timeout_message=_PROXY_TUNNEL_TIMEOUT,
-            failure_message=_PROXY_TUNNEL,
         )[0]
         remaining = length + 2
     else:
-        raise _network(_PROXY_TUNNEL)
+        raise _ProxyError(_ProxyFailure.TUNNEL)
     _recv_exact(
         sock,
         remaining,
         deadline,
         operation,
-        timeout_message=_PROXY_TUNNEL_TIMEOUT,
-        failure_message=_PROXY_TUNNEL,
     )
 
 
@@ -715,8 +714,8 @@ def _connect_public(host: str, port: int, timeout: float, operation: Operation) 
             addresses,
             deadline,
             operation,
-            timeout_message=_CONNECTION_TIMEOUT,
-            failure_message=_CONNECTION,
+            timeout_error=lambda: _network(_CONNECTION_TIMEOUT),
+            failure_error=lambda: _network(_CONNECTION),
         )
     return _connect_through_proxy(proxy, addresses, port, deadline, operation)
 
@@ -765,13 +764,13 @@ def _connect_proxy_address(
         [proxy_address],
         attempt_deadline,
         operation,
-        timeout_message=_PROXY_CONNECT_TIMEOUT,
-        failure_message=_PROXY_CONNECT,
+        timeout_error=lambda: _ProxyError(_ProxyFailure.CONNECT_TIMEOUT),
+        failure_error=lambda: _ProxyError(_ProxyFailure.CONNECT),
     )
     try:
         remaining = attempt_deadline - time.monotonic()
         if remaining <= 0:
-            raise _network(_PROXY_TUNNEL_TIMEOUT)
+            raise _ProxyError(_ProxyFailure.TUNNEL_TIMEOUT)
         sock.settimeout(remaining)
         _tunnel(sock, str(target_address[0]), port, proxy, attempt_deadline, operation)
     except BaseException:
@@ -780,19 +779,15 @@ def _connect_proxy_address(
     return sock
 
 
-def _retryable_proxy_error(error: DictionaryError) -> bool:
-    return error.kind == ErrorKind.NETWORK and error.message not in {
-        _PROXY_CONNECT_TIMEOUT,
-        _PROXY_AUTH,
-        _PROXY_TUNNEL_TIMEOUT,
-    }
+def _proxy_failure(error: DictionaryError) -> _ProxyFailure | None:
+    return error.failure if isinstance(error, _ProxyError) else None
 
 
 def _proxy_timeout_can_try_next(
-    error: DictionaryError, index: int, count: int, deadline: float
+    failure: _ProxyFailure | None, index: int, count: int, deadline: float
 ) -> bool:
     return (
-        error.message in {_PROXY_CONNECT_TIMEOUT, _PROXY_TUNNEL_TIMEOUT}
+        failure in {_ProxyFailure.CONNECT_TIMEOUT, _ProxyFailure.TUNNEL_TIMEOUT}
         and index + 1 < count
         and time.monotonic() < deadline
     )
@@ -800,14 +795,15 @@ def _proxy_timeout_can_try_next(
 
 def _record_proxy_address_error(
     error: DictionaryError,
+    failure: _ProxyFailure | None,
     last_connect_error: DictionaryError | None,
     last_tunnel_error: DictionaryError | None,
 ) -> tuple[DictionaryError | None, DictionaryError | None]:
-    if not _retryable_proxy_error(error):
-        raise error
-    if error.message == _PROXY_CONNECT:
+    if failure is _ProxyFailure.CONNECT:
         return error, last_tunnel_error
-    return last_connect_error, error
+    if failure is _ProxyFailure.TUNNEL:
+        return last_connect_error, error
+    raise error
 
 
 def _raise_proxy_deadline(
@@ -852,14 +848,15 @@ def _connect_target_through_proxy_addresses(
                 last_tunnel_error,
             )
         except DictionaryError as error:
-            if _proxy_timeout_can_try_next(error, index, len(proxy_addresses), deadline):
-                if error.message == _PROXY_TUNNEL_TIMEOUT:
+            failure = _proxy_failure(error)
+            if _proxy_timeout_can_try_next(failure, index, len(proxy_addresses), deadline):
+                if failure is _ProxyFailure.TUNNEL_TIMEOUT:
                     last_tunnel_error = error
                 else:
                     last_connect_error = error
                 continue
             last_connect_error, last_tunnel_error = _record_proxy_address_error(
-                error, last_connect_error, last_tunnel_error
+                error, failure, last_connect_error, last_tunnel_error
             )
     return None, last_connect_error, last_tunnel_error
 

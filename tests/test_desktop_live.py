@@ -625,5 +625,23 @@ def test_live_upstream_uses_shared_proxy_policy(
     for name in live.PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     settings = proxy_policy._windows_policy("https=manual:8443", "", detect=True)
-    monkeypatch.setattr(proxy_policy, "_settings", lambda *_: settings)
+    monkeypatch.setattr(proxy_policy, "_settings", lambda *_args, **_kwargs: settings)
     assert live._upstream_proxy(None) == "http://manual:8443"
+
+
+def test_live_tls_waits_use_production_connection_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.dictionaries import network
+
+    driver, _ = load_live_driver(monkeypatch, tmp_path)
+    wrapped: list[bool] = []
+    original = network._wrap_tls_socket
+
+    def track(*args, **kwargs):
+        wrapped.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(network, "_wrap_tls_socket", track)
+    driver._verify_tls_waits(network)
+    assert wrapped == [True, True]
