@@ -141,14 +141,10 @@ def _windows_wpad() -> bool:
 
 
 def _mac_entries(output: str) -> Iterator[tuple[tuple[str, ...], str, str]]:
-    if "<dictionary>" not in output:
-        raise ValueError
     stack = [""]
     for raw_line in output.splitlines():
         line = raw_line.strip()
-        if not line:
-            continue
-        if line.startswith("<dictionary>") and line.endswith("{"):
+        if line.startswith("<dictionary>"):
             stack = [""]
             continue
         if line == "}":
@@ -162,7 +158,6 @@ def _mac_entries(output: str) -> Iterator[tuple[tuple[str, ...], str, str]]:
         yield tuple(stack), key, value
         if value.endswith("{"):
             stack.append(key)
-    return
 
 
 def _mac_scope_is_unsupported(path: tuple[str, ...], key: str) -> bool:
@@ -172,6 +167,8 @@ def _mac_scope_is_unsupported(path: tuple[str, ...], key: str) -> bool:
 
 
 def _mac_policy(output: str) -> _Settings:
+    if "<dictionary>" not in output:
+        raise ValueError
     values: dict[str, str] = {}
     exceptions: list[str] = []
     for path, key, value in _mac_entries(output):
