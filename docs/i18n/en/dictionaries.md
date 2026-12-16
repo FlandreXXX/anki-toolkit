@@ -1,6 +1,6 @@
 # Japanese dictionary sources
 
-[Русский оригинал](../../dictionaries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/504e44c14ce46349e7eb0c889b5a0921be0dd356/docs/dictionaries.md)
+[Русский оригинал](../../dictionaries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/7f3688dcbc523c4c85c495a0cb3a3dbb2206a90a/docs/dictionaries.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
