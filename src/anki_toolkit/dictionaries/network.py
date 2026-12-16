@@ -1,8 +1,6 @@
 """Ограниченная загрузка метаданных и архивов по HTTPS."""
 
 import base64
-import ctypes
-import ctypes.util
 import errno
 import http.client
 import json
@@ -19,7 +17,7 @@ from contextlib import AbstractContextManager, closing, suppress
 from ipaddress import ip_address
 from pathlib import Path
 from select import select
-from threading import BoundedSemaphore, Event, Lock
+from threading import BoundedSemaphore, Lock
 from typing import IO, Any, NoReturn, Protocol, cast
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -31,104 +29,11 @@ from .model import DictionaryError, ErrorKind, Operation, Progress
 from .processes import reap as _reap_processes
 from .processes import stop as _stop
 
-
-class _BlockDescriptor(ctypes.Structure):
-    _fields_ = [("reserved", ctypes.c_ulong), ("size", ctypes.c_ulong)]
-
-
-class _BlockLiteral(ctypes.Structure):
-    _fields_ = [
-        ("isa", ctypes.c_void_p),
-        ("flags", ctypes.c_int),
-        ("reserved", ctypes.c_int),
-        ("invoke", ctypes.c_void_p),
-        ("descriptor", ctypes.POINTER(_BlockDescriptor)),
-    ]
-
-
-class _NativeTrustRuntime:
-    def __init__(
-        self,
-        system: Any,
-        queue: int,
-        block: _BlockLiteral,
-        descriptor: _BlockDescriptor,
-        block_class: Any,
-        callback: Any,
-        dispatch_work: Any,
-        evaluate: Any,
-        dispatch_async: Any,
-    ) -> None:
-        self.system = system
-        self.queue = queue
-        self.block = block
-        self.descriptor = descriptor
-        self.block_class = block_class
-        self.callback = callback
-        self.dispatch_work = dispatch_work
-        self.evaluate = evaluate
-        self.dispatch_async = dispatch_async
-
-
-class _NativeTrustEvaluation:
-    def __init__(
-        self,
-        macos: Any,
-        context: Any,
-        trust: Any,
-        policies: Any,
-        deadline: float,
-        operation: Operation,
-    ) -> None:
-        trust_pointer = ctypes.cast(trust, ctypes.c_void_p).value
-        if trust_pointer is None:
-            raise OSError("Не удалось создать системную проверку сертификатов.")
-        self.key = trust_pointer
-        self.macos = macos
-        self.context = context
-        self.trust = trust
-        self.policies = policies
-        self.deadline = deadline
-        self.operation = operation
-        self.dispatch_context: Any = ctypes.py_object(self)
-        self.dispatch_pointer: Any = ctypes.pointer(self.dispatch_context)
-        self.runtime: _NativeTrustRuntime | None = None
-        self.started = Event()
-        self.completed_event = Event()
-        self.start_error: BaseException | None = None
-        self.api_status: int | None = None
-        self.trusted: bool | None = None
-        self.error: BaseException | None = None
-        self.completed_at: float | None = None
-        self.start_returned = False
-        self.scheduled = False
-        self.completed = False
-        self.retired = False
-
-
 TIMEOUT = 8.0
 DEADLINE = 60.0
 REDIRECTS = 5
 _POLL = 0.05
 _DNS_SLOTS = BoundedSemaphore(4)
-_TRUST_EVALUATION_SLOTS = BoundedSemaphore(4)
-_TRUST_EVALUATIONS: dict[int, "_NativeTrustEvaluation"] = {}
-_TRUST_EVALUATIONS_LOCK = Lock()
-_TRUST_RUNTIME_LOCK = Lock()
-_TRUST_RUNTIME: "_NativeTrustRuntime | None" = None
-_TRUSTSTORE_API = "truststore._api"
-_CERTIFICATE_VERIFICATION_FAILED = "Certificate verification failed"
-_MACOS_TRUST_START_ERROR = "Не удалось запустить системную проверку сертификатов Anki."
-_NATIVE_CALLBACK_ERRORS = (
-    AttributeError,
-    ctypes.ArgumentError,
-    OSError,
-    RuntimeError,
-    TypeError,
-    ValueError,
-)
-_NATIVE_RELEASE_ERRORS = (AttributeError, ctypes.ArgumentError, OSError, TypeError, ValueError)
-_NATIVE_ASYNC_ERRORS = (*_NATIVE_CALLBACK_ERRORS, DictionaryError)
 _DNS_QUERY = """
 import json, socket, sys
 sys.stderr.buffer.write(b"ready")
@@ -1014,11 +919,7 @@ def _tls_context() -> ssl.SSLContext:
     # контекст в _ctx и выбирает класс сокета из него, игнорируя атрибут обёртки.
     inner = getattr(context, "_ctx", None)
     if inner is not None and isinstance(getattr(inner, "sslsocket_class", None), type):
-        bypass_truststore_verification = _uses_macos_async_truststore(context)
-        inner.sslsocket_class = _timed_socket_class(
-            inner.sslsocket_class,
-            bypass_truststore_verification=bypass_truststore_verification,
-        )
+        inner.sslsocket_class = _timed_socket_class(inner.sslsocket_class)
     else:
         context.sslsocket_class = _TimedTLS
     return context
@@ -1071,30 +972,12 @@ class _TimedTLS(_TimedMixin, ssl.SSLSocket):
     pass
 
 
-class _TimedTruststoreMixin(_TimedMixin):
-    def do_handshake(self, block: bool = False) -> None:
-        ssl.SSLSocket.do_handshake(cast(Any, self), block)
-
-
-def _timed_socket_class(
-    base: type[ssl.SSLSocket], *, bypass_truststore_verification: bool = False
-) -> type[ssl.SSLSocket]:
-    mixin = _TimedTruststoreMixin if bypass_truststore_verification else _TimedMixin
-    if issubclass(base, mixin):
+def _timed_socket_class(base: type[ssl.SSLSocket]) -> type[ssl.SSLSocket]:
+    if issubclass(base, _TimedMixin):
         return base
     return cast(
         "type[ssl.SSLSocket]",
-        type("_TimedTLS", (mixin, base), {"__module__": __name__}),
-    )
-
-
-def _uses_macos_async_truststore(context: ssl.SSLContext) -> bool:
-    api = sys.modules.get(_TRUSTSTORE_API)
-    return (
-        sys.platform == "darwin"
-        and type(context).__module__ == _TRUSTSTORE_API
-        and sys.modules.get("truststore._macos") is not None
-        and callable(getattr(api, "_get_unverified_chain_bytes", None))
+        type("_TimedTLS", (_TimedMixin, base), {"__module__": __name__}),
     )
 
 
@@ -1113,13 +996,10 @@ def _wrap_tls_socket(
         lock = getattr(context, "_ctx_lock", None)
         if (
             isinstance(socket_class, type)
+            and socket_class.do_handshake is ssl.SSLSocket.do_handshake
             and lock is not None
             and callable(configure)
             and callable(verify)
-            and (
-                socket_class.do_handshake is ssl.SSLSocket.do_handshake
-                or issubclass(socket_class, _TimedTruststoreMixin)
-            )
         ):
             # truststore 0.10.4 проверяет сертификат до отложенного TLS handshake.
             with cast(AbstractContextManager[None], lock), configure(inner):
@@ -1133,498 +1013,6 @@ def _wrap_tls_socket(
         ),
         None,
     )
-
-
-_TrustWithErrorCallback = ctypes.CFUNCTYPE(
-    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool, ctypes.c_void_p
-)
-_DispatchWorkCallback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
-
-
-def _release_native_trust(state: _NativeTrustEvaluation) -> None:
-    with _TRUST_EVALUATIONS_LOCK:
-        if state.retired:
-            return
-        state.retired = True
-        if _TRUST_EVALUATIONS.get(state.key) is state:
-            del _TRUST_EVALUATIONS[state.key]
-    try:
-        if state.policies:
-            state.macos.CoreFoundation.CFRelease(state.policies)
-    finally:
-        try:
-            if state.trust:
-                state.macos.CoreFoundation.CFRelease(state.trust)
-        finally:
-            state.macos = None
-            state.context = None
-            state.policies = None
-            state.trust = None
-            _TRUST_EVALUATION_SLOTS.release()
-
-
-def _native_trust_error(
-    state: _NativeTrustEvaluation, trust_pointer: int, error_pointer: int | None
-) -> BaseException | None:
-    macos = state.macos
-    error_ref = ctypes.cast(error_pointer, macos.CFErrorRef) if error_pointer else None
-    error_code = int(macos.CoreFoundation.CFErrorGetCode(error_ref)) if error_ref else 0
-    if state.context.verify_mode != ssl.CERT_REQUIRED and error_code in (
-        macos.CFConst.errSecNotTrusted,
-        macos.CFConst.errSecCertificateExpired,
-    ):
-        return None
-
-    description = None
-    try:
-        if error_ref:
-            description = macos.CoreFoundation.CFErrorCopyDescription(error_ref)
-            message = (
-                macos._cf_string_ref_to_str(description) if description else None
-            ) or _CERTIFICATE_VERIFICATION_FAILED
-        else:
-            message = _CERTIFICATE_VERIFICATION_FAILED
-        trust = ctypes.cast(trust_pointer, macos.Security.SecTrustRef)
-        trust_result = macos.Security.SecTrustResultType()
-        macos.Security.SecTrustGetTrustResult(trust, ctypes.byref(trust_result))
-        failure = ssl.SSLCertVerificationError(message)
-        failure.verify_message = message
-        failure.verify_code = error_code
-        return failure
-    finally:
-        if description:
-            macos.CoreFoundation.CFRelease(description)
-
-
-def _record_native_callback_error(state: _NativeTrustEvaluation, error: BaseException) -> None:
-    with _TRUST_EVALUATIONS_LOCK:
-        state.error = state.error or error
-        state.trusted = False
-        state.completed_at = time.monotonic()
-        state.completed = True
-
-
-def _fail_incomplete_native_callback(state: _NativeTrustEvaluation) -> None:
-    with _TRUST_EVALUATIONS_LOCK:
-        if not state.completed:
-            state.error = ssl.SSLCertVerificationError(_CERTIFICATE_VERIFICATION_FAILED)
-            state.trusted = False
-            state.completed_at = time.monotonic()
-            state.completed = True
-
-
-def _complete_native_callback(
-    state: _NativeTrustEvaluation,
-    trust_pointer: int,
-    trusted: bool,
-    error_pointer: int | None,
-) -> None:
-    completed_at = time.monotonic()
-    failure = None if trusted else _native_trust_error(state, trust_pointer, error_pointer)
-    with _TRUST_EVALUATIONS_LOCK:
-        if not state.completed:
-            state.trusted = trusted or failure is None
-            state.error = failure
-            state.completed_at = completed_at
-            state.completed = True
-
-
-def _release_callback_reference(
-    state: _NativeTrustEvaluation, macos: Any, pointer: int | None, reference_type: Any
-) -> None:
-    if not pointer:
-        return
-    try:
-        macos.CoreFoundation.CFRelease(ctypes.cast(pointer, reference_type))
-    except _NATIVE_RELEASE_ERRORS as error:
-        with _TRUST_EVALUATIONS_LOCK:
-            state.error = state.error or error
-
-
-def _retire_callback_evaluation(state: _NativeTrustEvaluation) -> None:
-    with _TRUST_EVALUATIONS_LOCK:
-        retire = state.completed and state.start_returned and not state.retired
-        completed = state.completed
-    try:
-        if retire:
-            try:
-                _release_native_trust(state)
-            except _NATIVE_RELEASE_ERRORS as error:
-                with _TRUST_EVALUATIONS_LOCK:
-                    state.error = state.error or error
-    finally:
-        if completed:
-            state.completed_event.set()
-
-
-def _trust_evaluation_callback(
-    _block_pointer: int,
-    trust_pointer: int | None,
-    trusted: bool,
-    error_pointer: int | None,
-) -> None:
-    if trust_pointer is None:
-        return
-    with _TRUST_EVALUATIONS_LOCK:
-        state = _TRUST_EVALUATIONS.get(trust_pointer)
-    if state is None:
-        return
-    macos = state.macos
-    try:
-        try:
-            _complete_native_callback(state, trust_pointer, trusted, error_pointer)
-        except _NATIVE_CALLBACK_ERRORS as error:
-            _record_native_callback_error(state, error)
-    finally:
-        _fail_incomplete_native_callback(state)
-        if macos is not None:
-            try:
-                _release_callback_reference(state, macos, error_pointer, macos.CFErrorRef)
-            finally:
-                try:
-                    _release_callback_reference(
-                        state, macos, trust_pointer, macos.Security.SecTrustRef
-                    )
-                finally:
-                    _retire_callback_evaluation(state)
-
-
-_TRUST_EVALUATION_CALLBACK = _TrustWithErrorCallback(_trust_evaluation_callback)
-
-
-def _invoke_native_trust(state: _NativeTrustEvaluation) -> None:
-    runtime = state.runtime
-    if runtime is None:
-        raise RuntimeError("Среда проверки TLS не настроена.")
-    state.operation.check()
-    if time.monotonic() >= state.deadline:
-        raise TimeoutError(_TLS_TIMEOUT)
-    state.api_status = runtime.evaluate(
-        state.trust,
-        runtime.queue,
-        ctypes.c_void_p(ctypes.addressof(runtime.block)),
-    )
-
-
-def _finish_native_dispatch(state: _NativeTrustEvaluation) -> None:
-    with _TRUST_EVALUATIONS_LOCK:
-        state.start_returned = True
-        retire = state.start_error is not None or state.api_status != 0 or state.completed
-    try:
-        if retire:
-            try:
-                _release_native_trust(state)
-            except _NATIVE_RELEASE_ERRORS as error:
-                state.start_error = state.start_error or error
-    finally:
-        state.dispatch_pointer = None
-        state.dispatch_context = None
-        state.started.set()
-
-
-def _dispatch_evaluate_trust(context: int) -> None:
-    state = ctypes.cast(context, ctypes.POINTER(ctypes.py_object)).contents.value
-    try:
-        _invoke_native_trust(state)
-    except _NATIVE_ASYNC_ERRORS as error:
-        state.start_error = error
-    finally:
-        _finish_native_dispatch(state)
-
-
-_DISPATCH_EVALUATE_TRUST = _DispatchWorkCallback(_dispatch_evaluate_trust)
-
-
-def _native_trust_runtime(macos: Any) -> _NativeTrustRuntime:
-    global _TRUST_RUNTIME
-    with _TRUST_RUNTIME_LOCK:
-        if _TRUST_RUNTIME is not None:
-            return _TRUST_RUNTIME
-        security = macos.Security
-        evaluate = security.SecTrustEvaluateAsyncWithError
-        evaluate.argtypes = [security.SecTrustRef, ctypes.c_void_p, ctypes.c_void_p]
-        evaluate.restype = security.OSStatus
-        system_path = ctypes.util.find_library("System") or "/usr/lib/libSystem.B.dylib"
-        system = ctypes.CDLL(system_path)
-        get_global_queue = system.dispatch_get_global_queue
-        get_global_queue.argtypes = [ctypes.c_long, ctypes.c_ulong]
-        get_global_queue.restype = ctypes.c_void_p
-        queue = get_global_queue(0, 0)
-        if not queue:
-            raise OSError("Не удалось создать очередь проверки сертификатов.")
-        dispatch_async = system.dispatch_async_f
-        dispatch_async.argtypes = [ctypes.c_void_p, ctypes.c_void_p, _DispatchWorkCallback]
-        dispatch_async.restype = None
-        block_class = (ctypes.c_byte * 1).in_dll(system, "_NSConcreteGlobalBlock")
-        descriptor = _BlockDescriptor(0, ctypes.sizeof(_BlockLiteral))
-        block = _BlockLiteral(
-            ctypes.addressof(block_class),
-            1 << 28,
-            0,
-            ctypes.cast(_TRUST_EVALUATION_CALLBACK, ctypes.c_void_p),
-            ctypes.pointer(descriptor),
-        )
-        _TRUST_RUNTIME = _NativeTrustRuntime(
-            system,
-            int(queue),
-            block,
-            descriptor,
-            block_class,
-            _TRUST_EVALUATION_CALLBACK,
-            _DISPATCH_EVALUATE_TRUST,
-            evaluate,
-            dispatch_async,
-        )
-        return _TRUST_RUNTIME
-
-
-def _start_native_trust_evaluation(state: _NativeTrustEvaluation) -> None:
-    try:
-        runtime = _native_trust_runtime(state.macos)
-    except (AttributeError, ValueError, ctypes.ArgumentError, OSError) as error:
-        raise OSError(_MACOS_TRUST_START_ERROR) from error
-    state.runtime = runtime
-    try:
-        runtime.dispatch_async(
-            ctypes.c_void_p(runtime.queue),
-            ctypes.cast(state.dispatch_pointer, ctypes.c_void_p),
-            runtime.dispatch_work,
-        )
-    except (AttributeError, ValueError, ctypes.ArgumentError, OSError) as error:
-        raise OSError(_MACOS_TRUST_START_ERROR) from error
-    state.scheduled = True
-
-
-def _macos_ssl_policy(context: ssl.SSLContext, server_hostname: str, macos: Any) -> Any:
-    security = macos.Security
-    if not context.check_hostname:
-        return security.SecPolicyCreateSSL(True, None)
-    cf_hostname = macos._bytes_to_cf_string(server_hostname.encode("ascii"))
-    if not cf_hostname:
-        raise OSError("Не удалось создать имя сервера для проверки TLS.")
-    try:
-        return security.SecPolicyCreateSSL(True, cf_hostname)
-    finally:
-        macos.CoreFoundation.CFRelease(cf_hostname)
-
-
-def _evaluate_native_trust(
-    state: _NativeTrustEvaluation, deadline: float, operation: Operation
-) -> None:
-    macos = state.macos
-    try:
-        operation.check()
-        if time.monotonic() >= deadline:
-            raise TimeoutError(_TLS_TIMEOUT)
-        _start_native_trust_evaluation(state)
-    except BaseException:
-        if not state.scheduled:
-            with _TRUST_EVALUATIONS_LOCK:
-                state.start_returned = True
-            state.dispatch_pointer = None
-            state.dispatch_context = None
-            _release_native_trust(state)
-        raise
-
-    status = _wait_for_native_trust_start(state, deadline, operation)
-    if status != 0:
-        if macos is not None:
-            macos._handle_osstatus(status, None, ())
-        raise OSError(f"SecTrustEvaluateAsyncWithError вернул статус {status}.")
-    _wait_for_native_trust_result(state, deadline, operation)
-
-
-def _wait_for_native_trust_start(
-    state: _NativeTrustEvaluation, deadline: float, operation: Operation
-) -> int:
-    while not state.started.is_set():
-        operation.check()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError(_TLS_TIMEOUT)
-        state.started.wait(min(_POLL, remaining))
-    operation.check()
-    if state.start_error is not None:
-        raise state.start_error
-    if state.api_status is None:
-        raise OSError("SecTrustEvaluateAsyncWithError не вернул статус операции.")
-    return int(state.api_status)
-
-
-def _wait_for_native_trust_result(
-    state: _NativeTrustEvaluation, deadline: float, operation: Operation
-) -> None:
-    while True:
-        operation.check()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError(_TLS_TIMEOUT)
-        if state.completed_event.wait(min(_POLL, remaining)):
-            break
-    operation.check()
-    if state.completed_at is None or state.completed_at > deadline:
-        raise TimeoutError(_TLS_TIMEOUT)
-    if state.error is not None:
-        raise state.error
-    if state.trusted is not True:
-        raise ssl.SSLCertVerificationError(_CERTIFICATE_VERIFICATION_FAILED)
-
-
-def _acquire_native_trust_slot(deadline: float, operation: Operation) -> None:
-    while not _TRUST_EVALUATION_SLOTS.acquire(timeout=_POLL):
-        operation.check()
-        if time.monotonic() >= deadline:
-            raise TimeoutError(_TLS_TIMEOUT)
-
-
-def _native_trust_policies(context: ssl.SSLContext, server_hostname: str, macos: Any) -> Any:
-    core = macos.CoreFoundation
-    security = macos.Security
-    ssl_policy = _macos_ssl_policy(context, server_hostname, macos)
-    policies = None
-    revocation_policy = None
-    try:
-        if not ssl_policy:
-            raise OSError("Не удалось создать политику проверки TLS.")
-        if context.verify_flags & ssl.VERIFY_CRL_CHECK_CHAIN:
-            policies = core.CFArrayCreateMutable(
-                core.kCFAllocatorDefault, 0, ctypes.byref(core.kCFTypeArrayCallBacks)
-            )
-            if not policies:
-                raise OSError("Не удалось создать список политик проверки TLS.")
-            core.CFArrayAppendValue(policies, ssl_policy)
-            revocation_policy = security.SecPolicyCreateRevocation(
-                macos.kSecRevocationUseAnyAvailableMethod
-                | macos.kSecRevocationRequirePositiveResponse
-            )
-            if not revocation_policy:
-                raise OSError("Не удалось создать политику проверки отзыва сертификата.")
-            core.CFArrayAppendValue(policies, revocation_policy)
-            core.CFRelease(ssl_policy)
-            ssl_policy = None
-            return policies
-        if context.verify_flags & ssl.VERIFY_CRL_CHECK_LEAF:
-            raise NotImplementedError("VERIFY_CRL_CHECK_LEAF not implemented for macOS")
-        policies = ssl_policy
-        ssl_policy = None
-        return policies
-    finally:
-        if revocation_policy:
-            core.CFRelease(revocation_policy)
-        if policies and ssl_policy:
-            core.CFRelease(policies)
-        if ssl_policy:
-            core.CFRelease(ssl_policy)
-
-
-def _create_native_trust(cert_chain: list[bytes], policies: Any, macos: Any) -> Any:
-    core = macos.CoreFoundation
-    security = macos.Security
-    certificates = macos._der_certs_to_cf_cert_array(cert_chain)
-    if not certificates:
-        raise OSError("Не удалось преобразовать цепочку сертификатов TLS.")
-    trust = security.SecTrustRef()
-    try:
-        status = security.SecTrustCreateWithCertificates(
-            certificates, policies, ctypes.byref(trust)
-        )
-        if status:
-            macos._handle_osstatus(status, None, ())
-        if not trust:
-            raise OSError("Не удалось создать объект проверки сертификата.")
-        result = trust
-        trust = None
-        return result
-    finally:
-        try:
-            core.CFRelease(certificates)
-        finally:
-            if trust:
-                core.CFRelease(trust)
-
-
-def _configure_native_trust_anchors(trust: Any, context: ssl.SSLContext, macos: Any) -> None:
-    security = macos.Security
-    core = macos.CoreFoundation
-    context_certificates = context.get_ca_certs(binary_form=True)
-    if context_certificates:
-        anchors = macos._der_certs_to_cf_cert_array(context_certificates)
-        if not anchors:
-            raise OSError("Не удалось преобразовать доверенные сертификаты TLS.")
-        try:
-            status = security.SecTrustSetAnchorCertificates(trust, anchors)
-            if status:
-                macos._handle_osstatus(status, None, ())
-        finally:
-            core.CFRelease(anchors)
-    status = security.SecTrustSetAnchorCertificatesOnly(trust, False)
-    if status:
-        macos._handle_osstatus(status, None, ())
-
-
-def _verify_macos_truststore_peer(
-    sock: ssl.SSLSocket, server_hostname: str, deadline: float, operation: Operation
-) -> None:
-    operation.check()
-    api = sys.modules.get(_TRUSTSTORE_API)
-    macos = sys.modules.get("truststore._macos")
-    chain_reader = getattr(api, "_get_unverified_chain_bytes", None)
-    if macos is None or not callable(chain_reader):
-        raise OSError(_MACOS_TRUST_START_ERROR)
-    context = sock.context
-    if context.check_hostname and not server_hostname:
-        raise ValueError("check_hostname requires server_hostname")
-    cert_chain = cast(list[bytes], chain_reader(sock))
-    _acquire_native_trust_slot(deadline, operation)
-
-    policies = None
-    trust = None
-    core: Any = None
-    transferred = False
-    try:
-        core = macos.CoreFoundation
-        policies = _native_trust_policies(context, server_hostname, macos)
-        trust = _create_native_trust(cert_chain, policies, macos)
-        _configure_native_trust_anchors(trust, context, macos)
-
-        state = _NativeTrustEvaluation(macos, context, trust, policies, deadline, operation)
-        with _TRUST_EVALUATIONS_LOCK:
-            if state.key in _TRUST_EVALUATIONS:
-                raise OSError("Повторился системный идентификатор проверки сертификата.")
-            _TRUST_EVALUATIONS[state.key] = state
-        transferred = True
-        _evaluate_native_trust(state, deadline, operation)
-    finally:
-        if not transferred:
-            if policies and core:
-                core.CFRelease(policies)
-            if trust and core:
-                core.CFRelease(trust)
-            _TRUST_EVALUATION_SLOTS.release()
-
-
-def _handshake_and_verify(
-    sock: ssl.SSLSocket,
-    context: ssl.SSLContext,
-    server_hostname: str,
-    started: float,
-    operation: Operation,
-    verify_peer: Callable[..., None] | None,
-) -> None:
-    try:
-        cast(Any, sock).handshake(started, operation)
-        if verify_peer is None:
-            return
-        if (
-            _uses_macos_async_truststore(context)
-            and getattr(verify_peer, "__module__", None) == _TRUSTSTORE_API
-        ):
-            _verify_macos_truststore_peer(sock, server_hostname, started + DEADLINE, operation)
-        else:
-            verify_peer(sock, server_hostname=server_hostname)
-    except Exception:
-        sock.close()
-        raise
 
 
 class _PublicHTTPS(http.client.HTTPSConnection):
@@ -1658,21 +1046,20 @@ class _PublicHTTPS(http.client.HTTPSConnection):
                 raise _network(_TLS_HANDSHAKE)
             self.sock = sock
             try:
-                _handshake_and_verify(
-                    sock,
-                    self._tls_context,
-                    self.host,
-                    self._started,
-                    self._operation,
-                    verify_peer,
-                )
+                sock.handshake(self._started, self._operation)
+                if verify_peer is not None:
+                    try:
+                        verify_peer(sock, server_hostname=self.host)
+                    except Exception:
+                        sock.close()
+                        raise
             except DictionaryError:
                 raise
             except TimeoutError as error:
                 raise _network(_TLS_TIMEOUT) from error
             except ssl.SSLCertVerificationError as error:
                 raise _network(_TLS_CERTIFICATE) from error
-            except (OSError, ctypes.ArgumentError, AttributeError) as error:
+            except OSError as error:
                 raise _network(_TLS_HANDSHAKE) from error
 
 
