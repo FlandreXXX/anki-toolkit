@@ -2,7 +2,7 @@
 
 **English** · [Русский](docs/i18n/SECURITY.ru.md) · [简体中文](docs/i18n/SECURITY.zh-CN.md)
 
-> English translation of the [Russian original](docs/i18n/SECURITY.ru.md), reviewed against the [Russian source at revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/SECURITY.ru.md). The Russian text is authoritative; later changes may be missing.
+> English translation of the [Russian original](docs/i18n/SECURITY.ru.md), reviewed against the [Russian source at revision](https://github.com/FlandreXXX/anki-toolkit/blob/703c538aa59d7fc47b671b9f5381fbdbbbd0da16/docs/i18n/SECURITY.ru.md). The Russian text is authoritative; later changes may be missing. See the [language policy](AGENTS.md#language-and-style).
 
 Anki Toolkit is an Anki Desktop add-on, a command-line interface, and a Python library for local Japanese dictionaries and pitch-accent analysis. This policy explains which releases receive security fixes and how to report a vulnerability.
 

@@ -2,7 +2,7 @@
 
 **English** · [Русский](docs/i18n/DONATE.ru.md) · [简体中文](docs/i18n/DONATE.zh-CN.md)
 
-> English translation of the [Russian original](docs/i18n/DONATE.ru.md), reviewed against the [Russian source at revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/DONATE.ru.md). The Russian text is authoritative; later changes may be missing.
+> English translation of the [Russian original](docs/i18n/DONATE.ru.md), reviewed against the [Russian source at revision](https://github.com/FlandreXXX/anki-toolkit/blob/703c538aa59d7fc47b671b9f5381fbdbbbd0da16/docs/i18n/DONATE.ru.md). The Russian text is authoritative; later changes may be missing. See the [language policy](AGENTS.md#language-and-style).
 
 Anki Toolkit is free, open-source software licensed under [AGPL-3.0-or-later](LICENSE). Donations are voluntary and help the maintainer spend time on development, maintenance, and user support. They are not a purchase, do not create an obligation for paid support or a specific feature, and do not give donors control over the roadmap.
 

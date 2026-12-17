@@ -171,7 +171,7 @@ The core and CLI are tested in CI on Windows and Linux. Release checks exercise 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first; translations may lag behind. This overview was reviewed against the [current Russian product overview](docs/i18n/README.ru.md) and the [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/README.ru.md). See the [language policy](docs/i18n/en/README.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first; translations may lag behind. This overview was reviewed against the [current Russian product overview](docs/i18n/README.ru.md) and the [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/README.ru.md). See the [language policy](AGENTS.md#language-and-style) and the [English user guides](docs/i18n/en/README.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |

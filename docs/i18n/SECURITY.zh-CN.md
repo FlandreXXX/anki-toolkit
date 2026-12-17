@@ -2,7 +2,7 @@
 
 [English](../../SECURITY.md) · [Русский](SECURITY.ru.md) · **简体中文**
 
-> 本译文以[俄文原文](SECURITY.ru.md)为准，并已对照[经核对的俄文原文修订](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/SECURITY.ru.md)。俄文原文为权威来源，后续变更可能尚未反映在本译文中。
+> 本译文以[俄文原文](SECURITY.ru.md)为准，并已对照[经核对的俄文原文修订](https://github.com/FlandreXXX/anki-toolkit/blob/703c538aa59d7fc47b671b9f5381fbdbbbd0da16/docs/i18n/SECURITY.ru.md)。俄文原文为权威来源，后续变更可能尚未反映在本译文中。语言政策见 [AGENTS.md](../../AGENTS.md#language-and-style)。
 
 Anki Toolkit 是 Anki Desktop 插件、命令行界面和 Python 库，用于本地日语词典和音高重音分析。本策略说明哪些版本会获得安全修复，以及如何私下报告漏洞。
 
