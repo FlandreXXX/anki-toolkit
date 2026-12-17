@@ -13,7 +13,7 @@
 ```console
 git clone https://github.com/FlandreXXX/anki-toolkit.git
 cd anki-toolkit
-uv lock --check
+uv lock --check --no-build --no-build-isolation-package anki-toolkit
 uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend check
@@ -196,7 +196,7 @@ uv run --no-sync python -I .github/scripts/package_addon.py dist
 $verify = Join-Path ([IO.Path]::GetTempPath()) "anki-verify-$([guid]::NewGuid())"
 $requirements = "$verify-requirements.txt"
 uv venv --no-project --python 3.13 $verify
-uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file $requirements
+uv export --locked --offline --no-build --no-build-isolation-package anki-toolkit --no-dev --no-emit-project --format requirements-txt --output-file $requirements
 uv pip sync --no-build --python $verify --require-hashes $requirements
 uv pip install --python $verify --no-index --no-deps $wheel
 Push-Location ([IO.Path]::GetTempPath())

@@ -63,7 +63,7 @@ jobs:
       # Стоит первым: при рассинхроне отказом завершается именно этот шаг с понятным
       # именем, а не uv sync. --check ничего не переписывает, в отличие от uv lock.
       - name: Проверка соответствия uv.lock файлу pyproject.toml
-        run: uv lock --check --no-build
+        run: uv lock --check --no-build --no-build-isolation-package anki-toolkit
 
       - name: Синхронизация окружения из uv.lock
         run: uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit
@@ -171,7 +171,7 @@ jobs:
         run: uv venv --no-project "${{ runner.temp }}/verify-venv"
 
       - name: Экспорт зафиксированных зависимостей времени исполнения
-        run: uv export --locked --no-build --no-dev --no-emit-project --format requirements-txt --output-file "${{ runner.temp }}/verify-requirements.txt"
+        run: uv export --locked --offline --no-build --no-build-isolation-package anki-toolkit --no-dev --no-emit-project --format requirements-txt --output-file "${{ runner.temp }}/verify-requirements.txt"
 
       - name: Установка зафиксированных зависимостей в чистое окружение
         run: uv pip sync --no-build --python "${{ runner.temp }}/verify-venv" --require-hashes "${{ runner.temp }}/verify-requirements.txt"

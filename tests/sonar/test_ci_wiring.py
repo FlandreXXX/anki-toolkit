@@ -391,10 +391,16 @@ def check_uv_command(args: list[str], project: str, prepared: set[str]) -> None:
         assert args[2:6] == ["--offline", "--no-build-isolation", "--python", ".venv"]
     elif args[1:3] == ["pip", "sync"]:
         assert {"--no-build", "--require-hashes"} <= set(args)
-    elif args[1] == "export":
-        assert {"--locked", "--no-build", "--no-emit-project"} <= set(args)
+    elif args[1] in {"export", "lock"}:
+        assert "--no-build" in args
+        assert "--no-build-isolation-package" in args
+        assert args[args.index("--no-build-isolation-package") + 1] == "anki-toolkit"
+        if args[1] == "export":
+            assert {"--locked", "--offline", "--no-emit-project"} <= set(args)
+        else:
+            assert "--check" in args
     else:
-        assert args[1] in {"venv", "lock"}
+        assert args[1] == "venv"
 
 
 def test_preparation_before_execution(workflow: dict) -> None:
@@ -444,6 +450,9 @@ def test_candidate_and_publication_boundaries(workflow: dict) -> None:
         }
         (verify,) = [step for step in steps if "candidate/SHA256SUMS" in step.get("run", "")]
         assert verify["env"] == {"SUM": "${{ needs.checks.outputs.sum }}"}
-        assert 'test -n "$SUM"' in verify["run"] and ' = "$SUM"' in verify["run"]
+        assert command(verify) == shlex.split(
+            'test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS '
+            """| cut -d' ' -f1)" = "$SUM" """
+        )
         assert steps.index(download) < steps.index(verify)
         assert all("uv build" not in step.get("run", "") for step in steps)
