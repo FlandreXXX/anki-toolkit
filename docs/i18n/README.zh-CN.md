@@ -13,7 +13,7 @@
 
 查询日语单词的读音和音高重音，自定义音高曲线的显示样式，并为本地词典添加自定义词条。
 
-目前，这些功能均在 Anki 桌面版的插件窗口中使用，暂不支持在卡片上自动显示音高曲线。
+在 Anki 桌面版插件的配置窗口中使用这些功能。在普通字段中输入[音高重音查询](../../docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop)；启用渲染时，查询必须填满整个字段。在普通或 `text:` 替换中，Toolkit 会显示解析后的读音，并在有可用音高重音时添加曲线。位置由模板决定。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
@@ -28,10 +28,13 @@
 </div>
 
 <p align="center">
-<img src="../../docs/assets/readme/screenshots/analysis.png" width="760" alt="单词查询窗口：输入 まゆげ{眉毛} 后显示匹配的音高重音、音高曲线及来源 kanjium · pitch1">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/zh-CN/analysis-dark.png">
+  <img src="../../docs/assets/readme/screenshots/zh-CN/analysis-light.png" width="760" alt="单词查询窗口：输入 まゆげ{眉毛} 后显示匹配的音高重音、音高曲线及来源 kanjium · pitch1">
+</picture>
 </p>
 
-<p align="center"><sub>单词查询：读音、各音拍的音高曲线及结果来源。截图为 Anki Toolkit 0.7.2 在 Anki 桌面版中的实际界面。</sub></p>
+<p align="center"><sub>单词查询：读音、各音拍的音高曲线及结果来源。Anki Toolkit 0.16.4 在 Anki 桌面版中的实际界面；截图会随 GitHub 主题切换。</sub></p>
 
 ## 功能
 
@@ -76,29 +79,35 @@
 
 ## 界面
 
-截图中的界面标签为俄文。下文保留相关插件页面的俄文名称，方便查找。
+截图显示中文界面，并随 GitHub 主题切换浅色和深色图片。
 
 ### 在插件窗口中调整音高曲线样式
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/appearance-dark.png">
-  <img src="../../docs/assets/readme/screenshots/appearance-light.png" width="760" alt="音高曲线设置：高低音颜色、线条粗细、圆角、边距和预览">
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/zh-CN/appearance-dark.png">
+  <img src="../../docs/assets/readme/screenshots/zh-CN/appearance-light.png" width="760" alt="音高曲线设置：高低音颜色、线宽、圆角、文字间距和预览">
 </picture>
 </p>
 
-<p align="center"><sub>浅色和深色主题下的同一组设置。颜色、线条粗细、圆角、边距和缩放比例仅作用于窗口内的预览和单词列表，不会修改 Anki 卡片模板。浅色截图来自 Anki 桌面版，深色截图来自 Chromium。</sub></p>
+<p align="center"><sub>浅色和深色主题下的同一组设置。保存后的外观设置也会用于卡片显示，但不会修改 Anki 卡片模板。两张截图均来自 Anki 桌面版；GitHub 会显示与当前主题对应的图片。</sub></p>
 
 ### 词典与自定义词条
 
 <p align="center">
-<img src="../../docs/assets/readme/screenshots/dictionaries-dark.png" width="620" alt="词典页面：显示 Kanjium 和 JMdict 的安装状态，并提供检查更新、完整性校验和恢复选项">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/zh-CN/dictionaries-dark.png">
+  <img src="../../docs/assets/readme/screenshots/zh-CN/dictionaries-light.png" width="760" alt="词典页面：Kanjium、JMdict 和用户词典的安装状态，以及展开的操作菜单">
+</picture>
 </p>
 
-列表中会显示各词典来源及其安装状态，此处的操作会立即生效。可在“我的单词”（Мои слова）中添加和编辑自定义词条。
+列表中会显示各词典来源及其安装状态，包括用户词典；此处的操作会立即生效。可在“我的词条”中添加和编辑自定义词条。
 
 <p align="center">
-<img src="../../docs/assets/readme/screenshots/editor-dark.png" width="640" alt="词条编辑器：写法 来客、读音 きゃく、两种音高曲线，以及添加变体和保存按钮">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/zh-CN/editor-dark.png">
+  <img src="../../docs/assets/readme/screenshots/zh-CN/editor-light.png" width="760" alt="词条编辑器：写法 来客、读音 きゃく、两种音高模式，以及“添加音高模式”“取消”和“保存词条”按钮">
+</picture>
 </p>
 
 <p align="center"><sub><a href="../../docs/assets/readme/README.md">截图来源、运行环境与限制</a>。</sub></p>
@@ -107,11 +116,11 @@
 
 **[查看安装指南 →](../../docs/installation.md)**
 
-目前需要从构建好的软件包手动安装 Anki 桌面版插件，暂未提供可直接安装的 `.ankiaddon` 文件或 AnkiWeb 安装代码。首次试用时，请使用单独的 Anki 测试用户档案（profile）。
+Anki Desktop 的最低支持版本和主要测试稳定版本由单独的[桌面验收固定值](../../tests/e2e/desktop/pyproject.toml)和插件清单确定。兼容性元数据允许较新的 Anki 版本加载插件，但在单独验收前不能保证兼容。主要固定版本由 Renovate 在发布冷却期后维护并手动合并，最低版本只根据验收结果调整。请先备份牌组集合、插件文件夹和任何外部词典目录，并在单独的 Anki 配置（profile）中试用插件。
 
-1. 按照[安装说明](../../docs/installation.md#подключение-anki-desktop)构建软件包并安装插件。
-2. 打开“工具 → 插件”，根据在 `addons21` 中创建的文件夹名称选中已安装的插件，然后点击“配置”。在“词典”（Словари）页面安装 Kanjium 和 JMdict。
-3. 打开“单词查询”（Проверка слов），输入 `まゆげ{眉毛}`，即可查看读音、音高曲线及数据来源。
+1. 从兼容的 [GitHub 发布](https://github.com/FlandreXXX/anki-toolkit/releases)下载 `.ankiaddon` 和 `SHA256SUMS`，核对校验和后按照[安装说明](../../docs/installation.md#установка-и-обновление-дополнения)安装。
+2. 启动 Anki，点击“同步”右侧的 **Anki Toolkit**；也可在“工具 → 插件”中点击“配置”打开同一窗口。在“词典”页面安装 Kanjium 和 JMdict。
+3. 打开“词语分析”，切换到“原始查询”模式，输入 `まゆげ{眉毛}`，即可查看读音、音高曲线及数据来源。
 
 更习惯使用终端？[安装与首次 CLI 查询](../../docs/installation.md#первый-анализ-в-cli) · [CLI 命令参考](../../docs/cli.md)。
 
@@ -121,14 +130,14 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 
 | 现已支持 | 尚未实现 |
 | --- | --- |
-| Anki 桌面版配置窗口、独立 CLI 和共用的本地核心模块 | 卡片上的自动渲染及 Anki 模板过滤器 |
-| 读音与音高重音分析、样式设置、词典及自定义词条 | 自定义词条导入导出、可直接安装的 `.ankiaddon` 文件、版本发布及移动端支持 |
+| Anki 桌面版配置窗口、自动字段渲染、可直接安装并可通过 Anki 标准方式安装和更新的 `.ankiaddon` 包、独立 CLI 和共享本地核心 | 移动端支持 |
+| 读音与音高重音分析、外观设置、词典及自定义词条 | 自定义词条的导入和导出 |
 
-核心模块和 CLI 在 Windows 和 Linux 上进行 CI 测试；发布检查在这两个当前启用的平台上验证安装与更新。macOS arm64 的原生验收因 GitHub Actions 运行器不稳定而暂时停用，只有经所有者单独决定后才会重新启用。Anki 原生环境的测试则通过独立的 Linux 测试环境完成。是否兼容特定 Anki 版本取决于其内置的 Python 和 Qt 版本。核心模块要求 Python 3.13 或更高版本。下载词典和检查更新时需要联网。
+核心模块和 CLI 在 Windows 和 Linux 上进行 CI 测试；发布检查在这两个当前启用的平台上验证安装与更新。macOS arm64 的原生验收因 GitHub Actions 运行器不稳定而暂时停用，只有经所有者单独决定后才会重新启用。独立的 Linux 测试环境验证卡片渲染。是否兼容特定 Anki 版本取决于其内置的 Python 和 Qt 版本。核心模块要求 Python 3.13 或更高版本。下载词典和检查更新时需要联网。
 
 ## 文档
 
-俄文文档是规范来源，英文翻译优先更新，简体中文翻译可能滞后。本次更新了中文页面的导航和 CI 平台说明，未全面复核译文正文。[当前俄文原文](README.ru.md) · [本次导航更新前的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/6bbfb2f0a4971ecae8a4529d664c33da66523ff7/docs/i18n/README.ru.md) · [CI 平台说明依据的俄文原文](https://github.com/FlandreXXX/anki-toolkit/blob/e68cb2b75c6b6ff410c4d66c0eb3cda108dd518d/docs/i18n/README.ru.md) · [英文用户指南](en/README.md)。下表中的用户指南链接仍指向俄文原文；英文版本见英文用户指南。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
+俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/5403186924753977b54e5e443298c4177451f06c/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本和语言政策见[英文用户指南](en/README.md)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
 
 | 用户指南 | 开发者指南 |
 | --- | --- |
