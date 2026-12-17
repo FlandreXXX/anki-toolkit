@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from markdown_subset import HEADING, parse
 from package_addon import checksum, files, verify, version
 
 REPO = "FlandreXXX/anki-toolkit"
@@ -45,21 +46,56 @@ def semver(tag):
     return tuple(map(int, tag[1:].split(".")))
 
 
+def changelog_sections(text):
+    sections = []
+    for line in parse(text):
+        if line.kind == HEADING and line.level == 2 and not line.context:
+            match = re.fullmatch(r"## \[([^\]]+)\](?: - \d{4}-\d{2}-\d{2})?[ \t]*", line.source)
+            if match:
+                sections.append((match[1], []))
+                continue
+        if sections:
+            sections[-1][1].append(line)
+    return sections
+
+
+def grouped_notes(sections):
+    groups = {"": [], "Добавлено": [], "Исправлено": []}
+    for lines in sections:
+        block = []
+        groups[""].append(block)
+        for line in lines:
+            if line.kind == HEADING and line.level == 3 and not line.context and line.name:
+                block = []
+                groups.setdefault(line.name, []).append(block)
+            else:
+                block.append(line.source)
+    result = []
+    for category, blocks in groups.items():
+        if category and blocks:
+            result.append(f"### {category}")
+        for block in blocks:
+            content = "\n".join(block).strip("\n")
+            if content:
+                result.append(content)
+    return "\n\n".join(result)
+
+
 def notes(text, tag, previous):
-    parts = re.split(r"^## \[([^\]]+)\](?: - \d{4}-\d{2}-\d{2})?[ \t]*$", text, flags=re.M)
-    if parts[1:4:2] != ["Unreleased", tag[1:]]:
+    sections = changelog_sections(text)
+    if [key for key, _ in sections[:2]] != ["Unreleased", tag[1:]]:
         raise ValueError("Нет актуального раздела CHANGELOG")
-    numbers = [semver("v" + key) for key in parts[3::2]]
+    numbers = [semver("v" + key) for key, _ in sections[1:]]
     if numbers != sorted(set(numbers), reverse=True) or (previous and previous not in numbers):
         raise ValueError("Дубликат, пропуск или нарушение порядка версий")
-    sections = []
-    for number, body in zip(numbers, parts[4::2], strict=True):
+    selected = []
+    for number, (_, lines) in zip(numbers, sections[1:], strict=True):
         if previous and number <= previous:
             break
-        if not re.search(r"^- \S", body, re.M):
+        if not any(line.visible and re.match(r"- \S", line.source) for line in lines):
             raise ValueError("Пустой раздел CHANGELOG")
-        sections.append(body.strip())
-    return "\n\n".join(sections)
+        selected.append(lines)
+    return grouped_notes(selected)
 
 
 def main_push():

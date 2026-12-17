@@ -784,12 +784,13 @@ class DictionaryService:
                                 )
                         else:
                             term, reading, pitches = record
+                            keys = pitch_keys(term, reading)
                             for variant, pitch in enumerate(pitches):
                                 expected = (
                                     ordinal,
                                     term,
                                     reading,
-                                    *pitch_keys(term, reading),
+                                    *keys,
                                     variant,
                                     storage.json_text(pitch),
                                 )

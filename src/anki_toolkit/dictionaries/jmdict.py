@@ -160,10 +160,10 @@ class JMdictArchive:
         phase: Literal["validate", "verify"] | None = "validate",
     ) -> ArchiveReport:
         self.stream.seek(0)
-        parser = _JMdictParser(self.operation, consume, row_limit)
         size = 0
         if phase is not None:
             self.operation.report(Progress(phase, 0, unit="bytes"))
+        parser = _JMdictParser(self.operation, consume, row_limit)
         try:
             with (
                 gzip.GzipFile(fileobj=self.stream, mode="rb")
@@ -179,11 +179,16 @@ class JMdictArchive:
                         self.operation.report(Progress(phase, size, unit="bytes"))
                     parser.xml.Parse(chunk)
                 parser.xml.Parse(b"", True)
+                count = len(parser.ids)
         except (expat.ExpatError, OSError, EOFError, zlib.error) as error:
             raise _invalid("Повреждён документ XML или gzip.") from error
-        if not parser.ids:
+        finally:
+            # Обработчики Expat ссылаются на parser, а traceback может пережить разбор.
+            del parser.xml
+            parser.builder = None
+            parser.ids.clear()
+        if not count:
             raise _invalid("Документ не содержит словарных статей.")
-        count = len(parser.ids)
         return ArchiveReport(
             self.index, self.digest, self.size, size, 1, Statistics(count, count, 0, {}, 0), ()
         )
