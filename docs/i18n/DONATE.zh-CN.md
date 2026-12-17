@@ -1,8 +1,8 @@
 # 支持 Anki Toolkit
 
-[English original](../../DONATE.md) · [Русский](DONATE.ru.md) · **简体中文**
+[English](../../DONATE.md) · [Русский](DONATE.ru.md) · **简体中文**
 
-> 本文档以英文原文为准。
+> 本文档以英文原文为准。本译文对应[经核对的原文修订](https://github.com/FlandreXXX/anki-toolkit/blob/b888f277d7c6fbd9e150aeff51d0ba4d728e1485/DONATE.md)。
 
 Anki Toolkit 是采用 [AGPL-3.0-or-later](../../LICENSE) 许可证的自由开源软件。捐助完全自愿，用于帮助维护者投入开发、维护和用户支持的时间。捐助不是购买，不构成付费支持或实现特定功能的承诺，也不会让捐助者控制项目路线图。
 

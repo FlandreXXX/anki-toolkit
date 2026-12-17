@@ -1,8 +1,8 @@
 # 安全策略
 
-[English original](../../SECURITY.md) · [Русский](SECURITY.ru.md) · **简体中文**
+[English](../../SECURITY.md) · [Русский](SECURITY.ru.md) · **简体中文**
 
-> 本文档以英文原文为准。
+> 本文档以英文原文为准。本译文对应[经核对的原文修订](https://github.com/FlandreXXX/anki-toolkit/blob/b888f277d7c6fbd9e150aeff51d0ba4d728e1485/SECURITY.md)。
 
 Anki Toolkit 是 Anki Desktop 插件、命令行界面和 Python 库，用于本地日语词典和音高重音分析。本策略说明哪些版本会获得安全修复，以及如何私下报告漏洞。
 
