@@ -1,0 +1,120 @@
+name: "Ошибка"
+description: "Сообщить о воспроизводимой проблеме в Anki Toolkit"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что помогаете проекту. Опишите проблему так, чтобы её можно было
+        воспроизвести без вашей личной колоды.
+
+        Не публикуйте уязвимости и персональные данные: для уязвимости используйте
+        [приватный отчёт](https://github.com/FlandreXXX/anki-toolkit/security/advisories/new),
+        а из логов и скриншотов уберите пути, имена пользователей и содержимое личных колод.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: "Перед отправкой"
+      options:
+        - label: "Я проверил(а) проблему на последнем опубликованном выпуске или на последнем `main`."
+          required: true
+        - label: "Я поискал(а) похожие issues и прочитал(а) документацию по затронутой области."
+          required: true
+        - label: "Я не публикую здесь уязвимость или персональные данные."
+          required: true
+  - type: input
+    id: toolkit_version
+    attributes:
+      label: "Версия Anki Toolkit"
+      description: "Версия из «О дополнении» или вывод `anki-toolkit --version`; для локальной сборки укажите коммит."
+      placeholder: "0.16.4"
+    validations:
+      required: true
+  - type: input
+    id: anki_version
+    attributes:
+      label: "Версия Anki Desktop"
+      description: "Если проблема не в Anki Desktop, поле можно оставить пустым."
+      placeholder: "26.09.5"
+    validations:
+      required: false
+  - type: dropdown
+    id: surface
+    attributes:
+      label: "Где проявляется проблема"
+      options:
+        - "Окно настройки"
+        - "Рендеринг на карточках"
+        - "Словари"
+        - "Свои записи"
+        - "CLI"
+        - "Установка и обновление"
+        - "Другое"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "Операционная система"
+      options:
+        - "Windows"
+        - "Linux"
+        - "macOS"
+        - "Другое"
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: "Способ установки"
+      options:
+        - ".ankiaddon из GitHub Releases"
+        - "AnkiWeb"
+        - "Локальная сборка или wheel"
+        - "Только CLI"
+        - "Другое"
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: "Что произошло"
+      description: "Кратко опишите наблюдаемое поведение и текст ошибки, если он есть."
+      placeholder: "Опишите проблему здесь."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Шаги воспроизведения"
+      description: "Перечислите минимальную последовательность действий."
+      placeholder: |
+        1. Открыть ...
+        2. Ввести ...
+        3. Нажать ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Ожидаемое поведение"
+      description: "Что должно произойти вместо этого?"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Диагностика"
+      description: "Текст ошибки, трассировка, вывод CLI или другой полезный контекст. Удалите персональные данные."
+      placeholder: "Вставьте текст ошибки или опишите дополнительные условия."
+    validations:
+      required: false
+  - type: upload
+    id: attachments
+    attributes:
+      label: "Скриншоты и журналы"
+      description: "Приложите только минимальный тестовый пример. Не загружайте личные колоды, пользовательские словари и полные профили Anki."
+    validations:
+      required: false
+      accept: ".png,.jpg,.jpeg,.gif,.webp,.log,.txt,.json"

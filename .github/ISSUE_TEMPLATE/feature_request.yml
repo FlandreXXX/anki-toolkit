@@ -1,0 +1,78 @@
+name: "Новая возможность"
+description: "Предложить улучшение или новую возможность Anki Toolkit"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Опишите задачу, которую должно решить предложение. Для ошибки используйте
+        форму «Ошибка», а об уязвимости сообщайте
+        [приватно](https://github.com/FlandreXXX/anki-toolkit/security/advisories/new).
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: "Перед отправкой"
+      options:
+        - label: "Я проверил(а), что такая возможность ещё не описана в документации и не предложена в существующих issues."
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Проблема или задача"
+      description: "Какой сценарий сейчас неудобен или невозможен?"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Предлагаемое решение"
+      description: "Какое поведение вы хотите увидеть?"
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Альтернативы"
+      description: "Какие ещё варианты вы рассматривали?"
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Область"
+      description: "Где должно появиться изменение?"
+      multiple: true
+      options:
+        - "Окно настройки"
+        - "Рендеринг на карточках"
+        - "Словари"
+        - "Свои записи"
+        - "CLI"
+        - "Установка и обновление"
+        - "Документация"
+        - "Другое"
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: "Дополнительный контекст"
+      description: "Ссылки, макеты, примеры или ограничения."
+    validations:
+      required: false
+  - type: upload
+    id: attachments
+    attributes:
+      label: "Макеты и примеры"
+      description: "При необходимости приложите изображение или файл. Не загружайте персональные данные."
+    validations:
+      required: false
+      accept: ".png,.jpg,.jpeg,.gif,.webp,.pdf"
+  - type: checkboxes
+    id: participation
+    attributes:
+      label: "Участие"
+      options:
+        - label: "Я готов(а) помочь с реализацией или тестированием."
+          required: false

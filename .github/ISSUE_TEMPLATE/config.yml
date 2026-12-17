@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "Документация"
+    url: "https://github.com/FlandreXXX/anki-toolkit/blob/main/docs/README.md"
+    about: "Установка, CLI, словари, интерфейс и визуальные проверки."
+  - name: "Как внести вклад"
+    url: "https://github.com/FlandreXXX/anki-toolkit/blob/main/docs/i18n/CONTRIBUTING.ru.md"
+    about: "Окружение, применимые проверки и отправка pull request."
+  - name: "Сообщить об уязвимости"
+    url: "https://github.com/FlandreXXX/anki-toolkit/security/advisories/new"
+    about: "Приватный отчёт; не создавайте публичный issue."
