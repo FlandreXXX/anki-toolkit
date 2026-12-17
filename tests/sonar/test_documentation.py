@@ -210,13 +210,20 @@ def _relative_targets(text: str) -> list[str]:
 def test_donation_addresses_match_across_translations() -> None:
     """Опубликованные сети и адреса совпадают во всех переводах страницы пожертвований.
 
-    Сверяются нормализованные тройки «криптовалюта — сеть — адрес», а не
-    закреплённый в тесте перечень: сами реквизиты проверка не фиксирует.
+    Сверяются тройки «криптовалюта — сеть — адрес»: названия нормализуются, а
+    адрес сравнивается посимвольно, поскольку регистр значим для Base58. Перечень
+    самих реквизитов проверка не фиксирует.
     """
     tables = {
         document: [
-            tuple(re.sub(r"\s+", " ", value).strip().casefold() for value in match)
-            for match in DONATION_ROW.findall(document.read_text(encoding="utf-8"))
+            (
+                re.sub(r"\s+", " ", currency).strip().casefold(),
+                re.sub(r"\s+", " ", network).strip().casefold(),
+                address,
+            )
+            for currency, network, address in DONATION_ROW.findall(
+                document.read_text(encoding="utf-8")
+            )
         ]
         for document in DONATION_DOCUMENTS
     }
