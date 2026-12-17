@@ -28,6 +28,53 @@ class Publication(unittest.TestCase):
         )
         self.assertEqual(body, "- [a](url)\n\n- b")
 
+    def test_notes_group_categories(self):
+        text = """## [Unreleased]
+- Будущее
+## [0.2.0] - 2026-01-02
+### Исправлено
+- [Ссылка](url)
+  продолжение
+
+```md
+### Пример
+## [9.9.9]
+```
+### Другое
+- Первый пункт
+## [0.1.1]
+### Добавлено
+- Возможность
+### Исправлено
+- Ранее
+### Другое
+- Второй пункт
+## [0.1.0]
+- Старый выпуск"""
+        expected = """### Добавлено
+
+- Возможность
+
+### Исправлено
+
+- [Ссылка](url)
+  продолжение
+
+```md
+### Пример
+## [9.9.9]
+```
+
+- Ранее
+
+### Другое
+
+- Первый пункт
+
+- Второй пункт"""
+        self.assertEqual(release.notes(text, "v0.2.0", (0, 1, 0)), expected)
+        self.assertEqual(release.notes(text, "v0.2.0", None), "- Старый выпуск\n\n" + expected)
+
     def test_id(self):
         for value in ["", "0", "01", "4294967296", "１", "5\n", "4e1", " 8", "5;exit"]:
             with patch.dict(os.environ, ADDON_ID=value), self.assertRaises(ValueError):

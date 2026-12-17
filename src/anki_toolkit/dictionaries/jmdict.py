@@ -185,6 +185,7 @@ class JMdictArchive:
         finally:
             # Обработчики Expat ссылаются на parser, а traceback может пережить разбор.
             del parser.xml
+            parser.builder = None
             parser.ids.clear()
         if not count:
             raise _invalid("Документ не содержит словарных статей.")

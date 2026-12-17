@@ -4,6 +4,7 @@ import gc
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from xml.etree.ElementTree import TreeBuilder
 
 import pytest
 from jsonschema import ValidationError
@@ -131,3 +132,15 @@ def test_overlapping_alternatives_are_not_exclusive() -> None:
     assert validator.is_valid(0.5)
     assert not validator.is_valid(1)
     assert not validator.is_valid("1")
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_cancelled_scan_releases_article_with_saved_error(tmp_path: Path) -> None:
+    with jmdict_file(tmp_path / "dict.gz").open("rb") as stream:
+        source = JMdictArchive(stream, Operation())
+        before = _live(TreeBuilder)
+        source.operation = Operation(cancelled=lambda: _live(TreeBuilder) > before)
+        with pytest.raises(DictionaryError) as failure:
+            source.scan()
+        assert failure.value.kind == ErrorKind.CANCELLED
+        assert _live(TreeBuilder) == before
