@@ -22,10 +22,20 @@ from tests.sonar.properties import ROOT, parse_properties
 
 README = ROOT / "README.md"
 README_RU = ROOT / "docs" / "i18n" / "README.ru.md"
+README_ZH = ROOT / "docs" / "i18n" / "README.zh-CN.md"
+README_ASSETS = ROOT / "docs" / "assets" / "readme" / "README.md"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 CONTRIBUTING_RU = ROOT / "docs" / "i18n" / "CONTRIBUTING.ru.md"
+SECURITY = ROOT / "SECURITY.md"
+SECURITY_RU = ROOT / "docs" / "i18n" / "SECURITY.ru.md"
+SECURITY_ZH = ROOT / "docs" / "i18n" / "SECURITY.zh-CN.md"
+DONATE = ROOT / "DONATE.md"
+DONATE_RU = ROOT / "docs" / "i18n" / "DONATE.ru.md"
+DONATE_ZH = ROOT / "docs" / "i18n" / "DONATE.zh-CN.md"
 VERIFICATION = ROOT / ".codex" / "context" / "07-VERIFICATION.md"
 REPORTS = ROOT / "tests" / "sonar" / "reports.py"
+DONATION_DOCUMENTS = (DONATE, DONATE_RU, DONATE_ZH)
+DONATION_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*`([^`]+)`\s*\|\s*$", re.MULTILINE)
 
 # Подтверждённый публичный проект SonarQube Cloud.
 PROJECT_KEY = "FlandreXXX_anki-toolkit"
@@ -154,12 +164,27 @@ def test_verification_context_names_the_owners_of_the_new_guarantees() -> None:
 def test_documented_links_resolve() -> None:
     """Ссылки на файлы и разделы в затронутых документах ведут к реальной цели.
 
-    Проверяется существование файла и наличие указанного якоря, а не формулировка
+    Проверяются Markdown-ссылки и HTML-атрибуты src, srcset и href (обе темы
+    изображений README); наличие файла и указанного якоря, а не формулировка
     текста вокруг ссылки.
     """
-    for document in (README, README_RU, CONTRIBUTING, CONTRIBUTING_RU, VERIFICATION):
+    for document in (
+        README,
+        README_RU,
+        README_ZH,
+        README_ASSETS,
+        CONTRIBUTING,
+        CONTRIBUTING_RU,
+        SECURITY,
+        SECURITY_RU,
+        SECURITY_ZH,
+        DONATE,
+        DONATE_RU,
+        DONATE_ZH,
+        VERIFICATION,
+    ):
         text = document.read_text(encoding="utf-8")
-        for target in re.findall(r"\]\(([^)]+)\)", text):
+        for target in _relative_targets(text):
             if target.startswith(("http://", "https://", "mailto:")):
                 continue
             path, _, anchor = target.partition("#")
@@ -169,6 +194,36 @@ def test_documented_links_resolve() -> None:
                 continue
             headings = _anchors(resolved)
             assert anchor in headings, f"Якорь не найден в {resolved.name}: {target}"
+
+
+def _relative_targets(text: str) -> list[str]:
+    """Цели Markdown-ссылок и HTML-атрибутов src, srcset, href."""
+    targets = re.findall(r"\]\(([^)]+)\)", text)
+    for value in re.findall(r'\b(?:src|srcset|href)="([^"]+)"', text):
+        for candidate in value.split(","):
+            parts = candidate.strip().split()
+            if parts:
+                targets.append(parts[0])
+    return targets
+
+
+def test_donation_addresses_match_across_translations() -> None:
+    """Опубликованные сети и адреса совпадают во всех переводах страницы пожертвований.
+
+    Сверяются нормализованные тройки «криптовалюта — сеть — адрес», а не
+    закреплённый в тесте перечень: сами реквизиты проверка не фиксирует.
+    """
+    tables = {
+        document: [
+            tuple(re.sub(r"\s+", " ", value).strip().casefold() for value in match)
+            for match in DONATION_ROW.findall(document.read_text(encoding="utf-8"))
+        ]
+        for document in DONATION_DOCUMENTS
+    }
+    reference = tables[DONATE]
+    assert reference, "В таблице пожертвований не найдено строк с адресами."
+    for document, rows in tables.items():
+        assert rows == reference, f"Реквизиты расходятся между переводами: {document}"
 
 
 def _anchors(path: Path) -> set[str]:

@@ -31,6 +31,16 @@
 </div>
 
 <p align="center">
+  <a href="DONATE.ru.md">
+    <img
+      src="../../docs/assets/readme/branding/support-development.svg"
+      width="360"
+      alt="Поддержать Anki Toolkit — пожертвовать на развитие проекта"
+    >
+  </a>
+</p>
+
+<p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/ru/analysis-dark.png">
   <img src="../../docs/assets/readme/screenshots/ru/analysis-light.png" width="760" alt="Окно проверки слов: запрос まゆげ{眉毛}, найденный акцент с контуром и источником kanjium · pitch1">
@@ -109,7 +119,7 @@
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/ru/editor-dark.png">
-  <img src="../../docs/assets/readme/screenshots/ru/editor-light.png" width="760" alt="Редактор записи: написание 来客, чтение きゃく, два варианта контура, кнопки «Добавить вариант», «Отмена» и «Сохранить запись»">
+  <img src="../../docs/assets/readme/screenshots/ru/editor-light.png" width="760" alt="Редактор записи: написание 客, чтение きゃく, два варианта контура, кнопки «Добавить вариант», «Отмена» и «Сохранить запись»">
 </picture>
 </p>
 
@@ -124,7 +134,7 @@
 Установка из файла и обновление описаны в [инструкции](../installation.md). Для первого знакомства используйте отдельный тестовый профиль Anki.
 
 1. Скачайте `.ankiaddon` и `SHA256SUMS` из подходящего [выпуска](https://github.com/FlandreXXX/anki-toolkit/releases), сверьте архив с контрольной суммой и установите его по [инструкции](../installation.md#установка-и-обновление-дополнения).
-2. Запустите Anki и нажмите «Anki Toolkit» справа от «Синхронизация»; ту же настройку можно открыть через «Инструменты → Дополнения» и кнопку «Конфигурация». Установите Kanjium и JMdict в разделе «Словари».
+2. Запустите Anki и нажмите «Anki Toolkit» справа от «Синхронизация»; ту же настройку можно открыть через «Инструменты → Дополнения», выбрав Anki Toolkit и нажав «Конфигурация». Установите Kanjium и JMdict в разделе «Словари».
 3. Перейдите в «Проверка слов», выберите режим исходного запроса и введите `まゆげ{眉毛}`, чтобы увидеть чтение, контур и источник.
 
 Предпочитаете терминал? [Установка и первый анализ в CLI](../../docs/installation.md#первый-анализ-в-cli) · [Справочник команд](../../docs/cli.md).
@@ -150,18 +160,6 @@ Anki Toolkit — расширяемый инструментарий для Anki
 | [Установка](../../docs/installation.md) · [CLI](../../docs/cli.md) | [Участие в разработке](CONTRIBUTING.ru.md) |
 | [Настройки](../../docs/configuration.md) · [Словари](../../docs/dictionaries.md) | [Проверки E2E](../../docs/pitch-accent-testing.md) · [Визуальные проверки](../../docs/visual-testing.md) |
 | [Тональный акцент](../../docs/pitch-accent.md) · [Свои записи](../../docs/user-entries.md) | [Сообщить о проблеме](https://github.com/FlandreXXX/anki-toolkit/issues) · [Безопасность](SECURITY.ru.md) |
-
-## Поддержать проект
-
-<p align="center">
-  <a href="DONATE.ru.md">
-    <img
-      src="../../docs/assets/readme/branding/support-development.svg"
-      width="360"
-      alt="Поддержать Anki Toolkit — пожертвовать на развитие проекта"
-    >
-  </a>
-</p>
 
 ## Лицензия
 

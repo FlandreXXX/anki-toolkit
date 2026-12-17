@@ -302,7 +302,7 @@ def archive_size_unit(surface: Surface) -> None:
     assert unit == byte_unit(count, language(surface)), (count, unit)
 
 
-def draft(surface: Surface, term: str = "来客") -> None:
+def draft(surface: Surface, term: str = "客") -> None:
     section(surface, "words")
     button(surface, ui(surface, "addWord"))
     shown(surface, "form input[lang=ja]")

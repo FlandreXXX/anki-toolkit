@@ -1,6 +1,6 @@
 name: "Новая возможность"
 description: "Предложить улучшение или новую возможность Anki Toolkit"
-title: "[Feature]: "
+title: "[Новая возможность]: "
 labels: ["enhancement"]
 body:
   - type: markdown
@@ -14,7 +14,7 @@ body:
     attributes:
       label: "Перед отправкой"
       options:
-        - label: "Я проверил(а), что такая возможность ещё не описана в документации и не предложена в существующих issues."
+        - label: "Я проверил(а), что такая возможность ещё не описана в документации и не предложена в существующих обращениях."
           required: true
   - type: textarea
     id: problem

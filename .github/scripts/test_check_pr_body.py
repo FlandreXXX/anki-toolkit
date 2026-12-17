@@ -24,6 +24,23 @@ from publication_fixtures import (
     valid_body,
 )
 
+ROOT = Path(__file__).resolve().parents[2]
+PR_TEMPLATE = ROOT / ".github" / "pull_request_template.md"
+MEASURED_MULTIPLE = (
+    MEASURED
+    + """
+
+### `stats.cold` · профиль `cold`
+
+- Сценарий: `stats.cold` · cold · 100 запросов · n=5
+- База: commit `bbbbbbbb`, проверенный результат
+- Кандидат: commit `cccccccc`, проверенный результат
+- Результат: время 120 ms → 110 ms (−8 %); разброс ±3 ms
+- Вывод: сравнимые условия, улучшение больше разброса
+- Регрессии: нет существенных
+"""
+)
+
 
 def report_row():
     return "\n".join((CR_MARKER, CR_HEADER, CR_DELIMITER, CR_ROW))
@@ -694,6 +711,58 @@ class PrBodyContractTests(unittest.TestCase):
         ):
             with self.subTest(payload=broken), self.assertRaises(ValueError):
                 is_automation_pr(broken)
+
+
+class PullRequestTemplateTests(unittest.TestCase):
+    def filled_template(self, performance: str) -> str:
+        lines = []
+        for line in PR_TEMPLATE.read_text(encoding="utf-8").splitlines():
+            lines.append(line)
+            if line.startswith("## "):
+                name = line[3:]
+                lines.append(
+                    performance
+                    if name == "Производительность"
+                    else f"Содержательная информация для раздела «{name}»."
+                )
+        return "\n".join(lines)
+
+    def test_template_itself_is_not_a_filled_description(self):
+        errors = validate(PR_TEMPLATE.read_text(encoding="utf-8"))
+        self.assertTrue(any("Пустой обязательный раздел" in error for error in errors), errors)
+        self.assertTrue(
+            any("Пустой обязательный раздел: ## Производительность" in error for error in errors),
+            errors,
+        )
+
+    def test_template_hints_name_required_performance_fields(self):
+        text = PR_TEMPLATE.read_text(encoding="utf-8")
+        performance = text.split("## Производительность", 1)[1].split("\n## ", 1)[0]
+        for name in ("Сценарий:", "База:", "Кандидат:", "Результат:", "Вывод:", "Регрессии:"):
+            self.assertIn(name, performance)
+        for fragment in (
+            "единиц",
+            "###",
+            "Причина:",
+            "Диагностика:",
+            "Доказательство производительности: отсутствует",
+            "измерено",
+            "не применимо",
+            "не измерено",
+        ):
+            self.assertIn(fragment, performance)
+        self.assertIn("<!--", performance)
+        self.assertIn("-->", performance)
+
+    def test_filled_template_passes_validator_for_each_status(self):
+        for name, performance in (
+            ("не применимо", NOT_APPLICABLE),
+            ("не измерено", NOT_MEASURED),
+            ("измерено", MEASURED),
+            ("несколько сценариев", MEASURED_MULTIPLE),
+        ):
+            with self.subTest(status=name):
+                self.assertEqual(validate(self.filled_template(performance)), [])
 
 
 class CommandLineTests(unittest.TestCase):

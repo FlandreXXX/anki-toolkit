@@ -1,6 +1,6 @@
 name: "Ошибка"
 description: "Сообщить о воспроизводимой проблеме в Anki Toolkit"
-title: "[Bug]: "
+title: "[Ошибка]: "
 labels: ["bug"]
 body:
   - type: markdown
@@ -19,7 +19,7 @@ body:
       options:
         - label: "Я проверил(а) проблему на последнем опубликованном выпуске или на последнем `main`."
           required: true
-        - label: "Я поискал(а) похожие issues и прочитал(а) документацию по затронутой области."
+        - label: "Я поискал(а) похожие обращения и прочитал(а) документацию по затронутой области."
           required: true
         - label: "Я не публикую здесь уязвимость или персональные данные."
           required: true
@@ -28,7 +28,6 @@ body:
     attributes:
       label: "Версия Anki Toolkit"
       description: "Версия из «О дополнении» или вывод `anki-toolkit --version`; для локальной сборки укажите коммит."
-      placeholder: "0.16.4"
     validations:
       required: true
   - type: input
@@ -36,7 +35,6 @@ body:
     attributes:
       label: "Версия Anki Desktop"
       description: "Если проблема не в Anki Desktop, поле можно оставить пустым."
-      placeholder: "26.09.5"
     validations:
       required: false
   - type: dropdown
