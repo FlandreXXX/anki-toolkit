@@ -18,7 +18,7 @@ from tempfile import TemporaryFile
 from typing import IO, Any, Literal, cast
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
-from jsonschema import Draft7Validator, validators
+from jsonschema import Draft7Validator, ValidationError, validators
 
 from anki_toolkit.core.errors import Message
 
@@ -179,8 +179,54 @@ def _validate(name: str, value: Any, location: str) -> None:
         ) from error
 
 
+def _exclusive(
+    validator: Any, branches: list[Any], value: Any, schema: Any
+) -> Iterator[ValidationError]:
+    # Для предварительной проверки не нужны циклические деревья context ↔ parent.
+    if sum(validator.evolve(schema=branch).is_valid(value) for branch in branches) != 1:
+        yield ValidationError("Нарушена исключительность oneOf.")
+
+
+@cache
+def _bank_row(name: str) -> Any:
+    bank = _validator(name)
+    checker = validators.extend(type(bank), {"oneOf": _exclusive})(bank.schema)
+    return checker.evolve(schema=bank.schema["items"])
+
+
+def _simple_pitch(row: Any) -> bool:
+    # Частный случай term-meta-bank-v3. Остальные формы проверяет полная схема.
+    match row:
+        case [str(), "pitch", {"reading": str(), "pitches": list(pitches)} as data]:
+            return len(data) == 2 and all(
+                isinstance(item, dict)
+                and len(item) == 1
+                and type(item.get("position")) is int
+                and item["position"] >= 0
+                for item in pitches
+            )
+        case _:
+            return False
+
+
+def _bank_error(name: str, value: Any) -> Any:
+    validator = _validator(name)
+    if name not in {"term-meta-bank-v3", "term-bank-v3"} or not isinstance(value, list):
+        return next(validator.iter_errors(value), None)
+    check = _bank_row(name)
+    for offset, row in enumerate(value):
+        if name == "term-meta-bank-v3" and _simple_pitch(row):
+            continue
+        if not check.is_valid(row):
+            # Сохраняем исходную диагностику, не проверяя повторно предыдущие записи.
+            error = next(validator.iter_errors([row]))
+            error.path[0] = offset
+            return error
+    return None
+
+
 def _first_error(name: str, value: Any) -> Any:
-    error = next(_validator(name).iter_errors(value), None)
+    error = _bank_error(name, value)
     if error is None or not error.context or not isinstance(error.instance, list):
         return error
     if len(error.instance) < 2 or not isinstance(error.instance[1], str):

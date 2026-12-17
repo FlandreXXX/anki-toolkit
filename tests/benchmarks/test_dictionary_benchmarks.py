@@ -1,5 +1,7 @@
 """Измерения словарных операций, пригодные и для исходной версии пакета."""
 
+import gc
+import tracemalloc
 from hashlib import file_digest, sha256
 from pathlib import Path
 from shutil import copytree
@@ -9,6 +11,7 @@ import pytest
 from pytest_benchmark.fixture import BenchmarkFixture
 
 from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.dictionaries import archive as parser
 from anki_toolkit.dictionaries.model import ImportResult, Installation
 from tests.dictionary_fixtures import archive, index, pitch
 
@@ -147,3 +150,26 @@ def test_lookup(
         assert [result.status for result in results] == ["match", "not_found"] * 16
     else:
         assert benchmark(service.lookup, *queries[0]).status == case
+
+
+def test_metadata_validation(benchmark: BenchmarkFixture) -> None:
+    """Раздельные замеры времени и памяти на одном банке без SQLite и сети."""
+    rows = [pitch(1, term=f"語{i}") for i in range(2000)]
+    for row in rows:
+        row[2]["pitches"].append({"position": 0})
+    name = "term-meta-bank-v3"
+    parser._validate(name, rows[:1], "bank")
+    benchmark.pedantic(parser._validate, args=(name, rows, "bank"), rounds=3)
+    if tracemalloc.is_tracing():
+        pytest.skip("Для замера нужен отдельный запуск без внешней трассировки памяти.")
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        tracemalloc.start()
+        parser._validate(name, rows, "bank")
+        retained, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        if enabled:
+            gc.enable()
+    benchmark.extra_info.update(records=len(rows), retained_bytes=retained, peak_bytes=peak)
