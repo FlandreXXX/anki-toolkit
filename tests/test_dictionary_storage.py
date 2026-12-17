@@ -21,7 +21,7 @@ from anki_toolkit.dictionaries import (
 from anki_toolkit.dictionaries.model import Progress
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, BUSY_TIMEOUT, INDEX_NAME, LOOKUP_SQL
 
-from .dictionary_fixtures import archive, index, pitch
+from .dictionary_fixtures import archive, index, jmdict_file, pitch
 
 
 def _edit(path: Path, sql: str, *parameters: object) -> None:
@@ -689,3 +689,28 @@ def test_local_and_catalog_metadata_are_accepted(tmp_path: Path) -> None:
     assert service.check_updates("my-dictionary")[0].status == "unsupported"
     catalogued = DictionaryService.catalog()[0]
     assert catalogued.channel == "github_release" and catalogued.index_url is not None
+
+
+@pytest.mark.parametrize("kind", ["yomitan", "jmdict"])
+def test_index_progress_does_not_return_to_validation(tmp_path: Path, kind: str) -> None:
+    service = DictionaryService(tmp_path / "data")
+    source = (
+        archive(tmp_path / "source.zip", index("A"), [pitch(0)])
+        if kind == "yomitan"
+        else jmdict_file(tmp_path / "source.gz")
+    )
+    events: list[Progress] = []
+    service.import_archive(source, source_id="demo", operation=Operation(progress=events.append))
+    phases: list[str] = []
+    for event in events:
+        if not phases or phases[-1] != event.phase:
+            phases.append(event.phase)
+    assert phases == ["validate", "import"]
+
+    events.clear()
+    service.verify("demo", operation=Operation(progress=events.append))
+    assert {event.phase for event in events} == {"verify"}
+
+    events.clear()
+    service.rebuild("demo", operation=Operation(progress=events.append))
+    assert {event.phase for event in events} == {"rebuild"}

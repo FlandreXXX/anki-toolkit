@@ -258,7 +258,7 @@ def test_update_failures_preserve_installed_set(
     monkeypatch.setattr(network, "_PublicHTTPS", timeout)
     assert service.check_updates("demo")[0].error == {
         "kind": "network",
-        "message": "Не удалось получить ответ по HTTPS.",
+        "message": "Не удалось выполнить сетевой запрос.",
         "location": None,
     }
     assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 0}
@@ -413,7 +413,11 @@ def stalled_dns(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[Any]]:
         processes.append(process)
         return process
 
-    monkeypatch.setattr(network, "_DNS_QUERY", "import time; time.sleep(30)")
+    monkeypatch.setattr(
+        network,
+        "_DNS_QUERY",
+        "import sys,time;sys.stderr.write('ready');sys.stderr.flush();time.sleep(30)",
+    )
     monkeypatch.setattr(subprocess, "Popen", start)
     return processes
 

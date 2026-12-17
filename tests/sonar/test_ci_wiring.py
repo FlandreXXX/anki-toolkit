@@ -278,7 +278,25 @@ def test_node_version_is_shared_between_checks_and_coverage(workflow: dict) -> N
     checks = action_step(jobs["checks"], "actions/setup-node")
     coverage = action_step(jobs["coverage"], "actions/setup-node")
     ordered(jobs["coverage"], coverage)
-    for setup in checks, coverage:
+    live = yaml.safe_load(
+        WORKFLOW.with_name("live-dictionary-network.yml").read_text(encoding="utf-8")
+    )
+    desktop = action_step(live["jobs"]["live"], "actions/setup-node")
+    for setup in checks, coverage, desktop:
         assert setup["with"]["node-version"]
         assert "node-version-file" not in setup["with"]
-    assert checks["with"]["node-version"] == coverage["with"]["node-version"]
+        assert setup["with"]["node-version"] == checks["with"]["node-version"]
+
+
+def test_live_profile_is_outside_uploaded_diagnostics() -> None:
+    live = yaml.safe_load(
+        WORKFLOW.with_name("live-dictionary-network.yml").read_text(encoding="utf-8")
+    )
+    steps = live["jobs"]["live"]["steps"]
+    run = next(step for step in steps if step.get("name") == "Live-приёмка установленных словарей")
+    upload = action_step(live["jobs"]["live"], "actions/upload-artifact")
+    command = next(
+        line.strip() for line in run["run"].splitlines() if line.strip().startswith("uv run ")
+    )
+    assert '--workdir "$env:RUNNER_TEMP/live-dictionary-network-work"' in command
+    assert upload["with"]["path"] == "diagnostics-live"

@@ -6,7 +6,7 @@ import zlib
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import date
-from typing import IO
+from typing import IO, Literal
 from xml.etree.ElementTree import Element, TreeBuilder
 from xml.parsers import expat
 
@@ -153,12 +153,17 @@ class JMdictArchive:
         )
 
     def scan(
-        self, consume: Callable[[LexicalEntry], None] | None = None, *, row_limit: int | None = None
+        self,
+        consume: Callable[[LexicalEntry], None] | None = None,
+        *,
+        row_limit: int | None = None,
+        phase: Literal["validate", "verify"] | None = "validate",
     ) -> ArchiveReport:
         self.stream.seek(0)
         parser = _JMdictParser(self.operation, consume, row_limit)
         size = 0
-        self.operation.report(Progress("validate", 0, unit="bytes"))
+        if phase is not None:
+            self.operation.report(Progress(phase, 0, unit="bytes"))
         try:
             with (
                 gzip.GzipFile(fileobj=self.stream, mode="rb")
@@ -166,10 +171,12 @@ class JMdictArchive:
                 else nullcontext(self.stream)
             ) as document:
                 while chunk := document.read(CHUNK):
+                    self.operation.check()
                     size += len(chunk)
                     if size > MAX_UNPACKED:
                         raise _invalid("Превышен допустимый размер распакованного XML.")
-                    self.operation.report(Progress("validate", size, unit="bytes"))
+                    if phase is not None:
+                        self.operation.report(Progress(phase, size, unit="bytes"))
                     parser.xml.Parse(chunk)
                 parser.xml.Parse(b"", True)
         except (expat.ExpatError, OSError, EOFError, zlib.error) as error:

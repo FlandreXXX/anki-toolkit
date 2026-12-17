@@ -244,7 +244,7 @@ jobs:
         run: uv sync --locked --no-build --group visual
 
       - name: Установка Node.js для сборки окна Anki
-        # Renovate сопровождает обе записи node-version. Тест проверяет их равенство.
+        # Тест сверяет версии Node.js для проверок, покрытия и live-приёмки.
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26.15.0'

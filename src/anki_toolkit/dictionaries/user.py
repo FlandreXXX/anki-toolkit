@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import IO
+from typing import IO, Literal
 
 from anki_toolkit.core.errors import Message
 from anki_toolkit.core.text import reading_key, term_key
@@ -22,6 +22,7 @@ from .model import (
     ErrorKind,
     Operation,
     Pitch,
+    Progress,
     Source,
     Statistics,
 )
@@ -132,8 +133,15 @@ class UserArchive:
         return tuple(entries)
 
     def scan(
-        self, consume: Callable[[Record], None] | None = None, *, row_limit: int | None = None
+        self,
+        consume: Callable[[Record], None] | None = None,
+        *,
+        row_limit: int | None = None,
+        phase: Literal["validate", "verify"] | None = "validate",
     ) -> ArchiveReport:
+        total = len(self.entries)
+        if phase is not None:
+            self.operation.report(Progress(phase, 0, total, unit="records"))
         variants = 0
         for index, entry in enumerate(self.entries, start=1):
             self.operation.check()
@@ -145,6 +153,8 @@ class UserArchive:
             if consume is not None:
                 consume((entry.term, entry.reading, [Pitch(position=p) for p in entry.positions]))
         count = len(self.entries)
+        if phase is not None:
+            self.operation.report(Progress(phase, count, count, unit="records"))
         return ArchiveReport(
             self.index,
             self.digest,

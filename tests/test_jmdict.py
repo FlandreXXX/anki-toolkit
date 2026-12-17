@@ -1,12 +1,14 @@
 import sqlite3
 from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from typing import IO
 
 import pytest
 
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind, Operation
-from anki_toolkit.dictionaries.jmdict import DOWNLOAD
+from anki_toolkit.dictionaries.archive import CHUNK
+from anki_toolkit.dictionaries.jmdict import DOWNLOAD, JMdictArchive
 from anki_toolkit.dictionaries.storage import INDEX_NAME
 from anki_toolkit.modules.pitch_accent import RequestAnalysis, analyze_request
 
@@ -300,6 +302,26 @@ def test_same_date_replacement_requires_explicit_consent(tmp_path: Path) -> None
 
 def abort() -> None:
     raise DictionaryError(ErrorKind.CANCELLED, "Прервано для проверки отката.")
+
+
+def test_jmdict_checks_cancellation_between_unreported_chunks() -> None:
+    entry = (
+        b"<entry><ent_seq>1</ent_seq><r_ele><reb>go</reb></r_ele>"
+        b"<sense><gloss>word</gloss></sense></entry>"
+    )
+    document = b"<JMdict>" + entry + b" " * (CHUNK * 2) + b"</JMdict>"
+    archive = JMdictArchive(BytesIO(document), Operation())
+    checks = 0
+
+    def cancelled() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 2
+
+    archive.operation = Operation(cancelled=cancelled)
+    with pytest.raises(DictionaryError) as failure:
+        archive.scan(phase=None)
+    assert failure.value.kind == ErrorKind.CANCELLED
 
 
 @pytest.mark.parametrize(

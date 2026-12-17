@@ -20,6 +20,9 @@ from zipfile import ZipFile
 
 aqt = import_module("aqt")
 addons = import_module("aqt.addons")
+web_helpers = import_module(str(__package__) + ".web_helpers")
+wait_until = web_helpers.wait_until
+evaluate = web_helpers.evaluate
 fixtures = import_module(str(__package__) + ".fixtures")
 output = Path(os.environ["TOOLKIT_RESULT"])
 scenario = output.stem
@@ -181,23 +184,6 @@ def check_data(manager, folder):
                     with closing(sqlite3.connect(file)) as db:
                         assert db.execute("pragma integrity_check").fetchall() == [("ok",)]
     assert databases >= 2
-
-
-def wait_until(predicate):
-    timer = qt.QElapsedTimer()
-    timer.start()
-    while not predicate():
-        assert timer.elapsed() < 20000, "Истекло время ожидания Anki"
-        loop = qt.QEventLoop()
-        qt.QTimer.singleShot(40, loop.quit)
-        loop.exec()
-
-
-def evaluate(web, script):
-    results = []
-    web.evalWithCallback(script, results.append)
-    wait_until(lambda: results)
-    return results[0]
 
 
 def render(shown, count):

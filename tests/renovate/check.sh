@@ -9,7 +9,7 @@ cd "$root"
 # Передаём только необходимые входы, без .git, локальных настроек и секретов.
 for file in renovate.json .python-version pyproject.toml uv.lock \
     frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml \
-    .github/workflows/ci.yml tests/e2e/Dockerfile \
+    .github/workflows/ci.yml .github/workflows/live-dictionary-network.yml tests/e2e/Dockerfile \
     tests/e2e/desktop/pyproject.toml tests/e2e/desktop/uv.lock tests/e2e/desktop/.python-version \
     tests/e2e/desktop/minimum/pyproject.toml tests/e2e/desktop/minimum/uv.lock \
     tests/e2e/desktop/minimum/.python-version \

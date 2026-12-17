@@ -30,6 +30,7 @@ const raw = JSON.parse(readFileSync("renovate.json", "utf8"));
 const files = [
     ".python-version", "pyproject.toml", "frontend/package.json",
     "frontend/pnpm-workspace.yaml", ".github/workflows/ci.yml",
+    ".github/workflows/live-dictionary-network.yml",
     "tests/e2e/Dockerfile", "tests/renovate/Dockerfile",
     "tests/e2e/desktop/pyproject.toml", "tests/e2e/desktop/uv.lock",
     "tests/e2e/desktop/.python-version",
@@ -189,8 +190,11 @@ async function verifyPolicy(input) {
     }
     const python = dep("pyenv", ".python-version", d => d.depName === "python");
     const minimum = dep("pep621", "pyproject.toml", d => d.depType === "requires-python");
-    const node = dep("github-actions", ".github/workflows/ci.yml", d =>
+    const nodePin = file => dep("github-actions", file, d =>
         d.packageName === "actions/node-versions" && d.depType === "uses-with");
+    const node = nodePin(".github/workflows/ci.yml");
+    const liveNode = nodePin(".github/workflows/live-dictionary-network.yml");
+    assert.equal(liveNode.currentValue, node.currentValue);
     const image = dep("dockerfile", "tests/e2e/Dockerfile", d => d.depName === "python");
     const validator = dep("dockerfile", "tests/renovate/Dockerfile", d =>
         d.depName === "ghcr.io/renovatebot/renovate");
@@ -201,6 +205,7 @@ async function verifyPolicy(input) {
     assert.equal((await effective(minimum)).enabled, false);
     assert.equal((await effective(python)).datasource, "python-version");
     assert.equal((await effective(node)).versioning, "npm");
+    assert.equal((await effective(liveNode)).versioning, "npm");
 
     // Оба aqt объявлены независимо: основной допускает обновления по общей
     // выдержке и ручному слиянию, минимальный закреплён за приёмкой.
@@ -449,6 +454,7 @@ async function verifyPolicy(input) {
         assert.equal(pinUpdate.newVersion, "24.10.0", "Закрепление даёт последнюю версию линии");
     }
     assertNodePin(await lookupOnControlledReleases(node, "24", nodeReleases));
+    assertNodePin(await lookupOnControlledReleases(liveNode, "24", nodeReleases));
     // Снятие закрепления из правила Node.js: набор правил очищен, иначе штатный поиск
     // применил бы правило конфигурации повторно и вернул бы закрепление.
     await assert.rejects(
