@@ -70,15 +70,12 @@ def test_jmdict_releases_parser(tmp_path: Path, outcome: str) -> None:
                 source.operation = Operation(
                     cancelled=lambda seen=consumed: outcome == "cancel" and bool(seen)
                 )
-                try:
+                with pytest.raises(DictionaryError) as failure:
                     source.scan(consumed.append)
-                except DictionaryError as error:
-                    expected = (
-                        ErrorKind.CANCELLED if outcome == "cancel" else ErrorKind.INVALID_ARCHIVE
-                    )
-                    assert error.kind == expected
-                else:
-                    pytest.fail("Ожидалось прерывание разбора")
+                expected = ErrorKind.CANCELLED if outcome == "cancel" else ErrorKind.INVALID_ARCHIVE
+                assert failure.value.kind == expected
+                # Traceback хранит кадр scan с парсером до освобождения исключения.
+                del failure
                 assert len(consumed) == 1
         assert _live(_JMdictParser) == before
 
