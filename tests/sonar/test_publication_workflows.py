@@ -230,3 +230,11 @@ def test_contract_predicates_reject_tampering() -> None:
     only_job(path_override)["steps"][0]["with"]["path"] = "sub"
     with pytest.raises(AssertionError):
         assert_trusted(path_override)
+
+
+@pytest.mark.parametrize("source", ["actions/cache", "actions/download-artifact"])
+def test_trusted_job_rejects_restored_inputs(source: str) -> None:
+    workflow = load(TRUSTED)
+    only_job(workflow)["steps"].insert(1, {"uses": source + "@" + "a" * 40})
+    with pytest.raises(AssertionError):
+        assert_trusted(workflow)

@@ -41,12 +41,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # У setup-uv нет подвижного мажорного тега v10, поэтому закреплён
-      # проверенный полный SHA тега v10.4.0.
       - name: Установка uv (Python из .python-version)
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
+          version-file: .github/requirements.txt
+          require-checksums: true
+          enable-cache: false
 
       # Проверка использует собственную закреплённую среду и тот же сценарий, что локально.
       # Оба шага входят в существующее задание Linux, не создавая новых контекстов.
@@ -63,10 +63,10 @@ jobs:
       # Стоит первым: при рассинхроне отказом завершается именно этот шаг с понятным
       # именем, а не uv sync. --check ничего не переписывает, в отличие от uv lock.
       - name: Проверка соответствия uv.lock файлу pyproject.toml
-        run: uv lock --check
+        run: uv lock --check --no-build --no-build-isolation-package anki-toolkit
 
       - name: Синхронизация окружения из uv.lock
-        run: uv sync --locked --group visual
+        run: uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit
 
       - name: Установка Node.js для сборки окна Anki
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -88,16 +88,16 @@ jobs:
         run: pnpm --dir frontend check && pnpm --dir frontend build
 
       - name: Проверка форматирования (ruff format)
-        run: uv run --group visual ruff format --check
+        run: uv run --no-sync ruff format --check
 
       - name: Линт (ruff check)
-        run: uv run --group visual ruff check
+        run: uv run --no-sync ruff check
 
       - name: Проверка типов (pyright)
-        run: uv run --group visual pyright
+        run: uv run --no-sync pyright
 
       - name: Тесты (pytest)
-        run: uv run --group visual pytest
+        run: uv run --no-sync pytest
 
       # Регрессии валидаторов публикаций используют только стандартную библиотеку
       # и не зависят от продуктовых E2E и временно приостановленных macOS-заданий.
@@ -120,34 +120,42 @@ jobs:
         run: |
           minimum=$(grep -m1 '^requires-python' pyproject.toml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)
           test -n "$minimum"
-          uv run --python "$minimum" --group visual python -X utf8 -c "import sys; print('Минимальная поддерживаемая версия:', sys.version.split()[0])"
-          uv run --python "$minimum" --group visual pytest
+          uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit --python "$minimum"
+          uv run --no-sync --python "$minimum" python -X utf8 -c "import sys; print('Минимальная поддерживаемая версия:', sys.version.split()[0])"
+          uv run --no-sync --python "$minimum" pytest
 
       - name: Установка Chromium для автономной проверки
         if: runner.os == 'Linux'
-        run: uv run --group visual playwright install --with-deps chromium
+        run: uv run --no-sync playwright install --with-deps chromium
 
       - name: Сценарии собранного интерфейса в Chromium
         if: runner.os == 'Linux'
         env:
           ANKI_TOOLKIT_BROWSER_CHECK: '1'
-        run: uv run --group visual pytest tests/test_visual_browser.py
+        run: uv run --no-sync pytest tests/test_visual_browser.py
 
       - name: Сборка дистрибутивов (uv build)
-        run: uv build
+        run: uv build --offline --no-build-isolation --python .venv
 
       - name: Переносимый пакет и проверка воспроизводимости
         id: bundle
         if: runner.os == 'Linux'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          uv run --locked --no-build --group visual python -I .github/scripts/package_addon.py dist
-          uv build --out-dir candidate
-          uv run --locked --no-build --group visual python -I .github/scripts/package_addon.py candidate
+          uv run --no-sync python -I .github/scripts/package_addon.py dist
+          uv build --offline --no-build-isolation --python .venv --out-dir candidate
+          uv run --no-sync python -I .github/scripts/package_addon.py candidate
           cmp dist/SHA256SUMS candidate/SHA256SUMS
           echo "sum=$(sha256sum candidate/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          python3 .github/scripts/release.py check
+
+      - name: Проверка состояния выпуска
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release.py check
+
+      - name: Проверка загрузчика с синтетическими ответами
+        if: runner.os == 'Linux'
+        run: |
           python3 .github/scripts/deploy.py fetch
           python3 .github/scripts/test_uploader.py
 
@@ -163,10 +171,10 @@ jobs:
         run: uv venv --no-project "${{ runner.temp }}/verify-venv"
 
       - name: Экспорт зафиксированных зависимостей времени исполнения
-        run: uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "${{ runner.temp }}/verify-requirements.txt"
+        run: uv export --locked --offline --no-build --no-build-isolation-package anki-toolkit --no-dev --no-emit-project --format requirements-txt --output-file "${{ runner.temp }}/verify-requirements.txt"
 
       - name: Установка зафиксированных зависимостей в чистое окружение
-        run: uv pip sync --python "${{ runner.temp }}/verify-venv" --require-hashes "${{ runner.temp }}/verify-requirements.txt"
+        run: uv pip sync --no-build --python "${{ runner.temp }}/verify-venv" --require-hashes "${{ runner.temp }}/verify-requirements.txt"
 
       - name: Установка только что собранного колеса в чистое окружение
         run: uv run --no-project --python "${{ runner.temp }}/verify-venv" python -X utf8 -c "import pathlib,subprocess,sys; wheel,=pathlib.Path('dist').glob('anki_toolkit-*.whl'); subprocess.check_call(['uv','pip','install','--python',sys.executable,'--no-index','--no-cache','--no-deps',str(wheel)])"
@@ -235,13 +243,13 @@ jobs:
       - name: Установка uv (Python из .python-version)
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
+          version-file: .github/requirements.txt
+          require-checksums: true
+          enable-cache: false
 
       - name: Синхронизация окружения из uv.lock
-        # --locked проверяет uv.lock. --no-build запрещает новые сборки сторонних
-        # зависимостей из исходников, но допускает ранее собранные колёса из кэша.
-        # Для редактируемой установки самого проекта uv может вызвать Hatchling.
-        run: uv sync --locked --no-build --group visual
+        # Hatchling и editables устанавливаются из lock до сборки самого проекта.
+        run: uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit
 
       - name: Установка Node.js для сборки окна Anki
         # Тест сверяет версии Node.js для проверок, покрытия и live-приёмки.
@@ -267,12 +275,10 @@ jobs:
         # ветвей Sonar видит только строки и завышает покрытие новых условий.
         # Переменная задана только этому шагу: c8 тоже написан на Node и иначе
         # записал бы в тот же каталог собственное покрытие.
-        # --locked запрещает обновлять uv.lock, сохраняя синхронизацию окружения.
-        # Её отключает --no-sync. --no-build действует так же, как при uv sync.
         env:
           NODE_V8_COVERAGE: ${{ runner.temp }}/v8-coverage
         run: >-
-          uv run --locked --no-build --group visual pytest
+          uv run --no-sync pytest
           --cov=anki_toolkit --cov-branch --cov-report=xml
 
       - name: Отчёт о покрытии интерфейса (c8)
@@ -460,6 +466,8 @@ jobs:
         run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
+          version-file: .github/requirements.txt
+          require-checksums: true
           enable-cache: false
       - name: Библиотеки Qt и виртуальный экран
         if: runner.os == 'Linux'
@@ -470,7 +478,8 @@ jobs:
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
           uv sync --locked --no-build --project tests/e2e/desktop/minimum
-          "${prefix[@]}" uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/accept.py candidate
+          uv sync --locked --no-build --project tests/e2e/desktop
+          "${prefix[@]}" uv run --project tests/e2e/desktop --no-sync python -I tests/e2e/desktop/accept.py candidate
 
       - name: Диагностика Desktop E2E
         if: failure()
@@ -542,7 +551,7 @@ jobs:
         run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '24'
+          node-version: '24.24.0'
           package-manager-cache: false
       - id: prepare
         env:

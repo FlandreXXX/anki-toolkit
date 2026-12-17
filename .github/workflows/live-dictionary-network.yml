@@ -29,7 +29,9 @@ jobs:
       - name: Установка uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
+          version-file: .github/requirements.txt
+          require-checksums: true
+          enable-cache: false
 
       - name: Установка Node.js для сборки окна Anki
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -42,15 +44,15 @@ jobs:
           package_json_file: frontend/package.json
 
       - name: Синхронизация окружения из uv.lock
-        run: uv sync --locked --group visual
+        run: uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit
 
       - name: Сборка интерфейса
         run: pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend check && pnpm --dir frontend build
 
       - name: Сборка кандидата
         run: |
-          uv build --out-dir candidate
-          uv run python -I .github/scripts/package_addon.py candidate
+          uv build --offline --no-build-isolation --python .venv --out-dir candidate &&
+          uv run --no-sync python -I .github/scripts/package_addon.py candidate
 
       - name: Подготовка окружения Desktop-приёмки
         run: uv sync --locked --no-build --project tests/e2e/desktop
@@ -68,8 +70,10 @@ jobs:
           if ($asset.digest -isnot [string] -or $asset.digest -cnotmatch '\Asha256:[0-9a-fA-F]{64}\z') {
             throw 'Официальный релиз не содержит корректный SHA-256 установщика Anki'
           }
+          $url = "https://github.com/ankitects/anki/releases/download/$version/anki-$version-win-x64.msi"
+          if ($asset.browser_download_url -cne $url) { throw 'Неожиданный источник установщика Anki' }
           $installer = Join-Path $env:RUNNER_TEMP $asset.name
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installer
+          Invoke-WebRequest -Uri $url -OutFile $installer
           $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
           if ($actual -ne $asset.digest.Substring(7)) {
             throw 'SHA-256 установщика Anki расходится с digest официального релиза'
@@ -79,7 +83,9 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "msiexec завершился с кодом $($process.ExitCode)" }
 
       - name: Live-приёмка установленных словарей
-        run: uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/live.py candidate --mode ${{ inputs.mode }} --output diagnostics-live --workdir "$env:RUNNER_TEMP/live-dictionary-network-work"
+        env:
+          MODE: ${{ inputs.mode }}
+        run: uv run --project tests/e2e/desktop --no-sync python -I tests/e2e/desktop/live.py candidate --mode "$env:MODE" --output diagnostics-live --workdir "$env:RUNNER_TEMP/live-dictionary-network-work"
 
       - name: Сохранение диагностики
         if: always()

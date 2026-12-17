@@ -28,7 +28,7 @@ import { flattenUpdates } from "/usr/local/renovate/dist/workers/repository/upda
 
 const raw = JSON.parse(readFileSync("renovate.json", "utf8"));
 const files = [
-    ".python-version", "pyproject.toml", "frontend/package.json",
+    ".github/requirements.txt", ".python-version", "pyproject.toml", "frontend/package.json",
     "frontend/pnpm-workspace.yaml", ".github/workflows/ci.yml",
     ".github/workflows/live-dictionary-network.yml",
     "tests/e2e/Dockerfile", "tests/renovate/Dockerfile",
@@ -38,7 +38,7 @@ const files = [
     "tests/e2e/desktop/minimum/.python-version",
 ];
 // Независимое ожидание теста: без любого из этих менеджеров политика проекта не работает.
-const requiredManagers = ["dockerfile", "github-actions", "npm", "pep621", "pyenv"];
+const requiredManagers = ["dockerfile", "github-actions", "npm", "pep621", "pip_requirements", "pyenv"];
 
 function validate(path) {
     const run = spawnSync(process.execPath, [
@@ -190,6 +190,12 @@ async function verifyPolicy(input) {
     }
     const python = dep("pyenv", ".python-version", d => d.depName === "python");
     const minimum = dep("pep621", "pyproject.toml", d => d.depType === "requires-python");
+    const uv = dep("pip_requirements", ".github/requirements.txt", d => d.depName === "uv");
+    const uvRule = await effective(uv, "patch");
+    assert.equal(uvRule.datasource, "pypi");
+    assert.equal(uvRule.minimumReleaseAge, "3 days");
+    assert.notEqual(uvRule.enabled, false);
+    noMerge(uvRule);
     const nodePin = file => dep("github-actions", file, d =>
         d.packageName === "actions/node-versions" && d.depType === "uses-with");
     const node = nodePin(".github/workflows/ci.yml");
@@ -198,6 +204,7 @@ async function verifyPolicy(input) {
     const image = dep("dockerfile", "tests/e2e/Dockerfile", d => d.depName === "python");
     const validator = dep("dockerfile", "tests/renovate/Dockerfile", d =>
         d.depName === "ghcr.io/renovatebot/renovate");
+    for (const spec of [image, validator]) assert.match(spec.currentDigest, /^sha256:[a-f0-9]{64}$/);
     const pnpm = dep("npm", "frontend/package.json", d => d.depName === "pnpm");
     const isAqt = d => d.depName === "aqt" || d.packageName === "aqt";
     const desktop = dep("pep621", "tests/e2e/desktop/pyproject.toml", isAqt);
@@ -285,6 +292,7 @@ async function verifyPolicy(input) {
 
     const groups = [
         ["pep621", "pyproject.toml", "hatchling", "Python build"],
+        ["pep621", "pyproject.toml", "editables", "Python build"],
         ["pep621", "pyproject.toml", "ruff", "Python dev"],
         ["pep621", "pyproject.toml", "pillow", "Python visual"],
         ["npm", "frontend/package.json", "svelte", "Svelte and Vite toolchain"],

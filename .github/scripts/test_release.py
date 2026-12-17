@@ -125,6 +125,33 @@ class Publication(unittest.TestCase):
             deploy.prepare()
             fetch.assert_not_called()
 
+    def test_download_rejects_substitution_without_passing_credentials(self):
+        with (
+            patch.dict(os.environ, GH_TOKEN="test", PASSWORD="test"),
+            patch.object(deploy.subprocess, "run") as download,
+            patch.object(deploy, "checksum", return_value="0" * 64),
+            self.assertRaises(ValueError),
+        ):
+            deploy.fetch()
+        self.assertEqual(download.call_args.kwargs["env"], {"PATH": os.environ["PATH"]})
+        self.assertIn(
+            "https://raw.githubusercontent.com/danny900714/upload-anki-addon/"
+            f"{deploy.REVISION}/dist/index.js",
+            download.call_args.args[0],
+        )
+
+    def test_package_verification_detects_replaced_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in package_addon.files():
+                (folder / name).write_bytes(b"original")
+            (folder / "SHA256SUMS").write_bytes(package_addon.sums(folder))
+            for name in package_addon.files():
+                (folder / name).write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    package_addon.verify(folder)
+                (folder / name).write_bytes(b"original")
+
     def test_uploader_action_must_be_present_and_intact(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "uploader.mjs"

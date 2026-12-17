@@ -14,6 +14,11 @@ from tests.sonar.properties import ROOT, parse_properties
 from tests.sonar.reports import FRONTEND_REPORT, FRONTEND_SURFACE, PYTHON_EXCLUDED, PYTHON_REPORT
 
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
+ROOT_SYNC = shlex.split(
+    "uv sync --locked --no-build --group visual --group build "
+    "--no-build-isolation-package anki-toolkit"
+)
+DESKTOP = "tests/e2e/desktop"
 AUTH = "SonarSource/sonarqube-auth-action"
 SCAN = "SonarSource/sonarqube-scan-action"
 VALIDATOR = "python3 -X utf8 tests/sonar/reports.py"
@@ -233,7 +238,7 @@ def test_coverage_producers_and_validation_use_the_configured_paths(workflow: di
     coverage = workflow["jobs"]["coverage"]
     checkout = action_step(coverage, "actions/checkout")
     sync = command_step(coverage, "uv", "sync")
-    pytest_command = ["uv", "run", "--locked", "--no-build", "--group", "visual", "pytest"]
+    pytest_command = ["uv", "run", "--no-sync", "pytest"]
     tests = command_step(coverage, *pytest_command)
     c8_command = ["frontend/node_modules/.bin/c8", "report"]
     c8 = command_step(coverage, *c8_command)
@@ -242,7 +247,7 @@ def test_coverage_producers_and_validation_use_the_configured_paths(workflow: di
     ordered(coverage, checkout, sync, tests, c8, validate, upload)
     assert not {"ref", "repository", "path"}.intersection(checkout.get("with", {}))
 
-    assert command(sync) == ["uv", "sync", "--locked", "--no-build", "--group", "visual"]
+    assert command(sync) == ROOT_SYNC
     assert sorted(command(tests)[len(pytest_command) :]) == sorted(
         ["--cov=anki_toolkit", "--cov-branch", "--cov-report=xml"]
     )
@@ -293,10 +298,161 @@ def test_live_profile_is_outside_uploaded_diagnostics() -> None:
         WORKFLOW.with_name("live-dictionary-network.yml").read_text(encoding="utf-8")
     )
     steps = live["jobs"]["live"]["steps"]
-    run = next(step for step in steps if step.get("name") == "Live-приёмка установленных словарей")
+    run = next(step for step in steps if "tests/e2e/desktop/live.py" in step.get("run", ""))
     upload = action_step(live["jobs"]["live"], "actions/upload-artifact")
     command = next(
         line.strip() for line in run["run"].splitlines() if line.strip().startswith("uv run ")
     )
     assert '--workdir "$env:RUNNER_TEMP/live-dictionary-network-work"' in command
+    assert run["env"] == {"MODE": "${{ inputs.mode }}"}
+    assert '--mode "$env:MODE"' in command
+    assert "${{ inputs." not in command
     assert upload["with"]["path"] == "diagnostics-live"
+    (install,) = [step["run"] for step in steps if "msiexec.exe" in step.get("run", "")]
+    assert "https://api.github.com/repos/ankitects/anki/releases/tags/$version" in install
+    assert "https://github.com/ankitects/anki/releases/download/$version/" in install
+    assert install.index("$asset.browser_download_url -cne $url") < install.index(
+        "Invoke-WebRequest"
+    )
+    assert (
+        install.index("Get-FileHash -Algorithm SHA256")
+        < install.index("$actual -ne $asset.digest.Substring(7)")
+        < install.index("Start-Process msiexec.exe")
+    )
+
+
+def test_ci_tool_and_build_dependencies_are_pinned() -> None:
+    pin = (ROOT / ".github/requirements.txt").read_text().strip()
+    assert re.fullmatch(r"uv==\d+\.\d+\.\d+", pin)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    (backend,) = project["build-system"]["requires"]
+    assert re.fullmatch(r"hatchling==\d+\.\d+\.\d+", backend)
+    assert backend in project["dependency-groups"]["build"]
+    for folder in (ROOT, ROOT / DESKTOP, ROOT / DESKTOP / "minimum"):
+        packages = tomllib.loads((folder / "uv.lock").read_text(encoding="utf-8"))["package"]
+        for package in packages:
+            if package["source"] in ({"editable": "."}, {"virtual": "."}):
+                continue
+            assert package["source"] == {"registry": "https://pypi.org/simple"}
+            assert package["wheels"]
+            for wheel in package["wheels"]:
+                assert wheel["url"].startswith("https://files.pythonhosted.org/packages/")
+                assert re.fullmatch(r"sha256:[0-9a-f]{64}", wheel["hash"])
+
+
+def check_environment(job: dict, expected: set[str]) -> None:
+    setup = action_step(job, "astral-sh/setup-uv")
+    assert setup["with"] == {
+        "version-file": ".github/requirements.txt",
+        "require-checksums": True,
+        "enable-cache": False,
+    }
+    ordered(job, action_step(job, "actions/checkout"), setup)
+    prepared: set[str] = set()
+    for step in job["steps"]:
+        minimum = step.get("env", {}).get("UV_PROJECT_ENVIRONMENT")
+        for line in step.get("run", "").splitlines():
+            line = line.strip().removeprefix('"${prefix[@]}" ')
+            if not line.startswith("uv "):
+                continue
+            assert job["steps"].index(step) > job["steps"].index(setup)
+            args = shlex.split(line)
+            project = args[args.index("--project") + 1] if "--project" in args else "."
+            if minimum:
+                assert minimum == "${{ runner.temp }}/minimum-python"
+                assert args[args.index("--python") + 1] == "$minimum"
+                project = minimum
+            check_uv_command(args, project, prepared)
+    assert prepared == expected
+
+
+def check_uv_command(args: list[str], project: str, prepared: set[str]) -> None:
+    if args[1] == "sync":
+        if project.startswith(DESKTOP):
+            assert args == ["uv", "sync", "--locked", "--no-build", "--project", project]
+        else:
+            assert args == ROOT_SYNC + (["--python", "$minimum"] if project != "." else [])
+        prepared.add(project)
+    elif args[1] == "run":
+        if "--no-project" in args:
+            assert args[2:5] == [
+                "--no-project",
+                "--python",
+                "${{ runner.temp }}/verify-venv",
+            ]
+        else:
+            assert project in prepared
+            assert "--no-sync" in args
+            assert not {"--with", "--with-editable", "--with-requirements"} & {
+                arg.partition("=")[0] for arg in args
+            }
+    elif args[1] == "build":
+        assert "." in prepared
+        assert args[2:6] == ["--offline", "--no-build-isolation", "--python", ".venv"]
+    elif args[1:3] == ["pip", "sync"]:
+        assert {"--no-build", "--require-hashes"} <= set(args)
+    elif args[1] in {"export", "lock"}:
+        assert "--no-build" in args
+        assert "--no-build-isolation-package" in args
+        assert args[args.index("--no-build-isolation-package") + 1] == "anki-toolkit"
+        if args[1] == "export":
+            assert {"--locked", "--offline", "--no-emit-project"} <= set(args)
+        else:
+            assert "--check" in args
+    else:
+        assert args[1] == "venv"
+
+
+def test_preparation_before_execution(workflow: dict) -> None:
+    live = yaml.safe_load(WORKFLOW.with_name("live-dictionary-network.yml").read_text("utf8"))
+    jobs = workflow["jobs"]
+    check_environment(jobs["checks"], {".", "${{ runner.temp }}/minimum-python"})
+    check_environment(jobs["coverage"], {"."})
+    check_environment(jobs["desktop"], {DESKTOP, DESKTOP + "/minimum"})
+    check_environment(live["jobs"]["live"], {".", DESKTOP})
+
+
+@pytest.mark.parametrize("flag", ["--locked", "--no-build", "--no-sync", "--offline"])
+def test_missing_guarantees_are_detected(flag: str) -> None:
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["checks"]
+    for step in job["steps"]:
+        if flag in step.get("run", ""):
+            step["run"] = step["run"].replace(flag + " ", "")
+    with pytest.raises(AssertionError):
+        check_environment(job, {".", "${{ runner.temp }}/minimum-python"})
+
+
+def test_late_sync_is_detected() -> None:
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["coverage"]
+    sync = command_step(job, "uv", "sync")
+    job["steps"].remove(sync)
+    job["steps"].append(sync)
+    with pytest.raises(AssertionError):
+        check_environment(job, {"."})
+
+
+def test_candidate_and_publication_boundaries(workflow: dict) -> None:
+    jobs = workflow["jobs"]
+    checks = jobs["checks"]
+    assert "env" not in checks
+    token_steps = [step for step in checks["steps"] if "GH_TOKEN" in step.get("env", {})]
+    assert list(map(command, token_steps)) == [["python3", ".github/scripts/release.py", "check"]]
+    node = action_step(jobs["ankiweb"], "actions/setup-node")["with"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", node["node-version"])
+    assert node["package-manager-cache"] is False
+    for name in ("desktop", "release", "ankiweb"):
+        steps = jobs[name]["steps"]
+        (download,) = [step for step in steps if step.get("with", {}).get("path") == "candidate"]
+        assert download["with"] == {
+            "artifact-ids": "${{ needs.checks.outputs.package }}",
+            "merge-multiple": True,
+            "path": "candidate",
+        }
+        (verify,) = [step for step in steps if "candidate/SHA256SUMS" in step.get("run", "")]
+        assert verify["env"] == {"SUM": "${{ needs.checks.outputs.sum }}"}
+        assert command(verify) == shlex.split(
+            'test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS '
+            """| cut -d' ' -f1)" = "$SUM" """
+        )
+        assert steps.index(download) < steps.index(verify)
+        assert all("uv build" not in step.get("run", "") for step in steps)
