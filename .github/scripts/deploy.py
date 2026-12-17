@@ -46,7 +46,9 @@ def fetch():
         f"https://raw.githubusercontent.com/danny900714/upload-anki-addon/{REVISION}/dist/index.js"
     )
     subprocess.run(
-        ["curl", "--fail", "--silent", "--show-error", url, "-o", str(ACTION)], check=True
+        ["curl", "--disable", "--fail", "--silent", "--show-error", url, "-o", str(ACTION)],
+        env={"PATH": os.environ["PATH"]},
+        check=True,
     )
     if checksum(ACTION) != DIGEST:
         raise ValueError("Изменился исполняемый файл загрузчика")

@@ -6,10 +6,11 @@
 
 | Область | Источник | Политика |
 | --- | --- | --- |
+| uv в CI | [.github/requirements.txt](../.github/requirements.txt) | Точную версию обновляет менеджер `pip_requirements` с выдержкой PyPI. Закреплённый `setup-uv` должен содержать SHA-256 для обеих ОС |
 | Python разработки | `.python-version` | Стабильные patch, minor и major, отдельные линии, без предварительного одобрения |
 | Минимум совместимости | `requires-python` в `pyproject.toml` | Меняет только владелец, автоматически не повышается |
 | Node.js | `node-version` в `actions/setup-node` | Отдельный PR на стабильную версию, без предварительного одобрения; переход на точное закрепление позволяет далее предлагать patch и minor |
-| Python-пакеты | `pyproject.toml` | Отдельные группы разработки, визуальных средств и сборки (Hatchling); зависимость времени исполнения отдельно |
+| Python-пакеты | `pyproject.toml` | Отдельные группы разработки, визуальных средств и сборки (Hatchling и editables); зависимость времени исполнения отдельно |
 | Веб-интерфейс | `frontend/package.json` | Группы Svelte/Vite, интерфейсных компонентов и Tailwind CSS |
 | TypeScript | `frontend/package.json` | Отдельный PR, допустимые версии ниже 7.0.0; переход на 6.x требует одобрения |
 | pnpm | `packageManager` в `frontend/package.json` | Отдельный PR; CI использует ту же декларацию |
@@ -19,6 +20,8 @@
 | Anki Desktop: основной стенд | `tests/e2e/desktop/pyproject.toml`, `tests/e2e/desktop/uv.lock` | `aqt` обновляется Renovate после общей выдержки PyPI вместе с lock-файлом; слияние ручное |
 | Anki Desktop: минимальный стенд | `tests/e2e/desktop/minimum/pyproject.toml`, `tests/e2e/desktop/minimum/uv.lock` | `aqt` автоматически не обновляется и меняется отдельным решением по результатам приёмки |
 | Python desktop-стендов | `tests/e2e/desktop/.python-version`, `tests/e2e/desktop/minimum/.python-version` | Автоматически не обновляется: линия согласована с `requires-python`, `uv.lock` и ABI Anki |
+
+При обновлении Hatchling меняйте одновременно `build-system.requires` и группу `build` в корневом `pyproject.toml`. Первая запись нужна внешним сборщикам PEP 517, вторая включает тот же backend в `uv.lock`. Тест проверяет совпадение. Группа также содержит `editables`, который Hatchling запрашивает при редактируемой установке. Обновляйте корневой lock вместе с декларацией. Если для нового uv ещё нет контрольной суммы, сначала обновите закрепление действия с проверкой его источника. Отключать `require-checksums` нельзя.
 
 Обычные major идут отдельными PR после одобрения в Dependency Dashboard. Python разработки и Node.js исключены из этого требования, но не из ручного решения о слиянии. Источник Python разработки — `python-version`; источник Node.js в `uses-with` — `actions/node-versions`. Стабильные выпуски Node.js не ограничены линиями LTS. При миграции проверяйте совместимость сборки и стенда; минимальный Python пакета и встроенный Python Anki — самостоятельные контракты.
 

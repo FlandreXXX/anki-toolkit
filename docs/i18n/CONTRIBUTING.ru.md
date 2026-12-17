@@ -14,7 +14,7 @@
 git clone https://github.com/FlandreXXX/anki-toolkit.git
 cd anki-toolkit
 uv lock --check
-uv sync --locked --group visual
+uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend check
 pnpm --dir frontend build
@@ -39,10 +39,10 @@ pnpm --dir frontend build
 ## Проверки
 
 ```console
-uv run --group visual ruff format --check
-uv run --group visual ruff check
-uv run --group visual pyright
-uv run --group visual pytest
+uv run --no-sync ruff format --check
+uv run --no-sync ruff check
+uv run --no-sync pyright
+uv run --no-sync pytest
 ```
 
 Это стандартные проверки Python. CI выполняет также проверку веб-интерфейса, сборку, проверку установленного колеса на Ubuntu и Windows, а на Linux — функциональные сценарии Chromium. Нативная приёмка macOS arm64 временно отключена из-за нестабильности раннеров GitHub Actions. Фактические команды и актуальная матрица — в [конфигурации CI](https://github.com/FlandreXXX/anki-toolkit/blob/main/.github/workflows/ci.yml). Личная колода, сеть во время тестов и Docker для обычных модульных проверок не нужны.
@@ -85,7 +85,7 @@ Cobertura записывается в `coverage-reports/python-coverage.xml`. П
   clear_reports
   v8=$(mktemp -d)
   unset NODE_V8_COVERAGE
-  NODE_V8_COVERAGE="$v8" uv run --locked --group visual pytest \
+  NODE_V8_COVERAGE="$v8" uv run --no-sync pytest \
     --cov=anki_toolkit --cov-branch --cov-report=xml
   frontend/node_modules/.bin/c8 report --all --src=frontend/src --reporter=lcovonly \
     --temp-directory="$v8" --report-dir=coverage-reports/frontend
@@ -115,7 +115,7 @@ Cobertura записывается в `coverage-reports/python-coverage.xml`. П
         Clear-Reports
         $v8 = [IO.Directory]::CreateTempSubdirectory('anki-toolkit-v8-')
         $env:NODE_V8_COVERAGE = $v8.FullName
-        uv run --locked --group visual pytest --cov=anki_toolkit --cov-branch --cov-report=xml
+        uv run --no-sync pytest --cov=anki_toolkit --cov-branch --cov-report=xml
         if ($LASTEXITCODE -ne 0) { throw 'Ошибка pytest' }
 
         Remove-Item Env:NODE_V8_COVERAGE
@@ -181,18 +181,23 @@ Cobertura записывается в `coverage-reports/python-coverage.xml`. П
 После сборки веб-интерфейса из раздела подготовки:
 
 ```console
-uv build
-uv run python -I .github/scripts/package_addon.py dist
+uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit
+uv build --offline --no-build-isolation --python .venv
+uv run --no-sync python -I .github/scripts/package_addon.py dist
 ```
 
-В `dist/` появятся колесо, архив исходников, дополнение и SHA256SUMS. Стабильный хост задаёт закрепление aqt в `tests/e2e/desktop/pyproject.toml`, минимум — отдельный проект `minimum/`. При обновлении стенда меняйте его закрепление вместе с uv.lock и повторяйте [приёмку на всех активных платформах](../release.md). Hatchling закреплён в `pyproject.toml`; фиксация одного сборочного пакета не означает побитовой воспроизводимости транзитивных зависимостей. Проверяйте установленный пакет из каталога вне исходников. Например, в PowerShell задайте `$wheel` абсолютным путём к фактическому колесу:
+В `dist/` появятся колесо, архив исходников, дополнение и SHA256SUMS. Стабильный хост задаёт закрепление aqt в `tests/e2e/desktop/pyproject.toml`, минимум — отдельный проект `minimum/`. При обновлении стенда меняйте его закрепление вместе с uv.lock и повторяйте [приёмку на всех активных платформах](../release.md).
+
+Для повторения CI используйте версию uv из [декларации](../../.github/requirements.txt) и чистое окружение. В CI кэш uv из других запусков не восстанавливается. Локально задайте пустой `UV_CACHE_DIR`, если происхождение кэша неизвестно. Один `--no-build` допускает ранее собранные колёса. В группу `build` входят Hatchling и editables. Их зависимости и хеши зафиксированы в `uv.lock`. Только сам проект устанавливается редактируемым из исходников с этим backend. Сборка sdist и колеса из него использует ту же среду без обращения uv к сети. Совпадение двух комплектов проверяется в пределах одного запуска Linux.
+
+Проверяйте установленный пакет из каталога вне исходников. Например, в PowerShell задайте `$wheel` абсолютным путём к фактическому колесу:
 
 ```powershell
 $verify = Join-Path ([IO.Path]::GetTempPath()) "anki-verify-$([guid]::NewGuid())"
 $requirements = "$verify-requirements.txt"
 uv venv --no-project --python 3.13 $verify
 uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file $requirements
-uv pip sync --python $verify --require-hashes $requirements
+uv pip sync --no-build --python $verify --require-hashes $requirements
 uv pip install --python $verify --no-index --no-deps $wheel
 Push-Location ([IO.Path]::GetTempPath())
 try {
