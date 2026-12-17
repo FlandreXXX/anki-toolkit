@@ -138,7 +138,19 @@ Anki Toolkit — расширяемый инструментарий для Anki
 | [Вся документация](../../docs/README.md) | [Архитектура](../../docs/architecture.md) |
 | [Установка](../../docs/installation.md) · [CLI](../../docs/cli.md) | [Участие в разработке](CONTRIBUTING.ru.md) |
 | [Настройки](../../docs/configuration.md) · [Словари](../../docs/dictionaries.md) | [Проверки E2E](../../docs/pitch-accent-testing.md) · [Визуальные проверки](../../docs/visual-testing.md) |
-| [Тональный акцент](../../docs/pitch-accent.md) · [Свои записи](../../docs/user-entries.md) | [Сообщить о проблеме](https://github.com/FlandreXXX/anki-toolkit/issues) |
+| [Тональный акцент](../../docs/pitch-accent.md) · [Свои записи](../../docs/user-entries.md) | [Сообщить о проблеме](https://github.com/FlandreXXX/anki-toolkit/issues) · [Безопасность](SECURITY.ru.md) |
+
+## Поддержать проект
+
+<p align="center">
+  <a href="DONATE.ru.md">
+    <img
+      src="../../docs/assets/readme/branding/support-development.svg"
+      width="360"
+      alt="Поддержать Anki Toolkit — пожертвовать на развитие проекта"
+    >
+  </a>
+</p>
 
 ## Лицензия
 

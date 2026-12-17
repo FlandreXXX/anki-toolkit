@@ -135,7 +135,19 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 | [全部文档](../../docs/README.md) | [架构](../../docs/architecture.md) |
 | [安装](../../docs/installation.md) · [CLI](../../docs/cli.md) | [参与贡献](CONTRIBUTING.zh-CN.md) |
 | [配置](../../docs/configuration.md) · [词典](../../docs/dictionaries.md) | [端到端测试](../../docs/pitch-accent-testing.md) · [视觉测试](../../docs/visual-testing.md) |
-| [音高重音](../../docs/pitch-accent.md) · [自定义词条](../../docs/user-entries.md) | [反馈问题](https://github.com/FlandreXXX/anki-toolkit/issues) |
+| [音高重音](../../docs/pitch-accent.md) · [自定义词条](../../docs/user-entries.md) | [反馈问题](https://github.com/FlandreXXX/anki-toolkit/issues) · [安全策略](SECURITY.zh-CN.md) |
+
+## 支持项目
+
+<p align="center">
+  <a href="DONATE.zh-CN.md">
+    <img
+      src="../../docs/assets/readme/branding/support-development.svg"
+      width="360"
+      alt="支持 Anki Toolkit——捐赠以支持项目发展"
+    >
+  </a>
+</p>
 
 ## 许可证
 

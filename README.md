@@ -159,7 +159,19 @@ The guides below are available in English unless marked otherwise. The Russian o
 | [All documentation](docs/i18n/en/README.md) | [Architecture (Russian)](docs/architecture.md) |
 | [Installation](docs/i18n/en/installation.md) · [CLI](docs/i18n/en/cli.md) | [Contributing](CONTRIBUTING.md) |
 | [Configuration](docs/i18n/en/configuration.md) · [Dictionaries](docs/i18n/en/dictionaries.md) | [E2E testing (Russian)](docs/pitch-accent-testing.md) · [Visual testing (Russian)](docs/visual-testing.md) |
-| [Pitch accent](docs/i18n/en/pitch-accent.md) · [Custom entries](docs/i18n/en/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) |
+| [Pitch accent](docs/i18n/en/pitch-accent.md) · [Custom entries](docs/i18n/en/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) · [Security policy](SECURITY.md) |
+
+## Support development
+
+<p align="center">
+  <a href="DONATE.md">
+    <img
+      src="docs/assets/readme/branding/support-development.svg"
+      width="360"
+      alt="Support Anki Toolkit — donate to fund development"
+    >
+  </a>
+</p>
 
 <a name="лицензия"></a>
 
