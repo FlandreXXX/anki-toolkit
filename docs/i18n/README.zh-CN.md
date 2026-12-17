@@ -28,6 +28,16 @@
 </div>
 
 <p align="center">
+  <a href="DONATE.zh-CN.md">
+    <img
+      src="../../docs/assets/readme/branding/support-development.svg"
+      width="360"
+      alt="支持 Anki Toolkit——捐赠以支持项目发展"
+    >
+  </a>
+</p>
+
+<p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/zh-CN/analysis-dark.png">
   <img src="../../docs/assets/readme/screenshots/zh-CN/analysis-light.png" width="760" alt="单词查询窗口：输入 まゆげ{眉毛} 后显示匹配的音高重音、音高曲线及来源 kanjium · pitch1">
@@ -46,7 +56,7 @@
 
 <p align="center"><strong>ま 为高音，ゆ 和 げ 为低音。</strong></p>
 
-输入单词，或指定准确的读音与写法组合，例如 `まゆげ{眉毛}`。Anki Toolkit 会查找可用读音，展示不同的音高重音形式，并用颜色区分各音拍的高低音。结果旁会注明数据来源；如果读音存在歧义，也可以手动指定。
+在插件的自动模式下输入不带括号的写法，例如 `眉毛`；如需输入带括号的完整查询，请切换到原始查询模式，输入 `{眉毛}` 或 `まゆげ{眉毛}` 这样的准确写法与读音组合。Anki Toolkit 会查找可用读音，展示不同的音高重音形式，并用颜色区分各音拍的高低音。结果旁会注明数据来源；如果读音存在歧义，也可以手动指定。
 
 ### 更多功能
 
@@ -72,7 +82,7 @@
     <td width="50%" valign="top">
       <img src="../../docs/assets/readme/features/offline.svg" width="320" alt=""><br>
       <strong>离线使用</strong>
-      <p>安装词典后，分析、查询和编辑词条均无需联网；另提供可用于脚本的独立 CLI。</p>
+      <p>安装词典后，分析、查询和编辑词条均无需联网；另提供可用于脚本的独立 CLI，支持机器可读的 JSON 输出。</p>
     </td>
   </tr>
 </table>
@@ -106,7 +116,7 @@
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/screenshots/zh-CN/editor-dark.png">
-  <img src="../../docs/assets/readme/screenshots/zh-CN/editor-light.png" width="760" alt="词条编辑器：写法 来客、读音 きゃく、两种音高模式，以及“添加音高模式”“取消”和“保存词条”按钮">
+  <img src="../../docs/assets/readme/screenshots/zh-CN/editor-light.png" width="760" alt="词条编辑器：写法 客、读音 きゃく、两种音高模式，以及“添加音高模式”“取消”和“保存词条”按钮">
 </picture>
 </p>
 
@@ -119,7 +129,7 @@
 Anki Desktop 的最低支持版本和主要测试稳定版本由单独的[桌面验收固定值](../../tests/e2e/desktop/pyproject.toml)和插件清单确定。兼容性元数据允许较新的 Anki 版本加载插件，但在单独验收前不能保证兼容。主要固定版本由 Renovate 在发布冷却期后维护并手动合并，最低版本只根据验收结果调整。请先备份牌组集合、插件文件夹和任何外部词典目录，并在单独的 Anki 配置（profile）中试用插件。
 
 1. 从兼容的 [GitHub 发布](https://github.com/FlandreXXX/anki-toolkit/releases)下载 `.ankiaddon` 和 `SHA256SUMS`，核对校验和后按照[安装说明](../../docs/installation.md#установка-и-обновление-дополнения)安装。
-2. 启动 Anki，点击“同步”右侧的 **Anki Toolkit**；也可在“工具 → 插件”中点击“配置”打开同一窗口。在“词典”页面安装 Kanjium 和 JMdict。
+2. 启动 Anki，点击“同步”右侧的 **Anki Toolkit**；也可在“工具 → 插件”中选择 Anki Toolkit 并点击“配置”，打开同一窗口。在“词典”页面安装 Kanjium 和 JMdict。
 3. 打开“词语分析”，切换到“原始查询”模式，输入 `まゆげ{眉毛}`，即可查看读音、音高曲线及数据来源。
 
 更习惯使用终端？[安装与首次 CLI 查询](../../docs/installation.md#первый-анализ-в-cli) · [CLI 命令参考](../../docs/cli.md)。
@@ -137,7 +147,7 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 
 ## 文档
 
-俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/5403186924753977b54e5e443298c4177451f06c/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本和语言政策见[英文用户指南](en/README.md)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
+俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本和语言政策见[英文用户指南](en/README.md)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
 
 | 用户指南 | 开发者指南 |
 | --- | --- |
@@ -145,18 +155,6 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 | [安装](../../docs/installation.md) · [CLI](../../docs/cli.md) | [参与贡献](CONTRIBUTING.zh-CN.md) |
 | [配置](../../docs/configuration.md) · [词典](../../docs/dictionaries.md) | [端到端测试](../../docs/pitch-accent-testing.md) · [视觉测试](../../docs/visual-testing.md) |
 | [音高重音](../../docs/pitch-accent.md) · [自定义词条](../../docs/user-entries.md) | [反馈问题](https://github.com/FlandreXXX/anki-toolkit/issues) · [安全策略](SECURITY.zh-CN.md) |
-
-## 支持项目
-
-<p align="center">
-  <a href="DONATE.zh-CN.md">
-    <img
-      src="../../docs/assets/readme/branding/support-development.svg"
-      width="360"
-      alt="支持 Anki Toolkit——捐赠以支持项目发展"
-    >
-  </a>
-</p>
 
 ## 许可证
 

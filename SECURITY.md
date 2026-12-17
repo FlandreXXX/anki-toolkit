@@ -2,6 +2,8 @@
 
 **English** · [Русский](docs/i18n/SECURITY.ru.md) · [简体中文](docs/i18n/SECURITY.zh-CN.md)
 
+> English translation of the [Russian original](docs/i18n/SECURITY.ru.md), reviewed against the [Russian source at revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/SECURITY.ru.md). The Russian text is authoritative; later changes may be missing.
+
 Anki Toolkit is an Anki Desktop add-on, a command-line interface, and a Python library for local Japanese dictionaries and pitch-accent analysis. This policy explains which releases receive security fixes and how to report a vulnerability.
 
 ## Supported versions
@@ -17,7 +19,7 @@ If you are testing an unsupported revision, include its version or commit and ex
 
 ## Reporting a vulnerability
 
-Do not open a public issue, discussion, or pull request for a vulnerability that is not fixed. Use GitHub private vulnerability reporting:
+Do not open a public issue, discussion, or pull request for an unpatched vulnerability. Use GitHub private vulnerability reporting:
 
 **[Report a vulnerability privately](https://github.com/FlandreXXX/anki-toolkit/security/advisories/new)**
 
@@ -26,7 +28,7 @@ Do not open a public issue, discussion, or pull request for a vulnerability that
 3. Never include access tokens, cookies, proxy credentials, personal data, private decks, or a real dictionary archive. Use synthetic data. If a credential was exposed, rotate it before reporting.
 4. A suggested fix is welcome but not required.
 
-If the private reporting form is unavailable, open a public issue that contains no vulnerability details and ask for a private channel.
+If the private reporting form is unavailable, open a public issue that contains no vulnerability details and ask for a confidential contact method.
 
 ## Scope
 
@@ -49,7 +51,7 @@ We welcome good-faith research that respects this policy. Keep testing to your o
 
 ## What to expect
 
-Anki Toolkit is maintained on a best-effort basis. There is no guaranteed response time, service-level agreement, or bug bounty. We will review the report, try to reproduce the issue, and tell you whether it is accepted. We may ask for additional details.
+Anki Toolkit is maintained on a best-effort basis. There is no guaranteed response time or service-level agreement, and no rewards are offered for vulnerability reports. We will review the report, try to reproduce the issue, and tell you whether it is accepted. We may ask for additional details.
 
 Please allow a reasonable time to investigate and release a fix before public disclosure. We will coordinate disclosure timing with you and will credit you in the advisory or release notes unless you prefer otherwise. If the issue is already public or being exploited, say so in the report so we can prioritize it.
 

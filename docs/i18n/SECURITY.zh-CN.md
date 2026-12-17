@@ -2,7 +2,7 @@
 
 [English](../../SECURITY.md) · [Русский](SECURITY.ru.md) · **简体中文**
 
-> 本文档以英文原文为准。本译文对应[经核对的原文修订](https://github.com/FlandreXXX/anki-toolkit/blob/b888f277d7c6fbd9e150aeff51d0ba4d728e1485/SECURITY.md)。
+> 本译文以[俄文原文](SECURITY.ru.md)为准，并已对照[经核对的俄文原文修订](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/SECURITY.ru.md)。俄文原文为权威来源，后续变更可能尚未反映在本译文中。
 
 Anki Toolkit 是 Anki Desktop 插件、命令行界面和 Python 库，用于本地日语词典和音高重音分析。本策略说明哪些版本会获得安全修复，以及如何私下报告漏洞。
 
@@ -51,7 +51,7 @@ Anki Toolkit 是 Anki Desktop 插件、命令行界面和 Python 库，用于本
 
 ## 预期
 
-Anki Toolkit 按尽力而为的方式维护。我们不保证响应时间、服务级别协议或漏洞赏金。我们会审阅报告，尝试复现问题，并告知是否受理。我们可能会请求补充信息。
+Anki Toolkit 按尽力而为的方式维护。我们不保证响应时间或服务级别协议，也不为漏洞报告提供奖励。我们会审阅报告，尝试复现问题，并告知是否受理。我们可能会请求补充信息。
 
 请在公开披露前留出合理时间进行调查并发布修复。我们会与你协调披露时间，并将在安全公告或发行说明中致谢，除非你希望匿名。如果问题已经公开或正在被利用，请在报告中说明，以便我们优先处理。
 

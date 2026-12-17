@@ -13,7 +13,7 @@
 
 Look up readings and pitch accents for Japanese words, customize pitch accent graphs, and add your own dictionary entries.
 
-Use these features in the Anki Desktop add-on's configuration window. Enter a [pitch accent query](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) in an ordinary field. With rendering enabled, the query must fill the entire field. In a regular or `text:` replacement, Toolkit shows the resolved reading and adds a contour when an accent is available. The template controls placement.
+Use these features in the Anki Desktop add-on's configuration window. Enter a [pitch accent query](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) in an ordinary field. With rendering enabled, the query must fill the entire field. For an ordinary `{{Field}}` substitution or a `text:` filter substitution such as `{{text:Field}}`, Toolkit shows the resolved reading and adds a contour when an accent is available. The template controls placement.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FlandreXXX/anki-toolkit/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/github-code-scanning/codeql)
@@ -28,6 +28,16 @@ Use these features in the Anki Desktop add-on's configuration window. Enter a [p
 **[Get started](#getting-started)** · [Features](#features) · [Interface](#interface) · [Documentation](#documentation)
 
 </div>
+
+<p align="center">
+  <a href="DONATE.md">
+    <img
+      src="docs/assets/readme/branding/support-development.svg"
+      width="360"
+      alt="Support Anki Toolkit — donate to fund development"
+    >
+  </a>
+</p>
 
 <p align="center">
 <picture>
@@ -122,7 +132,7 @@ The dictionary manager shows each source's installation status, including the us
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/en/editor-dark.png">
-  <img src="docs/assets/readme/screenshots/en/editor-light.png" width="760" alt="Entry editor: spelling 来客, reading きゃく, two pitch contour patterns, and controls to add a pattern, cancel, and save">
+  <img src="docs/assets/readme/screenshots/en/editor-light.png" width="760" alt="Entry editor: spelling 客, reading きゃく, two pitch contour patterns, and controls to add a pattern, cancel, and save">
 </picture>
 </p>
 
@@ -136,11 +146,11 @@ The dictionary manager shows each source's installation status, including the us
 
 **[Read the installation guide →](docs/i18n/en/installation.md)**
 
-The minimum supported Anki Desktop version and the primary tested stable version are defined by the separate [desktop acceptance pins](tests/e2e/desktop/pyproject.toml) and the add-on manifest. The compatibility metadata permits newer Anki releases to load the add-on, but their compatibility has not been verified until separate acceptance. Renovate maintains the primary pin under the release cooldown with manual merging, while the minimum changes only after acceptance. Back up your collection, add-on folder and any external dictionary directory. Try the add-on in a separate profile first.
+The minimum supported Anki Desktop version and the primary tested stable version are defined by the separate [desktop acceptance pins](tests/e2e/desktop/pyproject.toml) and the add-on manifest. The compatibility metadata permits newer Anki releases to load the add-on, but their compatibility has not been verified until separate acceptance. Renovate updates the primary pin after the release cooldown, and those updates are merged manually; the minimum changes only after acceptance. Back up your collection, add-on folder and any external dictionary directory. Try the add-on in a separate profile first.
 
 1. Download the `.ankiaddon` and `SHA256SUMS` from a compatible [GitHub release](https://github.com/FlandreXXX/anki-toolkit/releases), verify the archive against the checksum, and install it using the [installation and update guide](docs/i18n/en/installation.md#installation-and-updates).
-2. Start Anki and click **Anki Toolkit** next to Sync; the same configuration window is available under Tools → Add-ons and Config. Install Kanjium and JMdict in Dictionaries.
-3. Open the word lookup tool, switch to raw query mode, and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
+2. Start Anki and click **Anki Toolkit** next to Sync; you can also open the same configuration window via Tools → Add-ons: select Anki Toolkit and click Config. Install Kanjium and JMdict in Dictionaries.
+3. Open **Word Analysis**, switch to **Raw query**, and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
 
 Prefer the terminal? [Installation and your first CLI lookup](docs/i18n/en/installation.md#first-cli-analysis) · [CLI reference](docs/i18n/en/cli.md).
 
@@ -161,7 +171,7 @@ The core and CLI are tested in CI on Windows and Linux. Release checks exercise 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first; translations may lag behind. This overview was reviewed against the [current Russian product overview](docs/i18n/README.ru.md) and the [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/5403186924753977b54e5e443298c4177451f06c/docs/i18n/README.ru.md). See the [language policy](docs/i18n/en/README.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first; translations may lag behind. This overview was reviewed against the [current Russian product overview](docs/i18n/README.ru.md) and the [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/README.ru.md). See the [language policy](docs/i18n/en/README.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |
@@ -169,18 +179,6 @@ The guides below are available in English unless marked otherwise. The Russian o
 | [Installation](docs/i18n/en/installation.md) · [CLI](docs/i18n/en/cli.md) | [Contributing](CONTRIBUTING.md) |
 | [Configuration](docs/i18n/en/configuration.md) · [Dictionaries](docs/i18n/en/dictionaries.md) | [E2E testing (Russian)](docs/pitch-accent-testing.md) · [Visual testing (Russian)](docs/visual-testing.md) |
 | [Pitch accent](docs/i18n/en/pitch-accent.md) · [Custom entries](docs/i18n/en/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) · [Security policy](SECURITY.md) |
-
-## Support development
-
-<p align="center">
-  <a href="DONATE.md">
-    <img
-      src="docs/assets/readme/branding/support-development.svg"
-      width="360"
-      alt="Support Anki Toolkit — donate to fund development"
-    >
-  </a>
-</p>
 
 <a name="лицензия"></a>
 

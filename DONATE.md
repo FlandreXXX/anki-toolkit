@@ -2,6 +2,8 @@
 
 **English** · [Русский](docs/i18n/DONATE.ru.md) · [简体中文](docs/i18n/DONATE.zh-CN.md)
 
+> English translation of the [Russian original](docs/i18n/DONATE.ru.md), reviewed against the [Russian source at revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/DONATE.ru.md). The Russian text is authoritative; later changes may be missing.
+
 Anki Toolkit is free, open-source software licensed under [AGPL-3.0-or-later](LICENSE). Donations are voluntary and help the maintainer spend time on development, maintenance, and user support. They are not a purchase, do not create an obligation for paid support or a specific feature, and do not give donors control over the roadmap.
 
 ## Cryptocurrency donation addresses
@@ -20,7 +22,7 @@ The addresses below are the only official Anki Toolkit donation addresses. Use t
 
 ## Before you send
 
-- Copy the full address from this page and compare its beginning and end. Clipboard and browser-extension malware can replace a cryptocurrency address.
+- Copy the full address from this page and compare its beginning and end. Malware and malicious browser extensions can replace a cryptocurrency address in the clipboard or on the page.
 - Send only the listed asset on the listed network. A wrong network, token, or address can make the transfer unrecoverable.
 - Cryptocurrency transfers are final. There are no refunds, reversals, or exchange services.
 - Donate only what you can afford to lose.
