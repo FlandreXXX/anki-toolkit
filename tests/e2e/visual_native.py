@@ -6,7 +6,8 @@ import platform
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from hashlib import file_digest, sha256
 from importlib import import_module
 from pathlib import Path
@@ -569,6 +570,34 @@ def _pitch_mutations(
             manager.writeConfig(_module, before)
 
 
+_PREFIX = '<span hidden id="external-before">До</span>'
+_SUFFIX = '<span hidden id="external-after">После</span>'
+
+
+@contextmanager
+def _external_html(note_id: int) -> Iterator[None]:
+    hooks = import_module("anki.hooks")
+
+    def surround(output: Any, context: Any) -> None:
+        if context.note().id == note_id:
+            output.question_text = _PREFIX + output.question_text + _SUFFIX
+            output.answer_text = _PREFIX + output.answer_text + _SUFFIX
+
+    hooks.card_did_render.append(surround)
+    try:
+        yield
+    finally:
+        hooks.card_did_render.remove(surround)
+
+
+def _check_external_html(surface: QtSurface) -> None:
+    assert surface.evaluate("""Array.from(document.querySelectorAll(
+        '#qa #external-before, #qa #external-after'), node => node.outerHTML)""") == [
+        _PREFIX.replace("hidden ", 'hidden="" '),
+        _SUFFIX.replace("hidden ", 'hidden="" '),
+    ]
+
+
 def _position(surface: QtSurface, settings: dict[str, Any], side: str) -> list[dict[str, Any]]:
     front = side == "front"
     count = settings["pitch_front_count" if front else "pitch_count"]
@@ -576,6 +605,7 @@ def _position(surface: QtSurface, settings: dict[str, Any], side: str) -> list[d
         surface.wait("Boolean(document.querySelector('#qa .main-word'))")
         surface.wait(f"Boolean(document.querySelector('#qa #answer')) === {literal(not front)}")
     contours = _pitch_metrics(surface, count)
+    _check_external_html(surface)
     selector = literal(settings["pitch_selector"])
     assert surface.evaluate(f"""(() => {{
         const qa = document.querySelector('#qa');
@@ -665,7 +695,7 @@ def _typed_fixture(surface: QtSurface, reports: Path, query: str) -> dict:
     for name in ("Ответ", "Ударение"):
         models.add_field(model, models.new_field(name))
     template = models.new_template("Ввод")
-    template["qfmt"] = "<p>Вопрос</p>{{type:Ответ}}"
+    template["qfmt"] = "<p>Вопрос</p>{{Ударение}}{{type:Ответ}}"
     template["afmt"] = "{{FrontSide}}\n<hr id=answer>\n{{Ударение}}<p>Конец</p>"
     models.add_template(model, template)
     models.add(model)
@@ -678,29 +708,38 @@ def _typed_fixture(surface: QtSurface, reports: Path, query: str) -> dict:
         reviewer.card = card
         reviewer._v3.states = mw.col._backend.get_scheduling_states(card.id)
         card.start_timer()
-        for case, value in (("typed", "test"), ("empty", "")):
-            reviewer._showQuestion()
-            surface.wait("!!document.querySelector('#qa input#typeans')")
-            surface.evaluate(f"document.querySelector('#typeans').value = {literal(value)}")
-            reviewer._getTypedAnswer()
-            surface.wait("!!document.querySelector('#qa hr#answer')")
-            result[case] = _pitch_metrics(surface, 1)
-            assert reviewer.typedAnswer == value
-            assert surface.evaluate("""(() => {
-                const qa = document.querySelector('#qa');
-                const hr = qa.querySelector('hr#answer');
-                const pitch = qa.querySelector('.anki-toolkit-pitch');
-                return qa.querySelectorAll('#answer').length === 1 &&
-                    qa.querySelectorAll('#typeans').length === 1 &&
-                    hr.previousElementSibling.textContent === 'Вопрос' &&
-                    hr.nextElementSibling.querySelector('#typeans').textContent.includes('test') &&
-                    hr.nextElementSibling.nextElementSibling === pitch &&
-                    pitch.nextElementSibling.textContent === 'Конец';
-            })()""")
-            assert not surface.evaluate(
-                f"document.querySelector('#qa').innerText.includes({literal(query)})"
-            )
-            _capture_card(mw, reports / f"pitch-{case}.png", surface)
+        before = _composition(card)
+        with _external_html(note.id):
+            for case, value in (("typed", "test"), ("empty", "")):
+                reviewer._showQuestion()
+                surface.wait("!!document.querySelector('#qa input#typeans')")
+                _pitch_metrics(surface, 1)
+                _check_external_html(surface)
+                _capture_card(mw, reports / f"pitch-{case}-question.png", surface)
+                surface.evaluate(f"document.querySelector('#typeans').value = {literal(value)}")
+                reviewer._getTypedAnswer()
+                surface.wait("!!document.querySelector('#qa hr#answer')")
+                result[case] = _pitch_metrics(surface, 2)
+                _check_external_html(surface)
+                assert reviewer.typedAnswer == value
+                assert surface.evaluate("""(() => {
+                    const qa = document.querySelector('#qa');
+                    const hr = qa.querySelector('hr#answer');
+                    const [front, pitch] = qa.querySelectorAll('.anki-toolkit-pitch');
+                    return qa.querySelectorAll('#answer').length === 1 &&
+                        qa.querySelectorAll('#typeans').length === 1 &&
+                        hr.previousElementSibling === front &&
+                        front.previousElementSibling.textContent === 'Вопрос' &&
+                        hr.nextElementSibling.querySelector('#typeans')
+                            .textContent.includes('test') &&
+                        hr.nextElementSibling.nextElementSibling === pitch &&
+                        pitch.nextElementSibling.textContent === 'Конец';
+                })()""")
+                assert not surface.evaluate(
+                    f"document.querySelector('#qa').innerText.includes({literal(query)})"
+                )
+                _capture_card(mw, reports / f"pitch-{case}.png", surface)
+        assert before == _composition(mw.col.get_card(card.id))
         assert mw.col.get_note(note.id).fields == ["test", query]
         assert card.template()["afmt"] == template["afmt"]
         return result
@@ -959,6 +998,16 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
     selected = settings.get("card_index", 0)
     assert type(selected) is int and 0 <= selected < len(card_ids)
     original = col.get_card(sorted(card_ids)[selected])
+    if settings.get("pitch_field"):
+        with _external_html(original.nid):
+            return _capture_sides(original, settings, reports, selected)
+    return _capture_sides(original, settings, reports, selected)
+
+
+def _capture_sides(
+    original: Any, settings: dict[str, Any], reports: Path, selected: int
+) -> list[dict]:
+    col = _aqt.mw.col
     before = _composition(original)
     cached = original.render_output()
     question_audio = cached.question_av_tags.copy()
@@ -1001,6 +1050,8 @@ def _card(col: Any, card_ids: list[int], settings: dict[str, Any], reports: Path
                 f"{literal(latest[1])}</script>" + html
             )
         if selected_card:
+            if pitch_field:
+                assert _PREFIX in html and html.endswith(_SUFFIX)
             html += (
                 "<script>onShownHook.push(() => {"
                 f"document.documentElement.dataset.toolkitSide = {literal(context)};"
