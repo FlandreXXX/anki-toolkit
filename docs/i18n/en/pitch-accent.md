@@ -30,7 +30,17 @@ Automatic mode selects one reading of the exact spelling. Custom readings take p
 
 A pitch accent dictionary can supply a reading of the exact spelling even if it is not in JMdict. The analyzer ranks external readings by commonness before validating their contours. If the selected pair has no usable accent, the result reports that condition. An explicit list checks all supplied readings in input order. The `*` mode includes all sources and deduplicates readings by their normalized keys. For each exact pair, the custom contour takes precedence.
 
-The analyzer takes a complete query string. It does not use the note's field name or any other fields to select readings. End-to-end tests specify which field to read separately; Anki card-filter integration is not yet available. The analyzer checks valid spellings against their own dictionary entries. For an unknown expression, supply the full reading and, if there is no accent, add a [custom dictionary entry](user-entries.md#working-with-entries). You can analyze an explicit pair without JMdict. With JMdict alone, the analyzer can identify readings but reports the absence of an accent source separately. Custom entries do not require external dictionaries.
+The analyzer takes a complete query string. It does not use the note's field name or any other fields to select readings. The analyzer checks valid spellings against their own dictionary entries. For an unknown expression, supply the full reading and, if there is no accent, add a [custom dictionary entry](user-entries.md#working-with-entries). You can analyze an explicit pair without JMdict. With JMdict alone, the analyzer can identify readings but reports the absence of an accent source separately. Custom entries do not require external dictionaries.
+
+## Pitch accent on Anki Desktop cards
+
+This section summarizes [the Russian card guide](../../pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) at [the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/07e957c1c21bfc6c91ded48f94b61c59bf9b3345/docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop). See the original for processing limits and dictionary error handling.
+
+Enter a complete query such as `まゆげ{眉毛}` in an ordinary field. Toolkit renders each occurrence in place, including `{{text:Field}}` and repeats through `{{FrontSide}}`. It skips queries embedded in sentences and fields containing HTML.
+
+Other add-ons can prepend or append HTML, such as the D/S/R block from FSRS Helper. Toolkit preserves these additions and checks each side independently. `{{FrontSide}}` uses the original question before those additions. Ordinary fields can appear next to a typed answer. Anki controls the input, comparison and answer separator.
+
+Toolkit needs a unique match for the original fragment and a safe text position for each field. If another add-on duplicates the fragment, changes its contents or places it inside a comment, attribute or script, Toolkit leaves the unconfirmed side unchanged. The same applies to unknown filters and ambiguous replacements of the typed answer.
 
 ## Morae
 
