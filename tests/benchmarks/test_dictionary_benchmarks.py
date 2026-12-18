@@ -71,7 +71,8 @@ def test_import(
     result = benchmark.pedantic(
         import_archive, setup=setup, rounds=3 if archive_fixture == "actual_archive" else 5
     )
-    assert result.status == "installed" and result.installation.archive.statistics.variants > 0
+    assert result.status == "installed"
+    assert result.installation.archive.statistics.variants > 0
     benchmark.extra_info.update(
         revision=result.installation.archive.index.revision,
         publication=result.installation.publication,
@@ -105,7 +106,8 @@ def test_rebuild(
     result = benchmark.pedantic(
         rebuild, setup=setup, rounds=3 if archive_fixture == "actual_archive" else 5
     )
-    assert result.status == "rebuilt" and result.installation.archive.statistics.variants > 0
+    assert result.status == "rebuilt"
+    assert result.installation.archive.statistics.variants > 0
     benchmark.extra_info.update(
         revision=result.installation.archive.index.revision,
         publication=result.installation.publication,

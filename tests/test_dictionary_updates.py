@@ -124,7 +124,8 @@ def test_grouped_update_check_isolates_a_broken_source(tmp_path: Path, revision:
         ("broken", "unknown"),
         ("local", "unsupported"),
     ]
-    assert checks[0].error is not None and checks[0].error["kind"] == "metadata_mismatch"
+    assert checks[0].error is not None
+    assert checks[0].error["kind"] == "metadata_mismatch"
     # Явно выбранный источник по-прежнему сообщает типизированную ошибку.
     with pytest.raises(DictionaryError) as failure:
         service.check_updates("broken")
@@ -177,7 +178,8 @@ def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, 
     )
     assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 0}
     result = service.update("network")
-    assert result.result is not None and result.result.installation.archive.index.revision == "B"
+    assert result.result is not None
+    assert result.result.installation.archive.index.revision == "B"
     assert service.check_updates("network")[0].status == "current"
     assert [row.pitch["position"] for row in service.lookup("文句", "もんく").matches] == [2, 1]
     assert (
@@ -194,7 +196,8 @@ def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, 
     assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 3}
     publication_server["/index.json"] = _json(index("A", remote=True))
     stalled = service.update("network")
-    assert stalled.check.status == "unknown" and stalled.result is None
+    assert stalled.check.status == "unknown"
+    assert stalled.result is None
     assert stalled.check.error is not None
     assert stalled.check.error["kind"] == ErrorKind.METADATA_MISMATCH
     publication_server["/pitch.zip"] = 200, a.read_bytes(), {}
@@ -207,7 +210,8 @@ def test_yomitan_update_lifecycle(tmp_path: Path, publication_server: dict[str, 
         index("C", remote=True) | {"indexUrl": "https://different.example/index.json"}
     )
     check = service.check_updates("network")[0]
-    assert check.status == "unknown" and check.error is not None
+    assert check.status == "unknown"
+    assert check.error is not None
     assert check.error["kind"] == ErrorKind.METADATA_MISMATCH
 
 
@@ -246,11 +250,19 @@ def test_update_failures_preserve_installed_set(
         if event.phase == "download" and event.completed > 0:
             cancelled.set()
 
+    operation = Operation(cancel_download, cancelled.is_set)
     with pytest.raises(DictionaryError) as failure:
-        service.update("demo", operation=Operation(cancel_download, cancelled.is_set))
+        service.update("demo", operation=operation)
     assert failure.value.kind == ErrorKind.CANCELLED
     assert any(event.unit == "bytes" for event in events)
     assert service.verify("demo") == original
+
+    reopened = DictionaryService(tmp_path / "data")
+    assert reopened.verify("demo") == original
+    assert reopened.lookup("文句", "もんく").matches[0].pitch == {"position": 0}
+    reopened.update("demo")
+    assert reopened.verify("demo").archive.index.revision == "B"
+    assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 1}
 
     def timeout(*_args: Any, **_kwargs: Any) -> Any:
         raise TimeoutError
@@ -261,7 +273,7 @@ def test_update_failures_preserve_installed_set(
         "message": "Не удалось выполнить сетевой запрос.",
         "location": None,
     }
-    assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 0}
+    assert service.lookup("文句", "もんく").matches[0].pitch == {"position": 1}
 
 
 def test_github_release_channel_distinguishes_publication_from_revision(
@@ -270,7 +282,8 @@ def test_github_release_channel_distinguishes_publication_from_revision(
 ) -> None:
     service = DictionaryService(tmp_path / "data")
     source = service.catalog()[0]
-    assert source.index_url is not None and source.asset is not None
+    assert source.index_url is not None
+    assert source.asset is not None
     endpoint = source.index_url.removeprefix("https://api.github.com")
 
     def publish(publication: str, revision: str, position: int, *, digest: bool = True) -> str:
@@ -302,7 +315,8 @@ def test_github_release_channel_distinguishes_publication_from_revision(
     assert service.check_updates(source.id)[0].status == "current"
     del publication_server[asset]
     current = service.update(source.id)
-    assert current.result is not None and current.result.status == "unchanged"
+    assert current.result is not None
+    assert current.result.status == "unchanged"
     assert current.result.installation == a
     publish("2.0.0", "dictionary-B", 1, digest=False)
     with pytest.raises(DictionaryError) as failure:
@@ -311,10 +325,12 @@ def test_github_release_channel_distinguishes_publication_from_revision(
     assert service.verify(source.id) == a
     publish("2.0.1", "dictionary-B", 1)
     check = service.check_updates(source.id)[0]
-    assert check.status == "available" and check.external_revision is None
+    assert check.status == "available"
+    assert check.external_revision is None
     assert check.external_publication == "2.0.1"
     b = service.update(source.id).result
-    assert b is not None and b.installation.archive.index.revision == "dictionary-B"
+    assert b is not None
+    assert b.installation.archive.index.revision == "dictionary-B"
     assert service.verify(source.id).publication == "2.0.1"
 
 
@@ -323,7 +339,8 @@ def test_pinned_kanjium_release_contract(
 ) -> None:
     service = DictionaryService(tmp_path / "data")
     source = service.catalog()[0]
-    assert source.index_url is not None and source.asset is not None
+    assert source.index_url is not None
+    assert source.asset is not None
     endpoint = source.index_url.removeprefix("https://api.github.com")
     asset = (
         f"/toasted-nutbread/yomichan-pitch-accent-dictionary/releases/download/1.0.0/{source.asset}"
@@ -375,6 +392,10 @@ def test_pinned_kanjium_release_contract(
         "https://[::1]/",
         "https://[::ffff:127.0.0.1]/",
         "https://localhost/",
+        "https://dictionary.example:0/",
+        "https://dictionary.example:65536/",
+        "https://127.1/",
+        "https://999.1.1.1/",
         "https://user@dictionary.example/a",
         "https://dictionary.example\t/a",
     ],
@@ -431,8 +452,10 @@ def test_fetch_stops_waiting_for_stalled_dns(
         operation = Operation(
             cancelled=(lambda expected=attempt: len(stalled_dns) >= expected) if cancel else None
         )
+        transport = network.PublicTransport()
+        target = BytesIO()
         with pytest.raises(DictionaryError) as failure:
-            network.PublicTransport().fetch("https://dictionary.example/", BytesIO(), 10, operation)
+            transport.fetch("https://dictionary.example/", target, 10, operation)
         assert failure.value.kind == (ErrorKind.CANCELLED if cancel else ErrorKind.NETWORK)
         assert len(stalled_dns) == attempt
         assert stalled_dns[-1].returncode is not None
@@ -455,12 +478,13 @@ def test_fetch_aborts_transfer_when_interrupted(
     monkeypatch.setattr(network, "TIMEOUT", 1.5)
     target = BytesIO()
     started = monotonic()
+    transport = network.PublicTransport()
+    operation = Operation(cancelled=interrupt)
     with pytest.raises(KeyboardInterrupt):
-        network.PublicTransport().fetch(
-            "https://dictionary.example/", target, 10, Operation(cancelled=interrupt)
-        )
+        transport.fetch("https://dictionary.example/", target, 10, operation)
     assert monotonic() - started < 1
-    assert len(stalled_dns) == 1 and stalled_dns[0].returncode is not None
+    assert len(stalled_dns) == 1
+    assert stalled_dns[0].returncode is not None
     assert not target.getvalue()
 
 
@@ -482,7 +506,8 @@ def test_saturated_dns_waits_for_slot_or_cancellation(
     acquire = slots.acquire
 
     def wait_for_slot(blocking: bool = True, timeout: float | None = None) -> bool:
-        assert blocking and timeout is not None
+        assert blocking
+        assert timeout is not None
         waiting.set()
         return acquire(blocking, timeout)
 
@@ -529,20 +554,22 @@ def test_cancelled_handshake_never_sends_the_request(monkeypatch: pytest.MonkeyP
         watcher.start()
         started = monotonic()
         try:
+            transport = network.PublicTransport()
+            operation = Operation(cancelled=hello.is_set)
             with pytest.raises(DictionaryError) as failure:
-                network.PublicTransport().fetch(
-                    "https://dictionary.example/", target, 10, Operation(cancelled=hello.is_set)
-                )
+                transport.fetch("https://dictionary.example/", target, 10, operation)
             assert monotonic() - started < 2
             assert client.fileno() == -1
             watcher.join(2)
-            assert not watcher.is_alive() and received.startswith(b"\x16\x03")
+            assert not watcher.is_alive()
+            assert received.startswith(b"\x16\x03")
         finally:
             if watcher.is_alive():
                 server.shutdown(socket.SHUT_RDWR)
                 watcher.join(2)
     assert failure.value.kind == ErrorKind.CANCELLED
-    assert not target.getvalue() and b"GET " not in received
+    assert not target.getvalue()
+    assert b"GET " not in received
 
 
 def test_cancelled_tcp_closes_pending_socket(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -572,12 +599,13 @@ def test_cancelled_tcp_closes_pending_socket(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(socket, "socket", lambda *_args: Socket())
     monkeypatch.setattr(network, "select", select)
     target = BytesIO()
+    transport = network.PublicTransport()
+    operation = Operation(cancelled=waiting.is_set)
     with pytest.raises(DictionaryError) as failure:
-        network.PublicTransport().fetch(
-            "https://dictionary.example/", target, 10, Operation(cancelled=waiting.is_set)
-        )
+        transport.fetch("https://dictionary.example/", target, 10, operation)
     assert failure.value.kind == ErrorKind.CANCELLED
-    assert closed.is_set() and not target.getvalue()
+    assert closed.is_set()
+    assert not target.getvalue()
 
 
 @pytest.mark.parametrize("stage", ["headers", "body", "redirect", "boundary"])
@@ -657,8 +685,9 @@ def test_fetch_stops_during_http_exchange(
     server.start()
     start = monotonic()
     try:
+        transport = network.PublicTransport()
         with pytest.raises(DictionaryError) as failure:
-            network.PublicTransport().fetch(
+            transport.fetch(
                 "https://dictionary.example/start",
                 target,
                 10,

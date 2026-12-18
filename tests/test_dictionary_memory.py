@@ -25,6 +25,8 @@ def disabled_gc() -> Iterator[None]:
     finally:
         if enabled:
             gc.enable()
+        else:
+            gc.disable()
 
 
 def _live(kind: type) -> int:
@@ -50,6 +52,9 @@ def test_repeated_indexing_releases_validation_errors(tmp_path: Path) -> None:
     assert installed.archive.statistics.variants == 4001
     assert _live(ValidationError) == before
     for _ in range(2):
+        repeated = service.import_archive(path)
+        assert repeated.status == "unchanged"
+        assert repeated.installation == installed
         assert service.verify(installed.source.id) == installed
         installed = service.rebuild(installed.source.id).installation
         assert _live(ValidationError) == before
@@ -144,3 +149,31 @@ def test_cancelled_scan_releases_article_with_saved_error(tmp_path: Path) -> Non
             source.scan()
         assert failure.value.kind == ErrorKind.CANCELLED
         assert _live(TreeBuilder) == before
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_failed_reimport_and_cancelled_rebuild_keep_active_dictionary(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    good = archive(tmp_path / "good.zip", index("A"), [pitch(1)])
+    bad = archive(tmp_path / "bad.zip", index("B"), [pitch(2), pitch(True)])
+    original = service.import_archive(good, source_id="demo").installation
+    with pytest.raises(DictionaryError) as failure:
+        service.import_archive(bad, source_id="demo", replace_existing=True)
+    assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
+    del failure
+    before = _live(ValidationError)
+    assert service.verify("demo") == original
+    events = []
+    operation = Operation(progress=events.append, cancelled=lambda: bool(events))
+    with pytest.raises(DictionaryError) as cancelled:
+        service.rebuild("demo", operation=operation)
+    assert cancelled.value.kind == ErrorKind.CANCELLED
+    assert events[-1].phase == "rebuild"
+    reopened = DictionaryService(root)
+    assert reopened.verify("demo") == original
+    assert reopened.lookup("文句", "もんく").matches[0].pitch == {"position": 1}
+    assert reopened.rebuild("demo").status == "rebuilt"
+    assert reopened.verify("demo") == original
+    assert _live(ValidationError) == before
+    assert not gc.isenabled()

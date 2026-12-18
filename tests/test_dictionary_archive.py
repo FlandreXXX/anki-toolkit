@@ -117,11 +117,13 @@ def test_rejects_bad_dictionary(
     tmp_path: Path, header: Any, rows: Any, location: str | None
 ) -> None:
     path = archive(tmp_path / "bad.zip", header, rows)
+    unconfigured = DictionaryService(None)
     with pytest.raises(DictionaryError) as failure:
-        DictionaryService(None).verify_archive(path)
+        unconfigured.verify_archive(path)
     assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
     if location:
-        assert failure.value.location is not None and failure.value.location.startswith(location)
+        assert failure.value.location is not None
+        assert failure.value.location.startswith(location)
 
 
 def test_invalid_zip_members(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -211,6 +213,7 @@ def test_zip_actual_decompression_limit_uses_stream(
     struct.pack_into("<I", modified, local + 22, size)
     path.write_bytes(modified)
     monkeypatch.setattr(parser, "MAX_UNPACKED", 500)
+    unconfigured = DictionaryService(None)
     with pytest.raises(DictionaryError, match="фактический") as failure:
-        DictionaryService(None).verify_archive(path)
+        unconfigured.verify_archive(path)
     assert failure.value.location == "asset"

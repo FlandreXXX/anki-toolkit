@@ -132,7 +132,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           ANKI_TOOLKIT_BROWSER_CHECK: '1'
-        run: uv run --no-sync pytest tests/test_visual_browser.py
+        run: uv run --no-sync pytest tests/test_visual_browser.py tests/test_visual_capture.py
 
       - name: Сборка дистрибутивов (uv build)
         run: uv build --offline --no-build-isolation --python .venv
@@ -268,9 +268,8 @@ jobs:
       - name: Тесты с покрытием (pytest)
         # Покрытие снимается по производственному пакету: `--cov=anki_toolkit`
         # исключает сами тесты из отчёта. NODE_V8_COVERAGE заставляет Node
-        # записывать покрытие каждого запуска, поэтому существующий сценарий
-        # геометрии (он вызывает настоящий contour.ts) попадёт в отчёт без
-        # нового набора тестов. Каталог вне репозитория: временные JSON не должны
+        # записывать покрытие сценариев геометрии, карточек и моста.
+        # Каталог вне репозитория: временные JSON не должны
         # попадать в рабочую копию. --cov-branch важен для условий гейта: без
         # ветвей Sonar видит только строки и завышает покрытие новых условий.
         # Переменная задана только этому шагу: c8 тоже написан на Node и иначе

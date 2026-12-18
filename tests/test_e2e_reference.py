@@ -137,7 +137,8 @@ def test_reference_from_apkg_crowdanki_and_raw_dictionaries(
         report = json.loads(capsys.readouterr().out)
         edge = {"guid": value, "input": None, "field_value": value, "reason": "invalid_input"}
         status, _ = _check_request(edge | {"analysis": report}, expected, {}, {}, {})
-        assert status == "invalid_input" and code == 5
+        assert status == "invalid_input"
+        assert code == 5
         _check_exit(code, status)
         with pytest.raises(AssertionError):
             _check_exit(0, status)
@@ -318,7 +319,8 @@ def test_invalid_edge_checks_schema_diagnostic_and_exit() -> None:
         "analysis": invalid,
     }
     status, pairs = _check_request(item, expected, {}, {}, {})
-    assert status == "invalid_input" and not pairs
+    assert status == "invalid_input"
+    assert not pairs
     _check_exit(5, status)
     with pytest.raises(AssertionError):
         _check_exit(3, status)

@@ -8,19 +8,7 @@ import pytest
 
 from anki_toolkit.dictionaries import proxy
 
-_PROXY_VARIABLES = frozenset(
-    name.casefold()
-    for name in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-    )
-)
+_PROXY_VARIABLES = frozenset({"http_proxy", "https_proxy", "all_proxy", "no_proxy"})
 _ORIGINAL_RUN_LIMITED = proxy._run_limited
 
 

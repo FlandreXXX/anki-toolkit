@@ -76,7 +76,8 @@ def test_untrusted_values_do_not_reach_user_facing_messages(
     shown = f"{error.message}{error.location}"
     assert MARKER not in shown
     # Сообщение русское, а не английское предложение сторонней библиотеки.
-    assert "is not" not in error.message and "required property" not in error.message
+    assert "is not" not in error.message
+    assert "required property" not in error.message
     # Техническая причина остаётся доступной в цепочке исключений.
     assert error.__cause__ is not None
 
@@ -127,7 +128,8 @@ def test_cli_reports_safe_russian_diagnostics(
     path = _zip(tmp_path / "bad.zip", [LEAKING_URL], [pitch(0)])
     code = main(["dictionary", "import", str(path), "--data-dir", str(tmp_path / "data"), "--json"])
     captured = capsys.readouterr()
-    assert code == 5 and captured.err == ""
+    assert code == 5
+    assert captured.err == ""
     document = json.loads(captured.out)
     assert document["error"]["kind"] == "invalid_archive"
     assert document["error"]["location"] == "index.json"
@@ -135,7 +137,8 @@ def test_cli_reports_safe_russian_diagnostics(
     # Человеческий режим тоже не раскрывает недоверенное значение.
     code = main(["dictionary", "import", str(path), "--data-dir", str(tmp_path / "data")])
     captured = capsys.readouterr()
-    assert code == 5 and MARKER not in captured.err
+    assert code == 5
+    assert MARKER not in captured.err
     assert "ошибка словаря" in captured.err
 
 

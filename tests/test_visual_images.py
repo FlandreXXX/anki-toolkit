@@ -294,7 +294,8 @@ def test_capture_publishes_only_a_validated_result(
     else:
         visual._capture(args)
         assert visual._read(output / "capture.json")["complete"] is True
-        assert (output / "result.json").is_file() and (output / "contact-sheet.png").is_file()
+        assert (output / "result.json").is_file()
+        assert (output / "contact-sheet.png").is_file()
 
 
 def test_unregistered_appearance_case_does_not_render_default() -> None:

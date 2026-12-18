@@ -93,6 +93,27 @@ def test_required_contexts_are_still_produced(workflow: dict) -> None:
     assert checks["strategy"]["fail-fast"] is False
 
 
+def test_chromium_runs_both_isolated_pages_and_capture(workflow: dict) -> None:
+    checks = workflow["jobs"]["checks"]
+    steps = [
+        step
+        for step in checks["steps"]
+        if step.get("env", {}).get("ANKI_TOOLKIT_BROWSER_CHECK") == "1"
+    ]
+    assert len(steps) == 1
+    step = steps[0]
+    assert step["if"] == "runner.os == 'Linux'"
+    assert not step.get("continue-on-error", False)
+    assert command(step) == [
+        "uv",
+        "run",
+        "--no-sync",
+        "pytest",
+        "tests/test_visual_browser.py",
+        "tests/test_visual_capture.py",
+    ]
+
+
 def test_release_chain_waits_only_for_active_platforms(workflow: dict) -> None:
     jobs = workflow["jobs"]
     desktop = jobs["desktop"]

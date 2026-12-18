@@ -1924,9 +1924,11 @@ def test_proxy_environment_empty_value_and_system_fallbacks(
 def test_proxy_environment_isolation_matches_mixed_case_names() -> None:
     from tests.conftest import _proxy_environment_names
 
-    assert tuple(
-        _proxy_environment_names({"Https_Proxy": "http://proxy.example", "Other_Setting": "value"})
-    ) == ("Https_Proxy",)
+    names = ("Https_Proxy", "HTTP_PROXY", "all_proxy", "No_Proxy")
+    environment: dict[str, str] = {
+        key: "value" for key in (*names, "Other_Setting", "HTTP_PROXY_EXTRA")
+    }
+    assert _proxy_environment_names(environment) == names
 
 
 def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -96,6 +96,7 @@ def test_pinned_kanjium_rejects_conflicting_published_digest() -> None:
 
     agreed = _github_release(source, document("sha256:" + KANJIUM_SHA256))
     assert (agreed.revision, agreed.digest) == ("pitch1", KANJIUM_SHA256)
+    conflict = document("sha256:" + "0" * 64)
     with pytest.raises(DictionaryError) as failure:
-        _github_release(source, document("sha256:" + "0" * 64))
+        _github_release(source, conflict)
     assert failure.value.kind == ErrorKind.INTEGRITY

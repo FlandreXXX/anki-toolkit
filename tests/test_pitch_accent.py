@@ -83,7 +83,8 @@ def test_current_user_contour_with_mixed_kana(tmp_path: Path) -> None:
     assert service.user_entries() == (entry,)
     for spelling in ("きャく", "きゃく"):
         result = analyze(f"{spelling}{{客}}", service)
-        assert result.status == "found" and result.selected == 0
+        assert result.status == "found"
+        assert result.selected == 0
         assert [variant.contour for variant in result.variants] == [
             interpret("HHL", 2),
             interpret(2, 2),
@@ -103,7 +104,8 @@ def test_identify_unmarked_current_archive(
         db.execute("UPDATE sources SET manifest = json_remove(manifest, '$.user_contours')")
     result = analyze("きゃく{客}", service)
     ambiguous, identical = result.variants
-    assert ambiguous.contour is None and ambiguous.diagnostic is not None
+    assert ambiguous.contour is None
+    assert ambiguous.diagnostic is not None
     assert "не установлена версия" in ambiguous.diagnostic.message
     assert identical.contour == interpret(0, 2)
     assert result.selected == 1
@@ -132,7 +134,8 @@ def test_identify_unmarked_current_archive(
         service.set_user_contour_semantics(digest, "legacy")
     assert main(["pitch", "analyze", "きゃく{客}", *options]) == 0
     result_json = json.loads(capsys.readouterr().out)
-    assert result_json["schema_version"] == 1 and result_json["selected"] == 0
+    assert result_json["schema_version"] == 1
+    assert result_json["selected"] == 0
     match = result_json["variants"][0]["match"]
     assert set(match) == {
         "term",
@@ -239,12 +242,15 @@ def test_analysis_examples(
     )
     service.import_archive(source, source_id="reference")
     result = analyze(f"{reading}{{{term}}}", service)
-    assert result.parsed is not None and result.parsed.term == term
+    assert result.parsed is not None
+    assert result.parsed.term == term
     assert [mora.text for mora in result.morae] == morae.split()
-    assert result.status == "found" and result.selected == 0
+    assert result.status == "found"
+    assert result.selected == 0
     contour = result.variants[0].contour
     assert contour is not None
-    assert "".join(contour.tones) == levels and contour.following_tone == "L"
+    assert "".join(contour.tones) == levels
+    assert contour.following_tone == "L"
 
 
 def test_selection_tracks_dictionary_state_without_mutating_lookup(tmp_path: Path) -> None:
@@ -272,8 +278,10 @@ def test_selection_tracks_dictionary_state_without_mutating_lookup(tmp_path: Pat
     assert first == analyze(value, service)
     assert fingerprint() == before
     assert [variant.match.source_id for variant in first.variants] == ["main"] * 3 + ["second"] * 2
-    assert first.selected == 1 and first.selection_reason == "first_valid_after_rejections"
-    assert first.variants[0].diagnostic is not None and first.variants[0].contour is None
+    assert first.selected == 1
+    assert first.selection_reason == "first_valid_after_rejections"
+    assert first.variants[0].diagnostic is not None
+    assert first.variants[0].contour is None
     assert first.variants[1].match.pitch == {
         "position": "LHH",
         "tags": ["variant"],
@@ -283,7 +291,8 @@ def test_selection_tracks_dictionary_state_without_mutating_lookup(tmp_path: Pat
 
     service.priority(("second", "main"))
     changed = analyze(value, service)
-    assert changed.selected == 0 and changed.variants[0].match.source_id == "second"
+    assert changed.selected == 0
+    assert changed.variants[0].match.source_id == "second"
     replacement = archive(tmp_path / "new.zip", index("r3"), [pitch(3)])
     service.import_archive(replacement, source_id="second", replace_existing=True)
     updated = analyze(value, service)
@@ -319,7 +328,8 @@ def test_pitch_cli_errors_config_and_json(
         result = json.loads(captured.out)
         assert captured.err == ""
         assert result["schema_version"] == (2 if status == "invalid_input" else 1)
-        assert result["status"] == status and result["diagnostic"]["code"] == status
+        assert result["status"] == status
+        assert result["diagnostic"]["code"] == status
         assert result.get("selected") is None
         assert result["input"] == value
 
@@ -327,7 +337,8 @@ def test_pitch_cli_errors_config_and_json(
     dictionary.import_archive(source, source_id="reference", replace_existing=True)
     assert main([*base, "もんく{文句}", *options]) == 0
     output = capsys.readouterr().out
-    assert "も・ん・く" in output and "LHH" in output
+    assert "も・ん・く" in output
+    assert "LHH" in output
     assert main([*base, "もんく{文句}", *options, "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["variants"][result["selected"]]["contour"]["word_final_drop"] is True

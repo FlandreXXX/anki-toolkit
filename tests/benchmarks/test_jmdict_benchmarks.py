@@ -53,15 +53,20 @@ def test_lexical_lookup(
     term: str,
     pytestconfig: pytest.Config,
 ) -> None:
+    actual = pytestconfig.getoption("--pitch-benchmark-jmdict")
+    if actual:
+        with release.open("rb") as stream:
+            digest = file_digest(stream, "sha256").hexdigest()
+        if digest != _JMDICT_LOOKUP_SHA256:
+            pytest.skip("Контрольные чтения закреплены за выпуском JMdict от 2026-12-02.")
     service = DictionaryService(tmp_path / "dictionary")
     installed = service.import_archive(release).installation
-    if pytestconfig.getoption("--pitch-benchmark-jmdict") and (
-        installed.archive.sha256 != _JMDICT_LOOKUP_SHA256
-    ):
-        pytest.skip("Контрольные чтения закреплены за выпуском JMdict от 2026-12-02.")
+    if actual:
+        assert installed.archive.sha256 == _JMDICT_LOOKUP_SHA256
     benchmark.extra_info.update(jmdict_sha256=installed.archive.sha256, term=term)
     result = benchmark(service.lookup_readings, term)
-    assert result.status == "found" and len(result.readings) >= 2
+    assert result.status == "found"
+    assert len(result.readings) >= 2
 
 
 @pytest.mark.parametrize("term", ["工場", "事故"])
@@ -71,7 +76,8 @@ def test_request_with_accents(benchmark: BenchmarkFixture, tmp_path: Path, term:
     for form, reading in (("事故", "じこ"), ("工場", "こうじょう"), ("工場", "こうば")):
         service.save_user_entry(form, reading, (0,))
     result = benchmark(analyze_request, f"{{{term}}}", service)
-    assert isinstance(result, RequestAnalysis) and result.status == "found"
+    assert isinstance(result, RequestAnalysis)
+    assert result.status == "found"
     # Автоматический режим выбирает одно чтение: пользовательская запись решает спор.
     assert len(result.analyses) == 1
     assert result.reason == "user_priority"

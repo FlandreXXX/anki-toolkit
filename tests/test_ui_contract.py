@@ -1,7 +1,10 @@
 """Проверка общей границы между диспетчеризацией Python и интерфейсом TypeScript."""
 
 import ast
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import get_args, get_type_hints
 
@@ -27,9 +30,15 @@ def _case_actions(tree: ast.AST, method: str) -> set[str]:
 
 
 def test_bridge_actions_have_one_dispatch_path() -> None:
-    bridge = (FRONTEND / "bridge.ts").read_text(encoding="utf-8")
-    contract = bridge.split("type Contract = {", 1)[1].split("\n};", 1)[0]
-    actions = set(re.findall(r"^  (\w+): \[", contract, re.M))
+    node = shutil.which("node")
+    assert node
+    actions = set(
+        json.loads(
+            subprocess.check_output(
+                [node, "--enable-source-maps", str(Path(__file__).with_name("bridge.mjs"))]
+            )
+        )
+    )
     dialog = ast.parse((ANKI / "config_dialog.py").read_text(encoding="utf-8"))
     model = ast.parse((ANKI / "ui_model.py").read_text(encoding="utf-8"))
     background = ast.literal_eval(

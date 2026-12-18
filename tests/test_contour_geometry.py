@@ -171,7 +171,8 @@ def test_staggered_transition_stands_on_mora_boundary() -> None:
     high = [item for item in horizontal if abs(item[2] - layout["highY"]) < 0.01]
     low = [item for item in horizontal if abs(item[2] - layout["lowY"]) < 0.01]
 
-    assert high and low
+    assert high
+    assert low
     # Высокий участок покрывает первую мору, низкий начинается ровно на границе.
     assert high[0][0] == pytest.approx(inset, abs=0.01)
     assert high[0][1] == pytest.approx(inset + ADVANCE, abs=0.01)
@@ -269,7 +270,8 @@ def test_radius_rounds_every_turn_including_tail(tones: str) -> None:
             for (px, py), (qx, qy) in itertools.pairwise(points)
         )
     for (px, py), (qx, qy) in itertools.pairwise(points):
-        assert qx >= px and (px, py) != (qx, qy)
+        assert qx >= px
+        assert (px, py) != (qx, qy)
 
 
 def test_tight_alternating_morae_keep_nonzero_segments() -> None:
@@ -286,7 +288,8 @@ def test_tight_alternating_morae_keep_nonzero_segments() -> None:
         }
     )
     for (px, py), (qx, qy) in itertools.pairwise(path_points(layout)):
-        assert qx >= px and (px, py) != (qx, qy)
+        assert qx >= px
+        assert (px, py) != (qx, qy)
     assert sum(1 for _ in levels(layout)) == 4
 
 
@@ -315,7 +318,8 @@ def test_small_padding_leaves_larger_corner_only_when_glyphs_allow_it() -> None:
     wide = contour(10, 24)
     assert wide["path"] != contour(10, 6)["path"]
     assert limited["path"] == contour(2, 6)["path"]
-    assert wide["highY"] == limited["highY"] and wide["lowY"] == limited["lowY"]
+    assert wide["highY"] == limited["highY"]
+    assert wide["lowY"] == limited["lowY"]
     for margin, layout in ((2, limited), (10, wide)):
         upper_edge = layout["inkInset"] + INK["top"]
         lower_edge = layout["inkInset"] + INK["bottom"]

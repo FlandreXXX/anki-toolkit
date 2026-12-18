@@ -202,6 +202,9 @@ importers:
         specifier: 5.60.2
         version: 5.60.2
     devDependencies:
+      '@jridgewell/remapping':
+        specifier: 2.3.5
+        version: 2.3.5
       '@sveltejs/vite-plugin-svelte':
         specifier: 7.3.3
         version: 7.3.3(svelte@5.60.2)(vite@8.4.2(jiti@2.7.0))
