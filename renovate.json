@@ -26,9 +26,6 @@
     "**/.config/mise/locks/**"
   ],
   "osvVulnerabilityAlerts": true,
-  "toolSettings": {
-    "minimumReleaseAgeExcludeSecurityUpdates": true
-  },
   "packageRules": [
     {
       "description": "Нижняя граница совместимости меняется только по результатам приёмки",

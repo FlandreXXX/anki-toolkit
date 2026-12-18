@@ -73,7 +73,6 @@ async function verifyPolicy(input) {
     assert.equal(config.prConcurrentLimit, 5);
     assert.equal(config.prHourlyLimit, 2);
     assert.equal(config.internalChecksFilter, "strict");
-    assert.equal(config.toolSettings.minimumReleaseAgeExcludeSecurityUpdates, true);
     assert.equal(config.osvVulnerabilityAlerts, true);
 
     // Включённые менеджеры определяет Renovate по enabledManagers; список выше — независимое
