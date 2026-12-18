@@ -186,8 +186,9 @@ def test_failed_reimport_and_cancelled_rebuild_keep_active_dictionary(tmp_path: 
 def test_invalid_metadata_releases_error_tree() -> None:
     before = _live(ValidationError)
     for _ in range(4):
+        rows = [pitch(1), pitch(True)]
         with pytest.raises(DictionaryError) as failure:
-            parser._validate("term-meta-bank-v3", [pitch(1), pitch(True)], "test")
+            parser._validate("term-meta-bank-v3", rows, "test")
         assert failure.value.location == "test/1/2/pitches/0/position"
         cause = failure.value.__cause__
         assert isinstance(cause, ValidationError)
