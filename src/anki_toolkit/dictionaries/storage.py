@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -162,32 +163,22 @@ def _check_schema(
     if (
         version == 0
         and application == 0
-        and initial
+        and (initial or schema == "indexed")
         and not db.execute(queries.has_objects).fetchone()
     ):
-        for statement in initial:
-            db.execute(statement)
-        db.execute(queries.set_application_id)
-        db.execute(queries.set_user_version)
-    elif schema == "indexed" and version == 2 and application == _APPLICATION_ID:
-        raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс.")
-    elif schema == "indexed" and version == 1 and application == _APPLICATION_ID:
-        if write:
-            for statement in _LEXICAL_SCHEMA:
-                db.execute(statement)
-            db.create_function("normalized_term", 1, term_key, deterministic=True)
-            db.execute("UPDATE indexed.entries SET term_key = normalized_term(term_key)")
-            db.execute(queries.set_user_version)
-    elif version != (_INDEX_VERSION if schema == "indexed" else SCHEMA_VERSION) or (
-        application != _APPLICATION_ID
-    ):
-        if (
-            schema == "indexed"
-            and version == 0
-            and application == 0
-            and not db.execute(queries.has_objects).fetchone()
-        ):
-            raise DictionaryError(ErrorKind.STORAGE_CORRUPT, "Файл индекса пуст или повреждён.")
+        _initialize_schema(db, schema, initial)
+        return
+    if schema == "indexed" and application == _APPLICATION_ID:
+        if version == 2:
+            raise DictionaryError(
+                ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
+            )
+        if version == 1:
+            if write:
+                _upgrade_legacy_index(db)
+            return
+    expected = _INDEX_VERSION if schema == "indexed" else SCHEMA_VERSION
+    if version != expected or application != _APPLICATION_ID:
         raise DictionaryError(
             ErrorKind.SCHEMA_UNSUPPORTED,
             Message(
@@ -195,6 +186,26 @@ def _check_schema(
                 {"schema": schema, "version": version},
             ),
         )
+
+
+def _initialize_schema(
+    db: sqlite3.Connection, schema: _SchemaName, initial: tuple[str, ...]
+) -> None:
+    queries = _SCHEMA_QUERIES[schema]
+    if not initial:
+        raise DictionaryError(ErrorKind.STORAGE_CORRUPT, "Файл индекса пуст или повреждён.")
+    for statement in initial:
+        db.execute(statement)
+    db.execute(queries.set_application_id)
+    db.execute(queries.set_user_version)
+
+
+def _upgrade_legacy_index(db: sqlite3.Connection) -> None:
+    for statement in _LEXICAL_SCHEMA:
+        db.execute(statement)
+    db.create_function("normalized_term", 1, term_key, deterministic=True)
+    db.execute("UPDATE indexed.entries SET term_key = normalized_term(term_key)")
+    db.execute(_SCHEMA_QUERIES["indexed"].set_user_version)
 
 
 def _rollback_journal(db: sqlite3.Connection, schema: _SchemaName) -> None:
@@ -441,6 +452,23 @@ def _source(value: Any) -> Source:
     source = Source(**fields)
     if not _supported_format(source.format):
         raise ValueError("недопустимый формат источника")
+    _check_capabilities(source, value)
+    if not isinstance(source.id, str) or not SOURCE_ID.fullmatch(source.id):
+        raise ValueError("некорректный ID источника")
+    if not isinstance(source.title, str) or not source.title.strip():
+        raise ValueError("некорректное название источника")
+    for name in ("origin", "license", "index_url", "asset", "attribution"):
+        if (item := getattr(source, name)) is not None and not isinstance(item, str):
+            raise ValueError(f"некорректное поле {name}")
+    # Локальный источник не имеет канала обновления, остальные не могут без него работать.
+    if (source.channel == "local") != (source.index_url is None):
+        raise ValueError("канал источника и адрес индекса расходятся")
+    if (source.channel == "github_release") != (source.asset is not None):
+        raise ValueError("канал источника и файл публикации расходятся")
+    return source
+
+
+def _check_capabilities(source: Source, value: dict[str, Any]) -> None:
     expected_channels = {
         3: {"local", "yomitan", "github_release"},
         "jmdict": {"local", "edrdg"},
@@ -457,19 +485,6 @@ def _source(value: Any) -> Source:
         or ("capability" in value and value["capability"] != source.capabilities[0])
     ):
         raise ValueError("формат источника не поддерживает указанный канал или возможность")
-    if not isinstance(source.id, str) or not SOURCE_ID.fullmatch(source.id):
-        raise ValueError("некорректный ID источника")
-    if not isinstance(source.title, str) or not source.title.strip():
-        raise ValueError("некорректное название источника")
-    for name in ("origin", "license", "index_url", "asset", "attribution"):
-        if (item := getattr(source, name)) is not None and not isinstance(item, str):
-            raise ValueError(f"некорректное поле {name}")
-    # Локальный источник не имеет канала обновления, остальные не могут без него работать.
-    if (source.channel == "local") != (source.index_url is None):
-        raise ValueError("канал источника и адрес индекса расходятся")
-    if (source.channel == "github_release") != (source.asset is not None):
-        raise ValueError("канал источника и файл публикации расходятся")
-    return source
 
 
 def _supported_format(value: object) -> bool:
@@ -654,20 +669,21 @@ def index_version(db: sqlite3.Connection) -> int:
     return db.execute("PRAGMA indexed.user_version").fetchone()[0]
 
 
-type _TermCondition = Literal[
-    "e.term_key = ?", "e.term_key GLOB ?", "normalized_term(e.term_key) = ?"
-]
+class _TermCondition(StrEnum):
+    EXACT = "e.term_key = ?"
+    PATTERN = "e.term_key GLOB ?"
+    NORMALIZED = "normalized_term(e.term_key) = ?"
 
 
 def _term_search(db: sqlite3.Connection, term: str, version: int) -> tuple[_TermCondition, str]:
     """Вернуть условие точного поиска для ключей соответствующей схемы."""
     if version == _INDEX_VERSION or not any(c.isascii() and c.isalpha() for c in term):
-        return "e.term_key = ?", term
+        return _TermCondition.EXACT, term
     pattern = term_pattern(term, limit=db.getlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH))
     if pattern is not None:
-        return "e.term_key GLOB ?", pattern
+        return _TermCondition.PATTERN, pattern
     db.create_function("normalized_term", 1, term_key, deterministic=True)
-    return "normalized_term(e.term_key) = ?", term
+    return _TermCondition.NORMALIZED, term
 
 
 class IndexWriter:
@@ -796,7 +812,7 @@ _TERM_QUERIES = {
         _TERM_EXISTS_SQL.format(term_clause=clause),
         _PITCH_READINGS_SQL.format(term_clause=clause),
     )
-    for clause in ("e.term_key = ?", "e.term_key GLOB ?", "normalized_term(e.term_key) = ?")
+    for clause in _TermCondition
 }
 
 
@@ -829,6 +845,19 @@ def _query(db: sqlite3.Connection, sql: str, values: tuple[object, ...]) -> sqli
     return result
 
 
+def _match_source(manifest: str, source_id: str) -> tuple[str, ContourSemantics | None]:
+    document = json.loads(manifest)
+    index = document["archive"]["index"]
+    revision = index["revision"]
+    if not isinstance(revision, str) or not revision.strip():
+        raise ValueError("Некорректная ревизия словаря.")
+    revision.encode("utf-8")
+    source = _source(document["source"])
+    if source.id != source_id or source.format != index["format"]:
+        raise ValueError("Формат или ID источника расходится с манифестом.")
+    return revision, _user_contours(document, source)
+
+
 def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupResult:
     # Обе стороны: и отсутствующий маркер источника, и лишний маркер удалённого.
     check_markers(db)
@@ -848,16 +877,7 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
                     ErrorKind.INDEX_MISMATCH, "У точной акцентной записи отсутствуют варианты."
                 )
             if source_id not in sources:
-                document = json.loads(manifest)
-                index = document["archive"]["index"]
-                revision = index["revision"]
-                if not isinstance(revision, str) or not revision.strip():
-                    raise ValueError("Некорректная ревизия словаря.")
-                revision.encode("utf-8")
-                source = _source(document["source"])
-                if source.id != source_id or source.format != index["format"]:
-                    raise ValueError("Формат или ID источника расходится с манифестом.")
-                sources[source_id] = revision, _user_contours(document, source)
+                sources[source_id] = _match_source(manifest, source_id)
             revision, semantics = sources[source_id]
             matches.append(
                 Match(
@@ -891,6 +911,27 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
     return LookupResult("not_found")
 
 
+def _lexical_readings(
+    db: sqlite3.Connection, term_key: str, sources: dict[str, str]
+) -> Iterator[ReadingFacts]:
+    rows = _query(
+        db,
+        """SELECT e.source, e.document FROM indexed.lexical_keys k
+               JOIN indexed.lexical_entries e ON e.id = k.entry
+               JOIN main.sources s ON s.id = e.source
+               WHERE k.term = ?
+               GROUP BY e.id ORDER BY s.priority, s.id, e.ordinal""",
+        (term_key,),
+    )
+    for source_id, document in rows:
+        yield from facts(
+            term_key,
+            cast(LexicalEntry, json.loads(document)),
+            source_id,
+            sources[source_id],
+        )
+
+
 def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
     check_markers(db)
     installed = installations(db)
@@ -920,24 +961,7 @@ def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
     condition, search_term = _term_search(db, term_key, version)
     try:
         if version != 1:
-            rows = _query(
-                db,
-                """SELECT e.source, e.document FROM indexed.lexical_keys k
-                       JOIN indexed.lexical_entries e ON e.id = k.entry
-                       JOIN main.sources s ON s.id = e.source
-                       WHERE k.term = ?
-                       GROUP BY e.id ORDER BY s.priority, s.id, e.ordinal""",
-                (term_key,),
-            )
-            for source_id, document in rows:
-                result.extend(
-                    facts(
-                        term_key,
-                        cast(LexicalEntry, json.loads(document)),
-                        source_id,
-                        sources[source_id],
-                    )
-                )
+            result.extend(_lexical_readings(db, term_key, sources))
         _, _, pitch_query = _TERM_QUERIES[condition]
         rows = _query(db, pitch_query, (search_term,))
         for source_id, reading, variants in rows:

@@ -39,6 +39,32 @@ match_payload = partial(
 )
 
 
+def _source_arguments(command: argparse.ArgumentParser, name: str) -> None:
+    if name == "import":
+        command.add_argument("archive", type=Path, metavar="ARCHIVE")
+        command.add_argument("--id", metavar="ID", help="устойчивый ID источника")
+        command.add_argument("--replace", action="store_true", help="подтвердить замену данных")
+    elif name == "verify":
+        target = command.add_mutually_exclusive_group(required=True)
+        target.add_argument("--archive", type=Path, metavar="ARCHIVE", help="локальный файл")
+        target.add_argument("--id", metavar="ID", help="установленный источник")
+    elif name == "lookup":
+        command.add_argument("--term", required=True, metavar="TERM", help="написание")
+        command.add_argument("--reading", required=True, metavar="READING", help="чтение")
+    elif name == "priority":
+        command.add_argument("ids", nargs="*", metavar="ID", help="все ID от высшего приоритета")
+    elif name == "check-updates":
+        command.add_argument("id", nargs="?", metavar="ID", help="проверить один источник")
+    elif name in {"install", "update", "rebuild", "remove"}:
+        command.add_argument("id", metavar="ID")
+        if name == "update":
+            command.add_argument(
+                "--replace",
+                action="store_true",
+                help="подтвердить замену содержимого с той же ревизией",
+            )
+
+
 def add_commands(
     parser: argparse.ArgumentParser, add_common: Callable[[argparse.ArgumentParser], None]
 ) -> None:
@@ -58,31 +84,7 @@ def add_commands(
     ):
         command = actions.add_parser(name, help=description, description=description)
         add_common(command)
-        if name == "import":
-            command.add_argument("archive", type=Path, metavar="ARCHIVE")
-            command.add_argument("--id", metavar="ID", help="устойчивый ID источника")
-            command.add_argument("--replace", action="store_true", help="подтвердить замену данных")
-        elif name == "verify":
-            target = command.add_mutually_exclusive_group(required=True)
-            target.add_argument("--archive", type=Path, metavar="ARCHIVE", help="локальный файл")
-            target.add_argument("--id", metavar="ID", help="установленный источник")
-        elif name == "lookup":
-            command.add_argument("--term", required=True, metavar="TERM", help="написание")
-            command.add_argument("--reading", required=True, metavar="READING", help="чтение")
-        elif name == "priority":
-            command.add_argument(
-                "ids", nargs="*", metavar="ID", help="все ID от высшего приоритета"
-            )
-        elif name == "check-updates":
-            command.add_argument("id", nargs="?", metavar="ID", help="проверить один источник")
-        elif name in {"install", "update", "rebuild", "remove"}:
-            command.add_argument("id", metavar="ID")
-            if name == "update":
-                command.add_argument(
-                    "--replace",
-                    action="store_true",
-                    help="подтвердить замену содержимого с той же ревизией",
-                )
+        _source_arguments(command, name)
     user = actions.add_parser("user", help="пользовательские словарные записи")
     entries = user.add_subparsers(dest="user_command", metavar="<действие>", required=True)
     for action, description in (
@@ -207,7 +209,7 @@ def _user_command(
             service.remove_user_entry(previous)
             return 0, {"status": "removed", "entry": asdict(previous)}
     positions = tuple(
-        int(item) if re.fullmatch(r"[0-9]{1,9}", item) else item for item in args.position
+        int(item) if re.fullmatch(r"\d{1,9}", item, re.ASCII) else item for item in args.position
     )
     if action == "preview":
         from anki_toolkit.dictionaries import DictionaryError, ErrorKind

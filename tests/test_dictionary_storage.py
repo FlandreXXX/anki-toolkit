@@ -717,3 +717,16 @@ def test_index_progress_does_not_return_to_validation(tmp_path: Path, kind: str)
     events.clear()
     service.rebuild("demo", operation=Operation(progress=events.append))
     assert {event.phase for event in events} == {"rebuild"}
+
+
+def test_stored_manifest_uses_column_names(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path)
+    installed = service.import_archive(
+        archive(tmp_path / "pitch.zip", index("A"), [pitch()])
+    ).installation
+    with closing(sqlite3.connect(tmp_path / ARCHIVES_NAME)) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute("SELECT token, priority, manifest, id, key FROM sources").fetchone()
+        stored = storage._stored(row)
+        assert stored.installation == installed
+        assert stored == storage.require(db, installed.source.id)

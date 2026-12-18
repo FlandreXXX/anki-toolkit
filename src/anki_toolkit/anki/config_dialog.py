@@ -411,22 +411,7 @@ class ConfigDialog(_qt.QDialog):
                     "directory": str(self.path),
                 }
             case "saveConfig":
-                data = args.get("config")
-                if not isinstance(data, dict):
-                    raise ValueError("Не переданы параметры конфигурации.")
-                config = Config.from_mapping(data)
-                if config.dictionaries.data_dir != self.config.dictionaries.data_dir:
-                    raise ValueError("Каталог словарей нельзя менять из черновика оформления.")
-                manager = _aqt.mw.addonManager
-                # DownloaderInstaller включает progress до фонового чтения meta.json.
-                if _aqt.mw.progress.busy():
-                    raise ValueError("Дождитесь завершения текущей операции.")
-                manager.writeConfig(self.addon, config.to_mapping())
-                confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
-                if confirmed != config:
-                    raise ValueError("Anki не подтвердила сохранение параметров.")
-                self.config = confirmed
-                return confirmed.to_mapping()
+                return self._save_config(args)
             case "segment":
                 return segmentation(args.get("reading"))
             case "claimCheck":
@@ -438,32 +423,52 @@ class ConfigDialog(_qt.QDialog):
                     raise ValueError("Не удалось открыть каталог словарей.")
                 return None
             case "importDecision":
-                rid, answer = args.get("id"), args.get("confirmed")
-                pending = self.import_confirmation
-                if type(rid) is not int or type(answer) is not bool:
-                    raise ValueError("Недопустимое подтверждение импорта.")
-                if pending is None or pending[0] != rid:
-                    raise ValueError("Нет ожидающего подтверждения импорта.")
-                self._dismiss_import(answer)
-                return None
+                return self._confirm_import(args)
             case "cancel":
-                rid = args.get("id")
-                if type(rid) is not int:
-                    raise ValueError("Недопустимый идентификатор отмены.")
-                if item := self.jobs.get(rid):
-                    item[1].set()
-                    if trace := active_trace.get():
-                        trace.event(
-                            "bridge", "cancel", source="anki", window=self.window_id, rid=rid
-                        )
-                    if self.import_confirmation is not None and self.import_confirmation[0] == rid:
-                        self._dismiss_import()
-                return None
+                return self._cancel_job(args)
             case "close":
                 _qt.QTimer.singleShot(0, lambda: self.done(0) if self.alive else None)
                 return None
             case _:
                 raise ValueError("Неизвестная операция.")
+
+    def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
+        data = args.get("config")
+        if not isinstance(data, dict):
+            raise ValueError("Не переданы параметры конфигурации.")
+        config = Config.from_mapping(data)
+        if config.dictionaries.data_dir != self.config.dictionaries.data_dir:
+            raise ValueError("Каталог словарей нельзя менять из черновика оформления.")
+        manager = _aqt.mw.addonManager
+        # DownloaderInstaller включает progress до фонового чтения meta.json.
+        if _aqt.mw.progress.busy():
+            raise ValueError("Дождитесь завершения текущей операции.")
+        manager.writeConfig(self.addon, config.to_mapping())
+        confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
+        if confirmed != config:
+            raise ValueError("Anki не подтвердила сохранение параметров.")
+        self.config = confirmed
+        return confirmed.to_mapping()
+
+    def _confirm_import(self, args: dict[str, Any]) -> None:
+        rid, answer = args.get("id"), args.get("confirmed")
+        pending = self.import_confirmation
+        if type(rid) is not int or type(answer) is not bool:
+            raise ValueError("Недопустимое подтверждение импорта.")
+        if pending is None or pending[0] != rid:
+            raise ValueError("Нет ожидающего подтверждения импорта.")
+        self._dismiss_import(answer)
+
+    def _cancel_job(self, args: dict[str, Any]) -> None:
+        rid = args.get("id")
+        if type(rid) is not int:
+            raise ValueError("Недопустимый идентификатор отмены.")
+        if item := self.jobs.get(rid):
+            item[1].set()
+            if trace := active_trace.get():
+                trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
+            if self.import_confirmation is not None and self.import_confirmation[0] == rid:
+                self._dismiss_import()
 
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())

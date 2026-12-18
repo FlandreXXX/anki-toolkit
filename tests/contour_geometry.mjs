@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { contourLayout } from '../frontend/src/lib/pitch/contour.ts';
 
-const request = JSON.parse(readFileSync(0, 'utf8'));
+const request = JSON.parse(readFileSync(0, 'utf8'), (_, value) => value === 'NaN' ? Number.NaN : value);
 const layout = contourLayout(
   request.boxes,
   request.ink,

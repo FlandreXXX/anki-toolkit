@@ -18,6 +18,18 @@ class Contour:
     word_final_drop: bool | None
 
 
+def _numeric_levels(position: int, mora_count: int) -> tuple[tuple[Tone, ...], Tone]:
+    if type(position) is not int or not 0 <= position <= mora_count:
+        raise ValueError("Позиция акцента должна быть целым числом от нуля до числа мор.")
+    high: tuple[Tone, ...] = ("H",)
+    low: tuple[Tone, ...] = ("L",)
+    if position == 0:
+        return low + high * (mora_count - 1), "H"
+    if position == 1:
+        return high + low * (mora_count - 1), "L"
+    return low + high * (position - 1) + low * (mora_count - position), "L"
+
+
 def interpret(position: int | str, mora_count: int) -> Contour:
     """Вернуть наблюдаемые уровни и позиции падения, считая моры от единицы."""
     if mora_count < 1:
@@ -32,17 +44,7 @@ def interpret(position: int | str, mora_count: int) -> Contour:
         tones = levels[:mora_count]
         following = levels[-1] if len(levels) > mora_count else None
     else:
-        if type(position) is not int or not 0 <= position <= mora_count:
-            raise ValueError("Позиция акцента должна быть целым числом от нуля до числа мор.")
-        if position == 0:
-            tones = ("L",) + ("H",) * (mora_count - 1)
-            following = "H"
-        elif position == 1:
-            tones = ("H",) + ("L",) * (mora_count - 1)
-            following = "L"
-        else:
-            tones = ("L",) + ("H",) * (position - 1) + ("L",) * (mora_count - position)
-            following = "L"
+        tones, following = _numeric_levels(position, mora_count)
     known_levels = tones if following is None else (*tones, following)
     downsteps = tuple(
         index for index, pair in enumerate(pairwise(known_levels), start=1) if pair == ("H", "L")

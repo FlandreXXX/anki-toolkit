@@ -155,6 +155,10 @@ def _consistent(source: Source, index: ArchiveIndex) -> None:
         if source != _KANJIUM:
             raise _mismatch("Канал GitHub-релиза закреплён за источником каталога.")
         return
+    _check_zip_source(source, index)
+
+
+def _check_zip_source(source: Source, index: ArchiveIndex) -> None:
     if (source.origin, source.license, source.attribution) != (
         index.url,
         index.license,
@@ -233,6 +237,56 @@ class PitchSnapshot:
         if not self._has_sources:
             return ReadingLookup("no_dictionary")
         return storage.lookup_readings(self._db, term_key(term))
+
+
+class _IndexComparison:
+    """Сверка записей по порядку с опережением не более чем на одну строку."""
+
+    def __init__(
+        self,
+        rows: sqlite3.Cursor,
+        source_id: str,
+        pitch_keys: Callable[[str, str], tuple[str, str]],
+    ) -> None:
+        self.rows = rows
+        self.source_id = source_id
+        self.pitch_keys = pitch_keys
+        self.ordinal = 0
+        self.pending: tuple[Any, ...] | None = None
+
+    def next_row(self) -> tuple[Any, ...] | None:
+        if self.pending is not None:
+            row, self.pending = self.pending, None
+            return row
+        row = next(self.rows, None)
+        return tuple(row) if row is not None else None
+
+    def compare(self, record: _Record) -> None:
+        if isinstance(record, dict):
+            document = storage.json_text(record)
+            expected = tuple(
+                (self.ordinal, document, key, 1) for key in sorted(spelling_keys(record))
+            )
+            actual = []
+            while (row := self.next_row()) is not None and row[0] == self.ordinal:
+                actual.append(row)
+            self.pending = row
+            matches = tuple(actual) == expected
+        else:
+            term, reading, pitches = record
+            keys = self.pitch_keys(term, reading)
+            matches = all(
+                self.next_row()
+                == (self.ordinal, term, reading, *keys, variant, storage.json_text(pitch))
+                for variant, pitch in enumerate(pitches)
+            )
+        if not matches:
+            raise DictionaryError(
+                ErrorKind.INDEX_MISMATCH,
+                "Запись индекса расходится с исходными данными.",
+                f"{self.source_id}/{self.ordinal}",
+            )
+        self.ordinal += 1
 
 
 class DictionaryService:
@@ -377,29 +431,11 @@ class DictionaryService:
                     ErrorKind.CONFLICT, "Источник изменился во время операции.", source.id
                 )
             if current is not None:
-                old = current.installation
-                if old.source.format != source.format:
-                    raise DictionaryError(
-                        ErrorKind.CONFLICT, "ID уже занят источником другого формата.", source.id
-                    )
-                if (
-                    old.archive.sha256 == archive.digest
-                    and old.publication == publication
-                    and current.user_contours in (None, "current")
-                ):
-                    try:
-                        return self._unchanged(db, current, operation)
-                    except DictionaryError as error:
-                        # Повреждённая сохранённая копия не выдаётся за unchanged: без
-                        # --replace это отказ, с ним исходный ZIP восстанавливает копию.
-                        if error.kind != ErrorKind.ARCHIVE_CORRUPT or not allow_change:
-                            raise
-                elif not allow_change:
-                    raise DictionaryError(
-                        ErrorKind.CONFLICT,
-                        "Для замены установленного содержимого требуется явное подтверждение.",
-                        source.id,
-                    )
+                unchanged = self._check_replacement(
+                    db, current, source, archive.digest, publication, allow_change, operation
+                )
+                if unchanged is not None:
+                    return unchanged
             priority = (
                 current.installation.priority
                 if current
@@ -420,6 +456,41 @@ class DictionaryService:
             storage.save(db, current, token, installation, stream, operation)
             operation.check()
             return ImportResult("installed", installation)
+
+    def _check_replacement(
+        self,
+        db: sqlite3.Connection,
+        current: storage.Stored,
+        source: Source,
+        digest: str,
+        publication: str | None,
+        allow_change: bool,
+        operation: Operation,
+    ) -> ImportResult | None:
+        old = current.installation
+        if old.source.format != source.format:
+            raise DictionaryError(
+                ErrorKind.CONFLICT, "ID уже занят источником другого формата.", source.id
+            )
+        if (
+            old.archive.sha256 == digest
+            and old.publication == publication
+            and current.user_contours in (None, "current")
+        ):
+            try:
+                return self._unchanged(db, current, operation)
+            except DictionaryError as error:
+                # Повреждённая сохранённая копия не выдаётся за unchanged: без
+                # --replace это отказ, с ним исходный ZIP восстанавливает копию.
+                if error.kind != ErrorKind.ARCHIVE_CORRUPT or not allow_change:
+                    raise
+        elif not allow_change:
+            raise DictionaryError(
+                ErrorKind.CONFLICT,
+                "Для замены установленного содержимого требуется явное подтверждение.",
+                source.id,
+            )
+        return None
 
     def _unchanged(
         self, db: sqlite3.Connection, current: storage.Stored, operation: Operation
@@ -696,9 +767,9 @@ class DictionaryService:
         Резервное удаление не может обновить недоступный индекс, поэтому устаревшие
         записи не считаются согласованным состоянием и снимаются операцией восстановления.
         """
-        orphans = set(storage.markers(db)) - set(
+        orphans = set(storage.markers(db)) - {
             row[0] for row in db.execute("SELECT id FROM main.sources")
-        )
+        }
         db.executemany("DELETE FROM indexed.sources WHERE id = ?", ((item,) for item in orphans))
 
     @staticmethod
@@ -738,8 +809,6 @@ class DictionaryService:
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
                 current = storage.require(db, source_id)
-                ordinal = 0
-
                 storage.verify_index(db, current)
                 version = storage.index_version(db)
                 lexical = current.installation.source.format == "jmdict"
@@ -754,59 +823,11 @@ class DictionaryService:
                     else storage.pitch_rows(db, source_id)
                 )
                 with closing(cursor) as rows:
-                    pending: tuple[Any, ...] | None = None
-
-                    def next_row() -> tuple[Any, ...] | None:
-                        nonlocal pending
-                        if pending is not None:
-                            row, pending = pending, None
-                            return row
-                        row = next(rows, None)
-                        return tuple(row) if row is not None else None
-
-                    def compare(record: _Record) -> None:
-                        nonlocal ordinal, pending
-                        if isinstance(record, dict):
-                            document = storage.json_text(record)
-                            expected = tuple(
-                                (ordinal, document, key, 1) for key in sorted(spelling_keys(record))
-                            )
-                            actual = []
-                            while (row := next_row()) is not None and row[0] == ordinal:
-                                actual.append(row)
-                            if row is not None:
-                                pending = row
-                            if tuple(actual) != expected:
-                                raise DictionaryError(
-                                    ErrorKind.INDEX_MISMATCH,
-                                    "Запись индекса расходится с исходными данными.",
-                                    f"{source_id}/{ordinal}",
-                                )
-                        else:
-                            term, reading, pitches = record
-                            keys = pitch_keys(term, reading)
-                            for variant, pitch in enumerate(pitches):
-                                expected = (
-                                    ordinal,
-                                    term,
-                                    reading,
-                                    *keys,
-                                    variant,
-                                    storage.json_text(pitch),
-                                )
-                                row = next_row()
-                                if row != expected:
-                                    raise DictionaryError(
-                                        ErrorKind.INDEX_MISMATCH,
-                                        "Запись индекса расходится с исходными данными.",
-                                        f"{source_id}/{ordinal}",
-                                    )
-                        ordinal += 1
-
+                    comparison = _IndexComparison(rows, source_id, pitch_keys)
                     with self._verified_archive(db, current, operation) as archive:
                         operation.report(Progress("verify", 0))
-                        report = archive.scan(compare, phase="verify")
-                    if pending is not None or next(rows, None) is not None:
+                        report = archive.scan(comparison.compare, phase="verify")
+                    if comparison.next_row() is not None:
                         raise DictionaryError(ErrorKind.INDEX_MISMATCH, "В индексе лишние записи.")
                 self._match_report(current, report)
                 return current.installation
@@ -1050,6 +1071,24 @@ class DictionaryService:
             with self._verified_archive(db, current, operation):
                 return current
 
+    def _check_remote_jmdict(self, installed: Installation, operation: Operation) -> UpdateCheck:
+        try:
+            with self._remote_jmdict(operation) as (_, archive):
+                archive.scan(row_limit=MAX_INDEX_ROWS)
+                return self._jmdict_check(installed, archive)
+        except DictionaryError as error:
+            if error.kind == ErrorKind.CANCELLED:
+                raise
+            return UpdateCheck(
+                installed.source.id,
+                installed.archive.index.revision,
+                None,
+                None,
+                None,
+                "unknown",
+                error.to_json(),
+            )
+
     def _check(
         self, installed: Installation, operation: Operation
     ) -> tuple[UpdateCheck, _Release | None]:
@@ -1060,16 +1099,7 @@ class DictionaryService:
                 source.id, revision, installed.publication, None, None, "unsupported"
             ), None
         if source.channel == "edrdg":
-            try:
-                with self._remote_jmdict(operation) as (_, archive):
-                    archive.scan(row_limit=MAX_INDEX_ROWS)
-                    return self._jmdict_check(installed, archive), None
-            except DictionaryError as error:
-                if error.kind == ErrorKind.CANCELLED:
-                    raise
-                return UpdateCheck(
-                    source.id, revision, None, None, None, "unknown", error.to_json()
-                ), None
+            return self._check_remote_jmdict(installed, operation), None
         try:
             release = self._release(
                 source, operation, fallback_url=installed.archive.index.download_url
@@ -1200,7 +1230,7 @@ def _digest(value: object) -> str | None:
 
 def _newer_revision(current: str, latest: str) -> bool:
     # Yomitan сравнивает равноразмерные числовые версии по компонентам, остальные как строки JS.
-    numeric = r"[0-9]+(?:\.[0-9]+)*"
+    numeric = r"(?a)\d+(?:\.\d+)*"
     if current.count(".") == latest.count(".") and all(
         re.fullmatch(numeric, value) for value in (current, latest)
     ):

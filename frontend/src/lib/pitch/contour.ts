@@ -115,7 +115,9 @@ export function contourLayout(
   if (morae.length === 0 || boxes.length !== morae.length) return null;
   if (tones.length !== morae.length) return null;
   if (tones.some((tone) => tone !== 'H' && tone !== 'L')) return null;
-  if (!(ink.bottom > ink.top) || !(boxes[0].right > boxes[0].left)) return null;
+  const lastBox = boxes.at(-1);
+  const hasArea = ink.bottom > ink.top && boxes[0].right > boxes[0].left;
+  if (!lastBox || !hasArea) return null;
 
   const levels = tones as Tone[];
   const stroke = clamp(style.width, ...displayRanges.outline_width);
@@ -123,7 +125,7 @@ export function contourLayout(
   const radius = clamp(style.radius, ...displayRanges.corner_radius);
 
   const origin = boxes[0].left;
-  const textWidth = Math.max(boxes[boxes.length - 1].right - origin, 1);
+  const textWidth = Math.max(lastBox.right - origin, 1);
   const advance = textWidth / morae.length;
   const tailWidth = following ? Math.max(stroke, advance * TAIL) : 0;
 
@@ -156,10 +158,12 @@ export function contourLayout(
     const x = edge(run.first);
     points.push(corner(x, runs[index - 1], false), corner(x, run, true));
   }
-  const last = levels[levels.length - 1];
+  const lastRun = runs.at(-1);
+  if (!lastRun) return null;
+  const last = lastRun.tone;
   if (following && following !== last) {
     const x = textWidth + inset;
-    points.push(corner(x, runs[runs.length - 1], false), { x, y: level(following) });
+    points.push(corner(x, lastRun, false), { x, y: level(following) });
   }
   points.push({ x: textWidth + inset + tailWidth, y: level(following ?? last) });
 
@@ -188,7 +192,8 @@ export function contourLayout(
  * На каждом сегменте остаётся прямой участок даже между двумя поворотами.
  */
 function polyline(points: readonly Point[], radius: number): string {
-  if (points.length < 2) return '';
+  const last = points.at(-1);
+  if (!last || points.length < 2) return '';
   const parts = [`M ${points[0].x} ${points[0].y}`];
   for (let index = 1; index < points.length - 1; index += 1) {
     const current = points[index];
@@ -208,7 +213,6 @@ function polyline(points: readonly Point[], radius: number): string {
       `Q ${current.x} ${current.y} ${leave.x} ${leave.y}`,
     );
   }
-  const last = points[points.length - 1];
   parts.push(`L ${last.x} ${last.y}`);
   return parts.join(' ');
 }

@@ -158,11 +158,14 @@ def test_failed_reimport_and_cancelled_rebuild_keep_active_dictionary(tmp_path: 
     good = archive(tmp_path / "good.zip", index("A"), [pitch(1)])
     bad = archive(tmp_path / "bad.zip", index("B"), [pitch(2), pitch(True)])
     original = service.import_archive(good, source_id="demo").installation
-    with pytest.raises(DictionaryError) as failure:
-        service.import_archive(bad, source_id="demo", replace_existing=True)
-    assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
-    del failure
     before = _live(ValidationError)
+    for _ in range(2):
+        with pytest.raises(DictionaryError) as failure:
+            service.import_archive(bad, source_id="demo", replace_existing=True)
+        assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
+        del failure
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()
     assert service.verify("demo") == original
     events = []
     operation = Operation(progress=events.append, cancelled=lambda: bool(events))
@@ -177,3 +180,29 @@ def test_failed_reimport_and_cancelled_rebuild_keep_active_dictionary(tmp_path: 
     assert reopened.verify("demo") == original
     assert _live(ValidationError) == before
     assert not gc.isenabled()
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_invalid_metadata_releases_error_tree() -> None:
+    before = _live(ValidationError)
+    for _ in range(4):
+        with pytest.raises(DictionaryError) as failure:
+            parser._validate("term-meta-bank-v3", [pitch(1), pitch(True)], "test")
+        assert failure.value.location == "test/1/2/pitches/0/position"
+        cause = failure.value.__cause__
+        assert isinstance(cause, ValidationError)
+        assert cause.validator == "oneOf"
+        assert list(cause.absolute_path) == [1, 2, "pitches", 0, "position"]
+        del cause, failure
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_invalid_stored_pitch_releases_error_tree() -> None:
+    before = _live(ValidationError)
+    for _ in range(2):
+        with pytest.raises(DictionaryError, match="Некорректный акцент"):
+            parser.parse_stored_pitch('{"position":true}')
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()

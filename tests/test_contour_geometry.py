@@ -330,3 +330,22 @@ def test_small_padding_leaves_larger_corner_only_when_glyphs_allow_it() -> None:
                 upper_edge - stroke < y < lower_edge + stroke
                 and any(left - stroke < x < right + stroke for left, right in x_ranges)
             )
+
+
+@pytest.mark.parametrize("field", ["bottom", "right"])
+def test_nan_extent_rejects_contour(field: str) -> None:
+    bounds = boxes(1)
+    ink = dict(INK)
+    target: dict = ink if field == "bottom" else bounds[0]
+    target[field] = "NaN"
+    assert (
+        run(
+            {
+                "boxes": bounds,
+                "ink": ink,
+                "input": {"morae": ["あ"], "tones": ["H"], "following": None},
+                "style": STYLE,
+            }
+        )
+        is None
+    )

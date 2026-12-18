@@ -1173,7 +1173,7 @@ def _receive(
     length = response.getheader("Content-Length")
     expected: int | None = None
     if length is not None:
-        if not re.fullmatch(r"[0-9]{1,12}", length):
+        if not re.fullmatch(r"\d{1,12}", length, re.ASCII):
             raise DictionaryError(ErrorKind.NETWORK, "Некорректный Content-Length.")
         expected = int(length)
         if expected > limit:

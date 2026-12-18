@@ -17,7 +17,7 @@ _SECONDARY_COMMON = frozenset({"ichi2", "news2", "gai2"})
 _LIMITED = frozenset({"arch", "obs", "obsc", "hist", "dated", "rare", "poet"})
 _READING_LIMITED = frozenset({"ok", "rk"})
 _SPELLING_LIMITED = frozenset({"oK", "rK", "sK"})
-_FREQUENCY_GROUP = re.compile(r"nf(?:0[1-9]|[1-3][0-9]|4[0-8])")
+_FREQUENCY_GROUP = re.compile(r"nf(?:0[1-9]|[1-3]\d|4[0-8])", re.ASCII)
 _MISSING_FREQUENCY_GROUP = 49
 _USAGE_RANK = {"common": 2, "unmarked": 1, "conflict": 0, "limited": -1}
 
@@ -62,20 +62,29 @@ def _search_only(item: ReadingFacts) -> bool:
     return "sk" in item.reading_info
 
 
+def _entry_usage(item: ReadingFacts) -> Usage:
+    reading_limited = bool(
+        _search_only(item)
+        or _READING_LIMITED.intersection(item.reading_info)
+        or (item.senses and all(_LIMITED.intersection(s["misc"]) for _, s in item.senses))
+    )
+    limited = reading_limited or bool(_SPELLING_LIMITED.intersection(item.spelling_info))
+    common = bool(_COMMON.intersection((*item.spelling_priorities, *item.reading_priorities)))
+    if reading_limited and common and not _search_only(item):
+        return "conflict"
+    if limited:
+        return "limited"
+    return "common" if common else "unmarked"
+
+
 def _usage(items: tuple[ReadingFacts, ...]) -> Usage:
     labels: set[Usage] = set()
     for item in items:
-        reading_limited = bool(
-            _search_only(item)
-            or _READING_LIMITED.intersection(item.reading_info)
-            or (item.senses and all(_LIMITED.intersection(s["misc"]) for _, s in item.senses))
-        )
-        limited = reading_limited or bool(_SPELLING_LIMITED.intersection(item.spelling_info))
-        common = bool(_COMMON.intersection((*item.spelling_priorities, *item.reading_priorities)))
-        if reading_limited and common and not _search_only(item):
-            return "conflict"
+        label = _entry_usage(item)
+        if label == "conflict":
+            return label
         if item.entry_id is not None:
-            labels.add("limited" if limited else "common" if common else "unmarked")
+            labels.add(label)
     if "limited" in labels and len(labels) > 1:
         return "conflict"
     if "common" in labels:
@@ -136,14 +145,12 @@ def _representative_reading(items: list[ReadingFacts], *, all_readings: bool) ->
     )
     if user_reading is not None:
         return user_reading
-    ordinary = [item for item in items if not _search_only(item)]
-    eligible = items if all_readings or not ordinary else ordinary
+    if not all_readings:
+        for item in items:
+            if not _search_only(item) and _technically_usable(item.reading):
+                return item.reading
     return next(
-        (item.reading for item in eligible if _technically_usable(item.reading)),
-        next(
-            (item.reading for item in items if _technically_usable(item.reading)),
-            items[0].reading,
-        ),
+        (item.reading for item in items if _technically_usable(item.reading)), items[0].reading
     )
 
 
@@ -166,34 +173,9 @@ def _selection_reason(scores: tuple[tuple[int, int, int, int, int], ...], select
     return "source_order"
 
 
-def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Candidate, ...], str]:
-    grouped: dict[str, list[ReadingFacts]] = {}
-    for item in lookup.readings:
-        grouped.setdefault(reading_key(item.reading), []).append(item)
-    candidates = tuple(
-        Candidate(
-            _representative_reading(items, all_readings=all_readings),
-            _usage(_lexical_facts(tuple(items))),
-            tuple(items),
-            "selected",
-        )
-        for items in grouped.values()
-    )
-    usable = tuple(item for item in candidates if _technically_usable(item.reading))
-    if all_readings:
-        if not usable:
-            return tuple(
-                replace(item, decision="limited") for item in candidates
-            ), "no_usable_reading"
-        return (
-            tuple(
-                replace(item, decision="selected" if item in usable else "limited")
-                for item in candidates
-            ),
-            "all",
-        )
-    if not usable:
-        return tuple(replace(item, decision="limited") for item in candidates), "no_usable_reading"
+def _active_candidates(
+    candidates: tuple[Candidate, ...], usable: tuple[Candidate, ...]
+) -> tuple[Candidate, ...]:
     ordinary_entries = {
         (fact.source_id, fact.revision, fact.entry_id)
         for item in candidates
@@ -209,8 +191,30 @@ def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Can
             for fact in item.facts
         )
     )
-    if not active:
-        active = usable
+    return active or usable
+
+
+def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Candidate, ...], str]:
+    grouped: dict[str, list[ReadingFacts]] = {}
+    for item in lookup.readings:
+        grouped.setdefault(reading_key(item.reading), []).append(item)
+    candidates = tuple(
+        Candidate(
+            _representative_reading(items, all_readings=all_readings),
+            _usage(_lexical_facts(tuple(items))),
+            tuple(items),
+            "selected",
+        )
+        for items in grouped.values()
+    )
+    usable = tuple(item for item in candidates if _technically_usable(item.reading))
+    if not usable:
+        return tuple(replace(item, decision="limited") for item in candidates), "no_usable_reading"
+    if all_readings:
+        return tuple(
+            item if item in usable else replace(item, decision="limited") for item in candidates
+        ), "all"
+    active = _active_candidates(candidates, usable)
     user_readings = tuple(
         item for item in active if any(fact.origin == "user" for fact in item.facts)
     )
@@ -223,24 +227,15 @@ def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Can
         selected_index = max(range(len(active)), key=scores.__getitem__)
         selected = active[selected_index]
         reason = _selection_reason(scores, selected_index)
-    return (
-        tuple(
-            replace(
-                item,
-                decision=(
-                    "limited"
-                    if item not in active or item not in usable
-                    else "selected"
-                    if item is selected
-                    else "limited"
-                    if item.usage == "limited"
-                    else "ambiguous"
-                ),
-            )
-            for item in candidates
-        ),
-        reason,
-    )
+    decisions: list[Candidate] = []
+    for item in candidates:
+        if item is selected:
+            decisions.append(item)
+        elif item not in active or item.usage == "limited":
+            decisions.append(replace(item, decision="limited"))
+        else:
+            decisions.append(replace(item, decision="ambiguous"))
+    return tuple(decisions), reason
 
 
 def _readings(
