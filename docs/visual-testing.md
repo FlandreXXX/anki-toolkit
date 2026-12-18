@@ -66,7 +66,9 @@ uv run --group visual python -m tests.e2e.visual card-batch \
   --inputs "$native_inputs" --reference "$expected_inputs" --output "$batch_out"
 ```
 
-Чтобы проверить наследование тёмной темы, сочетайте `--theme inherit` с `--anki-dark`. Флаг меняет тему Anki в изолированном профиле. Для запуска функционального браузерного набора установите Chromium командой выше и задайте `ANKI_TOOLKIT_BROWSER_CHECK=1` в окружении `uv run --group visual pytest tests/test_visual_browser.py`.
+Чтобы проверить наследование тёмной темы, сочетайте `--theme inherit` с `--anki-dark`. Флаг меняет тему Anki в изолированном профиле. Для запуска функционального браузерного набора установите Chromium командой выше и задайте `ANKI_TOOLKIT_BROWSER_CHECK=1` в окружении `uv run --group visual pytest tests/test_visual_browser.py tests/test_visual_capture.py`.
+
+Первый модуль переиспользует Chromium с новым контекстом на каждый сценарий. Для отдельных проверок Analysis и Editor добавьте `-k "clear_discards or stale_segmentation"`. Vite собирает эти компоненты в памяти, а Playwright проверяет состояние формы между ответами хоста. Эти сценарии учитываются по результату проверок поведения и не входят в Node LCOV. Второй модуль проверяет захват материалов со своим жизненным циклом Playwright.
 
 Chromium снимает кадр через Playwright после ответа транспорта, загрузки шрифтов и двух кадров отрисовки. В Linux для WebEngine снимается видимая область Xvfb через `QScreen.grabWindow()`; перед сохранением проверяется появление и исчезновение временного маркера композитного слоя. Обычный Qt-диалог выбора файла снимается через `QFileDialog.grab()`. Сценарии открытия, ввода, поиска, редактора, подтверждения закрытия и карточек используют пользовательские действия, а функциональные проверки дополнительно подтверждают запись и повторное чтение данных. Подробности выполнения и хеши входов остаются в `capture.json`, журнал Anki — в `desktop-visual.log`.
 
@@ -77,7 +79,7 @@ Chromium снимает кадр через Playwright после ответа �
 ```sh
 uv run --group visual python -m tests.e2e.visual compare \
   --before "$out/appearance-dark.png" --after "$second/appearance-dark.png" --output "$comparison"
-uv run --group visual pytest tests/benchmarks/test_visual_benchmarks.py --benchmark-only \
+uv run --group visual pytest -n 0 tests/benchmarks/test_visual_benchmarks.py --benchmark-only \
   --benchmark-json="$reports/visual-benchmarks.json"
 ```
 

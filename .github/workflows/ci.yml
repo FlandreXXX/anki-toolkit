@@ -97,7 +97,7 @@ jobs:
         run: uv run --no-sync pyright
 
       - name: Тесты (pytest)
-        run: uv run --no-sync pytest
+        run: uv run --no-sync pytest -n auto
 
       # Регрессии валидаторов публикаций используют только стандартную библиотеку
       # и не зависят от продуктовых E2E и временно приостановленных macOS-заданий.
@@ -122,7 +122,7 @@ jobs:
           test -n "$minimum"
           uv sync --locked --no-build --group visual --group build --no-build-isolation-package anki-toolkit --python "$minimum"
           uv run --no-sync --python "$minimum" python -X utf8 -c "import sys; print('Минимальная поддерживаемая версия:', sys.version.split()[0])"
-          uv run --no-sync --python "$minimum" pytest
+          uv run --no-sync --python "$minimum" pytest -n auto
 
       - name: Установка Chromium для автономной проверки
         if: runner.os == 'Linux'
@@ -132,7 +132,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           ANKI_TOOLKIT_BROWSER_CHECK: '1'
-        run: uv run --no-sync pytest tests/test_visual_browser.py
+        run: uv run --no-sync pytest -n auto tests/test_visual_browser.py tests/test_visual_capture.py
 
       - name: Сборка дистрибутивов (uv build)
         run: uv build --offline --no-build-isolation --python .venv
@@ -268,9 +268,8 @@ jobs:
       - name: Тесты с покрытием (pytest)
         # Покрытие снимается по производственному пакету: `--cov=anki_toolkit`
         # исключает сами тесты из отчёта. NODE_V8_COVERAGE заставляет Node
-        # записывать покрытие каждого запуска, поэтому существующий сценарий
-        # геометрии (он вызывает настоящий contour.ts) попадёт в отчёт без
-        # нового набора тестов. Каталог вне репозитория: временные JSON не должны
+        # записывать покрытие сценариев геометрии, карточек и моста.
+        # Каталог вне репозитория: временные JSON не должны
         # попадать в рабочую копию. --cov-branch важен для условий гейта: без
         # ветвей Sonar видит только строки и завышает покрытие новых условий.
         # Переменная задана только этому шагу: c8 тоже написан на Node и иначе
@@ -278,7 +277,7 @@ jobs:
         env:
           NODE_V8_COVERAGE: ${{ runner.temp }}/v8-coverage
         run: >-
-          uv run --no-sync pytest
+          uv run --no-sync pytest -n auto
           --cov=anki_toolkit --cov-branch --cov-report=xml
 
       - name: Отчёт о покрытии интерфейса (c8)

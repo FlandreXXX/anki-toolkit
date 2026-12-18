@@ -39,7 +39,8 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         "anki_toolkit.anki.config_dialog",
         Path(__file__).parents[1] / "src/anki_toolkit/anki/config_dialog.py",
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -274,7 +275,8 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
             with pytest.raises(ValueError, match="текущей операции"):
                 dialog._start(2, "mutation", lambda op: None)
             dialog._local("cancel", {"id": 2})
-            assert dialog._busy("mutation") and not jobs[0].done()
+            assert dialog._busy("mutation")
+            assert not jobs[0].done()
         finally:
             dialog._local("cancel", {"id": 1})
         assert dispatch_until("reply", 1)["error"]["kind"] == "cancelled"
@@ -347,9 +349,22 @@ def test_register_card_assets_and_live_config(
     dialog = Mock()
     monkeypatch.setattr(dialog_module, "ConfigDialog", dialog)
     open_window = manager.setConfigAction.call_args.args[1]
+    dialog.return_value.exec.side_effect = open_window
     open_window()
+    dialog.assert_called_once()
+    dialog.return_value.raise_.assert_called_once()
+    dialog.return_value.activateWindow.assert_called_once()
     dialog.return_value.exec.assert_called_once()
     dialog.return_value.deleteLater.assert_called_once()
+    claim = dialog.call_args.args[-1]
+    clock = iter((0, 3599, 3600))
+    monkeypatch.setattr(dialog_module, "monotonic", lambda: next(clock))
+    assert claim()
+    dialog.return_value.exec.side_effect = None
+    open_window()
+    assert dialog.call_count == 2
+    assert not dialog.call_args.args[-1]()
+    assert dialog.call_args.args[-1]()
     manager.getConfig.return_value = None
     with pytest.raises(ValueError):
         get_config()

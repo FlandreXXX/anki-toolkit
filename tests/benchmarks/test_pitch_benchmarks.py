@@ -47,7 +47,8 @@ def test_segment(benchmark: BenchmarkFixture) -> None:
 @pytest.mark.parametrize("position", [2, "LHLLLL"])
 def test_interpret(benchmark: BenchmarkFixture, position: int | str) -> None:
     result = benchmark(interpret, position, 5)
-    assert "".join(result.tones) == "LHLLL" and result.following_tone == "L"
+    assert "".join(result.tones) == "LHLLL"
+    assert result.following_tone == "L"
 
 
 def test_select(benchmark: BenchmarkFixture, service: DictionaryService) -> None:

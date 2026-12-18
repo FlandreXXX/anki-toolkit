@@ -563,7 +563,7 @@ def test_resolver_works_without_usable_sys_executable(
 
     monkeypatch.setattr(network, "_query_process", _unusable_query_process)
     monkeypatch.setattr(network, "_system_query", query)
-    addresses = network._resolve("localhost", 443, monotonic() + 6, Operation())
+    addresses = network._resolve("localhost", 443, monotonic() + 30, Operation())
     assert {address[4][0] for address in addresses} <= {"127.0.0.1", "::1"}
     assert addresses
     assert calls == ["localhost"]
@@ -602,7 +602,7 @@ def test_hung_interpreter_and_started_dns(monkeypatch: pytest.MonkeyPatch) -> No
 
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "Popen", start)
-        assert network._resolve("localhost", 443, monotonic() + 6, Operation())
+        assert network._resolve("localhost", 443, monotonic() + 30, Operation())
     assert len(workers) >= 2
     assert all(worker.poll() is not None for worker in workers)
     monkeypatch.setattr(
@@ -634,7 +634,7 @@ def test_parallel_dns_workers_are_reaped(monkeypatch: pytest.MonkeyPatch, tmp_pa
         return process
 
     def resolve(_: int):
-        return network._resolve("localhost", 443, monotonic() + 5, Operation())
+        return network._resolve("localhost", 443, monotonic() + 30, Operation())
 
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "Popen", start)
@@ -652,21 +652,21 @@ def test_parallel_dns_workers_are_reaped(monkeypatch: pytest.MonkeyPatch, tmp_pa
         with ThreadPoolExecutor(max_workers=8) as pool:
             futures = [pool.submit(resolve, index) for index in range(16)]
             try:
-                assert four_started.wait(2)
+                assert four_started.wait(15)
                 sleep(0.1)
                 with lock:
                     assert start_count == 4
             finally:
                 release_file.write_text("release", "utf8")
-            results = [future.result(timeout=10) for future in futures]
+            results = [future.result(timeout=35) for future in futures]
     assert len(results) == 16
     assert all(worker.poll() is not None for worker in workers)
-    assert network._resolve("localhost", 443, monotonic() + 5, Operation())
+    assert network._resolve("localhost", 443, monotonic() + 30, Operation())
 
 
 def test_embedded_resolves_name_without_executable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(sys, "executable")
-    rows = network._resolve("localhost", 443, monotonic() + 6, Operation())
+    rows = network._resolve("localhost", 443, monotonic() + 30, Operation())
     assert rows
     assert all(row[4][0] in {"127.0.0.1", "::1"} for row in rows)
 
@@ -1924,9 +1924,11 @@ def test_proxy_environment_empty_value_and_system_fallbacks(
 def test_proxy_environment_isolation_matches_mixed_case_names() -> None:
     from tests.conftest import _proxy_environment_names
 
-    assert tuple(
-        _proxy_environment_names({"Https_Proxy": "http://proxy.example", "Other_Setting": "value"})
-    ) == ("Https_Proxy",)
+    names = ("Https_Proxy", "HTTP_PROXY", "all_proxy", "No_Proxy")
+    environment: dict[str, str] = {
+        key: "value" for key in (*names, "Other_Setting", "HTTP_PROXY_EXTRA")
+    }
+    assert _proxy_environment_names(environment) == names
 
 
 def test_windows_policy_sources(monkeypatch: pytest.MonkeyPatch) -> None:

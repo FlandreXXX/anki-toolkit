@@ -436,6 +436,14 @@ def test_addon_html_around_native_fields(
         output.question_text = QUERY
         card_pitch._prepare(output, Context())
 
+    # На той же карточке следующий шаблон не должен получить старые позиции.
+    assert show(QUERY) == front
+    template["qfmt"] = "{{text:Другое}}"
+    template["afmt"] = "{{FrontSide}}"
+    card_pitch._prepare(output, Context())
+    assert show(QUERY) == QUERY
+    assert show(output.answer_text, "reviewAnswer") == output.answer_text
+
 
 def test_unsafe_slots_emit_confirm_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))

@@ -36,7 +36,8 @@ def words(tmp_path: Path) -> DictionaryService:
 )
 def test_resolution(words: DictionaryService, field: str, readings: list[str], reason: str) -> None:
     result = analyze_request(field, words)
-    assert isinstance(result, RequestAnalysis) and result.reason == reason
+    assert isinstance(result, RequestAnalysis)
+    assert result.reason == reason
     assert result.status == "no_accent_dictionary"
     assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == readings
 
@@ -90,7 +91,8 @@ def test_source_priority_breaks_tie_across_dictionary_types(tmp_path: Path) -> N
     for order, expected in ((("tones", "jmdict"), "ことば"), (("jmdict", "tones"), "ご")):
         service.priority(order)
         result = analyze_request("{語}", service)
-        assert isinstance(result, RequestAnalysis) and result.reason == "source_order"
+        assert isinstance(result, RequestAnalysis)
+        assert result.reason == "source_order"
         assert (
             next(item.reading for item in result.candidates if item.decision == "selected")
             == expected
@@ -107,7 +109,8 @@ def test_obscure_sense_loses_to_unmarked_reading(tmp_path: Path) -> None:
     )
     service.import_archive(lexical)
     result = analyze_request("{語}", service)
-    assert isinstance(result, RequestAnalysis) and result.reason == "usage_restriction"
+    assert isinstance(result, RequestAnalysis)
+    assert result.reason == "usage_restriction"
     assert [(item.reading, item.usage, item.decision) for item in result.candidates] == [
         ("ご", "limited", "limited"),
         ("ことば", "unmarked", "selected"),
@@ -162,7 +165,8 @@ def test_meanings_between_articles(
         )
     service.import_archive(jmdict_file(tmp_path / "lexical.gz", "".join(articles)))
     result = analyze_request("{語}", service)
-    assert isinstance(result, RequestAnalysis) and result.reason == reason
+    assert isinstance(result, RequestAnalysis)
+    assert result.reason == reason
     assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == ["ご"]
 
 
@@ -217,7 +221,8 @@ def test_real_conflict_is_reported_for_a_single_candidate(tmp_path: Path) -> Non
     <sense><misc>hist</misc><gloss>word</gloss></sense></entry>"""
     service.import_archive(jmdict_file(tmp_path / "lexical.gz", article))
     result = analyze_request("{ご}", service)
-    assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
+    assert isinstance(result, RequestAnalysis)
+    assert result.status == "no_accent_dictionary"
     assert result.candidates[0].usage == "conflict"
     assert result.candidates[0].decision == "selected"
     assert analyze_request("*{ご}", service).status == "no_accent_dictionary"
@@ -259,18 +264,22 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     assert service.lookup("電源を切る", "でんげんをきる").matches[0].source_id == "user"
     reopened = DictionaryService(directory)
     result = analyze_request("{電源を切る}", reopened)
-    assert isinstance(result, RequestAnalysis) and result.status == "found"
+    assert isinstance(result, RequestAnalysis)
+    assert result.status == "found"
     explicit = analyze_request("でんげんをきる{電源を切る}", reopened)
     assert isinstance(explicit, Analysis)
     first, alternative = result.analyses[0].variants
     assert explicit.variants == (first, alternative)
-    assert first.contour is not None and first.contour.following_tone is None
-    assert alternative.contour is not None and alternative.contour.following_tone == "L"
+    assert first.contour is not None
+    assert first.contour.following_tone is None
+    assert alternative.contour is not None
+    assert alternative.contour.following_tone == "L"
     assert alternative.contour.downsteps == (2, 5)
     second = service.save_user_entry("電源を切る", "でんげんをきります", (0,))
     for _ in range(2):
         automatic = analyze_request("{電源を切る}", service)
-        assert isinstance(automatic, RequestAnalysis) and automatic.status == "found"
+        assert isinstance(automatic, RequestAnalysis)
+        assert automatic.status == "found"
         assert automatic.reason == "user_priority"
         assert automatic.analyses[0].parsed is not None
         assert automatic.analyses[0].parsed.reading == entry.reading
@@ -282,7 +291,8 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     service.rebuild("user")
     service.remove_user_entry(entry)
     remaining = analyze_request("{電源を切る}", service)
-    assert isinstance(remaining, RequestAnalysis) and remaining.status == "found"
+    assert isinstance(remaining, RequestAnalysis)
+    assert remaining.status == "found"
     assert remaining.analyses[0].parsed is not None
     assert remaining.analyses[0].parsed.reading == second.reading
 
@@ -293,7 +303,8 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
     override = service.save_user_entry("文句", "モンク", ("HLHH",))
     service.priority(("external", "user"))
     match, fallback = service.lookup("文句", "もんく").matches
-    assert match.source_id == "user" and fallback.source_id == original.source_id
+    assert match.source_id == "user"
+    assert fallback.source_id == original.source_id
     restarted = analyze_request("もんく{文句}", DictionaryService(directory))
     assert isinstance(restarted, Analysis)
     assert restarted.variants[0].contour is not None
@@ -303,7 +314,8 @@ def test_user_records_override_exact_pairs_and_restore(tmp_path: Path) -> None:
         service.remove_user_entry(override)
     service.remove_user_entry(edited)
     result = analyze_request("もんく{文句}", service)
-    assert isinstance(result, Analysis) and result.variants[0].match.source_id == "external"
+    assert isinstance(result, Analysis)
+    assert result.variants[0].match.source_id == "external"
 
 
 def test_user_archive_progress_counts_records(tmp_path: Path) -> None:
@@ -335,7 +347,8 @@ def test_batch_installs_atomically_using_the_same_validation(tmp_path: Path) -> 
     assert reopened.verify("user").archive == sequential.verify("user").archive
     assert reopened.lookup("A語", "きゃ") == sequential.lookup("A語", "きゃ")
     result = analyze_request("きゃ{A語}", reopened)
-    assert isinstance(result, Analysis) and result.status == "found"
+    assert isinstance(result, Analysis)
+    assert result.status == "found"
     assert result.variants[0].contour is not None
     assert result.variants[0].contour.tones == ("H",)
     assert tuple(mora.text for mora in result.morae) == ("きゃ",)
@@ -370,16 +383,19 @@ def test_partial_results_and_user_reading_union(tmp_path: Path, words: Dictionar
     )
     words.import_archive(path)
     automatic = analyze_request("{工場}", words)
-    assert isinstance(automatic, RequestAnalysis) and automatic.status == "no_accent"
+    assert isinstance(automatic, RequestAnalysis)
+    assert automatic.status == "no_accent"
     assert automatic.reason == "source_order"
     assert automatic.analyses[0].parsed is not None
     assert automatic.analyses[0].parsed.reading == "こうじょう"
     partial = analyze_request("こうじょう,こうば{工場}", words)
-    assert isinstance(partial, RequestAnalysis) and partial.status == "partial"
+    assert isinstance(partial, RequestAnalysis)
+    assert partial.status == "partial"
     assert [item.status for item in partial.analyses] == ["reading_mismatch", "found"]
     words.save_user_entry("工場", "コウバ", ("LHL",))
     all_readings = analyze_request("{工場}", words)
-    assert isinstance(all_readings, RequestAnalysis) and all_readings.status == "found"
+    assert isinstance(all_readings, RequestAnalysis)
+    assert all_readings.status == "found"
     assert len(all_readings.candidates) == 2
     assert {fact.origin for fact in all_readings.candidates[1].facts} == {
         "lexical",
@@ -389,7 +405,8 @@ def test_partial_results_and_user_reading_union(tmp_path: Path, words: Dictionar
     words.save_user_entry("工場", "はたば", ("HLL",))
     for _ in range(2):
         automatic = analyze_request("{工場}", words)
-        assert isinstance(automatic, RequestAnalysis) and automatic.status == "found"
+        assert isinstance(automatic, RequestAnalysis)
+        assert automatic.status == "found"
         assert automatic.reason == "user_priority"
         assert automatic.analyses[0].parsed is not None
         assert automatic.analyses[0].parsed.reading == "コウバ"
@@ -401,7 +418,8 @@ def test_user_accent_decides_between_meanings(words: DictionaryService) -> None:
     assert analyze_request("{生}", words).status == "no_accent_dictionary"
     words.save_user_entry("生", "せい", (1,))
     automatic = analyze_request("{生}", words)
-    assert isinstance(automatic, RequestAnalysis) and automatic.status == "found"
+    assert isinstance(automatic, RequestAnalysis)
+    assert automatic.status == "found"
     assert automatic.reason == "user_priority"
     assert automatic.analyses[0].parsed is not None
     assert automatic.analyses[0].parsed.reading == "せい"
@@ -442,7 +460,8 @@ def test_frequency_groups_and_stable_fallback(
     service.import_archive(jmdict_file(tmp_path / "lexical.gz", "".join(entries)))
     for _ in range(2):
         result = analyze_request("{語}", service)
-        assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
+        assert isinstance(result, RequestAnalysis)
+        assert result.status == "no_accent_dictionary"
         assert result.reason == reason
         assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == [
             expected
@@ -459,7 +478,8 @@ def test_reading_priority_precedes_shared_spelling_priority(tmp_path: Path) -> N
     service.import_archive(jmdict_file(tmp_path / "lexical.gz", article))
 
     result = analyze_request("{この間}", service)
-    assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
+    assert isinstance(result, RequestAnalysis)
+    assert result.status == "no_accent_dictionary"
     assert result.reason == "reading_commonness"
     assert [(item.reading, item.decision) for item in result.candidates] == [
         ("このかん", "ambiguous"),
@@ -494,7 +514,8 @@ def test_spelling_and_usage_can_choose_either_reading(
     service = DictionaryService(tmp_path / "data")
     service.import_archive(jmdict_file(tmp_path / "lexical.gz", "".join(entries)))
     result = analyze_request("{語}", service)
-    assert isinstance(result, RequestAnalysis) and result.reason == reason
+    assert isinstance(result, RequestAnalysis)
+    assert result.reason == reason
     assert [item.reading for item in result.candidates if item.decision == "selected"] == [
         preferred
     ]
@@ -512,7 +533,8 @@ def test_auto_and_all_skip_unusable_external_readings() -> None:
     dictionary.lookup.return_value = LookupResult("no_dictionary")
 
     automatic = analyze_request("{生}", dictionary)
-    assert isinstance(automatic, RequestAnalysis) and automatic.status == "no_accent_dictionary"
+    assert isinstance(automatic, RequestAnalysis)
+    assert automatic.status == "no_accent_dictionary"
     assert [item.reading for item in automatic.candidates if item.decision == "selected"] == [
         "せい"
     ]
@@ -521,9 +543,8 @@ def test_auto_and_all_skip_unusable_external_readings() -> None:
 
     dictionary.lookup.reset_mock()
     all_readings = analyze_request("*{生}", dictionary)
-    assert (
-        isinstance(all_readings, RequestAnalysis) and all_readings.status == "no_accent_dictionary"
-    )
+    assert isinstance(all_readings, RequestAnalysis)
+    assert all_readings.status == "no_accent_dictionary"
     assert [item.reading for item in all_readings.candidates if item.decision == "selected"] == [
         "せい"
     ]
@@ -546,7 +567,8 @@ def test_auto_and_all_use_the_user_raw_reading_for_equivalent_keys() -> None:
 
     for field in ("{仮名}", "*{仮名}"):
         result = analyze_request(field, dictionary)
-        assert isinstance(result, RequestAnalysis) and result.status == "found"
+        assert isinstance(result, RequestAnalysis)
+        assert result.status == "found"
         assert len(result.candidates) == 1
         assert result.candidates[0].reading == "きゃ"
         assert result.analyses[0].parsed is not None
@@ -566,7 +588,8 @@ def test_candidate_uses_the_next_usable_raw_reading() -> None:
     dictionary.lookup.return_value = LookupResult("no_dictionary")
 
     result = analyze_request("{仮名}", dictionary)
-    assert isinstance(result, RequestAnalysis) and result.status == "no_accent_dictionary"
+    assert isinstance(result, RequestAnalysis)
+    assert result.status == "no_accent_dictionary"
     assert result.candidates[0].reading == "のゝ"
     assert result.analyses[0].parsed is not None
     assert result.analyses[0].parsed.reading == "のゝ"
@@ -586,7 +609,8 @@ def test_external_source_named_user_does_not_get_user_priority() -> None:
     dictionary.lookup.return_value = LookupResult("no_dictionary")
 
     result = analyze_request("{生}", dictionary)
-    assert isinstance(result, RequestAnalysis) and result.reason == "reading_commonness"
+    assert isinstance(result, RequestAnalysis)
+    assert result.reason == "reading_commonness"
     assert [item.parsed.reading for item in result.analyses if item.parsed is not None] == ["せい"]
 
 
@@ -601,7 +625,8 @@ def test_partial_results_do_not_hide_dictionary_errors() -> None:
     )
 
     result = analyze_request("せい,しょう{生}", dictionary)
-    assert isinstance(result, RequestAnalysis) and result.status == "dictionary_error"
+    assert isinstance(result, RequestAnalysis)
+    assert result.status == "dictionary_error"
     assert [item.status for item in result.analyses] == ["found", "dictionary_unavailable"]
 
 
@@ -670,3 +695,21 @@ def test_only_the_designated_field_supplies_the_input(
     assert result["reason"] == reason
     assert result["input"] == (value if reason is None else None)
     assert note.requested == ([] if note_type == "Без назначения" else [field])
+
+
+def test_cli_explains_automatic_reading_and_unavailable_dictionary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["pitch", "analyze", "{工場}", "--data-dir", str(tmp_path)]
+    assert main(args) == 4
+    error = capsys.readouterr()
+    assert error.err.strip() == "Хранилище ещё не создано."
+    service = DictionaryService(tmp_path)
+    service.save_user_entry("工場", "こうば", (1,))
+    service.save_user_entry("工場", "こうじょう", (0,))
+    assert main(args) == 0
+    report = capsys.readouterr()
+    assert "Другие чтения — こうじょう" in report.out
+    assert "工場 — こうば" in report.out
+    assert "Моры — こ・う・ば" in report.out
+    assert not report.err

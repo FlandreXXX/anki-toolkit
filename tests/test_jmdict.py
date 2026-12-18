@@ -74,7 +74,9 @@ def test_lexical_lifecycle(tmp_path: Path) -> None:
     assert alternate.reading == "しるし"
     assert alternate.spelling_info == ("oK",)
     ((sense_id, sense),) = alternate.senses
-    assert sense_id == 1 and sense["misc"] == ["arch"] and sense["dialect"] == ["ksb"]
+    assert sense_id == 1
+    assert sense["misc"] == ["arch"]
+    assert sense["dialect"] == ["ksb"]
     assert [gloss["language"] for gloss in sense["glosses"]] == ["jpn"]
     assert [item.reading for item in restarted.lookup_readings("ひょう").readings] == ["ひょう"]
     (kana,) = restarted.lookup_readings("しるし").readings
@@ -119,7 +121,8 @@ def test_current_index_requires_qualified_document(
     service.rebuild("jmdict")
     (reading,) = service.lookup_readings("ご").readings
     qualifiers = reading.senses[0][1].get("qualifiers")
-    assert qualifiers is not None and qualifiers["notes"] == ["technical"]
+    assert qualifiers is not None
+    assert qualifiers["notes"] == ["technical"]
     assert service.verify("jmdict") == installation
 
 
@@ -156,7 +159,8 @@ def test_pitch_index_supplies_exact_reading_candidates(tmp_path: Path) -> None:
         (item.source_id, item.entry_id, item.reading, item.origin) for item in lookup.readings
     ] == [("pitch-only", None, "てぃーしゃつ", "pitch")]
     analysis = analyze_request("{Tシャツ}", service)
-    assert isinstance(analysis, RequestAnalysis) and analysis.status == "found"
+    assert isinstance(analysis, RequestAnalysis)
+    assert analysis.status == "found"
     assert analysis.candidates[0].facts[0].source_id == "pitch-only"
     assert service.lookup("PETボトル", "ぺっとぼとる").status == "match"
     assert service.lookup_readings("PETボトル").readings[0].reading == "ぺっとぼとる"
@@ -240,7 +244,8 @@ def test_remote_revisions_and_failed_replacement(tmp_path: Path) -> None:
         data = first
 
         def fetch(self, url: str, target: IO[bytes], limit: int, operation: Operation) -> None:
-            assert url == DOWNLOAD and limit >= len(self.data)
+            assert url == DOWNLOAD
+            assert limit >= len(self.data)
             operation.check()
             target.write(self.data)
 
@@ -251,9 +256,8 @@ def test_remote_revisions_and_failed_replacement(tmp_path: Path) -> None:
     transport.data = next_revision
     assert service.check_updates("jmdict")[0].status == "available"
     update = service.update("jmdict")
-    assert update.result is not None and update.result.installation.archive.index.revision == (
-        "2026-01-02"
-    )
+    assert update.result is not None
+    assert update.result.installation.archive.index.revision == "2026-01-02"
     assert service.check_updates("jmdict")[0].status == "current"
     transport.data = damaged
     with pytest.raises(DictionaryError) as failure:
@@ -290,7 +294,8 @@ def test_same_date_replacement_requires_explicit_consent(tmp_path: Path) -> None
     original = service.install("jmdict").installation
     transport.data = replacement.read_bytes()
     denied = service.update("jmdict")
-    assert denied.result is None and denied.check.error is not None
+    assert denied.result is None
+    assert denied.check.error is not None
     assert denied.check.error["kind"] == ErrorKind.CONFLICT
     assert service.verify("jmdict") == original
     accepted = service.update("jmdict", replace_same_revision=True)

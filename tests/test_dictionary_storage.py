@@ -49,8 +49,9 @@ def test_search_priority_and_addressed_removal(tmp_path: Path) -> None:
         service.lookup("文句", "もんく")
     assert failure.value.kind == ErrorKind.STORAGE_MISSING
     assert not data.exists()
+    unconfigured = DictionaryService(None)
     with pytest.raises(DictionaryError) as failure:
-        DictionaryService(None).lookup("文句", "もんく")
+        unconfigured.lookup("文句", "もんく")
     assert failure.value.kind == ErrorKind.NOT_CONFIGURED
     with pytest.raises(DictionaryError) as failure:
         service.lookup("文句", "   ")
@@ -255,7 +256,9 @@ DictionaryService(Path(sys.argv[1])).rebuild("demo", operation=Operation(progres
     assert damaged.read_bytes() == b"damaged index"
 
 
-def test_lookup_decodes_each_source_manifest_once(tmp_path: Path) -> None:
+def test_lookup_decodes_each_source_manifest_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Манифест разбирается один раз на источник, а не на каждую строку варианта."""
     service = DictionaryService(tmp_path / "data")
     service.import_archive(
@@ -275,11 +278,9 @@ def test_lookup_decodes_each_source_manifest_once(tmp_path: Path) -> None:
             decoded.append(value)
         return document
 
-    storage.json.loads = counting  # type: ignore[assignment]
-    try:
+    with monkeypatch.context() as patch:
+        patch.setattr(storage.json, "loads", counting)
         matches = service.lookup("文句", "もんく").matches
-    finally:
-        storage.json.loads = original  # type: ignore[assignment]
     assert len(matches) == 3
     assert len(decoded) == 1
     # Порядок записей сохраняется.
@@ -582,7 +583,8 @@ def test_import_purges_restored_index_after_last_source_removed(
         )
     assert failure.value.kind == ErrorKind.CANCELLED
     assert service.priority() == ()
-    assert _active_index(root) == INDEX_NAME and active.read_bytes() == saved
+    assert _active_index(root) == INDEX_NAME
+    assert active.read_bytes() == saved
     candidates = list(root.glob("index-*.sqlite3"))
     assert len(candidates) == int(corrupt)
 
@@ -688,7 +690,8 @@ def test_local_and_catalog_metadata_are_accepted(tmp_path: Path) -> None:
     assert service.verify("my-dictionary") == custom
     assert service.check_updates("my-dictionary")[0].status == "unsupported"
     catalogued = DictionaryService.catalog()[0]
-    assert catalogued.channel == "github_release" and catalogued.index_url is not None
+    assert catalogued.channel == "github_release"
+    assert catalogued.index_url is not None
 
 
 @pytest.mark.parametrize("kind", ["yomitan", "jmdict"])

@@ -450,3 +450,22 @@ def test_visual_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert failure.value.code == 1
     assert not (tmp_path / "outside").exists()
     assert not (work / "child").exists()
+
+
+@pytest.mark.parametrize("value", [float("nan"), "x" * 2048], ids=["invalid", "oversize"])
+def test_trace_keeps_valid_prefix_and_counts_lost_finish(tmp_path: Path, value: object) -> None:
+    from anki_toolkit.core.diagnostics import Trace
+
+    trace = Trace(size=1024)
+    trace.event("bridge", "start", window="main", rid=7)
+    trace.event("pitch", "result", value=value)
+    trace.event("bridge", "finish", window="main", rid=7)
+    path = tmp_path / "trace.jsonl"
+    trace.save(path)
+    first, summary = map(json.loads, path.read_bytes().splitlines())
+    assert first["request_id"] == "main/7"
+    assert first["name"] == "start"
+    assert summary["counts"] == {"bridge.start": 1, "pitch.result": 1, "bridge.finish": 1}
+    assert summary["dropped"] == 2
+    assert summary["pending"] == 0
+    assert not summary["complete"]

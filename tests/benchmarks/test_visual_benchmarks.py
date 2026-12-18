@@ -57,7 +57,8 @@ def test_large_list(benchmark: BenchmarkFixture, tmp_path: Path) -> None:
     model.service.save_user_entries(records)
     benchmark.extra_info.update(sample_size=len(records), mode="read_archive_and_prepare_page")
     result = benchmark(model.entries, "キャク", 0, refresh=True)
-    assert result["total"] == len(records) and len(result["entries"]) == PAGE_SIZE
+    assert result["total"] == len(records)
+    assert len(result["entries"]) == PAGE_SIZE
 
 
 def _ready(page: Page) -> None:

@@ -108,3 +108,29 @@ def test_long_stored_entry_is_valid_on_all_ui_paths(tmp_path: Path) -> None:
     model.run("saveEntry", {"entry": changed, "previous": payload}, operation)
     model.run("removeEntry", {"entry": changed}, operation)
     assert model.entries("", 0, refresh=False)["total"] == 1
+
+
+@pytest.mark.parametrize(
+    ("action", "args", "message"),
+    [
+        ("removeSource", {"id": "../user"}, "идентификатор"),
+        ("removeSource", {"id": "\ud800"}, "символы"),
+        ("priority", {"order": "user"}, "порядок"),
+        ("update", {"id": "user", "replace": 1}, "режим"),
+        ("entries", {"page": True, "refresh": False, "query": ""}, "страница"),
+        ("removeEntry", {"entry": {}}, "написание"),
+        ("saveEntry", {"entry": {"term": "語", "reading": "ご", "positions": [True]}}, "позицию"),
+    ],
+)
+def test_invalid_bridge_arguments_preserve_entries(
+    tmp_path: Path, action: str, args: dict[str, object], message: str
+) -> None:
+    model = UiModel(tmp_path)
+    saved = model.service.save_user_entry("語", "ご", (0,))
+    operation = Operation()
+    with pytest.raises(ValueError, match=message):
+        model.run(action, args, operation)
+    assert DictionaryService(tmp_path).user_entries() == (saved,)
+    assert (
+        model.run("existing", {"term": "語", "reading": "ゴ"}, operation)["entry"]["term"] == "語"
+    )

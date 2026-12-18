@@ -60,7 +60,8 @@ def test_dictionary_diagnostics_escape_control_characters(
     command = ["dictionary", "verify", "--archive", str(path)]
     assert main(command) == 0
     output = capsys.readouterr().out
-    assert "\u009b" not in output and r"\x9b31m" in output
+    assert "\u009b" not in output
+    assert r"\x9b31m" in output
     assert (
         main(
             [
@@ -101,7 +102,8 @@ def test_dictionary_cli_omits_query_from_urls(
         assert main(["dictionary", *action, "--data-dir", str(directory), "--json"]) == 0
         output = capsys.readouterr().out
         assert all(secret not in output for secret in ("signature", "private-value", "fragment"))
-        assert INDEX_URL in output and DOWNLOAD_URL in output
+        assert INDEX_URL in output
+        assert DOWNLOAD_URL in output
         assert "https://dictionary.example/about" in output
     (installed,) = DictionaryService(directory).list()
     assert installed.source.index_url == index_url

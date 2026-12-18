@@ -507,3 +507,23 @@ def test_save_surrogate_failure_leaves_no_temp_files(
     assert captured.value.kind == "file_unreadable"
     assert path.read_bytes() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
+
+
+def test_file_removed_between_stat_and_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.json"
+    save_config_file(path, default_config())
+    read = Path.read_text
+
+    def disappear(target: Path, **options: str) -> str:
+        if target == path:
+            target.unlink()
+        return read(target, encoding=options["encoding"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", disappear)
+        with pytest.raises(ConfigFileNotFoundError) as failure:
+            load_config_file(path)
+    assert isinstance(failure.value.__cause__, FileNotFoundError)
+    assert not path.exists()
