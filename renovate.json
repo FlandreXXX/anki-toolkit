@@ -27,7 +27,7 @@
   ],
   "osvVulnerabilityAlerts": true,
   "toolSettings": {
-    "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
+    "minimumReleaseAgeExcludeSecurityUpdates": true
   },
   "packageRules": [
     {
@@ -277,13 +277,14 @@
       "additionalBranchPrefix": "e2e-image-"
     },
     {
-      "description": "Проверочный образ Renovate обновляется отдельно",
+      "description": "Проверочный образ Renovate обновляется вручную вместе с конфигурацией",
       "matchManagers": [
         "dockerfile"
       ],
       "matchFileNames": [
         "tests/renovate/Dockerfile"
       ],
+      "enabled": false,
       "groupName": null,
       "groupSlug": null,
       "additionalBranchPrefix": "renovate-check-"
