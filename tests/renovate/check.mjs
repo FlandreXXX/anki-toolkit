@@ -205,6 +205,8 @@ async function verifyPolicy(input) {
     const validator = dep("dockerfile", "tests/renovate/Dockerfile", d =>
         d.depName === "ghcr.io/renovatebot/renovate");
     for (const spec of [image, validator]) assert.match(spec.currentDigest, /^sha256:[a-f0-9]{64}$/);
+    assert.equal((await effective(validator)).enabled, false,
+        "Проверочный образ Renovate обновляется только вручную");
     const pnpm = dep("npm", "frontend/package.json", d => d.depName === "pnpm");
     const isAqt = d => d.depName === "aqt" || d.packageName === "aqt";
     const desktop = dep("pep621", "tests/e2e/desktop/pyproject.toml", isAqt);

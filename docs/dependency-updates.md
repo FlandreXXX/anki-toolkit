@@ -16,7 +16,7 @@
 | pnpm | `packageManager` в `frontend/package.json` | Отдельный PR; CI использует ту же декларацию |
 | GitHub Actions | `.github/workflows/ci.yml` | Совместимые обновления действий группируются; полные SHA сохраняются; версии средств в `with:` отдельно |
 | Docker E2E | `tests/e2e/Dockerfile` | Отдельный PR; только Python 3.13 и его патчи в варианте `slim-trixie`, обновления digest разрешены |
-| Проверочный Renovate | `tests/renovate/Dockerfile` | Отдельный PR, версия и digest образа закреплены в одном месте |
+| Проверочный Renovate | `tests/renovate/Dockerfile` | Автоматически не обновляется; версия и digest образа закреплены в одном месте и меняются вручную вместе с миграцией конфигурации Renovate |
 | Anki Desktop: основной стенд | `tests/e2e/desktop/pyproject.toml`, `tests/e2e/desktop/uv.lock` | `aqt` обновляется Renovate после общей выдержки PyPI вместе с lock-файлом; слияние ручное |
 | Anki Desktop: минимальный стенд | `tests/e2e/desktop/minimum/pyproject.toml`, `tests/e2e/desktop/minimum/uv.lock` | `aqt` автоматически не обновляется и меняется отдельным решением по результатам приёмки |
 | Python desktop-стендов | `tests/e2e/desktop/.python-version`, `tests/e2e/desktop/minimum/.python-version` | Автоматически не обновляется: линия согласована с `requires-python`, `uv.lock` и ABI Anki |
