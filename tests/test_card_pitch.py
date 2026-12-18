@@ -437,9 +437,7 @@ def test_addon_html_around_native_fields(
         card_pitch._prepare(output, Context())
 
 
-def test_unsafe_slots_emit_confirm_event(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unsafe_slots_emit_confirm_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
     monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
     raw = QUERY
@@ -463,9 +461,7 @@ def test_unsafe_slots_emit_confirm_event(
     finally:
         active_trace.reset(token)
     events = [json.loads(line) for line in trace.data.splitlines()]
-    assert [
-        event["outcome"] for event in events if event["name"] == "confirm"
-    ] == ["unsafe"]
+    assert [event["outcome"] for event in events if event["name"] == "confirm"] == ["unsafe"]
 
 
 def test_overlapping_side_and_insufficient_anchors() -> None:
