@@ -1707,6 +1707,10 @@ def test_editor_success_renders_the_variant(component_page: Page) -> None:
     page.evaluate("requests[0].receive({ok:true, value:{morae:['ご','い']}})")
     expect(page.locator("[data-variant]")).to_have_count(1)
     expect(page.locator("[data-variant] .atk-contour")).to_have_count(1)
+    expect(page.locator("[data-variant] .atk-contour-glyph")).to_have_text(["ご", "い"])
+    page.locator("[data-variant] .tone-point[data-tone=L]").first.click()
+    page.locator("[data-variant] .tone-point[data-tone=H]").last.click()
+    expect(page.locator("[data-variant] .atk-contour-line")).to_have_count(1)
 
 
 def test_editor_ignores_stale_segmentation(component_page: Page) -> None:
