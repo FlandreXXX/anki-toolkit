@@ -19,6 +19,8 @@ import pytest
 
 from anki_toolkit.anki import card_pitch
 from anki_toolkit.core.config import Config, default_config
+from anki_toolkit.core.diagnostics import Trace
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.service import PitchSnapshot
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
@@ -433,6 +435,37 @@ def test_addon_html_around_native_fields(
         assert show(QUERY) == QUERY
         output.question_text = QUERY
         card_pitch._prepare(output, Context())
+
+
+def test_unsafe_slots_emit_confirm_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+    raw = QUERY
+    marked = card_pitch.pending_field(raw, raw)
+    card = SimpleNamespace(_atk_fields={False: (raw, marked)})
+    html = f'<span data-atk-pitch-field="別">{raw}</span>'
+    trace = Trace()
+    token = active_trace.set(trace)
+    try:
+        assert (
+            card_pitch._render_side(
+                html,
+                card,
+                "reviewQuestion",
+                card_pitch.CardPitch(),
+                default_config,
+                lambda _: tmp_path,
+            )
+            == html
+        )
+    finally:
+        active_trace.reset(token)
+    events = [json.loads(line) for line in trace.data.splitlines()]
+    assert [
+        event["outcome"] for event in events if event["name"] == "confirm"
+    ] == ["unsafe"]
 
 
 def test_overlapping_side_and_insufficient_anchors() -> None:

@@ -615,6 +615,8 @@ def _render_side(
     raw, marked = confirmed
     start = html.index(raw)
     if not _safe_slots(html, start, raw, marked):
+        if trace := active_trace.get():
+            trace.event("card", "confirm", "unsafe", source="anki")
         return html
     try:
         config = get_config()
