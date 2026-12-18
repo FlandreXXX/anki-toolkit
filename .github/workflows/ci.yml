@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
 
       - name: Установка uv (Python из .python-version)
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
         with:
           version-file: .github/requirements.txt
           require-checksums: true
@@ -241,7 +241,7 @@ jobs:
           persist-credentials: false
 
       - name: Установка uv (Python из .python-version)
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
         with:
           version-file: .github/requirements.txt
           require-checksums: true
@@ -464,7 +464,7 @@ jobs:
         env:
           SUM: ${{ needs.checks.outputs.sum }}
         run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+      - uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
         with:
           version-file: .github/requirements.txt
           require-checksums: true
@@ -551,7 +551,7 @@ jobs:
         run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '24.24.0'
+          node-version: '26.15.0'
           package-manager-cache: false
       - id: prepare
         env:
