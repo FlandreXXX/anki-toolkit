@@ -1659,6 +1659,8 @@ def test_analysis_clear_discards_pending_error(component_page: Page) -> None:
     page = component_page
     page.evaluate("components.show('analysis')")
     submit = page.locator("button[type=submit]")
+    term = page.locator("#analysis-term")
+    readings = page.get_by_label("Comma-separated readings")
     submit.click()
     expect(submit).to_be_disabled()
     assert page.evaluate("requests.map(c => c.request.args)") == [
@@ -1668,6 +1670,43 @@ def test_analysis_clear_discards_pending_error(component_page: Page) -> None:
     page.evaluate("requests[0].receive({ok:false,error:{kind:'storage',message:'Сбой'}})")
     expect(page.get_by_role("alert")).to_have_count(0)
     expect(submit).to_be_disabled()
+    expect(term).to_have_value("")
+    expect(readings).to_have_value("")
+
+
+def test_analysis_success_renders_the_contour(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('analysis')")
+    page.locator("button[type=submit]").click()
+    assert page.evaluate("requests.map(c => c.request.args)") == [
+        {"query": "こうば,こうじょう{工場}"}
+    ]
+    page.evaluate("""requests[0].receive({ok: true, value: {
+        status: 'found',
+        readings: [{
+          term: '工場', reading: 'こうじょう', display_reading: 'こうじょう',
+          status: 'found', selected: 0, diagnostic: null,
+          morae: ['こ', 'う', 'じょ', 'う'],
+          variants: [{
+            source: 'jmdict', revision: 'test',
+            contour: { tones: ['L', 'H', 'H', 'L'], following_tone: 'L' },
+            diagnostic: null,
+          }],
+        }],
+        diagnostic: null, reason: null, candidates: [],
+    }})""")
+    expect(page.locator(".atk-contour-line")).to_have_count(1)
+
+
+def test_editor_success_renders_the_variant(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('editor')")
+    reading = page.locator("input").nth(1)
+    reading.fill("ごい")
+    assert page.evaluate("requests.map(c => c.request.args.reading)") == ["ごい"]
+    page.evaluate("requests[0].receive({ok:true, value:{morae:['ご','い']}})")
+    expect(page.locator("[data-variant]")).to_have_count(1)
+    expect(page.locator("[data-variant] .atk-contour")).to_have_count(1)
 
 
 def test_editor_ignores_stale_segmentation(component_page: Page) -> None:
