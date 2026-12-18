@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Установка uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
         with:
           version-file: .github/requirements.txt
           require-checksums: true
