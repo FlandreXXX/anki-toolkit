@@ -19,6 +19,8 @@ import pytest
 
 from anki_toolkit.anki import card_pitch
 from anki_toolkit.core.config import Config, default_config
+from anki_toolkit.core.diagnostics import Trace
+from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.service import PitchSnapshot
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
@@ -319,7 +321,7 @@ def test_native_hooks_project_only_real_fields(
     assert front.startswith('<i><span class="anki-toolkit-pitch"')
     assert front.endswith("</i>" + QUERY)
     assert show("чужая карточка", card, "reviewQuestion") == "чужая карточка"
-    hooks.mw = SimpleNamespace(prepare_card_text_for_display=lambda html: "Anki " + html)
+    hooks.mw = SimpleNamespace(prepare_card_text_for_display=lambda html: html)
     assert show("Anki " + q, card, "reviewQuestion") == "Anki " + front
     assert show("чужая карточка", card, "reviewQuestion") == "чужая карточка"
     back = show("<style></style>" + a, card, "previewAnswer")
@@ -330,9 +332,29 @@ def test_native_hooks_project_only_real_fields(
     config["pitch_accent"]["enabled"] = True
     output.answer_text += "!"
     prepare(output, Context())
-    assert show(q, card, "reviewQuestion") == q
+    assert show(q, card, "reviewQuestion") == front
+    assert (
+        show(output.answer_text, card, "reviewAnswer") == back.removeprefix("<style></style>") + "!"
+    )
+    output.answer_text = a.replace("<hr>", "<br>")
+    prepare(output, Context())
+    assert show(q, card, "reviewQuestion") == front
+    assert show(output.answer_text, card, "reviewAnswer") == output.answer_text
+    output.question_text = q.replace("<i>", "<b>")
     output.answer_text = a
     prepare(output, Context())
+    assert show(output.question_text, card, "reviewQuestion") == output.question_text
+    assert show(a, card, "reviewAnswer") == back.removeprefix("<style></style>")
+    output.question_text = q
+    prepare(output, Context())
+    with monkeypatch.context() as patch:
+        patch.setattr(card_pitch.CardPitch, "show", lambda *args: 1 / 0)
+        assert show(q, card, "reviewQuestion") == q
+    hooks.profile_will_close[0]()
+    assert show(q, card, "reviewQuestion") == q
+    prepare(output, Context())
+    assert show(q, card, "reviewQuestion") == front
+    assert show(q, SimpleNamespace(), "reviewQuestion") == q
     monkeypatch.delattr(Context, "_partially_render")
     prepare(output, Context())
     assert show(q, card, "reviewQuestion") == q
@@ -340,6 +362,174 @@ def test_native_hooks_project_only_real_fields(
     prepare(output, Context())
     assert show(q, card, "reviewQuestion") == q
     hooks.profile_will_close[0]()
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_addon_html_around_native_fields(
+    tmp_path: Path, early: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+    data = tmp_path / "data"
+    DictionaryService(data).save_user_entry("文句", "もんく", (1,))
+    template = {"qfmt": "{{Ударение}}", "afmt": "{{FrontSide}}<hr id=answer>{{Ударение}}"}
+    card = SimpleNamespace(ord=0, template=lambda: template)
+    backend = SimpleNamespace(extract_av_tags=lambda **kw: SimpleNamespace(text=kw["text"]))
+
+    class Context:
+        _template = template
+
+        def card(self):
+            return card
+
+        def note(self):
+            return {"Ударение": QUERY}
+
+        def col(self):
+            return SimpleNamespace(_backend=backend)
+
+        def _partially_render(self):
+            q = self._template["qfmt"].replace("{{Ударение}}", QUERY)
+            a = self._template["afmt"].removeprefix("{{FrontSide}}").replace("{{Ударение}}", QUERY)
+            return SimpleNamespace(
+                qnodes=[q], anodes=[SimpleNamespace(field_name="FrontSide", filters=[]), a]
+            )
+
+    renderer = card_pitch.CardPitch()
+
+    def show(html: str, side: str = "reviewQuestion") -> str:
+        return card_pitch._render_side(html, card, side, renderer, default_config, lambda _: data)
+
+    answer = QUERY + "<hr id=answer>" + QUERY
+    status = '<br><span id="FSRS_status">D: 5<br>S: 2<br>R: 95%</span>'
+    output = SimpleNamespace(question_text=QUERY, answer_text=answer)
+    if early:
+        output.answer_text += status
+    card_pitch._prepare(output, Context())
+    if not early:
+        output.answer_text += status
+    front = show(QUERY)
+    assert len(_payloads(front)) == 1
+    assert show(front) == front
+    assert show(output.answer_text, "reviewAnswer") == front + "<hr id=answer>" + front + status
+    prefix = '<aside title="пример">もんく{文言}</aside>'
+    output.question_text = prefix + QUERY + "!"
+    card_pitch._prepare(output, Context())
+    assert show("<b>" + output.question_text + "</b>") == "<b>" + prefix + front + "!</b>"
+    foreign = card_pitch.pending_field("{別}", "{別}")
+    assert show(foreign + QUERY + foreign) == foreign + front + foreign
+    for left, right in (
+        ('<span data-atk-pitch-field="別">', "</span>"),
+        ("<!--", "-->"),
+        ('<i title="', '">'),
+        ("<script>", "</script>"),
+        ("<svg>", "</svg>"),
+        ("<style>", "</style>"),
+        ("<textarea>", "</textarea>"),
+        ("", QUERY),
+    ):
+        unsafe = left + QUERY + right
+        assert show(unsafe) == unsafe
+        output.question_text = unsafe
+        card_pitch._prepare(output, Context())
+        assert show(QUERY) == QUERY
+        output.question_text = QUERY
+        card_pitch._prepare(output, Context())
+
+
+def test_unsafe_slots_emit_confirm_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+    raw = QUERY
+    marked = card_pitch.pending_field(raw, raw)
+    card = SimpleNamespace(_atk_fields={False: (raw, marked)})
+    html = f'<span data-atk-pitch-field="別">{raw}</span>'
+    trace = Trace()
+    token = active_trace.set(trace)
+    try:
+        assert (
+            card_pitch._render_side(
+                html,
+                card,
+                "reviewQuestion",
+                card_pitch.CardPitch(),
+                default_config,
+                lambda _: tmp_path,
+            )
+            == html
+        )
+    finally:
+        active_trace.reset(token)
+    events = [json.loads(line) for line in trace.data.splitlines()]
+    assert [event["outcome"] for event in events if event["name"] == "confirm"] == ["unsafe"]
+
+
+def test_overlapping_side_and_insufficient_anchors() -> None:
+    assert card_pitch._unique("ababa", "aba") is None
+    assert card_pitch._unique("abc", "") is None
+    for raw in ("[[type:A]]", " [[type:A]] ", "[[type:A]][[type:B]]"):
+        assert card_pitch._confirmed_type_answer_side("ошибка", raw, raw) is None
+
+
+def test_native_media_and_typed_answer_with_external_html(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    DictionaryService(tmp_path).save_user_entry("文句", "もんく", (1,))
+    tr = SimpleNamespace(
+        studying_type_answer_unknown_field=lambda val: f"Нет поля {val}",
+        studying_please_run_toolsempty_cards=lambda: "Пустая карточка",
+    )
+    audio = '<a class="replay-button"><svg></svg></a>'
+    host = SimpleNamespace(
+        mw=SimpleNamespace(
+            prepare_card_text_for_display=lambda h: h.replace("[anki:play:q:0]", audio)
+        ),
+        tr=tr,
+    )
+    monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
+    renderer = card_pitch.CardPitch()
+    marked = card_pitch.pending_field(QUERY, QUERY)
+    pitch = renderer.show(marked, default_config(), tmp_path)
+
+    def show(html: str, template: str) -> str:
+        side = template.replace("@", QUERY), template.replace("@", marked)
+        card = SimpleNamespace(_atk_fields={True: side})
+        return card_pitch._render_side(
+            html, card, "reviewAnswer", renderer, default_config, lambda _: tmp_path
+        )
+
+    original = "[anki:play:q:0]" + QUERY
+    assert show(original + audio + QUERY, "[anki:play:q:0]@") == original + audio + pitch
+    layout = "<center><input id='typeans' type=text value='example' readonly='readonly'></center>"
+    assert (
+        show("!\n" + layout + "\n" + QUERY + "?", "\n[[type:Ввод]]\n@")
+        == "!\n" + layout + "\n" + pitch + "?"
+    )
+    for control in (
+        "\n<center>\n<input type=text id=typeans>\n</center>\n",
+        "",
+        "Нет поля Ввод",
+        "Пустая карточка",
+        "<center><input type=text id=typeans></center>",
+    ):
+        template = "[anki:play:q:0]@[[type:Ввод]]<br>"
+        html = "!" + audio + QUERY + control + "<br>?"
+        assert show(html, template) == "!" + audio + pitch + control + "<br>?"
+    template = "@[[type:Ввод]] \n<hr id=answer> @"
+    comparison = (
+        f'<hr id=answer>\n<div style="font-size: 15px"><code id=typeans>{QUERY}</code></div> \n '
+    )
+    html = "!" + QUERY + comparison + QUERY + "?"
+    assert show(html, template) == "!" + pitch + comparison + pitch + "?"
+    for changed in (
+        html + template.replace("@", QUERY),
+        html + " " + QUERY,
+        html.replace("<code", "<span"),
+        html.replace(QUERY + "</code>", marked + "</code>"),
+        html.replace("<hr", "чужой текст<hr"),
+        "<!--" + html + "-->",
+    ):
+        assert show(changed, template) == changed
 
 
 def test_prepare_uses_cloze_card_ordinal() -> None:
@@ -447,7 +637,7 @@ def test_unconfirmed_slots_leave_anki_output_untouched() -> None:
 
 @pytest.mark.parametrize(
     "replacement",
-    ("<center><input type=text id=typeans></center>", "<div>совпало</div>"),
+    ("<center><input type=text id=typeans></center>", "<code id=typeans>совпало</code>"),
 )
 def test_confirmed_side_matches_anki_type_answer_filter(
     monkeypatch: pytest.MonkeyPatch, replacement: str
@@ -474,7 +664,7 @@ def test_confirmed_side_keeps_separator_before_type_answer_comparison(
     front = "<p>поле на лицевой стороне</p>"
     raw = f"{front}[[type:Back]]{gap}{separator}{QUERY}"
     marked = f"{front}[[type:Back]]{gap}{separator}{card_pitch.pending_field(QUERY, QUERY)}"
-    comparison = "<div>совпало</div>"
+    comparison = "<code id=typeans>совпало</code>"
     html = f"{front}{separator}{comparison}{gap}{QUERY}"
     DictionaryService(tmp_path).save_user_entry("文句", "もんく", (1,))
 
@@ -515,6 +705,10 @@ def test_confirmed_side_rejects_ambiguous_type_answer_anchor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     host = SimpleNamespace(mw=SimpleNamespace(prepare_card_text_for_display=lambda html: html))
+    host.tr = SimpleNamespace(
+        studying_type_answer_unknown_field=lambda val: "нет",
+        studying_please_run_toolsempty_cards=lambda: "пусто",
+    )
     monkeypatch.setattr(card_pitch, "import_module", lambda _: host)
 
     assert (

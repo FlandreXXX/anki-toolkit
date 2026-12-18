@@ -33,6 +33,11 @@ from anki_toolkit.modules.pitch_accent.tones import Tone
 
 _SLOT = re.compile(r"{{([^{}]+)}}|<%([^%]+)%>")
 _TYPE_ANSWER = re.compile(r"\[\[type:.+?\]\]")
+_TYPE_INPUT = re.compile(
+    r"<center>\s*<input (?:type=text id=typeans|id='typeans' type=text)[^<>]*>\s*</center>"
+)
+_TYPE_CODE = "<code id=typeans>"
+_SEPARATOR = "<hr id=answer>"
 ASSET_NAMES = ("card-pitch.css", "card-pitch.js")
 _FIELD = re.compile(r'<span data-atk-pitch-field="([^"]*)">([^<]*)</span>')
 _LOG = logging.getLogger(__name__)
@@ -168,7 +173,8 @@ class _Slots(HTMLParser):
         self.close()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {
+        foreign = tag == "span" and any(name == "data-atk-pitch-field" for name, _ in attrs)
+        if foreign or tag in {
             "script",
             "style",
             "textarea",
@@ -238,12 +244,12 @@ def _requests(note: Any) -> set[str]:
     return result
 
 
-def _join_nodes(nodes: list[Any], front: str) -> str | None:
+def _join_nodes(nodes: list[Any], front: str | None) -> str | None:
     parts = []
     for node in nodes:
         if isinstance(node, str):
             parts.append(node)
-        elif node.field_name == "FrontSide" and not node.filters:
+        elif node.field_name == "FrontSide" and not node.filters and front is not None:
             parts.append(front)
         else:
             return None
@@ -291,26 +297,32 @@ def _project_sides(output: Any, context: Any, probe: Any, card: Any, token: str)
     # Повторный запуск чужих фильтров мог бы иметь побочные эффекты.
     partial = probe._partially_render()
     prepared = {}
-    front = ""
+    front = None
     for key, nodes in (("question_text", partial.qnodes), ("answer_text", partial.anodes)):
         text = _join_nodes(nodes, front)
         if text is None:
             _projection_event(key, "filter")
-            return
+            continue
         text = (
             context.col()
             ._backend.extract_av_tags(text=text, question_side=key == "question_text")
             .text
         )
-        raw = getattr(output, key)
-        if text.replace(token, "") != raw:
+        # FrontSide собирается до card_did_render, без вставок обработчиков вопроса.
+        if key == "question_text":
+            front = text
+        raw = text.replace(token, "")
+        actual = getattr(output, key)
+        start = _unique(actual, raw)
+        if start is None:
             _projection_event(key, "mismatch")
-            return
+            continue
         marked = _project(text, raw, token)
-        _projection_event(key, "marked" if marked != raw else "unresolved")
-        if marked != raw:
+        if marked != raw and _safe_slots(actual, start, raw, marked):
+            _projection_event(key, "marked")
             prepared[key == "answer_text"] = (raw, marked)
-        front = text
+        else:
+            _projection_event(key, "unresolved")
     card._atk_fields = prepared
 
 
@@ -478,79 +490,108 @@ class CardPitch:
         return _readings_html(result.readings or _fallback(field, readable), config.display)
 
 
-def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
-    if html.endswith(raw):
-        return raw, marked
-    try:
-        prepare_text = import_module("aqt").mw.prepare_card_text_for_display
-        raw, marked = prepare_text(raw), prepare_text(marked)
-    except Exception:
-        _LOG.exception("Не удалось сопоставить HTML карточки Anki.")
+def _unique(html: str, fragment: str) -> int | None:
+    start = html.find(fragment)
+    if not fragment or start < 0 or html.rfind(fragment) != start:
         return None
-    if html.endswith(raw):
-        return raw, marked
+    return start
+
+
+def _safe_slots(html: str, start: int, raw: str, marked: str) -> bool:
+    # Проверяем позиции в полном окружении, не передавая чужую разметку рендереру.
+    token = uuid4().hex
+    probe, count = _FIELD.subn(token, marked)
+    if not count or _FIELD.sub(lambda match: unescape(match[2]), marked) != raw:
+        return False
+    document = html[:start] + probe + html[start + len(raw) :]
+    return len(_Slots(document, token).positions) == count
+
+
+def _confirmed_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
+    if raw != html:
+        try:
+            prepare_text = import_module("aqt").mw.prepare_card_text_for_display
+            raw, marked = prepare_text(raw), prepare_text(marked)
+        except Exception:
+            _LOG.exception("Не удалось сопоставить HTML карточки Anki.")
+            return None
+    if raw in html:
+        if _TYPE_ANSWER.search(raw) and (_TYPE_INPUT.search(html) or _TYPE_CODE in html):
+            return None
+        return (raw, marked) if _unique(html, raw) is not None else None
     return _confirmed_type_answer_side(html, raw, marked)
+
+
+def _comparison(html: str) -> str | None:
+    left, _, rest = html.partition(_TYPE_CODE)
+    body, end, right = rest.partition("</code>")
+    if not end or html.count(_TYPE_CODE) != 1:
+        return None
+    if re.search(r"<(?!br>|span (?:class=type(?:Good|Bad|Missed)|id=typearrow)>|/span>)", body):
+        return None
+    code = _TYPE_CODE + body + end
+    wrapper = re.search(r'\n<div style="[^"<>]*">$', left)
+    if wrapper and right.startswith("</div>"):
+        return wrapper.group() + code + "</div>"
+    return code
+
+
+def _type_replacement(html: str, marker: str) -> str | None:
+    if control := _TYPE_INPUT.search(html):
+        if _TYPE_CODE in html or _TYPE_INPUT.search(html, control.end()):
+            return None
+        # В reviewer переносы входят в замену, в редакторе шаблонов принадлежат шаблону.
+        if control.group().startswith("<center>\n"):
+            return "\n" + control.group() + "\n"
+        return control.group()
+    if _TYPE_CODE in html:
+        return _comparison(html)
+    if "id=typeans" in html or "id='typeans'" in html:
+        return None
+    # В предпросмотре и для пустого ответа Anki убирает маркер целиком.
+    tr = import_module("aqt.reviewer").tr
+    field = marker.removeprefix("[[type:").removesuffix("]]").split(":")[-1]
+    for warning in (
+        tr.studying_type_answer_unknown_field(val=field),
+        tr.studying_please_run_toolsempty_cards(),
+    ):
+        if warning in html:
+            return warning
+    return ""
+
+
+def _unique_anchors(html: str, before: str, after: str, replacement: str) -> bool:
+    left, _, right = html.partition(replacement)
+    before, after = before.strip(), after.strip()
+    return (not before or _unique(left, before) is not None) and (
+        not after or _unique(right, after) is not None
+    )
 
 
 def _confirmed_type_answer_side(html: str, raw: str, marked: str) -> tuple[str, str] | None:
     match = _TYPE_ANSWER.search(raw)
-    marked_match = _TYPE_ANSWER.search(marked)
-    if match is None or marked_match is None or marked_match.group() != match.group():
+    if not match or _TYPE_ANSWER.search(raw, match.end()):
         return None
-    before, after = raw[: match.start()], raw[match.end() :]
-    if not html.endswith(after):
-        return _confirmed_side_with_moved_answer_separator(
-            html, before, after, marked, marked_match
-        )
-    end = len(html) - len(after) if after else len(html)
-    if before:
-        start = html.find(before, 0, end)
-        if start < 0 or html.find(before, start + len(before), end) >= 0:
+    marker = match.group()
+    before, after = raw.split(marker)
+    if not (before.strip() or after.strip()) or marked.count(marker) != 1:
+        return None
+    replacement = _type_replacement(html, marker)
+    if replacement is None:
+        return None
+    gap, found, tail = after.partition(_SEPARATOR)
+    if found and not gap.strip() and _TYPE_CODE in replacement:
+        if html.count(_SEPARATOR) != 1 or _SEPARATOR in tail:
             return None
-        replacement = html[start + len(before) : end]
-    else:
-        replacement = html[:end]
-    raw = before + replacement + after
-    marked = marked[: marked_match.start()] + replacement + marked[marked_match.end() :]
-    return (raw, marked) if html.endswith(raw) else None
-
-
-def _confirmed_side_with_moved_answer_separator(
-    html: str,
-    before: str,
-    after: str,
-    marked: str,
-    marked_match: re.Match[str],
-) -> tuple[str, str] | None:
-    separator = "<hr id=answer>"
-    marked_after = marked[marked_match.end() :]
-    gap, found, rest = after.partition(separator)
-    if (
-        not found
-        or gap.strip()
-        or separator in rest
-        or not marked_after.startswith(gap + separator)
-    ):
+        raw = raw.replace(marker + gap + found, found + marker + gap)
+        marked = marked.replace(marker + gap + found, found + marker + gap)
+        after = gap + tail
+    if replacement and not _unique_anchors(html, before, after, replacement):
         return None
-    tail = gap + rest
-    if tail and not html.endswith(tail):
+    raw = raw.replace(marker, replacement)
+    if _unique(html, raw) is None:
         return None
-    end = len(html) - len(tail) if tail else len(html)
-    if before:
-        start = html.find(before, 0, end)
-        if start < 0 or html.find(before, start + len(before), end) >= 0:
-            return None
-    else:
-        start = 0
-    separator_start = html.find(separator, start + len(before), end)
-    if separator_start < 0 or (before and separator_start != start + len(before)):
-        return None
-    if html.find(separator, separator_start + len(separator), end) >= 0:
-        return None
-    replacement = html[start + len(before) : end]
-    raw = html[start:]
-    marked = marked[: marked_match.start()] + replacement + marked_after.replace(separator, "", 1)
-    return (raw, marked) if html.endswith(raw) else None
+    return raw, marked.replace(marker, replacement)
 
 
 def _render_side(
@@ -572,12 +613,17 @@ def _render_side(
             trace.event("card", "confirm", "incompatible", source="anki")
         return html
     raw, marked = confirmed
+    start = html.index(raw)
+    if not _safe_slots(html, start, raw, marked):
+        if trace := active_trace.get():
+            trace.event("card", "confirm", "unsafe", source="anki")
+        return html
     try:
         config = get_config()
     except (ConfigError, ValueError):
         _LOG.exception("Не удалось прочитать настройки рендера карточки.")
         return html
-    return html.removesuffix(raw) + renderer.show(marked, config, get_path(config))
+    return html[:start] + renderer.show(marked, config, get_path(config)) + html[start + len(raw) :]
 
 
 def register(
@@ -588,22 +634,30 @@ def register(
 ) -> None:
     hooks = import_module("anki.hooks")
     gui = import_module("aqt.gui_hooks")
-    contexts = (
-        import_module("aqt.reviewer").Reviewer,
-        import_module("aqt.browser.previewer").Previewer,
-        import_module("aqt.clayout").CardLayout,
-    )
     renderer = CardPitch()
+    profile = object()
+
+    def close_profile() -> None:
+        nonlocal profile
+        profile = object()
+        renderer.clear()
 
     def prepare(output: Any, context: Any) -> None:
         try:
+            context.card()._atk_profile = profile
             _prepare(output, context)
         except Exception:
             _LOG.exception("Не удалось определить позиции полей Anki.")
 
     def show(html: str, card: Any, context: str) -> str:
         with lifetime.use() as allowed:
-            return render(html, card, context) if allowed else html
+            if not allowed or getattr(card, "_atk_profile", None) is not profile:
+                return html
+            try:
+                return render(html, card, context)
+            except Exception:
+                _LOG.exception("Не удалось отобразить ударение на карточке Anki.")
+                return html
 
     def render(html: str, card: Any, context: str) -> str:
         if trace := active_trace.get():
@@ -621,6 +675,19 @@ def register(
                 return result
         return _render_side(html, card, context, renderer, get_config, get_path)
 
+    _register_assets(gui, asset_url, assets)
+    hooks.card_did_render.append(prepare)
+    gui.card_will_show.append(show)
+    gui.profile_will_close.append(close_profile)
+
+
+def _register_assets(gui: Any, asset_url: str, assets: Path) -> None:
+    contexts = (
+        import_module("aqt.reviewer").Reviewer,
+        import_module("aqt.browser.previewer").Previewer,
+        import_module("aqt.clayout").CardLayout,
+    )
+
     def load_assets(content: Any, context: Any) -> None:
         with lifetime.use() as allowed:
             if (
@@ -632,7 +699,4 @@ def register(
                 content.css.append(f"{asset_url}/{css}")
                 content.js.append(f"{asset_url}/{js}")
 
-    hooks.card_did_render.append(prepare)
-    gui.card_will_show.append(show)
     gui.webview_will_set_content.append(load_assets)
-    gui.profile_will_close.append(renderer.clear)
