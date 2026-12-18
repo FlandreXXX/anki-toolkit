@@ -551,7 +551,7 @@ jobs:
         run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '24.24.0'
+          node-version: '26.15.0'
           package-manager-cache: false
       - id: prepare
         env:
