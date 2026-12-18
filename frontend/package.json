@@ -2,7 +2,7 @@
   "name": "anki-toolkit-configuration",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.27.0",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "vite build && vite build --mode card-pitch",
     "check": "svelte-check --tsconfig ./tsconfig.json"
