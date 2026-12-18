@@ -449,6 +449,7 @@ def test_fetch_stops_waiting_for_stalled_dns(
 ) -> None:
     monkeypatch.setattr(network, "TIMEOUT", 2 if cancel else 0.2)
     for attempt in range(1, 6):
+        before = len(stalled_dns)
         operation = Operation(
             cancelled=(lambda expected=attempt: len(stalled_dns) >= expected) if cancel else None
         )
@@ -457,8 +458,11 @@ def test_fetch_stops_waiting_for_stalled_dns(
         with pytest.raises(DictionaryError) as failure:
             transport.fetch("https://dictionary.example/", target, 10, operation)
         assert failure.value.kind == (ErrorKind.CANCELLED if cancel else ErrorKind.NETWORK)
-        assert len(stalled_dns) == attempt
-        assert stalled_dns[-1].returncode is not None
+        # При медленном старте Python-воркера продукт штатно переходит к системному
+        # резолверу, поэтому за попытку может появиться больше одного процесса.
+        started = stalled_dns[before:]
+        assert started
+        assert all(process.returncode is not None for process in started)
 
 
 def test_fetch_aborts_transfer_when_interrupted(

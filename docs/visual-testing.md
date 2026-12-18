@@ -79,7 +79,7 @@ Chromium снимает кадр через Playwright после ответа �
 ```sh
 uv run --group visual python -m tests.e2e.visual compare \
   --before "$out/appearance-dark.png" --after "$second/appearance-dark.png" --output "$comparison"
-uv run --group visual pytest tests/benchmarks/test_visual_benchmarks.py --benchmark-only \
+uv run --group visual pytest -n 0 tests/benchmarks/test_visual_benchmarks.py --benchmark-only \
   --benchmark-json="$reports/visual-benchmarks.json"
 ```
 

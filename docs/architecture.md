@@ -132,7 +132,7 @@ Anki: [Anki Add-on Folders](https://addon-docs.ankiweb.net/addon-folders.html).
 | Группа | Содержимое | Состояние |
 | --- | --- | --- |
 | Зависимости времени исполнения ядра | Только стандартная библиотека | Действует |
-| Зависимости разработки (`dev`) | `ruff`, `pyright`, `pytest`, `pytest-benchmark` | Действует |
+| Зависимости разработки (`dev`) | `ruff`, `pyright`, `pytest`, `pytest-benchmark`, `pytest-xdist` | Действует |
 | Зависимости стенда визуальной проверки | Playwright, Pillow | Группа `visual`, для запуска дополнения не нужны |
 | Зависимость времени исполнения словарной области | `jsonschema` | Действует |
 

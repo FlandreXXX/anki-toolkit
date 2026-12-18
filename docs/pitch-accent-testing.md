@@ -173,6 +173,8 @@ Kanjium и пользовательских записей, границы мо�
 
 Бенчмарки запускаются отдельно с `--benchmark-only`; без этого флага они пропускаются. `pytest-benchmark` измеряет операции Pitch Accent и Kanjium, импорт,
 перестроение и чтение JMdict, анализ одного и нескольких чтений и пакет колоды.
+Обычный pytest по умолчанию запускается на восьми процессах xdist; для замеров
+передавайте `-n 0`, иначе `pytest-benchmark` отключит замеры при активном xdist.
 Отдельный замер `tests/benchmarks/test_cli_benchmarks.py` измеряет разбор
 диагностики argparse на нескольких размерах входа и словарных артефактов не требует.
 Изменяющие операции получают отдельное начальное состояние для каждого раунда.
@@ -187,7 +189,7 @@ Kanjium и пользовательских записей, границы мо�
 замеры импорта и перестроения.
 
 ```sh
-uv run pytest tests/benchmarks --benchmark-only \
+uv run pytest -n 0 tests/benchmarks --benchmark-only \
   --pitch-benchmark-archive "$kanjium" --pitch-benchmark-jmdict "$jmdict" \
   --pitch-benchmark-deck "$reports/desktop-inputs.json" \
   --benchmark-json="$reports/benchmark.json"
@@ -203,7 +205,7 @@ uv run pytest tests/benchmarks --benchmark-only \
 Продукт 0.16.7 (`bf4942f4a009b4d230a8ec88a6febd55f348c3a5`), Windows 11, Ryzen 7 5800X3D, Python 3.15.2, SQLite 3.53.4, pytest-benchmark 5.3.1. Локальный запуск без контейнера и покрытия. Для повторения подставьте пути к тем же архивам.
 
 ```sh
-uv run --no-sync pytest tests/benchmarks/test_dictionary_benchmarks.py tests/benchmarks/test_jmdict_benchmarks.py --benchmark-only --pitch-benchmark-archive "$kanjium" --pitch-benchmark-jmdict "$jmdict"
+uv run --no-sync pytest -n 0 tests/benchmarks/test_dictionary_benchmarks.py tests/benchmarks/test_jmdict_benchmarks.py --benchmark-only --pitch-benchmark-archive "$kanjium" --pitch-benchmark-jmdict "$jmdict"
 ```
 
 | Вход | Байты | SHA-256 |

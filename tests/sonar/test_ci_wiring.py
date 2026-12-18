@@ -109,6 +109,8 @@ def test_chromium_runs_both_isolated_pages_and_capture(workflow: dict) -> None:
         "run",
         "--no-sync",
         "pytest",
+        "-n",
+        "auto",
         "tests/test_visual_browser.py",
         "tests/test_visual_capture.py",
     ]
@@ -270,7 +272,7 @@ def test_coverage_producers_and_validation_use_the_configured_paths(workflow: di
 
     assert command(sync) == ROOT_SYNC
     assert sorted(command(tests)[len(pytest_command) :]) == sorted(
-        ["--cov=anki_toolkit", "--cov-branch", "--cov-report=xml"]
+        ["-n", "auto", "--cov=anki_toolkit", "--cov-branch", "--cov-report=xml"]
     )
     assert command(validate) == shlex.split(PRODUCER_VALIDATOR)
 
@@ -297,6 +299,22 @@ def test_coverage_producers_and_validation_use_the_configured_paths(workflow: di
     assert sonar["sonar.python.coverage.reportPaths"] == PYTHON_REPORT.as_posix()
     assert sonar["sonar.javascript.lcov.reportPaths"] == FRONTEND_REPORT.as_posix()
     assert FRONTEND_REPORT.name == "lcov.info"
+
+
+def test_pytest_uses_xdist_eight_locally_and_auto_in_ci(workflow: dict) -> None:
+    settings = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    addopts = shlex.split(settings["tool"]["pytest"]["ini_options"]["addopts"])
+    assert addopts[addopts.index("-n") :] == ["-n", "8"]
+    runs = [
+        shlex.split(line)
+        for job in workflow["jobs"].values()
+        for step in job["steps"]
+        for line in step.get("run", "").splitlines()
+        if line.lstrip().startswith("uv run ") and " pytest" in line
+    ]
+    assert len(runs) == 4
+    for args in runs:
+        assert args[args.index("pytest") + 1 : args.index("pytest") + 3] == ["-n", "auto"]
 
 
 def test_node_version_is_shared_between_checks_and_coverage(workflow: dict) -> None:

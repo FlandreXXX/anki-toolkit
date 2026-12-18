@@ -20,7 +20,7 @@ pnpm --dir frontend check
 pnpm --dir frontend build
 ```
 
-`uv sync` создаёт `.venv`, устанавливает проект в режиме разработки, группу зависимостей разработки (Ruff, Pyright, pytest и pytest-benchmark) и при `--group visual` Playwright/Pillow. Сборка Vite создаёт ресурсы `src/anki_toolkit/resources/configuration/`. Редактируйте исходники в `frontend/src/`, не сгенерированный бандл.
+`uv sync` создаёт `.venv`, устанавливает проект в режиме разработки, группу зависимостей разработки (Ruff, Pyright, pytest, pytest-benchmark и pytest-xdist) и при `--group visual` Playwright/Pillow. Сборка Vite создаёт ресурсы `src/anki_toolkit/resources/configuration/`. Редактируйте исходники в `frontend/src/`, не сгенерированный бандл.
 
 ## Где начать изменение
 
@@ -44,6 +44,8 @@ uv run --no-sync ruff check
 uv run --no-sync pyright
 uv run --no-sync pytest
 ```
+
+Обычный pytest по умолчанию запускается на восьми процессах xdist; CI передаёт `-n auto`. Для последовательного запуска и бенчмарков используйте `-n 0`.
 
 Для обычного pytest нужны Node и зависимости из `pnpm --dir frontend install --frozen-lockfile`. Команда `node --enable-source-maps tests/bridge.mjs` отдельно проверяет ответы хоста, повторные запросы и смену ревизии словарей. Она выводит команды из дерева TypeScript, которые pytest сверяет с диспетчеризацией Python. В LCOV строки моста и `AnalysisQuery` сопоставляются с исходниками через карты TypeScript и Svelte.
 

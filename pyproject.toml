@@ -36,6 +36,7 @@ dev = [
   "pytest==9.2.0",
   "pytest-benchmark==5.3.1",
   "pytest-cov==7.1.0",
+  "pytest-xdist==3.9.0",
   "pyyaml==6.0.5",
   "ruff==0.17.7",
 ]
@@ -85,7 +86,8 @@ include = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# Локально тесты идут на восьми процессах; CI переопределяет это через -n auto.
+addopts = "-q -n 8"
 
 # Покрытие снимается только по требованию (`--cov=anki_toolkit`), а не каждым
 # прогоном: обычные проверки не должны платить за инструментацию, а бенчмарки —
