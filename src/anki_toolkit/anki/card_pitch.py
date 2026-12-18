@@ -632,11 +632,6 @@ def register(
 ) -> None:
     hooks = import_module("anki.hooks")
     gui = import_module("aqt.gui_hooks")
-    contexts = (
-        import_module("aqt.reviewer").Reviewer,
-        import_module("aqt.browser.previewer").Previewer,
-        import_module("aqt.clayout").CardLayout,
-    )
     renderer = CardPitch()
     profile = object()
 
@@ -653,11 +648,11 @@ def register(
             _LOG.exception("Не удалось определить позиции полей Anki.")
 
     def show(html: str, card: Any, context: str) -> str:
-        if getattr(card, "_atk_profile", None) is not profile:
-            return html
         with lifetime.use() as allowed:
+            if not allowed or getattr(card, "_atk_profile", None) is not profile:
+                return html
             try:
-                return render(html, card, context) if allowed else html
+                return render(html, card, context)
             except Exception:
                 _LOG.exception("Не удалось отобразить ударение на карточке Anki.")
                 return html
@@ -678,6 +673,19 @@ def register(
                 return result
         return _render_side(html, card, context, renderer, get_config, get_path)
 
+    _register_assets(gui, asset_url, assets)
+    hooks.card_did_render.append(prepare)
+    gui.card_will_show.append(show)
+    gui.profile_will_close.append(close_profile)
+
+
+def _register_assets(gui: Any, asset_url: str, assets: Path) -> None:
+    contexts = (
+        import_module("aqt.reviewer").Reviewer,
+        import_module("aqt.browser.previewer").Previewer,
+        import_module("aqt.clayout").CardLayout,
+    )
+
     def load_assets(content: Any, context: Any) -> None:
         with lifetime.use() as allowed:
             if (
@@ -689,7 +697,4 @@ def register(
                 content.css.append(f"{asset_url}/{css}")
                 content.js.append(f"{asset_url}/{js}")
 
-    hooks.card_did_render.append(prepare)
-    gui.card_will_show.append(show)
     gui.webview_will_set_content.append(load_assets)
-    gui.profile_will_close.append(close_profile)
