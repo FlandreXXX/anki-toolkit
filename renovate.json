@@ -27,7 +27,7 @@
   ],
   "osvVulnerabilityAlerts": true,
   "toolSettings": {
-    "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
+    "minimumReleaseAgeExcludeSecurityUpdates": true
   },
   "packageRules": [
     {
