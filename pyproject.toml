@@ -30,7 +30,7 @@ Issues = "https://github.com/FlandreXXX/anki-toolkit/issues"
 anki-toolkit = "anki_toolkit.cli.main:main"
 
 [dependency-groups]
-build = ["hatchling==1.33.0", "editables==0.5"]
+build = ["hatchling==1.33.0", "editables==0.6"]
 dev = [
   "pyright==1.1.414",
   "pytest==9.2.0",
