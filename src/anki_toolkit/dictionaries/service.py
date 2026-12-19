@@ -1230,9 +1230,9 @@ def _digest(value: object) -> str | None:
 
 def _newer_revision(current: str, latest: str) -> bool:
     # Yomitan сравнивает равноразмерные числовые версии по компонентам, остальные как строки JS.
-    numeric = r"(?a)\d+(?:\.\d+)*"
+    numeric = r"\d+(?:\.\d+)*"
     if current.count(".") == latest.count(".") and all(
-        re.fullmatch(numeric, value) for value in (current, latest)
+        re.fullmatch(numeric, value, re.ASCII) for value in (current, latest)
     ):
         left, right = (
             tuple((len(part), part) for part in (token.lstrip("0") for token in value.split(".")))

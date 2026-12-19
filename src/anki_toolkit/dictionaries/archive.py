@@ -130,7 +130,7 @@ def _validator(name: str) -> Any:
     )
     return validators.extend(
         Draft7Validator,
-        {"oneOf": _one_of, "anyOf": _any_of},
+        {"oneOf": _one_of},
         type_checker=checker,
     )(schema)
 
@@ -218,6 +218,10 @@ def _discard(errors: list[ValidationError]) -> None:
 def _one_of(
     validator: Any, branches: list[Any], instance: Any, schema: Any
 ) -> Iterator[ValidationError]:
+    # Повторяет oneOf из jsonschema 4.26.0, но освобождает ошибки, накопленные до
+    # успешной ветви: библиотека отбрасывает их, не разрывая связи parent, и они
+    # остаются циклами до сборки мусора. Английские сообщения и порядок проверки
+    # сохранены для совместимости с jsonschema; наружу они не выводятся.
     subschemas = enumerate(branches)
     failures: list[ValidationError] = []
     for index, subschema in subschemas:
@@ -241,22 +245,6 @@ def _one_of(
         more_valid.append(first_valid)
         reprs = ", ".join(repr(each) for each in more_valid)
         yield ValidationError(f"{instance!r} is valid under each of {reprs}")
-
-
-def _any_of(
-    validator: Any, branches: list[Any], instance: Any, schema: Any
-) -> Iterator[ValidationError]:
-    failures: list[ValidationError] = []
-    for index, subschema in enumerate(branches):
-        errors = list(validator.descend(instance, subschema, schema_path=index))
-        if not errors:
-            _discard(failures)
-            return
-        failures.extend(errors)
-    yield ValidationError(
-        f"{instance!r} is not valid under any of the given schemas",
-        context=failures,
-    )
 
 
 @cache
@@ -300,6 +288,9 @@ def _bank_error(name: str, value: Any) -> Any:
 def _detach_errors(error: ValidationError) -> None:
     # jsonschema хранит детей и в context, и в args. Разрываем обратные ссылки,
     # сохраняя абсолютные пути в причине исключения и её вложенных ошибках.
+    # path и relative_path (как и schema_path с relative_schema_path) делят один
+    # deque, поэтому у оставленной причины относительные пути тоже станут полными.
+    error.parent = None
     for child in error.context:
         child.path.extendleft(reversed(error.path))
         child.schema_path.extendleft(reversed(error.schema_path))
@@ -353,7 +344,7 @@ def parse_stored_pitch(data: str) -> Pitch:
     value = read_json(data.encode("utf-8"), "индекс")
     error = next(_pitch_validator().iter_errors(value), None)
     if error is not None:
-        _detach_errors(error)
+        _release(error)
     if error is not None or not _valid_position(value):
         raise _invalid("Некорректный акцент в индексе.")
     return cast(Pitch, value)

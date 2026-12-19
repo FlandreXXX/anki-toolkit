@@ -224,7 +224,7 @@ def test_invalid_stored_pitch_releases_error_tree(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.usefixtures("disabled_gc")
-def test_discarded_one_of_errors_release_error_tree() -> None:
+def test_discarded_one_of_errors_are_released() -> None:
     rows = [["語", "pitch", {"reading": "ご", "frequency": 2}]]
     before = _live(ValidationError)
     for _ in range(4):
