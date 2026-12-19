@@ -387,7 +387,9 @@ def inspect_window(manager):
                 dialog.done(0)
 
     record_phase("window-open")
-    qt.QTimer.singleShot(2400, capture)
+    # Таймер сработает после входа configAction в модальный цикл exec(),
+    # а готовность содержимого проверит check_window.
+    qt.QTimer.singleShot(0, capture)
     manager.configAction(package)()
     record_phase("window-closed")
     if failures:

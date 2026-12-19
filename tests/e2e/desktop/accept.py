@@ -7,10 +7,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,6 +24,7 @@ WRITE_PRIORITY = "jmdict,user,sample"
 NAME = "Проверка"
 CHILD_METADATA = "child.json"
 CHILD_STAGE = "aqt"
+_ECHO_LOCK = Lock()
 # Имя файла задано и здесь: скрипт исполняется отдельным процессом до импорта aqt.
 LAUNCH = """\
 import faulthandler, json, sys
@@ -529,14 +533,15 @@ def run(
             (root / name).unlink(missing_ok=True)
 
     def echo(capture: Path) -> None:
-        for path, stream in (
-            (capture / "stdout.txt", sys.stdout),
-            (capture / "stderr.txt", sys.stderr),
-        ):
-            text = path.read_text("utf-8", errors="replace")
-            if text:
-                stream.write(text)
-                stream.flush()
+        with _ECHO_LOCK:
+            for path, stream in (
+                (capture / "stdout.txt", sys.stdout),
+                (capture / "stderr.txt", sys.stderr),
+            ):
+                text = path.read_text("utf-8", errors="replace")
+                if text:
+                    stream.write(text)
+                    stream.flush()
 
     def save(
         error: BaseException,
@@ -729,6 +734,51 @@ def check_compatibility(low: int, current: int) -> None:
         assert not addons.AddonMeta.compatible(meta)
 
 
+def _run_pair(
+    case: Case,
+    candidate: Path,
+    *,
+    minimum: bool,
+    low: int,
+    current: int,
+    candidate_version: str,
+    source_executable: str,
+    target_executable: str | None,
+    diagnostics: Path,
+) -> None:
+    diagnostics.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        jobs = []
+        for remote in (True, False):
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="Приёмка Anki ")))
+            plan = build_plan(
+                case,
+                candidate,
+                root,
+                minimum=minimum,
+                low=low,
+                current=current,
+                server=remote,
+                candidate_version=candidate_version,
+            )
+            jobs.append((root, plan, remote))
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = [
+                pool.submit(
+                    run,
+                    root,
+                    plan,
+                    remote,
+                    source_executable=source_executable,
+                    target_executable=target_executable,
+                    diagnostics=diagnostics,
+                )
+                for root, plan, remote in jobs
+            ]
+            for future in futures:
+                future.result()
+
+
 def main(args):
     if len(args) == 1:
         minimum, target = False, None
@@ -767,34 +817,25 @@ def main(args):
                 flush=True,
             )
     target_available = (target is not None) if minimum else (low < current)
-    for case in plan_cases(
+    cases = plan_cases(
         previous,
         low=low,
         current=current,
         minimum=minimum,
         target_available=target_available,
-    ):
-        for remote in (True, False):
-            with tempfile.TemporaryDirectory(prefix="Приёмка Anki ") as directory:
-                root = Path(directory)
-                plan = build_plan(
-                    case,
-                    candidate,
-                    root,
-                    minimum=minimum,
-                    low=low,
-                    current=current,
-                    server=remote,
-                    candidate_version=build.version(),
-                )
-                run(
-                    root,
-                    plan,
-                    remote,
-                    source_executable=sys.executable,
-                    target_executable=target,
-                    diagnostics=diagnostics,
-                )
+    )
+    for case in cases:
+        _run_pair(
+            case,
+            candidate,
+            minimum=minimum,
+            low=low,
+            current=current,
+            candidate_version=build.version(),
+            source_executable=sys.executable,
+            target_executable=target,
+            diagnostics=diagnostics,
+        )
 
 
 if __name__ == "__main__":
