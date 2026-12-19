@@ -4,7 +4,6 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -733,27 +732,47 @@ def test_locale_setup_failure_is_reported_for_the_scenario(tmp_path, monkeypatch
 def test_modes_run_concurrently_in_isolated_profiles(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    roots: list[Path] = []
+    candidate = make_archive(tmp_path / "candidate.ankiaddon", 260905, 261100)
+    profiles: list[tuple[Path, str | None]] = []
+    launches: list[tuple[Path, str, str, str]] = []
+    roots: set[Path] = set()
     modes: list[bool] = []
     barrier = threading.Barrier(2)
+    lock = threading.Lock()
 
-    def build_plan(_case, _archive, root, *, server, **_options):
-        return SimpleNamespace(root=root, server=server)
+    def profile(executable, root, *, locale, theme, **_options):
+        with lock:
+            profiles.append((root, theme))
 
-    def run(root, plan, server, **_options):
-        assert plan.root == root
-        assert plan.server is server
-        roots.append(root)
+    def launch(command, *, cwd, env, **_options):
+        first = False
+        with lock:
+            if cwd not in roots:
+                roots.add(cwd)
+                first = True
+            launches.append(
+                (cwd, env["TOOLKIT_ID"], env["TOOLKIT_FRAME"], env["ANKI_SINGLE_INSTANCE_KEY"])
+            )
+        if first:
+            barrier.wait(timeout=5)
+        Path(env["TOOLKIT_RESULT"]).write_text("ok", "utf8")
+        with ZipFile(env["TOOLKIT_ARCHIVE"]) as archive:
+            archive.extractall(cwd / "addons21" / env["TOOLKIT_ID"])
+        return subprocess.CompletedProcess(command, 0)
+
+    original_run = accept.run
+
+    def run(root, plan, server, **options):
         modes.append(server)
-        barrier.wait(timeout=5)
-        assert root.is_dir()
+        return original_run(root, plan, server, **options)
 
-    monkeypatch.setattr(accept, "build_plan", build_plan)
+    monkeypatch.setattr(accept, "profile_argument", profile)
     monkeypatch.setattr(accept, "run", run)
+    monkeypatch.setattr(accept.subprocess, "run", launch)
     diagnostics = tmp_path / "diagnostics"
     accept._run_pair(
-        accept.Case("full", None),
-        tmp_path / "candidate.ankiaddon",
+        accept.Case("upgrade", candidate),
+        candidate,
         minimum=False,
         low=260905,
         current=261100,
@@ -762,8 +781,16 @@ def test_modes_run_concurrently_in_isolated_profiles(
         target_executable=None,
         diagnostics=diagnostics,
     )
-    assert len(roots) == 2
-    assert len(set(roots)) == 2
     assert set(modes) == {True, False}
+    assert len(roots) == 2
+    assert {root for root, _ in profiles} == roots
+    assert {"dark", "light"} <= {theme for _, theme in profiles}
+    assert {installed for _, installed, _, _ in launches} == {
+        "12345678",
+        "anki_toolkit_local",
+    }
+    assert len({frame for _, _, frame, _ in launches}) == len(launches) == 6
+    assert len({Path(frame).parent for _, _, frame, _ in launches}) == 2
+    assert len({key for _, _, _, key in launches}) == len(launches)
     assert all(not root.exists() for root in roots)
     assert diagnostics.is_dir()
