@@ -33,6 +33,7 @@ STYLE = {
 ADVANCE = 20.0
 INK = {"top": 0.0, "bottom": 30.0}
 SCRIPT = Path(__file__).parent / "contour_geometry.mjs"
+NAN = {"$nan": True}
 
 
 def box(left: float, right: float, margin: float = 1.0) -> dict:
@@ -332,20 +333,28 @@ def test_small_padding_leaves_larger_corner_only_when_glyphs_allow_it() -> None:
             )
 
 
-@pytest.mark.parametrize("field", ["bottom", "right"])
-def test_nan_extent_rejects_contour(field: str) -> None:
-    bounds = boxes(1)
+@pytest.mark.parametrize(
+    ("count", "path"),
+    [
+        (1, ("ink", "bottom")),
+        (1, ("boxes", 0, "right")),
+        (2, ("boxes", 1, "right")),
+        (2, ("boxes", 1, "left")),
+        (2, ("boxes", 1, "ink", "right")),
+        (2, ("boxes", 1, "ink", "bottom")),
+    ],
+)
+def test_nan_extent_rejects_contour(count: int, path: tuple[str | int, ...]) -> None:
+    bounds = boxes(count)
     ink = dict(INK)
-    target: dict = ink if field == "bottom" else bounds[0]
-    target[field] = "NaN"
-    assert (
-        run(
-            {
-                "boxes": bounds,
-                "ink": ink,
-                "input": {"morae": ["あ"], "tones": ["H"], "following": None},
-                "style": STYLE,
-            }
-        )
-        is None
-    )
+    payload = {
+        "boxes": bounds,
+        "ink": ink,
+        "input": {"morae": ["ま", "ゆ"][:count], "tones": list("HL"[:count]), "following": None},
+        "style": STYLE,
+    }
+    target: Any = payload
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = NAN
+    assert run(payload) is None

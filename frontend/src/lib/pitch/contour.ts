@@ -79,6 +79,13 @@ const TAIL = 0.5;
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+const finiteBox = (box: MoraBox) =>
+  Number.isFinite(box.left) &&
+  Number.isFinite(box.right) &&
+  Number.isFinite(box.ink.left) &&
+  Number.isFinite(box.ink.right) &&
+  Number.isFinite(box.ink.top) &&
+  Number.isFinite(box.ink.bottom);
 
 export const CORNER_CLEARANCE = 1;
 
@@ -116,7 +123,11 @@ export function contourLayout(
   if (tones.length !== morae.length) return null;
   if (tones.some((tone) => tone !== 'H' && tone !== 'L')) return null;
   const lastBox = boxes.at(-1);
-  const hasArea = ink.bottom > ink.top && boxes[0].right > boxes[0].left;
+  const hasArea =
+    Number.isFinite(ink.top) &&
+    Number.isFinite(ink.bottom) &&
+    ink.bottom > ink.top &&
+    boxes.every((box) => finiteBox(box) && box.right > box.left);
   if (!lastBox || !hasArea) return null;
 
   const levels = tones as Tone[];
