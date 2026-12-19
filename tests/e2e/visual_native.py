@@ -386,8 +386,10 @@ def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = Non
             surface.wait("!document.querySelector('.operation')")
     finally:
         timer.stop()
-    assert not failures, "\n".join(failures)
-    assert captured, "Нативный выбор файла не был показан."
+    if failures:
+        raise RuntimeError("\n".join(failures))
+    if not captured:
+        raise RuntimeError("Нативный выбор файла не был показан.")
     return captured
 
 
