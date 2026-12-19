@@ -435,6 +435,7 @@ def test_user_accent_decides_between_meanings(words: DictionaryService) -> None:
         (("nf42", "nf03"), ("nf04",), "ご", "reading_frequency_group"),
         (("nf99",), ("nf48",), "ことば", "reading_frequency_group"),
         (("nf48",), ("nf99",), "ご", "reading_frequency_group"),
+        ((), ("nf1２",), "ご", "source_order"),
         ((), ("nf00",), "ご", "source_order"),
     ],
 )
@@ -642,6 +643,10 @@ def test_user_cli_crud_preview_and_json_compatibility(
     assert run(4, "pitch", "analyze", "{語}")["status"] == "no_reading_dictionary"
     assert run(5, "pitch", "analyze", "語")["status"] == "invalid_input"
     user = ("dictionary", "user")
+    assert (
+        run(5, *user, "preview", "仮名", "かな", "--position", "１")["error"]["kind"]
+        == "invalid_input"
+    )
     preview = run(0, *user, "preview", "仮名", "かな", "--position", "HL")
     assert preview["contours"][0]["following_tone"] is None
     assert run(0, *user, "add", "仮名", "かな", "--position", "HL", "--position", "1")["entry"][

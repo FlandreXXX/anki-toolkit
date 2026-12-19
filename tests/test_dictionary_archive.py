@@ -136,6 +136,9 @@ def test_invalid_zip_members(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         zipped.writestr("index.json", b"{}")
     with pytest.raises(DictionaryError, match="Отсутствуют банки"):
         service.verify_archive(path)
+    archive(path, index("x"), [pitch()], **{"term_meta_bank_1２.json": [pitch()]})
+    with pytest.raises(DictionaryError, match="банк Yomitan"):
+        service.verify_archive(path)
     archive(path, index("x"), [pitch()], **{"../escaped.txt": b"data"})
     with pytest.raises(DictionaryError, match="путь"):
         service.verify_archive(path)

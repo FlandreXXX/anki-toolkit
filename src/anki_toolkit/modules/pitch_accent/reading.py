@@ -102,6 +102,14 @@ def _katakana(char: str) -> str:
     return chr(ord(char) + 0x60) if "ぁ" <= char <= "ゖ" else char
 
 
+def _check_iteration_mark(char: str, previous: str) -> None:
+    script = ("あ", "ゖ") if char in "ゝゞ" else ("ア", "ヺ")
+    if not (len(previous) == 1 and script[0] <= previous <= script[1]) or (
+        _katakana(previous) in _SMALL or _katakana(previous) in "ッンヵヶ"
+    ):
+        raise ValueError("Знак повтора должен следовать за одиночной каной того же письма.")
+
+
 def segment_morae(display_reading: str) -> tuple[Mora, ...]:
     """Сегментировать нормализованное чтение с индексами кодовых точек Python."""
     if not display_reading or not all(_KANA.fullmatch(char) for char in display_reading):
@@ -113,11 +121,7 @@ def segment_morae(display_reading: str) -> tuple[Mora, ...]:
         if char == "ー" and not previous:
             raise ValueError("Знак долготы не может начинать чтение.")
         if char in "ゝゞヽヾ":
-            script = ("あ", "ゖ") if char in "ゝゞ" else ("ア", "ヺ")
-            if not (len(previous) == 1 and script[0] <= previous <= script[1]) or (
-                _katakana(previous) in _SMALL or _katakana(previous) in "ッンヵヶ"
-            ):
-                raise ValueError("Знак повтора должен следовать за одиночной каной того же письма.")
+            _check_iteration_mark(char, previous)
         if kana in _COMBINING and len(previous) == 1 and _katakana(previous) in _COMBINING[kana]:
             morae[-1] = Mora(previous + char, index - 1, index + 1)
         else:

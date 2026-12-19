@@ -49,7 +49,10 @@ _LOCAL_HEADER = struct.Struct("<4s5H3I2H")
 _CENTRAL_HEADER = struct.Struct("<4s24x3H12x")
 _END = struct.Struct("<4s4H2IH")
 _END64 = struct.Struct("<4sQ2H2I4Q")
-_BANK = re.compile(r"(term_meta|tag|term|kanji_meta|kanji)_bank_([1-9][0-9]{0,8})\.json")
+_INDEX_NAME = "index.json"
+_BAD_STREAM = "Размер, CRC или конец потока ZIP не совпадает."
+_ZIP_TOO_LARGE = "Превышен допустимый размер ZIP."
+_BANK = re.compile(r"(term_meta|tag|term|kanji_meta|kanji)_bank_([1-9]\d{0,8})\.json", re.ASCII)
 _SCHEMAS = {
     "term_meta": "term-meta-bank-v3",
     "tag": "tag-bank-v3",
@@ -125,7 +128,11 @@ def _validator(name: str) -> Any:
     checker = Draft7Validator.TYPE_CHECKER.redefine(
         "integer", lambda _checker, instance: type(instance) is int
     )
-    return validators.extend(Draft7Validator, type_checker=checker)(schema)
+    return validators.extend(
+        Draft7Validator,
+        {"oneOf": _one_of},
+        type_checker=checker,
+    )(schema)
 
 
 def _local_references(value: Any) -> None:
@@ -168,8 +175,10 @@ def _location(error: Any) -> list[str]:
 
 
 def _validate(name: str, value: Any, location: str) -> None:
-    error = _first_error(name, value)
-    if error is not None:
+    root = _bank_error(name, value)
+    if root is not None:
+        error = _first_error(root)
+        _detach_errors(root)
         path = "/".join(_location(error))
         # Сообщение jsonschema содержит само недоверенное значение: в диагностику идут
         # только правило, путь и технический код, а исходная причина остаётся в цепочке.
@@ -183,8 +192,59 @@ def _exclusive(
     validator: Any, branches: list[Any], value: Any, schema: Any
 ) -> Iterator[ValidationError]:
     # Для предварительной проверки не нужны циклические деревья context ↔ parent.
-    if sum(validator.evolve(schema=branch).is_valid(value) for branch in branches) != 1:
+    if sum(_accepts(validator.evolve(schema=branch), value) for branch in branches) != 1:
         yield ValidationError("Нарушена исключительность oneOf.")
+
+
+def _release(error: ValidationError) -> None:
+    error.parent = None
+    for child in error.context:
+        _release(child)
+
+
+def _accepts(validator: Any, instance: Any) -> bool:
+    error = next(validator.iter_errors(instance), None)
+    if error is None:
+        return True
+    _release(error)
+    return False
+
+
+def _discard(errors: list[ValidationError]) -> None:
+    for error in errors:
+        _release(error)
+
+
+def _one_of(
+    validator: Any, branches: list[Any], instance: Any, schema: Any
+) -> Iterator[ValidationError]:
+    # Повторяет oneOf из jsonschema 4.26.0, но освобождает ошибки, накопленные до
+    # успешной ветви: библиотека отбрасывает их, не разрывая связи parent, и они
+    # остаются циклами до сборки мусора. Английские сообщения и порядок проверки
+    # сохранены для совместимости с jsonschema; наружу они не выводятся.
+    subschemas = enumerate(branches)
+    failures: list[ValidationError] = []
+    for index, subschema in subschemas:
+        errors = list(validator.descend(instance, subschema, schema_path=index))
+        if not errors:
+            first_valid = subschema
+            break
+        failures.extend(errors)
+    else:
+        yield ValidationError(
+            f"{instance!r} is not valid under any of the given schemas",
+            context=failures,
+        )
+        return
+    # Успешная ветвь отбрасывает ошибки предыдущих: разрываем их циклы сразу, не дожидаясь GC.
+    _discard(failures)
+    more_valid = [
+        each for _, each in subschemas if _accepts(validator.evolve(schema=each), instance)
+    ]
+    if more_valid:
+        more_valid.append(first_valid)
+        reprs = ", ".join(repr(each) for each in more_valid)
+        yield ValidationError(f"{instance!r} is valid under each of {reprs}")
 
 
 @cache
@@ -217,7 +277,7 @@ def _bank_error(name: str, value: Any) -> Any:
     for offset, row in enumerate(value):
         if name == "term-meta-bank-v3" and _simple_pitch(row):
             continue
-        if not check.is_valid(row):
+        if not _accepts(check, row):
             # Сохраняем исходную диагностику, не проверяя повторно предыдущие записи.
             error = next(validator.iter_errors([row]))
             error.path[0] = offset
@@ -225,9 +285,21 @@ def _bank_error(name: str, value: Any) -> Any:
     return None
 
 
-def _first_error(name: str, value: Any) -> Any:
-    error = _bank_error(name, value)
-    if error is None or not error.context or not isinstance(error.instance, list):
+def _detach_errors(error: ValidationError) -> None:
+    # jsonschema хранит детей и в context, и в args. Разрываем обратные ссылки,
+    # сохраняя абсолютные пути в причине исключения и её вложенных ошибках.
+    # path и relative_path (как и schema_path с relative_schema_path) делят один
+    # deque, поэтому у оставленной причины относительные пути тоже станут полными.
+    error.parent = None
+    for child in error.context:
+        child.path.extendleft(reversed(error.path))
+        child.schema_path.extendleft(reversed(error.schema_path))
+        child.parent = None
+        _detach_errors(child)
+
+
+def _first_error(error: ValidationError) -> ValidationError:
+    if not error.context or not isinstance(error.instance, list):
         return error
     if len(error.instance) < 2 or not isinstance(error.instance[1], str):
         return error
@@ -270,13 +342,16 @@ def parse_stored_pitch(data: str) -> Pitch:
     if not isinstance(data, str):
         raise _invalid("Акцент в индексе должен храниться как текст.")
     value = read_json(data.encode("utf-8"), "индекс")
-    if not _pitch_validator().is_valid(value) or not _valid_position(value):
+    error = next(_pitch_validator().iter_errors(value), None)
+    if error is not None:
+        _release(error)
+    if error is not None or not _valid_position(value):
         raise _invalid("Некорректный акцент в индексе.")
     return cast(Pitch, value)
 
 
 def parse_index(
-    data: bytes, location: str = "index.json", *, fallback_url: str | None = None
+    data: bytes, location: str = _INDEX_NAME, *, fallback_url: str | None = None
 ) -> ArchiveIndex:
     document = read_json(data, location)
     if fallback_url is not None and isinstance(document, dict) and "downloadUrl" not in document:
@@ -317,7 +392,7 @@ def archive_hash(stream: IO[bytes], operation: Operation) -> tuple[str, int]:
         operation.check()
         total += len(chunk)
         if total > MAX_ARCHIVE:
-            raise _invalid("Превышен допустимый размер ZIP.")
+            raise _invalid(_ZIP_TOO_LARGE)
         digest.update(chunk)
     return digest.hexdigest(), total
 
@@ -330,7 +405,7 @@ def stage_file(path: Path, operation: Operation) -> Iterator[IO[bytes]]:
             while chunk := source.read(CHUNK):
                 total += len(chunk)
                 if total > MAX_ARCHIVE:
-                    raise _invalid("Превышен допустимый размер ZIP.", str(path))
+                    raise _invalid(_ZIP_TOO_LARGE, str(path))
                 staged.write(chunk)
                 operation.report(Progress("validate", total, unit="bytes"))
             yield staged
@@ -378,11 +453,7 @@ def _check_members(
         raise _invalid("Число объектов в центральном каталоге ZIP не совпадает.")
 
 
-def _check_directory(stream: IO[bytes], size: int, operation: Operation) -> tuple[int, int]:
-    # Ограничиваем центральный каталог до выделения памяти под список объектов архива.
-    start = max(0, size - (65535 + _END.size + 20 + _END64.size))
-    stream.seek(start)
-    tail = stream.read()
+def _directory_record(tail: bytes) -> tuple[int, int, int, int, int, int]:
     end = len(tail)
     while (offset := tail.rfind(b"PK\x05\x06", 0, end)) >= 0:
         if len(tail) - offset >= _END.size:
@@ -390,10 +461,17 @@ def _check_directory(stream: IO[bytes], size: int, operation: Operation) -> tupl
                 tail, offset
             )
             if len(tail) - offset == _END.size + comment:
-                break
+                return offset, disk, directory_disk, local, count, length
         end = offset
-    else:
-        raise _invalid("Отсутствует корректный конец центрального каталога ZIP.")
+    raise _invalid("Отсутствует корректный конец центрального каталога ZIP.")
+
+
+def _check_directory(stream: IO[bytes], size: int, operation: Operation) -> tuple[int, int]:
+    # Ограничиваем центральный каталог до выделения памяти под список объектов архива.
+    start = max(0, size - (65535 + _END.size + 20 + _END64.size))
+    stream.seek(start)
+    tail = stream.read()
+    offset, disk, directory_disk, local, count, length = _directory_record(tail)
     archive_end = start + offset + _END.size
     if offset >= 20 and tail[offset - 20 : offset - 16] == b"PK\x06\x07":
         zip64_position = offset - 20 - _END64.size
@@ -436,6 +514,15 @@ class _ZipView:
         return self.stream.seekable()
 
 
+def _check_paths(seen: dict[str, bool]) -> None:
+    for normalized in seen:
+        parts = normalized.split("/")
+        for depth in range(1, len(parts)):
+            prefix = "/".join(parts[:depth])
+            if seen.get(prefix) is False:
+                raise _invalid("Файл ZIP пересекается с каталогом.", prefix)
+
+
 class Archive:
     def __init__(self, stream: IO[bytes], zipped: ZipFile, operation: Operation) -> None:
         self.stream = stream
@@ -461,75 +548,150 @@ class Archive:
                 raise _invalid("Зашифрованные данные в ZIP не поддерживаются.", info.filename)
             if info.compress_type not in {ZIP_STORED, ZIP_DEFLATED}:
                 raise _invalid("Метод сжатия ZIP не поддерживается.", info.filename)
-            if not name.startswith("__macosx/") and info.filename.endswith(".json"):
-                if matched := _BANK.fullmatch(info.filename):
-                    self.banks.append((matched[1], int(matched[2]), info))
-                elif name != "index.json" and "_bank_" in name:
-                    raise _invalid("Неизвестный или неоднозначный банк Yomitan.", info.filename)
+            self._register_bank(name, info)
             self.names[info.filename] = info
-        for normalized in seen:
-            parts = normalized.split("/")
-            for depth in range(1, len(parts)):
-                prefix = "/".join(parts[:depth])
-                if seen.get(prefix) is False:
-                    raise _invalid("Файл ZIP пересекается с каталогом.", prefix)
-        if "index.json" not in self.names:
+        _check_paths(seen)
+        if _INDEX_NAME not in self.names:
             raise _invalid("Отсутствует index.json.")
         if not any(kind == "term_meta" for kind, _, _ in self.banks):
             raise _invalid("Отсутствуют банки term_meta_bank_*.json.")
-        index_bytes = self._read(self.names["index.json"], MAX_INDEX)
+        index_bytes = self._read(self.names[_INDEX_NAME], MAX_INDEX)
         self.index = parse_index(index_bytes)
-        self.legacy_tags: dict[str, dict[str, Any]] = read_json(index_bytes, "index.json").get(
+        self.legacy_tags: dict[str, dict[str, Any]] = read_json(index_bytes, _INDEX_NAME).get(
             "tagMeta", {}
         )
+
+    def _register_bank(self, name: str, info: ZipInfo) -> None:
+        if not name.startswith("__macosx/") and info.filename.endswith(".json"):
+            if matched := _BANK.fullmatch(info.filename):
+                self.banks.append((matched[1], int(matched[2]), info))
+            elif name != _INDEX_NAME and "_bank_" in name:
+                raise _invalid("Неизвестный или неоднозначный банк Yomitan.", info.filename)
+
+    def _seek_data(self, info: ZipInfo) -> None:
+        self.stream.seek(info.header_offset)
+        header = _LOCAL_HEADER.unpack(self.stream.read(_LOCAL_HEADER.size))
+        if header[2] != info.flag_bits or header[3] != info.compress_type:
+            raise _invalid("Заголовки ZIP расходятся.", info.filename)
+        if not info.flag_bits & 8 and (
+            header[6] != info.CRC
+            or header[7] not in {info.compress_size, 0xFFFFFFFF}
+            or header[8] not in {info.file_size, 0xFFFFFFFF}
+        ):
+            raise _invalid("Локальный и центральный размеры или CRC ZIP расходятся.", info.filename)
+        self.stream.seek(header[-2] + header[-1], 1)
 
     def _read(self, info: ZipInfo, limit: int, *, keep: bool = True) -> bytes:
         self.operation.check()
         # ZipExtFile обрезает вывод по заявленному file_size. Проверяем поток DEFLATE сами,
         # чтобы фактический размер, конец потока и CRC проверялись независимо от заголовка.
         with self.zip.open(info):
-            self.stream.seek(info.header_offset)
-            header = _LOCAL_HEADER.unpack(self.stream.read(_LOCAL_HEADER.size))
-            if header[2] != info.flag_bits or header[3] != info.compress_type:
-                raise _invalid("Заголовки ZIP расходятся.", info.filename)
-            if not info.flag_bits & 8 and (
-                header[6] != info.CRC
-                or header[7] not in {info.compress_size, 0xFFFFFFFF}
-                or header[8] not in {info.file_size, 0xFFFFFFFF}
-            ):
-                raise _invalid(
-                    "Локальный и центральный размеры или CRC ZIP расходятся.", info.filename
-                )
-            self.stream.seek(header[-2] + header[-1], 1)
+            self._seek_data(info)
             cap = min(limit, info.compress_size * MAX_RATIO, MAX_UNPACKED - self.unpacked)
             if info.file_size > cap:
                 raise _invalid("Превышен размер или коэффициент сжатия.", info.filename)
-            output = bytearray()
-            size = crc = 0
-            remaining = info.compress_size
-            decoder = zlib.decompressobj(-15) if info.compress_type == ZIP_DEFLATED else None
-            while remaining:
-                self.operation.check()
-                chunk = self.stream.read(min(CHUNK, remaining))
-                if not chunk:
-                    raise _invalid("Оборванный поток ZIP.", info.filename)
-                remaining -= len(chunk)
-                try:
-                    data = decoder.decompress(chunk, cap - size + 1) if decoder else chunk
-                except zlib.error as error:
-                    raise _invalid("Повреждён поток DEFLATE.", info.filename) from error
-                size += len(data)
-                if size > cap:
-                    raise _invalid("Превышен фактический распакованный объём.", info.filename)
-                if decoder and (decoder.unused_data or decoder.unconsumed_tail):
-                    raise _invalid("Лишние данные в потоке DEFLATE.", info.filename)
-                crc = zlib.crc32(data, crc)
-                if keep:
-                    output.extend(data)
-            if (decoder and not decoder.eof) or size != info.file_size or crc != info.CRC:
-                raise _invalid("Размер, CRC или конец потока ZIP не совпадает.", info.filename)
-            self.unpacked += size
-            return bytes(output)
+            return self._unpack(info, cap, keep)
+
+    def _chunks(self, info: ZipInfo) -> Iterator[bytes]:
+        remaining = info.compress_size
+        while remaining:
+            self.operation.check()
+            chunk = self.stream.read(min(CHUNK, remaining))
+            if not chunk:
+                raise _invalid("Оборванный поток ZIP.", info.filename)
+            remaining -= len(chunk)
+            yield chunk
+
+    def _unpack(self, info: ZipInfo, cap: int, keep: bool) -> bytes:
+        output = bytearray()
+        size = crc = 0
+        for data in self._decoded_chunks(info, cap):
+            size += len(data)
+            crc = zlib.crc32(data, crc)
+            if keep:
+                output.extend(data)
+        if size != info.file_size or crc != info.CRC:
+            raise _invalid(_BAD_STREAM, info.filename)
+        self.unpacked += size
+        return bytes(output)
+
+    def _decoded_chunks(self, info: ZipInfo, remaining: int) -> Iterator[bytes]:
+        decoder = zlib.decompressobj(-15) if info.compress_type == ZIP_DEFLATED else None
+        for chunk in self._chunks(info):
+            try:
+                data = decoder.decompress(chunk, remaining + 1) if decoder else chunk
+            except zlib.error as error:
+                raise _invalid("Повреждён поток DEFLATE.", info.filename) from error
+            remaining -= len(data)
+            if remaining < 0:
+                raise _invalid("Превышен фактический распакованный объём.", info.filename)
+            if decoder and (decoder.unused_data or decoder.unconsumed_tail):
+                raise _invalid("Лишние данные в потоке DEFLATE.", info.filename)
+            yield data
+        if decoder and not decoder.eof:
+            raise _invalid(_BAD_STREAM, info.filename)
+
+    def _documents(
+        self, phase: Literal["validate", "verify"] | None
+    ) -> Iterator[tuple[str, ZipInfo, list[Any]]]:
+        tag_bytes = 0
+        bank_names = {info.filename for _, _, info in self.banks}
+        total = len(self.names) - 1
+        completed = 0
+        if phase is not None:
+            self.operation.report(Progress(phase, completed, total))
+        for kind, _, info in sorted(self.banks, key=lambda bank: (bank[0], bank[1])):
+            if kind == "tag":
+                content = self._read(info, min(MAX_BANK, MAX_TAG_BYTES - tag_bytes))
+                tag_bytes += len(content)
+                document = read_json(content, info.filename)
+                del content
+            else:
+                document = read_json(self._read(info, MAX_BANK), info.filename)
+            try:
+                _validate(_SCHEMAS[kind], document, info.filename)
+            except RecursionError as error:
+                raise _invalid("Слишком глубоко вложенный банк.", info.filename) from error
+            yield kind, info, document
+            del document
+            completed += 1
+            if phase is not None:
+                self.operation.report(Progress(phase, completed, total))
+        for name, info in self.names.items():
+            if name == _INDEX_NAME or name in bank_names:
+                continue
+            self._read(info, MAX_UNPACKED, keep=False)
+            completed += 1
+            if phase is not None:
+                self.operation.report(Progress(phase, completed, total))
+
+    def _consume_metadata(
+        self,
+        document: list[Any],
+        info: ZipInfo,
+        skipped: Counter[str],
+        consume: Callable[[Record], None] | None,
+        row_limit: int | None,
+    ) -> tuple[int, int]:
+        records = variants = 0
+        for offset, (term, datatype, data) in enumerate(document):
+            self.operation.check()
+            if datatype != "pitch":
+                skipped[datatype] += 1
+                continue
+            location = f"{info.filename}/{offset}"
+            reading, pitches = data["reading"], cast(list[Pitch], data["pitches"])
+            if not usable_text(term) or not usable_text(reading) or not pitches:
+                raise _invalid("Непригодное написание, чтение или набор акцентов.", location)
+            if not all(map(_valid_position, pitches)):
+                raise _invalid("Позиция должна состоять только из H и L.", location)
+            records += 1
+            variants += len(pitches)
+            if row_limit is not None and records + variants > row_limit:
+                raise _invalid("Превышено допустимое число строк поискового индекса.", location)
+            if consume is not None:
+                consume((term, reading, pitches))
+        return records, variants
 
     def scan(
         self,
@@ -550,60 +712,19 @@ class Archive:
             )
             for name, value in self.legacy_tags.items()
         ]
-        tag_bytes = 0
-        bank_names = {info.filename for _, _, info in self.banks}
-        total = len(self.names) - 1
-        completed = 0
-        if phase is not None:
-            self.operation.report(Progress(phase, completed, total))
-        for kind, _, info in sorted(self.banks, key=lambda bank: (bank[0], bank[1])):
-            if kind == "tag":
-                content = self._read(info, min(MAX_BANK, MAX_TAG_BYTES - tag_bytes))
-                tag_bytes += len(content)
-                document = read_json(content, info.filename)
-                del content
-            else:
-                document = read_json(self._read(info, MAX_BANK), info.filename)
-            try:
-                _validate(_SCHEMAS[kind], document, info.filename)
-            except RecursionError as error:
-                raise _invalid("Слишком глубоко вложенный банк.", info.filename) from error
+        for kind, info, document in self._documents(phase):
             if kind == "tag":
                 tags.extend(cast(Tag, tuple(row)) for row in document)
             elif kind == "term_meta":
-                for offset, (term, datatype, data) in enumerate(document):
-                    self.operation.check()
-                    if datatype != "pitch":
-                        skipped[datatype] += 1
-                        continue
-                    location = f"{info.filename}/{offset}"
-                    reading, pitches = data["reading"], cast(list[Pitch], data["pitches"])
-                    if not usable_text(term) or not usable_text(reading) or not pitches:
-                        raise _invalid(
-                            "Непригодное написание, чтение или набор акцентов.", location
-                        )
-                    if not all(map(_valid_position, pitches)):
-                        raise _invalid("Позиция должна состоять только из H и L.", location)
-                    records += 1
-                    variants += len(pitches)
-                    if row_limit is not None and records + variants > row_limit:
-                        raise _invalid(
-                            "Превышено допустимое число строк поискового индекса.", location
-                        )
-                    if consume is not None:
-                        consume((term, reading, pitches))
+                remaining = None if row_limit is None else row_limit - records - variants
+                count, positions = self._consume_metadata(
+                    document, info, skipped, consume, remaining
+                )
+                records += count
+                variants += positions
             else:
                 skipped[kind] += len(document)
             del document
-            completed += 1
-            if phase is not None:
-                self.operation.report(Progress(phase, completed, total))
-        for name, info in self.names.items():
-            if name != "index.json" and name not in bank_names:
-                self._read(info, MAX_UNPACKED, keep=False)
-                completed += 1
-                if phase is not None:
-                    self.operation.report(Progress(phase, completed, total))
         if not records:
             raise _invalid("Архив не содержит пригодных записей pitch.")
         return ArchiveReport(
@@ -625,7 +746,7 @@ def open_archive(stream: IO[bytes], operation: Operation) -> Iterator[Archive]:
         stream.seek(0, 2)
         size = stream.tell()
         if size > MAX_ARCHIVE:
-            raise _invalid("Превышен допустимый размер ZIP.")
+            raise _invalid(_ZIP_TOO_LARGE)
         count, archive_end = _check_directory(stream, size, operation)
         # zipfile ищет сигнатуру конца повторно и может принять за неё байты комментария.
         with ZipFile(

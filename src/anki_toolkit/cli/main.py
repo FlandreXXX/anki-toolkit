@@ -264,40 +264,74 @@ def _print_error(error: ConfigError, *, as_json: bool) -> None:
     sys.stderr.write(f"ошибка конфигурации{detail}: {_printable(error.message)}\n")
 
 
+def _configured_command(args: argparse.Namespace) -> Config | int:
+    if getattr(args, "config_command", None) in {"set", "reset"}:
+        from . import engineering
+
+        config = _resolve_config(args) if args.config.exists() else default_config()
+        report = engineering.change(args, config)
+        _mutation_report(report)
+        return 0
+    config = _resolve_config(args)
+    from anki_toolkit.core.diagnostics import current
+
+    if trace := current.get():
+        trace.event(
+            "cli",
+            "config",
+            file=bool(args.config),
+            override=bool(args.data_dir),
+            values=config.to_mapping() if trace.detailed else None,
+        )
+    if args.command == "doctor":
+        from . import engineering
+
+        code, report = engineering.doctor(config, args)
+        _print_json(report)
+        return code
+    if getattr(args, "pitch_command", None) == "analyze-batch":
+        from . import engineering
+
+        code, report = engineering.batch(args, config)
+        _print_json(report)
+        return code
+    return config
+
+
+def _run_dictionary(args: argparse.Namespace, config: Config, *, as_json: bool) -> int:
+    code, result = dictionary.run(args, config.dictionaries)
+    if "applied" in result:
+        _mutation_report(result)
+    elif as_json:
+        sys.stdout.write(json.dumps(result, ensure_ascii=True, indent=2) + "\n")
+    elif "error" in result:
+        error = result["error"]
+        detail = f" ({_printable(error['location'])})" if error["location"] else ""
+        sys.stderr.write(f"ошибка словаря{detail}: {_printable(error['message'])}\n")
+    else:
+        for line in json.dumps(result, ensure_ascii=False, indent=2).split("\n"):
+            sys.stdout.write(_printable(line) + "\n")
+    return code
+
+
+def _run_pitch(args: argparse.Namespace, config: Config, *, as_json: bool) -> int:
+    code, result = pitch.run(args.field, config.dictionaries)
+    if as_json:
+        sys.stdout.write(
+            json.dumps(pitch.json_document(result), ensure_ascii=True, indent=2) + "\n"
+        )
+    else:
+        stream = sys.stdout if code == EXIT_OK else sys.stderr
+        for line in pitch.lines(result):
+            stream.write(_printable(line) + "\n")
+    return code
+
+
 def _run(args: argparse.Namespace) -> int:
     """Выполнить команду; ожидаемые ошибки конфигурации дают код 1."""
     as_json = bool(getattr(args, "json", False))
     try:
-        if getattr(args, "config_command", None) in {"set", "reset"}:
-            from . import engineering
-
-            config = _resolve_config(args) if args.config.exists() else default_config()
-            report = engineering.change(args, config)
-            _mutation_report(report)
-            return 0
-        config = _resolve_config(args)
-        from anki_toolkit.core.diagnostics import current
-
-        if trace := current.get():
-            trace.event(
-                "cli",
-                "config",
-                file=bool(args.config),
-                override=bool(args.data_dir),
-                values=config.to_mapping() if trace.detailed else None,
-            )
-        if args.command == "doctor":
-            from . import engineering
-
-            code, report = engineering.doctor(config, args)
-            _print_json(report)
-            return code
-        if getattr(args, "pitch_command", None) == "analyze-batch":
-            from . import engineering
-
-            code, report = engineering.batch(args, config)
-            _print_json(report)
-            return code
+        result = _configured_command(args)
     except ConfigError as error:
         if args.command == "doctor":
             _print_json({"version": 1, "ready": False, "reason": "configuration"})
@@ -305,33 +339,19 @@ def _run(args: argparse.Namespace) -> int:
             _print_error(error, as_json=as_json)
         return EXIT_CONFIG_ERROR
 
+    if isinstance(result, int):
+        return result
+    config = result
     if args.command == "dictionary":
-        code, result = dictionary.run(args, config.dictionaries)
-        if "applied" in result:
-            _mutation_report(result)
-        elif as_json:
-            sys.stdout.write(json.dumps(result, ensure_ascii=True, indent=2) + "\n")
-        elif "error" in result:
-            error = result["error"]
-            detail = f" ({_printable(error['location'])})" if error["location"] else ""
-            sys.stderr.write(f"ошибка словаря{detail}: {_printable(error['message'])}\n")
-        else:
-            for line in json.dumps(result, ensure_ascii=False, indent=2).split("\n"):
-                sys.stdout.write(_printable(line) + "\n")
-        return code
+        return _run_dictionary(args, config, as_json=as_json)
 
     if args.command == "pitch":
-        code, result = pitch.run(args.field, config.dictionaries)
-        if as_json:
-            sys.stdout.write(
-                json.dumps(pitch.json_document(result), ensure_ascii=True, indent=2) + "\n"
-            )
-        else:
-            stream = sys.stdout if code == EXIT_OK else sys.stderr
-            for line in pitch.lines(result):
-                stream.write(_printable(line) + "\n")
-        return code
+        return _run_pitch(args, config, as_json=as_json)
 
+    return _config_report(args, config, as_json=as_json)
+
+
+def _config_report(args: argparse.Namespace, config: Config, *, as_json: bool) -> int:
     if args.config_command == "show":
         if as_json:
             _print_json(config.to_mapping())

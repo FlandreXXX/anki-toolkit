@@ -3,6 +3,7 @@
 import gc
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from xml.etree.ElementTree import TreeBuilder
 
@@ -158,11 +159,14 @@ def test_failed_reimport_and_cancelled_rebuild_keep_active_dictionary(tmp_path: 
     good = archive(tmp_path / "good.zip", index("A"), [pitch(1)])
     bad = archive(tmp_path / "bad.zip", index("B"), [pitch(2), pitch(True)])
     original = service.import_archive(good, source_id="demo").installation
-    with pytest.raises(DictionaryError) as failure:
-        service.import_archive(bad, source_id="demo", replace_existing=True)
-    assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
-    del failure
     before = _live(ValidationError)
+    for _ in range(2):
+        with pytest.raises(DictionaryError) as failure:
+            service.import_archive(bad, source_id="demo", replace_existing=True)
+        assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
+        del failure
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()
     assert service.verify("demo") == original
     events = []
     operation = Operation(progress=events.append, cancelled=lambda: bool(events))
@@ -177,3 +181,56 @@ def test_failed_reimport_and_cancelled_rebuild_keep_active_dictionary(tmp_path: 
     assert reopened.verify("demo") == original
     assert _live(ValidationError) == before
     assert not gc.isenabled()
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_invalid_metadata_releases_error_tree() -> None:
+    before = _live(ValidationError)
+    for _ in range(4):
+        rows = [pitch(1), pitch(True)]
+        with pytest.raises(DictionaryError) as failure:
+            parser._validate("term-meta-bank-v3", rows, "test")
+        assert failure.value.location == "test/1/2/pitches/0/position"
+        cause = failure.value.__cause__
+        assert isinstance(cause, ValidationError)
+        assert cause.validator == "oneOf"
+        assert list(cause.absolute_path) == [1, 2, "pitches", 0, "position"]
+        del cause, failure
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_invalid_stored_pitch_releases_error_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    validator = parser._pitch_validator()
+    seen: list[tuple[str | None, list[Any]]] = []
+
+    def iter_errors(instance: Any) -> Iterator[ValidationError]:
+        for error in validator.iter_errors(instance):
+            seen.append((error.validator, list(error.absolute_path)))
+            yield error
+
+    monkeypatch.setattr(
+        parser, "_pitch_validator", lambda: SimpleNamespace(iter_errors=iter_errors)
+    )
+    before = _live(ValidationError)
+    for _ in range(2):
+        seen.clear()
+        with pytest.raises(DictionaryError, match="Некорректный акцент"):
+            parser.parse_stored_pitch('{"position":true}')
+        assert seen == [("oneOf", ["position"])]
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_discarded_one_of_errors_are_released() -> None:
+    rows = [["語", "pitch", {"reading": "ご", "frequency": 2}]]
+    before = _live(ValidationError)
+    for _ in range(4):
+        with pytest.raises(DictionaryError) as failure:
+            parser._validate("term-meta-bank-v3", rows, "test")
+        assert failure.value.location == "test/0/2"
+        del failure
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()

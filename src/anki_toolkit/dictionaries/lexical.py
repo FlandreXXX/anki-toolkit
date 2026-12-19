@@ -76,8 +76,7 @@ def spelling_keys(entry: LexicalEntry) -> tuple[str, ...]:
     )
 
 
-def facts(term: str, entry: LexicalEntry, source_id: str, revision: str) -> list[ReadingFacts]:
-    result: list[ReadingFacts] = []
+def _effective_senses(entry: LexicalEntry) -> list[Sense]:
     effective_senses: list[Sense] = []
     pos: list[str] = []
     for sense in entry["senses"]:
@@ -86,6 +85,23 @@ def facts(term: str, entry: LexicalEntry, source_id: str, revision: str) -> list
         effective = sense.copy()
         effective["pos"] = pos
         effective_senses.append(effective)
+    return effective_senses
+
+
+def _applicable_senses(
+    senses: list[Sense], spelling: str, reading: str
+) -> tuple[tuple[int, Sense], ...]:
+    return tuple(
+        (index, sense)
+        for index, sense in enumerate(senses)
+        if (not sense["spellings"] or spelling in sense["spellings"])
+        and (not sense["readings"] or reading in sense["readings"])
+    )
+
+
+def facts(term: str, entry: LexicalEntry, source_id: str, revision: str) -> list[ReadingFacts]:
+    result: list[ReadingFacts] = []
+    effective_senses = _effective_senses(entry)
     for form in entry["readings"]:
         reading = form["text"]
         kana_match = term_key(reading) == term
@@ -99,12 +115,7 @@ def facts(term: str, entry: LexicalEntry, source_id: str, revision: str) -> list
         if kana_match and not applicable:
             applicable.append(Spelling(text="", priorities=[], info=[]))
         for spelling in applicable:
-            senses = tuple(
-                (index, sense)
-                for index, sense in enumerate(effective_senses)
-                if (not sense["spellings"] or spelling["text"] in sense["spellings"])
-                and (not sense["readings"] or reading in sense["readings"])
-            )
+            senses = _applicable_senses(effective_senses, spelling["text"], reading)
             if not senses and entry["senses"]:
                 continue
             result.append(

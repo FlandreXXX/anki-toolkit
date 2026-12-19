@@ -26,6 +26,7 @@ from anki_toolkit.dictionaries import (
     network,
 )
 from anki_toolkit.dictionaries.model import Progress
+from anki_toolkit.dictionaries.service import _newer_revision
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME
 
 from .dictionary_fixtures import archive, index, pitch
@@ -729,3 +730,17 @@ def test_stream_limit_without_content_length() -> None:
         response.begin()
         with pytest.raises(DictionaryError, match="фактический"):
             network._receive(response, BytesIO(), 20, monotonic(), Operation())
+
+
+def test_non_ascii_revision_uses_string_order() -> None:
+    assert _newer_revision("9", "２")
+    assert not _newer_revision("２", "9")
+
+
+def test_content_length_rejects_unicode_digits() -> None:
+    sender, receiver = socket.socketpair()
+    with sender, receiver, http.client.HTTPResponse(receiver) as response:
+        response.headers = http.client.HTTPMessage()
+        response.headers["Content-Length"] = "０"
+        with pytest.raises(DictionaryError, match="Content-Length"):
+            network._receive(response, BytesIO(), 1, monotonic(), Operation())
