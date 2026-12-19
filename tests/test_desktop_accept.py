@@ -2,7 +2,9 @@ import importlib.util
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -726,3 +728,39 @@ def test_locale_setup_failure_is_reported_for_the_scenario(tmp_path, monkeypatch
     assert payload["scenario"] == "continue"
     assert payload["phase"] == "setup"
     assert payload["scenario_host"] == "source"
+
+
+def test_modes_run_concurrently_in_isolated_profiles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    roots: list[Path] = []
+    barrier = threading.Barrier(2)
+
+    def build_plan(_case, _archive, root, *, server, **_options):
+        return SimpleNamespace(root=root, server=server)
+
+    def run(root, plan, server, **_options):
+        assert plan.root == root
+        assert plan.server is server
+        roots.append(root)
+        barrier.wait(timeout=5)
+        assert root.is_dir()
+
+    monkeypatch.setattr(accept, "build_plan", build_plan)
+    monkeypatch.setattr(accept, "run", run)
+    diagnostics = tmp_path / "diagnostics"
+    accept._run_pair(
+        accept.Case("full", None),
+        tmp_path / "candidate.ankiaddon",
+        minimum=False,
+        low=260905,
+        current=261100,
+        candidate_version="1.2.3",
+        source_executable="python",
+        target_executable=None,
+        diagnostics=diagnostics,
+    )
+    assert len(roots) == 2
+    assert len(set(roots)) == 2
+    assert all(not root.exists() for root in roots)
+    assert diagnostics.is_dir()
