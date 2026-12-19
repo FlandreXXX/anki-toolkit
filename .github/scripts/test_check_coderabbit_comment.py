@@ -811,14 +811,56 @@ class PublishedPrTests(unittest.TestCase):
         self.assertNotIn("secret", stderr.getvalue())
         self.assertIn("Не удалось проверить публикацию", stderr.getvalue())
 
-    def test_changed_comments_are_rejected(self):
+    @patch.object(check.time, "sleep")
+    def test_changed_comments_are_rejected(self, sleep):
         for updated in ([], [comment(1, body="изменено")]):
-            responses = [(pr(), None), ([comment(1)], None), (pr(), None), (updated, None)]
+            responses = []
+            for _ in range(check.SNAPSHOT_ATTEMPTS):
+                responses.extend(
+                    [(pr(), None), ([comment(1)], None), (pr(), None), (updated, None)]
+                )
             with (
                 patch.object(check, "get_json", side_effect=responses),
-                self.assertRaises(check.CheckError),
+                self.assertRaises(check.CheckError) as caught,
             ):
                 check.run(self.env)
+            self.assertIn("Комментарии изменились", str(caught.exception))
+            self.assertEqual(sleep.call_count, check.SNAPSHOT_ATTEMPTS - 1)
+            sleep.reset_mock()
+
+    @patch.object(check.time, "sleep")
+    def test_transient_comment_change_retries_until_stable(self, sleep):
+        late = comment(2, body="Обычный комментарий")
+        responses = [
+            (pr(), None),
+            ([], None),
+            (pr(), None),
+            ([late], None),
+            (pr(), None),
+            ([late], None),
+            (pr(), None),
+            ([late], None),
+        ]
+        with patch.object(check, "get_json", side_effect=responses):
+            self.assertEqual(check.run(self.env), [])
+        sleep.assert_called_once_with(check.SNAPSHOT_RETRY_DELAY)
+
+    @patch.object(check.time, "sleep")
+    def test_retry_revalidates_comments_from_stable_snapshot(self, sleep):
+        late_invalid = comment(1, author=2)
+        responses = [
+            (pr(), None),
+            ([], None),
+            (pr(), None),
+            ([late_invalid], None),
+            (pr(), None),
+            ([late_invalid], None),
+            (pr(), None),
+            ([late_invalid], None),
+        ]
+        with patch.object(check, "get_json", side_effect=responses):
+            self.assertTrue(check.run(self.env))
+        sleep.assert_called_once_with(check.SNAPSHOT_RETRY_DELAY)
 
     def test_pr_changes_during_pagination_are_rejected(self):
         changed = pr()
