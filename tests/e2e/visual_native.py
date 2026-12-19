@@ -365,7 +365,8 @@ def _file_dialog(surface: QtSurface, path: Path | None, frame: Path | None = Non
             captured.update(viewport=[widget.width(), widget.height()], dpr=dpr, dpi=dpr * 96)
             if path:
                 filename = widget.findChild(_qt.QLineEdit, "fileNameEdit")
-                assert filename is not None
+                if filename is None:
+                    raise LookupError("В диалоге выбора файла нет поля fileNameEdit.")
                 filename.setText(str(path))
                 _qtest.keyClick(filename, _qt.Qt.Key.Key_Return)
             else:
