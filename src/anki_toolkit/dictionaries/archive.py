@@ -128,7 +128,11 @@ def _validator(name: str) -> Any:
     checker = Draft7Validator.TYPE_CHECKER.redefine(
         "integer", lambda _checker, instance: type(instance) is int
     )
-    return validators.extend(Draft7Validator, type_checker=checker)(schema)
+    return validators.extend(
+        Draft7Validator,
+        {"oneOf": _one_of, "anyOf": _any_of},
+        type_checker=checker,
+    )(schema)
 
 
 def _local_references(value: Any) -> None:
@@ -188,8 +192,71 @@ def _exclusive(
     validator: Any, branches: list[Any], value: Any, schema: Any
 ) -> Iterator[ValidationError]:
     # Для предварительной проверки не нужны циклические деревья context ↔ parent.
-    if sum(validator.evolve(schema=branch).is_valid(value) for branch in branches) != 1:
+    if sum(_accepts(validator.evolve(schema=branch), value) for branch in branches) != 1:
         yield ValidationError("Нарушена исключительность oneOf.")
+
+
+def _release(error: ValidationError) -> None:
+    error.parent = None
+    for child in error.context:
+        _release(child)
+
+
+def _accepts(validator: Any, instance: Any) -> bool:
+    error = next(validator.iter_errors(instance), None)
+    if error is None:
+        return True
+    _release(error)
+    return False
+
+
+def _discard(errors: list[ValidationError]) -> None:
+    for error in errors:
+        _release(error)
+
+
+def _one_of(
+    validator: Any, branches: list[Any], instance: Any, schema: Any
+) -> Iterator[ValidationError]:
+    subschemas = enumerate(branches)
+    failures: list[ValidationError] = []
+    for index, subschema in subschemas:
+        errors = list(validator.descend(instance, subschema, schema_path=index))
+        if not errors:
+            first_valid = subschema
+            break
+        failures.extend(errors)
+    else:
+        yield ValidationError(
+            f"{instance!r} is not valid under any of the given schemas",
+            context=failures,
+        )
+        return
+    # Успешная ветвь отбрасывает ошибки предыдущих: разрываем их циклы сразу, не дожидаясь GC.
+    _discard(failures)
+    more_valid = [
+        each for _, each in subschemas if _accepts(validator.evolve(schema=each), instance)
+    ]
+    if more_valid:
+        more_valid.append(first_valid)
+        reprs = ", ".join(repr(each) for each in more_valid)
+        yield ValidationError(f"{instance!r} is valid under each of {reprs}")
+
+
+def _any_of(
+    validator: Any, branches: list[Any], instance: Any, schema: Any
+) -> Iterator[ValidationError]:
+    failures: list[ValidationError] = []
+    for index, subschema in enumerate(branches):
+        errors = list(validator.descend(instance, subschema, schema_path=index))
+        if not errors:
+            _discard(failures)
+            return
+        failures.extend(errors)
+    yield ValidationError(
+        f"{instance!r} is not valid under any of the given schemas",
+        context=failures,
+    )
 
 
 @cache
@@ -222,7 +289,7 @@ def _bank_error(name: str, value: Any) -> Any:
     for offset, row in enumerate(value):
         if name == "term-meta-bank-v3" and _simple_pitch(row):
             continue
-        if not check.is_valid(row):
+        if not _accepts(check, row):
             # Сохраняем исходную диагностику, не проверяя повторно предыдущие записи.
             error = next(validator.iter_errors([row]))
             error.path[0] = offset

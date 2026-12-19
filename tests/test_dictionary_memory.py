@@ -221,3 +221,16 @@ def test_invalid_stored_pitch_releases_error_tree(monkeypatch: pytest.MonkeyPatc
         assert seen == [("oneOf", ["position"])]
         assert _live(ValidationError) == before
         assert not gc.isenabled()
+
+
+@pytest.mark.usefixtures("disabled_gc")
+def test_discarded_one_of_errors_release_error_tree() -> None:
+    rows = [["語", "pitch", {"reading": "ご", "frequency": 2}]]
+    before = _live(ValidationError)
+    for _ in range(4):
+        with pytest.raises(DictionaryError) as failure:
+            parser._validate("term-meta-bank-v3", rows, "test")
+        assert failure.value.location == "test/0/2"
+        del failure
+        assert _live(ValidationError) == before
+        assert not gc.isenabled()
