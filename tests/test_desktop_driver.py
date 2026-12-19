@@ -121,7 +121,8 @@ def test_window_capture_waits_for_ready_content_without_fixed_delay(
         assert module == "anki_toolkit_local"
 
         def open_config() -> None:
-            assert scheduled and len(scheduled) == 1
+            assert scheduled
+            assert len(scheduled) == 1
             delay, callback = scheduled.pop()
             assert delay == 0
             callback()
