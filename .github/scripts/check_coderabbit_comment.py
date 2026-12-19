@@ -68,10 +68,16 @@ API = "https://api.github.com"
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 LINK = re.compile(r'\s*<([^<>]+)>\s*;\s*rel="([a-z]+)"\s*')
+SNAPSHOT_ATTEMPTS = 4
+SNAPSHOT_RETRY_DELAY = 1.0
 
 
 class CheckError(Exception):
     """Невозможно достоверно проверить опубликованное состояние."""
+
+
+class _CommentsChanged(Exception):
+    """Список комментариев изменился между чтениями; нужен новый стабильный снимок."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -451,6 +457,19 @@ def validate_comments(comments, author_id):
 
 
 def run(env):
+    for attempt in range(SNAPSHOT_ATTEMPTS):
+        try:
+            return _run_once(env)
+        except _CommentsChanged:
+            if attempt + 1 >= SNAPSHOT_ATTEMPTS:
+                break
+            # Боты публикуют сводки в первые секунды после создания PR; повторяем
+            # чтение целиком, пока снимок описания и комментариев не стабилизируется.
+            time.sleep(SNAPSHOT_RETRY_DELAY * 2**attempt)
+    raise CheckError("Комментарии изменились во время проверки: запустите её повторно")
+
+
+def _run_once(env):
     repository = env.get("GITHUB_REPOSITORY", "")
     number_text = env.get("PR_NUMBER", "")
     token = env.get("GITHUB_TOKEN", "")
@@ -536,7 +555,7 @@ def run(env):
     if not positive_id(after[0]) or not positive_id(after[1]) or after != before:
         raise CheckError("PR изменился во время проверки: запустите её повторно")
     if comments != list_comments(repository, number, token):
-        raise CheckError("Комментарии изменились во время проверки: запустите её повторно")
+        raise _CommentsChanged
     return problems
 
 
