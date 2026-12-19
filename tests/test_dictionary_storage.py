@@ -728,5 +728,7 @@ def test_stored_manifest_uses_column_names(tmp_path: Path) -> None:
         db.row_factory = sqlite3.Row
         row = db.execute("SELECT token, priority, manifest, id, key FROM sources").fetchone()
         stored = storage._stored(row)
+        assert stored.key == row["key"]
+        assert stored.token == row["token"]
         assert stored.installation == installed
         assert stored == storage.require(db, installed.source.id)

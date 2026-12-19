@@ -3,6 +3,7 @@
 import gc
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from xml.etree.ElementTree import TreeBuilder
 
@@ -200,10 +201,23 @@ def test_invalid_metadata_releases_error_tree() -> None:
 
 
 @pytest.mark.usefixtures("disabled_gc")
-def test_invalid_stored_pitch_releases_error_tree() -> None:
+def test_invalid_stored_pitch_releases_error_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    validator = parser._pitch_validator()
+    seen: list[tuple[str | None, list[Any]]] = []
+
+    def iter_errors(instance: Any) -> Iterator[ValidationError]:
+        for error in validator.iter_errors(instance):
+            seen.append((error.validator, list(error.absolute_path)))
+            yield error
+
+    monkeypatch.setattr(
+        parser, "_pitch_validator", lambda: SimpleNamespace(iter_errors=iter_errors)
+    )
     before = _live(ValidationError)
     for _ in range(2):
+        seen.clear()
         with pytest.raises(DictionaryError, match="Некорректный акцент"):
             parser.parse_stored_pitch('{"position":true}')
+        assert seen == [("oneOf", ["position"])]
         assert _live(ValidationError) == before
         assert not gc.isenabled()
