@@ -444,6 +444,16 @@ def stalled_dns(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[Any]]:
     return processes
 
 
+def wait_reaped(processes: list[subprocess.Popen[Any]]) -> None:
+    # _stop подтверждает выход не дольше POLL; под нагрузкой процесс может
+    # остаться в _PENDING после возврата fetch и удерживать слот до _reap().
+    for process in processes:
+        process.wait(timeout=5)
+    network._reap()
+    assert all(process.returncode is not None for process in processes)
+    assert not network._PENDING.intersection(processes)
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 def test_fetch_stops_waiting_for_stalled_dns(
     monkeypatch: pytest.MonkeyPatch, stalled_dns: list[subprocess.Popen[Any]], cancel: bool
@@ -463,7 +473,7 @@ def test_fetch_stops_waiting_for_stalled_dns(
         # резолверу, поэтому за попытку может появиться больше одного процесса.
         started = stalled_dns[before:]
         assert started
-        assert all(process.returncode is not None for process in started)
+        wait_reaped(started)
 
 
 def test_fetch_aborts_transfer_when_interrupted(
@@ -489,7 +499,7 @@ def test_fetch_aborts_transfer_when_interrupted(
         transport.fetch("https://dictionary.example/", target, 10, operation)
     assert monotonic() - started < 1
     assert len(stalled_dns) == 1
-    assert stalled_dns[0].returncode is not None
+    wait_reaped(stalled_dns)
     assert not target.getvalue()
 
 
