@@ -734,6 +734,7 @@ def test_modes_run_concurrently_in_isolated_profiles(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     roots: list[Path] = []
+    modes: list[bool] = []
     barrier = threading.Barrier(2)
 
     def build_plan(_case, _archive, root, *, server, **_options):
@@ -743,6 +744,7 @@ def test_modes_run_concurrently_in_isolated_profiles(
         assert plan.root == root
         assert plan.server is server
         roots.append(root)
+        modes.append(server)
         barrier.wait(timeout=5)
         assert root.is_dir()
 
@@ -762,5 +764,6 @@ def test_modes_run_concurrently_in_isolated_profiles(
     )
     assert len(roots) == 2
     assert len(set(roots)) == 2
+    assert set(modes) == {True, False}
     assert all(not root.exists() for root in roots)
     assert diagnostics.is_dir()
