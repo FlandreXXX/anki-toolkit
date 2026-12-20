@@ -1,5 +1,6 @@
 """Оценка частотности в пределах одного снимка словарей."""
 
+from collections.abc import Mapping
 from copy import replace
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -114,6 +115,10 @@ def _pos_compatible(one: str | None, other: str | None) -> bool:
     return bool(left and right and (left == right[: len(left)] or right == left[: len(right)]))
 
 
+def _identity_order(identity: Identity) -> tuple[str, str, str, str]:
+    return identity.lemma, identity.reading or "", identity.pos or "", identity.sublemma or ""
+
+
 def _sudachi_pos(levels: tuple[str, ...]) -> str:
     return "-".join(part for part in levels if part != "*")
 
@@ -207,11 +212,7 @@ def _choose(
             result,
             status="ambiguous" if choices else "unresolved",
             reason="Уточните написание, чтение или часть речи.",
-            candidates=tuple(
-                sorted(
-                    choices, key=lambda i: (i.lemma, i.reading or "", i.pos or "", i.sublemma or "")
-                )
-            ),
+            candidates=tuple(sorted(choices, key=_identity_order)),
         )
     chosen = choices[0]
     rows = options[chosen]
@@ -245,10 +246,13 @@ def _collect(
     return None
 
 
-def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: Morpheme) -> Result:
+def _observations(
+    view: FrequencySnapshot,
+    analyzer: "Analyzer",
+    variants: dict[str, set[str] | None],
+) -> tuple[dict[Identity, dict[str, FrequencyEntry]], dict[str, str], Identity | None]:
     options: dict[Identity, dict[str, FrequencyEntry]] = {}
     statuses: dict[str, str] = {}
-    variants = _variants(view, head)
     for key, allowed in sorted(variants.items()):
         entries = analyzer.lexicon(key)
         for response in view.words(key):
@@ -257,45 +261,67 @@ def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: M
                 statuses[source] = response.status
             duplicate = _collect(response, allowed, entries, options)
             if duplicate:
-                return replace(
-                    result,
-                    status="ambiguous",
-                    reason="Различные итоги одной леммы.",
-                    candidates=(duplicate,),
-                )
-    evidence = tuple(
-        Evidence(name, statuses[name], "UniDic-SUW", weight)
-        for name, weight in (("bccwj-suw", PROFILE.written), ("cejc-suw", 1 - PROFILE.written))
+                return options, statuses, duplicate
+    return options, statuses, None
+
+
+def _missing(result: Result) -> Result:
+    statuses_set = {e.status for e in result.evidence}
+    if statuses_set == {"unavailable"}:
+        return replace(result, status="unavailable", reason="Нет источников.")
+    if "unavailable" in statuses_set or not statuses_set <= {"not_listed", "match"}:
+        return replace(
+            result, status="incomplete", reason="Часть обязательных источников недоступна."
+        )
+    return replace(result, status="not_listed", reason="Лемма не найдена в таблицах.")
+
+
+def _covered(options: Mapping[Identity, object], reading: str | None, pos_text: str) -> bool:
+    return any(
+        identity.reading == reading and _pos_compatible(identity.pos, pos_text)
+        for identity in options
     )
-    result = replace(result, candidates=tuple(options), evidence=evidence)
-    if not options:
-        statuses_set = {e.status for e in evidence}
-        if statuses_set == {"unavailable"}:
-            return replace(result, status="unavailable", reason="Нет источников.")
-        if "unavailable" in statuses_set or not statuses_set <= {"not_listed", "match"}:
-            return replace(
-                result, status="incomplete", reason="Часть обязательных источников недоступна."
-            )
-        return replace(result, status="not_listed", reason="Лемма не найдена в таблицах.")
+
+
+def _add_lexical(
+    options: dict[Identity, dict[str, FrequencyEntry]],
+    analyzer: "Analyzer",
+    variants: dict[str, set[str] | None],
+) -> None:
     for key, allowed in sorted(variants.items()):
         for reading, pos_text in analyzer.lexicon(key):
             if allowed is not None and reading not in allowed:
                 continue
-            if any(
-                identity.reading == reading and _pos_compatible(identity.pos, pos_text)
-                for identity in options
-            ):
+            if _covered(options, reading, pos_text):
                 continue
             observed = next(
                 (identity.pos for identity in options if _pos_compatible(identity.pos, pos_text)),
                 None,
             )
             options.setdefault(Identity(key, reading, observed or pos_text, None), {})
+
+
+def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: Morpheme) -> Result:
+    variants = _variants(view, head)
+    options, statuses, duplicate = _observations(view, analyzer, variants)
+    if duplicate:
+        return replace(
+            result,
+            status="ambiguous",
+            reason="Различные итоги одной леммы.",
+            candidates=(duplicate,),
+        )
+    evidence = tuple(
+        Evidence(name, statuses[name], "UniDic-SUW", weight)
+        for name, weight in (("bccwj-suw", PROFILE.written), ("cejc-suw", 1 - PROFILE.written))
+    )
+    result = replace(result, candidates=tuple(options), evidence=evidence)
+    if not options:
+        return _missing(result)
+    _add_lexical(options, analyzer, variants)
     result = replace(
         result,
-        candidates=tuple(
-            sorted(options, key=lambda i: (i.lemma, i.reading or "", i.pos or "", i.sublemma or ""))
-        ),
+        candidates=tuple(sorted(options, key=_identity_order)),
     )
     return _choose(result, head, options)
 

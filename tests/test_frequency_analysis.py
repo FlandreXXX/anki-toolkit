@@ -189,7 +189,8 @@ def test_missing_frequency_rows_do_not_confirm_lexical_identity(
         assert missing_reading.status == "not_listed"
         assert missing_reading.identity
         assert missing_reading.identity.reading == "はた"
-        assert missing_reading.score is None and missing_reading.preliminary is None
+        assert missing_reading.score is None
+        assert missing_reading.preliminary is None
         assert a.analyze(Request("端", reading="ねこ")).status == "unresolved"
         assert a.analyze(Request("生", pos="名詞")).score == 80
         missing_pos = a.analyze(Request("生", pos="接頭辞"))
@@ -203,7 +204,9 @@ def test_partial_coverage_statuses(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with service.frequency_snapshot() as view:
         absent = Analyzer(view).analyze(Request("雨"))
         assert absent.status == "unavailable"
-        assert absent.score is None and absent.preliminary is None and not absent.automatic
+        assert absent.score is None
+        assert absent.preliminary is None
+        assert not absent.automatic
     install(
         tmp_path,
         monkeypatch,
@@ -214,11 +217,15 @@ def test_partial_coverage_statuses(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with service.frequency_snapshot() as view:
         mixed = Analyzer(view).analyze(Request("犬"))
         assert mixed.status == "incomplete"
-        assert mixed.score is None and mixed.preliminary is None and not mixed.automatic
+        assert mixed.score is None
+        assert mixed.preliminary is None
+        assert not mixed.automatic
         assert [e.status for e in mixed.evidence] == ["not_listed", "unavailable"]
         observed = Analyzer(view).analyze(Request("猫"))
         assert observed.status == "incomplete"
-        assert observed.score is None and observed.preliminary is None and not observed.automatic
+        assert observed.score is None
+        assert observed.preliminary is None
+        assert not observed.automatic
         assert [e.status for e in observed.evidence] == ["match", "unavailable"]
     install(
         tmp_path,
@@ -231,10 +238,13 @@ def test_partial_coverage_statuses(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         a = Analyzer(view)
         only_written = a.analyze(Request("猫"))
         assert only_written.status == "incomplete"
-        assert not only_written.automatic and only_written.score is None
+        assert not only_written.automatic
+        assert only_written.score is None
         listed = a.analyze(Request("犬"))
         assert listed.status == "not_listed"
-        assert listed.score is None and listed.preliminary is None and not listed.automatic
+        assert listed.score is None
+        assert listed.preliminary is None
+        assert not listed.automatic
         assert [e.status for e in listed.evidence] == ["not_listed", "not_listed"]
 
 
@@ -327,7 +337,8 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: py
     assert main(["frequency", "端", "--json", *args]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "ambiguous"
-    assert result["score"] is None and result["preliminary"] is None
+    assert result["score"] is None
+    assert result["preliminary"] is None
 
 
 def test_corrupt_and_unconfirmed(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
