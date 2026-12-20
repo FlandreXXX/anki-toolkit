@@ -125,5 +125,6 @@ def test_archive_hash_index_is_restored_for_existing_store(tmp_path: Path) -> No
         row = db.execute(
             "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'archive_hashes'"
         ).fetchone()
-        assert row is not None and "archives(sha256)" in row[0]
+        assert row is not None
+        assert "archives(sha256)" in row[0]
         assert [info[2] for info in db.execute("PRAGMA index_info(archive_hashes)")] == ["sha256"]

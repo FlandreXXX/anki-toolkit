@@ -298,8 +298,9 @@ def test_frequency_parser_rejects_invalid_numbers(
         sha256(path.read_bytes()).hexdigest(),
         (frequency.CORPORA["bccwj-suw"], "fixture"),
     )
+    service = DictionaryService(tmp_path / "data")
     with pytest.raises(DictionaryError) as error:
-        DictionaryService(tmp_path / "data").import_archive(path)
+        service.import_archive(path)
     assert error.value.kind == ErrorKind.INVALID_ARCHIVE
 
 
