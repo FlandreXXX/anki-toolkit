@@ -34,7 +34,8 @@ def test_scale():
     assert points(1.059) == 40
     assert calculate((Sample(0, 100, 1),)).points == 0
     one = calculate((Sample(1, 1_000_000, 1),))
-    assert one.points == 40 and one.concentration is None
+    assert one.points == 40
+    assert one.concentration is None
     values = [
         calculate((Sample(i, 100000, 0.5), Sample(i, 100000, 0.5))).points for i in range(500)
     ]
@@ -95,7 +96,8 @@ def test_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
     with service.frequency_snapshot() as view:
         partial = Analyzer(view).analyze(Request("食べる"))
-        assert partial.status == "incomplete" and partial.score is None
+        assert partial.status == "incomplete"
+        assert partial.score is None
         assert partial.evidence[0].weight == 0.7
     install(tmp_path, monkeypatch, "cejc-suw", 101)
     service.import_archive(
@@ -110,13 +112,18 @@ def test_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         a = Analyzer(view)
         for text in ("食べた", "食べる", "食べない", "　食べます "):
             x = a.analyze(Request(text))
-            assert x.request.text == text and x.score == 80 and x.automatic
-            assert x.calculation and x.calculation.pmw == pytest.approx(100.3)
+            assert x.request.text == text
+            assert x.score == 80
+            assert x.automatic
+            assert x.calculation
+            assert x.calculation.pmw == pytest.approx(100.3)
             assert [e.count for e in x.evidence] == [100, 101]
         assert a.analyze(Request("端")).status == "ambiguous"
         assert a.analyze(Request("端", reading="はし")).automatic
         rare = a.analyze(Request("端", reading="ハタ"))
-        assert rare.preliminary == 40 and not rare.automatic and rare.score is None
+        assert rare.preliminary == 40
+        assert not rare.automatic
+        assert rare.score is None
         assert a.analyze(Request("端", reading="ねこ")).status == "unresolved"
         assert a.analyze(Request("雪")).status == "incomplete"
         assert a.analyze(Request("猫")).status == "not_listed"
@@ -143,19 +150,24 @@ def test_phrases(tmp_path: Path):
     with service.frequency_snapshot() as view:
         a = Analyzer(view)
         snow = a.analyze(Request("雪が降る"))
-        assert snow.occurrences and snow.occurrences.count == 4
+        assert snow.occurrences
+        assert snow.occurrences.count == 4
         assert snow.occurrences.distinct_contexts == 3
-        assert snow.preliminary == 100 and snow.score is None and not snow.automatic
+        assert snow.preliminary == 100
+        assert snow.score is None
+        assert not snow.automatic
         index = a.positions
         rain = a.analyze(Request("雨が降る"))
-        assert rain.occurrences and rain.occurrences.count == 1
+        assert rain.occurrences
+        assert rain.occurrences.count == 1
         assert rain.removal_floor == 0
         assert a.positions is index
         assert a.analyze(Request("雨", "expression")).status == "unresolved"
         assert a.analyze(Request("雪！")).status == "unresolved"
         assert a.analyze(Request("山に登る")).status == "insufficient"
         form = a.analyze(Request("食べた", "expression"))
-        assert form.occurrences and form.occurrences.count == 1
+        assert form.occurrences
+        assert form.occurrences.count == 1
         with pytest.raises(DictionaryError):
             a.analyze(Request("雨が降る", pos="名詞"))
         checks = iter((False, True))
@@ -169,7 +181,8 @@ def test_phrases(tmp_path: Path):
     service.import_archive(path, source_id="tatoeba-jpn", replace_existing=True)
     with service.frequency_snapshot() as view:
         new = Analyzer(view).analyze(Request("雪が降る"))
-        assert new.revisions != snow.revisions and new.preliminary is None
+        assert new.revisions != snow.revisions
+        assert new.preliminary is None
 
 
 def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch):
@@ -180,7 +193,8 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: py
     install(tmp_path, monkeypatch, "cejc-suw", 101)
     assert main(["frequency", "食べた", "--json", *args]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["score"] == 80 and result["identity"]["lemma"] == "食べる"
+    assert result["score"] == 80
+    assert result["identity"]["lemma"] == "食べる"
     assert main(["frequency", "食べた", *args]) == 0
     assert "Оценка — 80" in capsys.readouterr().out
 

@@ -8,7 +8,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from anki_toolkit._version import __version__
 from anki_toolkit.core.config import Config, default_config, load_config_file
@@ -16,6 +16,9 @@ from anki_toolkit.core.errors import ConfigError
 
 from . import dictionary, pitch
 from .arguments import InvalidInput, local_path
+
+if TYPE_CHECKING:
+    from anki_toolkit.modules.frequency import Result
 
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
@@ -348,15 +351,19 @@ def _run_frequency(args: argparse.Namespace, config: Config, *, as_json: bool) -
     if as_json:
         _print_json(asdict(report))
     else:
-        label = "Оценка" if report.automatic else "Предварительно"
-        value = report.score if report.automatic else report.preliminary
-        print(f"{label} — {value if value is not None else 'нет оценки'}. {report.reason}")
-        for candidate in (report.identity,) if report.identity else report.candidates:
-            print(_printable(f"{candidate.lemma} ({candidate.reading}, {candidate.pos})"))
-        for e in report.evidence:
-            count = e.count if e.count is not None else "—"
-            print(f"{e.source} {e.status} {count}/{e.tokens or '—'} {e.unit}")
+        _print_frequency(report)
     return EXIT_OK
+
+
+def _print_frequency(report: Result) -> None:
+    label = "Оценка" if report.automatic else "Предварительно"
+    value = report.score if report.automatic else report.preliminary
+    print(f"{label} — {value if value is not None else 'нет оценки'}. {report.reason}")
+    for candidate in (report.identity,) if report.identity else report.candidates:
+        print(_printable(f"{candidate.lemma} ({candidate.reading}, {candidate.pos})"))
+    for e in report.evidence:
+        count = e.count if e.count is not None else "—"
+        print(f"{e.source} {e.status} {count}/{e.tokens or '—'} {e.unit}")
 
 
 def _run_pitch(args: argparse.Namespace, config: Config, *, as_json: bool) -> int:

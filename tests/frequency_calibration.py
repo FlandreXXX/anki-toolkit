@@ -111,7 +111,8 @@ def phrases(a: Analyzer, path: Path):
     gaps = []
     for x in results:
         h = x.occurrences
-        assert h and (h.count, h.tokens) == (seen[x.sequence], total)
+        assert h
+        assert (h.count, h.tokens) == (seen[x.sequence], total)
         if min(h.halves):
             left, right = (
                 points(c / n * 1e6) for c, n in zip(h.halves, h.half_tokens, strict=True)

@@ -1,6 +1,7 @@
 """Оценка частотности в пределах одного снимка словарей."""
 
-from dataclasses import dataclass, replace
+from copy import replace
+from dataclasses import dataclass
 from importlib.metadata import version
 from typing import Literal
 
@@ -255,7 +256,9 @@ class Analyzer:
             and parts[0].part_of_speech()[0] in {"動詞", "形容詞"}
             and all(m.part_of_speech()[0] == "助動詞" for m in parts[1:])
         )
-        unit = ("word" if word else "expression") if request.unit == "auto" else request.unit
+        unit = request.unit
+        if unit == "auto":
+            unit = "word" if word else "expression"
         result = Result(
             request,
             key,
