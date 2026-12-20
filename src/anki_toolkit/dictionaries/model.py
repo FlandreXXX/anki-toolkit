@@ -83,8 +83,8 @@ class Pitch(TypedDict, total=False):
 
 
 type Tag = tuple[str, str, int | float, str, int | float]
-type SourceFormat = Literal[3, "jmdict", "user"]
-type Capability = Literal["pitch", "readings", "meanings"]
+type SourceFormat = Literal[3, "jmdict", "user", "ninjal", "tatoeba"]
+type Capability = Literal["pitch", "readings", "meanings", "frequency"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +152,7 @@ class Installation:
         "installed", "archive_missing", "index_missing", "index_mismatch", "index_unavailable"
     ]
     issue: ErrorKind | None = None
+    origin_confirmed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

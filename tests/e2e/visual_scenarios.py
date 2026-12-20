@@ -60,6 +60,7 @@ EXPECTED = {
 
 ISOLATED_SCENARIOS = {
     "word-remove-long": "Подтверждение удаления длинной записи",
+    "frequency": "Установленный частотный корпус",
     "dictionary-remove-long": "Подтверждение удаления словаря с длинным названием",
     "recover-user": "Недоступный индекс личного словаря",
     "words-error": "Отказ чтения личных записей",
@@ -122,6 +123,10 @@ def prepare_isolated(scenario: str, data: Path) -> str:
         content = b"invalid dictionary storage"
         (data / ARCHIVES_NAME).write_bytes(content)
         return sha256(content).hexdigest()
+    if scenario == "frequency":
+        file = data.with_suffix(".tsv")
+        file.write_bytes("1\tjpn\t雪が降る。\n".encode())
+        return service.import_archive(file, source_id="tatoeba-jpn").installation.archive.sha256
     if scenario == "dictionary-remove-long":
         file = data.with_suffix(".zip")
         with ZipFile(file, "w") as archive:
@@ -667,6 +672,11 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
                 assert metrics["paint"] == 4.125, metrics
             if name != "appearance-edit":
                 reveal(surface, preview)
+        case "frequency":
+            section(surface, "dictionaries")
+            contains(surface, ".source-row", ui(surface, "frequency"))
+            surface.click(".source-details summary")
+            contains(surface, ".source-row", "tatoeba-jpn")
         case "dictionaries" | "dictionaries-menu":
             section(surface, "dictionaries")
             shown(surface, ".source-row")

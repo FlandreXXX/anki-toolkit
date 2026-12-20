@@ -28,7 +28,7 @@
   let advanced = $state(false);
 
   const capabilities: Record<string, string> = {
-    pitch: t('pitch'), readings: t('readings'), meanings: t('meanings'),
+    pitch: t('pitch'), readings: t('readings'), meanings: t('meanings'), frequency: t('frequency'),
   };
   const states: Record<string, { label: string; tone: 'ok' | 'wait' | 'bad' }> = {
     installed: { label: t('installed'), tone: 'ok' },
@@ -118,7 +118,7 @@
                   {state.label}
                 </span>
                 {#if source.revision && !local}
-                  <span class="text-meta font-mono">{source.revision}</span>
+                  <span class="text-meta break-all font-mono">{source.revision}</span>
                 {/if}
                 {#if checking === source.id || checking === '*'}
                   <span class="text-muted-foreground">· {t('checkingUpdates')}</span>

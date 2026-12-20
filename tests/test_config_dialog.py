@@ -16,6 +16,8 @@ import pytest
 from anki_toolkit import default_config
 from anki_toolkit.anki.ui_model import UiModel
 from anki_toolkit.core.diagnostics import Trace
+from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+from anki_toolkit.dictionaries.model import Operation
 
 
 @pytest.fixture
@@ -74,9 +76,9 @@ def test_native_language_and_theme_lifetime(
     assert result == {"ok": True, "value": None}
     picker.getOpenFileName.assert_called_once_with(
         dialog,
-        "选择词典压缩包或 JMdict XML 文件",
+        "选择词典压缩包、JMdict XML 或词频 TSV 文件",
         "",
-        "词典 (*.zip *.xml *.gz *.jmdict);;所有文件 (*)",
+        "词典 (*.zip *.xml *.gz *.jmdict *.tsv);;所有文件 (*)",
     )
     dialog.done(0)
     dialog.done(1)
@@ -490,3 +492,37 @@ def test_save_waits_for_background_install(dialog_module, monkeypatch):
     assert dialog._local("saveConfig", {"config": data}) == data
     mw.addonManager.writeConfig.assert_called_once_with("123", data)
     assert dialog.config.to_mapping() == data
+
+
+def test_import_tatoeba_uses_explicit_source_choice_from_window(
+    dialog_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "jpn.tsv"
+    path.write_bytes("1\tjpn\t雪が降る。\n".encode())
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.alive = True
+    dialog.last_id = 0
+    dialog.jobs = {}
+    dialog.locale = "ru"
+    dialog.model = UiModel(tmp_path / "data")
+
+    with pytest.raises(DictionaryError) as failure:
+        dialog._import(1, path, None, Operation())
+    assert failure.value.kind == ErrorKind.INVALID_INPUT
+    assert "tatoeba-jpn" in failure.value.message
+
+    picker = SimpleNamespace(getOpenFileName=lambda *args: (str(path), ""))
+    monkeypatch.setattr(dialog_module._qt, "QFileDialog", picker, raising=False)
+    started: dict[str, Any] = {}
+    dialog._start = lambda rid, group, execute: started.update(execute=execute)
+    assert (
+        dialog._dispatch('anki-toolkit:{"id":2,"action":"import","args":{"id":"tatoeba-jpn"}}')
+        is None
+    )
+    result = started["execute"](Operation())
+    source = result["installation"]["source"]
+    assert source["id"] == "tatoeba-jpn"
+    assert source["origin"] == "https://tatoeba.org/en/downloads"
+    assert source["license"] == "CC BY 2.0 FR"
+    assert source["attribution"] == "Tatoeba contributors"
+    assert dialog.model.service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
