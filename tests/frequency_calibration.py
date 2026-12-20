@@ -3,8 +3,9 @@
 import json
 import os
 import sys
-from collections import Counter
-from dataclasses import replace
+from collections import Counter, defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from hashlib import file_digest, sha256
 from pathlib import Path
 from statistics import correlation, mean, median
@@ -12,9 +13,48 @@ from time import perf_counter
 
 from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.dictionaries.lexical import facts
 from anki_toolkit.modules.frequency import Analyzer, Request
+from anki_toolkit.modules.frequency.expressions import Token, token
 from anki_toolkit.modules.frequency.model import PROFILE, Sample, calculate, points
 
+type RowKey = tuple[str, str, str, str]
+
+SNAPSHOTS = {
+    "bccwj-suw": (
+        "1.0",
+        "abdc1e9b1a4618cd4662f4d1469e62cab082167afb526267da4c7919d8d69801",
+    ),
+    "cejc-suw": (
+        "202209",
+        "523f71c2ee5065cf5852dab4a0d97fefe2379fd2c9f4271ca6ba922094429e3e",
+    ),
+    "tatoeba-jpn": (
+        "d5e0c21f581273e31b9f69e988e95942448b11e0bcfbdf144d61643ebb6031b6",
+        "d5e0c21f581273e31b9f69e988e95942448b11e0bcfbdf144d61643ebb6031b6",
+    ),
+    "jmdict": (
+        "2026-12-11",
+        "1511028fa0ebd8572ee539195c8844f056859e9455381ef8fd817360e343a660",
+    ),
+}
+BANDS = (
+    (0, 0, "0"),
+    (1, 9, "1–9"),
+    (10, 24, "10–24"),
+    (25, 39, "25–39"),
+    (40, 54, "40–54"),
+    (55, 69, "55–69"),
+    (70, 84, "70–84"),
+    (85, 94, "85–94"),
+    (95, 100, "95–100"),
+)
+LIMITATIONS = (
+    "жанровые пропорции BCCWJ и демографические/ситуативные срезы CEJC "
+    "пересекаются и не дают независимых страт; временные периоды корпусов различаются; "
+    "жанр и период Tatoeba неизвестны; агрегированные строки не различают значения "
+    "внутри одной леммы; распределение по документам неизвестно"
+)
 PHRASES = [
     "雪が降る",
     "雨が降る",
@@ -52,6 +92,12 @@ PROFILES = [
 ]
 
 
+@dataclass(frozen=True, slots=True)
+class LexicalGroup:
+    id: str
+    rows: tuple[RowKey, ...]
+
+
 def sample(path: Path):
     counts = {}
     total = 0
@@ -68,6 +114,239 @@ def sample(path: Path):
 
 def digest(term: str):
     return sha256(term.encode()).digest()
+
+
+def verify_snapshots(revisions: dict[str, tuple[str, str]]) -> None:
+    for name in ("jmdict", "bccwj-suw", "cejc-suw", "tatoeba-jpn"):
+        revision, checksum = SNAPSHOTS[name]
+        actual = revisions.get(name)
+        if actual is None:
+            raise SystemExit(f"Калибровка остановлена: обязательный снимок {name} не установлен.")
+        if actual != (revision, checksum):
+            raise SystemExit(
+                f"Калибровка остановлена: снимок {name} имеет ревизию {actual[0]!r} "
+                f"и SHA-256 {actual[1]}, ожидались {revision!r} и {checksum}."
+            )
+
+
+def verify_inputs(
+    revisions: dict[str, tuple[str, str]],
+    written: Path,
+    spoken: Path,
+    japanese: Path,
+) -> None:
+    verify_snapshots(revisions)
+    for name, path in zip(
+        ("bccwj-suw", "cejc-suw", "tatoeba-jpn"), (written, spoken, japanese), strict=True
+    ):
+        if not path.is_file():
+            raise SystemExit(f"Калибровка остановлена: отсутствует файл {name}: {path}.")
+        with path.open("rb") as stream:
+            actual = file_digest(stream, "sha256").hexdigest()
+        expected = SNAPSHOTS[name][1]
+        if actual != expected:
+            raise SystemExit(
+                f"Калибровка остановлена: SHA-256 файла {name} ({path}) равен {actual}, "
+                f"ожидался {expected}."
+            )
+
+
+def lexical_groups(keys, view) -> tuple[LexicalGroup, ...]:
+    keys = sorted(set(keys))
+    parent = {key: key for key in keys}
+
+    def find(key: RowKey) -> RowKey:
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def union(left: RowKey, right: RowKey) -> None:
+        one, other = find(left), find(right)
+        if one != other:
+            parent[max(one, other)] = min(one, other)
+
+    anchors_by_key: dict[RowKey, set[tuple[str, int]]] = {}
+    lexical_cache: dict[str, list] = {}
+    for key in keys:
+        reading, lemma, _, _ = key
+        spelling = term_key(lemma)
+        if spelling not in lexical_cache:
+            lexical_cache[spelling] = list(view.lexical(spelling))
+        wanted = reading_key(reading)
+        anchors = set()
+        for entry in lexical_cache[spelling]:
+            for fact in facts(lemma, entry, "", ""):
+                if reading_key(fact.reading) == wanted:
+                    anchors.update((entry["id"], index) for index, _ in fact.senses)
+        anchors_by_key[key] = anchors
+
+    rows_by_anchor: dict[tuple[str, int], list[RowKey]] = defaultdict(list)
+    for key, anchors in anchors_by_key.items():
+        for anchor in anchors:
+            rows_by_anchor[anchor].append(key)
+    for rows in rows_by_anchor.values():
+        for row in rows[1:]:
+            union(rows[0], row)
+
+    grouped: dict[RowKey, list[RowKey]] = defaultdict(list)
+    for key in keys:
+        grouped[find(key)].append(key)
+    result = []
+    for rows in grouped.values():
+        anchors = sorted(
+            (f"jmdict:{entry}:{index}" for row in rows for entry, index in anchors_by_key[row])
+        )
+        identifier = (
+            anchors[0] if anchors else "row:" + json.dumps(list(rows[0]), ensure_ascii=False)
+        )
+        result.append(LexicalGroup(identifier, tuple(sorted(rows))))
+    return tuple(sorted(result, key=lambda group: group.id))
+
+
+def select_groups(groups: tuple[LexicalGroup, ...], limit: int = 4096) -> tuple[LexicalGroup, ...]:
+    if limit <= 0:
+        return ()
+    ordered = sorted(groups, key=lambda group: (digest(group.id), group.id))
+    selected: list[LexicalGroup] = []
+    size = 0
+    for group in ordered:
+        if size + len(group.rows) > limit:
+            continue
+        selected.append(group)
+        size += len(group.rows)
+        if size == limit:
+            break
+    return tuple(selected)
+
+
+def _homonyms(groups: tuple[LexicalGroup, ...]) -> dict[str, bool]:
+    spellings: dict[str, set[str]] = defaultdict(set)
+    for group in groups:
+        for _, lemma, _, _ in group.rows:
+            spellings[term_key(lemma)].add(group.id)
+    return {
+        group.id: any(len(spellings[term_key(lemma)]) > 1 for _, lemma, _, _ in group.rows)
+        for group in groups
+    }
+
+
+def _variant_kind(rows: tuple[RowKey, ...]) -> str:
+    spellings = {term_key(lemma) for _, lemma, _, _ in rows}
+    readings = {reading_key(reading) for reading, _, _, _ in rows}
+    if len(spellings) > 1 and len(readings) > 1:
+        return "написание и чтение"
+    if len(spellings) > 1:
+        return "написание"
+    if len(readings) > 1:
+        return "чтение"
+    return "без вариантов"
+
+
+def _stratum(
+    group: LexicalGroup,
+    homonyms: dict[str, bool],
+    written_counts: Mapping[RowKey, int],
+    spoken_counts: Mapping[RowKey, int],
+    written_total: int,
+    spoken_total: int,
+) -> tuple[str, tuple[str, ...], bool, str]:
+    calc = calculate(
+        (
+            Sample(
+                sum(written_counts.get(row, 0) for row in group.rows),
+                written_total,
+                PROFILE.written,
+            ),
+            Sample(
+                sum(spoken_counts.get(row, 0) for row in group.rows),
+                spoken_total,
+                1 - PROFILE.written,
+            ),
+        )
+    )
+    score = calc.points
+    band = next(label for low, high, label in BANDS if low <= score <= high)
+    pos = tuple(sorted({pos.split("-")[0] for _, _, pos, _ in group.rows if pos}))
+    return band, pos, homonyms[group.id], _variant_kind(group.rows)
+
+
+def assign_splits(
+    all_groups: tuple[LexicalGroup, ...],
+    selected: tuple[LexicalGroup, ...],
+    written_counts: Mapping[RowKey, int],
+    spoken_counts: Mapping[RowKey, int],
+    written_total: int,
+    spoken_total: int,
+):
+    homonyms = _homonyms(all_groups)
+    strata = {
+        group.id: _stratum(
+            group, homonyms, written_counts, spoken_counts, written_total, spoken_total
+        )
+        for group in selected
+    }
+    by_stratum: dict[tuple, list[LexicalGroup]] = defaultdict(list)
+    for group in selected:
+        by_stratum[strata[group.id]].append(group)
+    assignment: dict[RowKey, int] = {}
+    composition = (
+        {
+            "групп": 0,
+            "строк": 0,
+            "частотный диапазон": Counter(),
+            "POS": Counter(),
+            "омонимия": Counter(),
+            "варианты": Counter(),
+        },
+        {
+            "групп": 0,
+            "строк": 0,
+            "частотный диапазон": Counter(),
+            "POS": Counter(),
+            "омонимия": Counter(),
+            "варианты": Counter(),
+        },
+    )
+    for stratum in sorted(by_stratum):
+        ordered = sorted(by_stratum[stratum], key=lambda group: (digest(group.id), group.id))
+        sizes = [0, 0]
+        for index, group in enumerate(ordered):
+            if sizes[0] < sizes[1]:
+                side = 0
+            elif sizes[1] < sizes[0]:
+                side = 1
+            else:
+                side = index % 2
+            sizes[side] += len(group.rows)
+            for row in group.rows:
+                assignment[row] = side
+            band, pos, homonym, variant = strata[group.id]
+            summary = composition[side]
+            summary["групп"] += 1
+            summary["строк"] += len(group.rows)
+            summary["частотный диапазон"][band] += 1
+            summary["POS"]["+".join(pos) or "—"] += 1
+            summary["омонимия"]["да" if homonym else "нет"] += 1
+            summary["варианты"][variant] += 1
+    return assignment, composition
+
+
+def direct_counts(tokenizer, path: Path, queries: set[tuple[Token, ...]]):
+    lengths = sorted({len(query) for query in queries if query})
+    counts: Counter[tuple[Token, ...]] = Counter()
+    total = 0
+    with path.open(encoding="utf8") as stream:
+        for line in stream:
+            text = term_key(line.rstrip("\r\n").split("\t")[2])
+            row = [token(morpheme) for morpheme in tokenizer.tokenize(text)]
+            total += sum(item[1] not in {"空白", "補助記号", "記号"} for item in row)
+            for size in lengths:
+                for index in range(len(row) - size + 1):
+                    sequence = tuple(row[index : index + size])
+                    if sequence in queries:
+                        counts[sequence] += 1
+    return counts, total
 
 
 def benchmark(a: Analyzer, requests: list[Request]):
@@ -98,9 +377,7 @@ def phrases(a: Analyzer, path: Path):
                 length = 2 + len(prefixes) % 3
                 if len(parts) >= length:
                     prefixes["".join(m.surface() for m in parts[:length])] = None
-            row = [
-                (m.dictionary_form(), *m.part_of_speech()[:2]) for m in a.tokenizer.tokenize(text)
-            ]
+            row = [token(m) for m in a.tokenizer.tokenize(text)]
             total += sum(t[1] not in {"空白", "補助記号", "記号"} for t in row)
             for size in sizes:
                 for i in range(len(row) - size + 1):
@@ -125,24 +402,33 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
     print("Процесс", os.getpid())
     with DictionaryService(data).frequency_snapshot() as view:
         a = Analyzer(view)
-        print(json.dumps(a.revisions))
-        for name, path in zip(
-            ("bccwj-suw", "cejc-suw", "tatoeba-jpn"), (written, spoken, japanese), strict=True
-        ):
-            with path.open("rb") as stream:
-                assert file_digest(stream, "sha256").hexdigest() == a.revisions[name][1]
+        print(json.dumps(a.revisions, ensure_ascii=False, sort_keys=True))
+        verify_inputs(a.revisions, written, spoken, japanese)
         phrases(a, japanese)
         b, nb = sample(written)
         c, nc = sample(spoken)
-        keys = sorted(b.keys() & c.keys(), key=lambda k: (digest(k[1]), k))[:4096]
-        queries = [Request(k[1], "word", k[0], k[2]) for k in keys]
+        keys = b.keys() & c.keys()
+        all_groups = lexical_groups(keys, view)
+        selected = select_groups(all_groups)
+        assignment, composition = assign_splits(all_groups, selected, b, c, nb, nc)
+        pairs = [(key, group) for group in selected for key in group.rows]
+        queries = [Request(key[1], "word", key[0], key[2]) for key, _ in pairs]
         results = benchmark(a, queries)
         print("Разные написания", len({q.text for q in queries}))
+        for side in (0, 1):
+            print(
+                f"Состав {'подбор' if side == 0 else 'проверка'}",
+                json.dumps(composition[side], ensure_ascii=False, sort_keys=True),
+            )
+        print("Недоступно для стратификации:", LIMITATIONS)
         assert a.positions
+        direct, direct_tokens = direct_counts(
+            a.tokenizer, japanese, {result.sequence for result in results if result.sequence}
+        )
         for split in (0, 1):
             rows = []
-            for key, x in zip(keys, results, strict=True):
-                if digest(key[1])[-1] % 2 != split or not x.calculation or not x.identity:
+            for (key, _), x in zip(pairs, results, strict=True):
+                if assignment[key] != split or not x.calculation or not x.identity:
                     continue
                 if (x.identity.lemma, x.identity.reading, x.identity.sublemma or "") != (
                     key[1],
@@ -151,7 +437,7 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
                 ):
                     continue
                 assert [(e.count, e.tokens) for e in x.evidence] == [(b[key], nb), (c[key], nc)]
-                ref = a.positions.lookup(x.sequence, a.operation).count
+                ref = direct.get(x.sequence, 0)
                 rows.append((b[key], c[key], ref))
             print("Раздел", split, len(rows), nb, nc)
             baseline = []
@@ -172,15 +458,22 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
                             for s in scores
                         ),
                     )
-                pairs = [(s, r) for s, (_, _, r) in zip(scores, rows, strict=True) if r]
+                pairs_for_correlation = [
+                    (s, r) for s, (_, _, r) in zip(scores, rows, strict=True) if r
+                ]
                 print(
-                    len(pairs),
+                    len(pairs_for_correlation),
                     round(
-                        correlation([s for s, _ in pairs], [r for _, r in pairs], method="ranked"),
+                        correlation(
+                            [s for s, _ in pairs_for_correlation],
+                            [r for _, r in pairs_for_correlation],
+                            method="ranked",
+                        ),
                         4,
                     ),
                     round(mean(abs(s - t) for s, t in zip(scores, baseline, strict=True)), 3),
                 )
+        print("Прямой проход Tatoeba", direct_tokens)
 
 
 if __name__ == "__main__":

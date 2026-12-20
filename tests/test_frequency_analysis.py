@@ -71,17 +71,27 @@ def test_invalid_parameters():
         Profile(upper=0.01)
 
 
-def install(tmp_path: Path, patch: pytest.MonkeyPatch, source: str, count: int):
+def install(
+    tmp_path: Path,
+    patch: pytest.MonkeyPatch,
+    source: str,
+    count: int,
+    rows: str | None = None,
+):
     path = tmp_path / f"{source}.tsv"
-    path.write_text(
-        "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw\n"
+    default_rows = (
         f"1\tタベル\t食べる\t動詞-一般\t\t和\t{count}\t\t1\t{count}\t\n"
         "2\tキレイ\t奇麗\t形状詞-一般\t\t漢\t100\t\t2\t100\t\n"
         "3\tハシ\t端\t名詞\t\t和\t80\t\t3\t0\t\n"
         "4\tハタ\t端\t名詞\t\t和\t1\t\t4\t1\t\n"
         "5\tユキ\t雪\t名詞\t\t和\t\t\t5\t\t\n"
         "6\tアメ\t雨\t名詞\t\t和\t20\t\t6\t20\t\n"
-        f"7\t\t\t\t\t\t{999799 - count}\t\t7\t0\t\n",
+        "7\tリンゴ\tりんご\t名詞\t\t和\t\t\t7\t\t\n"
+        f"8\t\t\t\t\t\t{999799 - count}\t\t8\t0\t\n"
+    )
+    path.write_text(
+        "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw\n"
+        + (default_rows if rows is None else rows),
         encoding="utf8",
     )
     patch.setitem(
@@ -125,11 +135,107 @@ def test_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert not rare.automatic
         assert rare.score is None
         assert a.analyze(Request("端", reading="ねこ")).status == "unresolved"
-        assert a.analyze(Request("雪")).status == "incomplete"
+        assert a.analyze(Request("雪")).status == "ambiguous"
+        assert a.analyze(Request("りんご")).status == "incomplete"
         assert a.analyze(Request("猫")).status == "not_listed"
         assert a.analyze(Request("雪が降る", "word")).status == "unresolved"
         for text in ("綺麗", "きれい"):
             assert a.analyze(Request(text)).score == 80
+
+
+def test_missing_frequency_rows_do_not_confirm_lexical_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    rows = (
+        "1\tハシ\t端\t名詞\t\t和\t100\t\t1\t100\t\n"
+        "2\tナマ\t生\t名詞\t\t和\t100\t\t2\t100\t\n"
+        "3\t\t\t\t\t\t999800\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
+    with service.frequency_snapshot() as view:
+        without_jmdict = Analyzer(view).analyze(Request("端"))
+        assert without_jmdict.status == "ambiguous"
+        assert {"はし", "はた"} <= {c.reading for c in without_jmdict.candidates}
+    install(
+        tmp_path,
+        monkeypatch,
+        "cejc-suw",
+        100,
+        rows.replace("\t100\t\t1\t100", "\t101\t\t1\t101")
+        .replace("\t100\t\t2\t100", "\t101\t\t2\t101")
+        .replace("999800", "999798"),
+    )
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>端</keb></k_ele>"
+            "<r_ele><reb>はし</reb></r_ele><r_ele><reb>はた</reb></r_ele>"
+            "<sense><gloss>край</gloss></sense></entry>"
+            "<entry><ent_seq>2</ent_seq><k_ele><keb>生</keb></k_ele>"
+            "<r_ele><reb>なま</reb></r_ele><sense><gloss>сырой</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        both = a.analyze(Request("端"))
+        assert both.status == "ambiguous"
+        assert not both.automatic
+        assert both.score is None
+        assert {c.reading for c in both.candidates} == {"はし", "はた"}
+        assert all(c.pos == "名詞" for c in both.candidates)
+        assert a.analyze(Request("端", pos="名詞")).status == "ambiguous"
+        assert a.analyze(Request("端", reading="はし")).score == 80
+        missing_reading = a.analyze(Request("端", reading="はた"))
+        assert missing_reading.status == "not_listed"
+        assert missing_reading.identity
+        assert missing_reading.identity.reading == "はた"
+        assert missing_reading.score is None and missing_reading.preliminary is None
+        assert a.analyze(Request("端", reading="ねこ")).status == "unresolved"
+        assert a.analyze(Request("生", pos="名詞")).score == 80
+        missing_pos = a.analyze(Request("生", pos="接頭辞"))
+        assert missing_pos.status == "not_listed"
+        assert missing_pos.identity
+        assert missing_pos.identity.pos == "接頭辞"
+
+
+def test_partial_coverage_statuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    service = DictionaryService(tmp_path / "data")
+    with service.frequency_snapshot() as view:
+        absent = Analyzer(view).analyze(Request("雨"))
+        assert absent.status == "unavailable"
+        assert absent.score is None and absent.preliminary is None and not absent.automatic
+    install(
+        tmp_path,
+        monkeypatch,
+        "bccwj-suw",
+        100,
+        "1\tネコ\t猫\t名詞\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t999800\t\t2\t0\t\n",
+    )
+    with service.frequency_snapshot() as view:
+        mixed = Analyzer(view).analyze(Request("犬"))
+        assert mixed.status == "incomplete"
+        assert mixed.score is None and mixed.preliminary is None and not mixed.automatic
+        assert [e.status for e in mixed.evidence] == ["not_listed", "unavailable"]
+        observed = Analyzer(view).analyze(Request("猫"))
+        assert observed.status == "incomplete"
+        assert observed.score is None and observed.preliminary is None and not observed.automatic
+        assert [e.status for e in observed.evidence] == ["match", "unavailable"]
+    install(
+        tmp_path,
+        monkeypatch,
+        "cejc-suw",
+        100,
+        "1\tアメ\t雨\t名詞\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t999900\t\t2\t0\t\n",
+    )
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        only_written = a.analyze(Request("猫"))
+        assert only_written.status == "incomplete"
+        assert not only_written.automatic and only_written.score is None
+        listed = a.analyze(Request("犬"))
+        assert listed.status == "not_listed"
+        assert listed.score is None and listed.preliminary is None and not listed.automatic
+        assert [e.status for e in listed.evidence] == ["not_listed", "not_listed"]
 
 
 def test_phrases(tmp_path: Path):
@@ -143,7 +249,8 @@ def test_phrases(tmp_path: Path):
     path.write_text(
         "1\tjpn\t雪が降る。雪が降った。\n2\tjpn\t雪が降っている。\n"
         "3\tjpn\t雪が降らない。\n4\tjpn\t雨が降る。\n5\tjpn\t大雪が降る。\n"
-        "6\tjpn\t食べた。\n7\tjpn\t食べる。\n8\tjpn\t雪が。\n9\tjpn\t降る。\n",
+        "6\tjpn\t食べた。\n7\tjpn\t食べる。\n8\tjpn\t雪が。\n9\tjpn\t降る。\n"
+        "10\tjpn\t部屋に入った人がいる。\n11\tjpn\t気に入った人がいる。\n",
         encoding="utf8",
     )
     service.import_archive(path, source_id="tatoeba-jpn")
@@ -168,6 +275,9 @@ def test_phrases(tmp_path: Path):
         form = a.analyze(Request("食べた", "expression"))
         assert form.occurrences
         assert form.occurrences.count == 1
+        entered = a.analyze(Request("入った人"))
+        assert entered.occurrences
+        assert entered.occurrences.count == 1
         with pytest.raises(DictionaryError):
             a.analyze(Request("雨が降る", pos="名詞"))
         checks = iter((False, True))
@@ -197,6 +307,27 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: py
     assert result["identity"]["lemma"] == "食べる"
     assert main(["frequency", "食べた", *args]) == 0
     assert "Оценка — 80" in capsys.readouterr().out
+    assert main(["frequency", "端", "--reading", "ハタ", *args]) == 0
+    output = capsys.readouterr().out
+    assert "Предварительно — 40" in output
+    assert "Оценка —" not in output
+    for text, option, expected in (
+        ("端", None, "ambiguous"),
+        ("端", ["--reading", "ねこ"], "unresolved"),
+        ("猫", None, "not_listed"),
+        ("りんご", None, "incomplete"),
+        ("雪が降る", None, "unavailable"),
+    ):
+        command = ["frequency", text, *(option or []), *args]
+        assert main(command) == 0
+        output = capsys.readouterr().out
+        assert "Предварительно" not in output
+        assert "Оценка —" not in output
+        assert f"Нет числовой оценки ({expected})." in output
+    assert main(["frequency", "端", "--json", *args]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "ambiguous"
+    assert result["score"] is None and result["preliminary"] is None
 
 
 def test_corrupt_and_unconfirmed(tmp_path: Path, capsys: pytest.CaptureFixture[str]):

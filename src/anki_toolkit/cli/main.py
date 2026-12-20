@@ -356,9 +356,12 @@ def _run_frequency(args: argparse.Namespace, config: Config, *, as_json: bool) -
 
 
 def _print_frequency(report: Result) -> None:
-    label = "Оценка" if report.automatic else "Предварительно"
-    value = report.score if report.automatic else report.preliminary
-    print(f"{label} — {value if value is not None else 'нет оценки'}. {report.reason}")
+    if report.automatic and report.score is not None:
+        print(f"Оценка — {report.score}. {report.reason}")
+    elif report.preliminary is not None:
+        print(f"Предварительно — {report.preliminary}. {report.reason}")
+    else:
+        print(f"Нет числовой оценки ({report.status}). {report.reason}")
     for candidate in (report.identity,) if report.identity else report.candidates:
         print(_printable(f"{candidate.lemma} ({candidate.reading}, {candidate.pos})"))
     for e in report.evidence:

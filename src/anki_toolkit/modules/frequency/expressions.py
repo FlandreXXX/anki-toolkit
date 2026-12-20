@@ -11,12 +11,13 @@ from sudachipy import Morpheme, Tokenizer
 
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 
-type Token = tuple[str, str, str]
+type Token = tuple[str, str, str, str, str, str]
 
 
 def token(m: Morpheme) -> Token:
     pos = m.part_of_speech()
-    return m.dictionary_form(), pos[0], pos[1]
+    reading = m.dictionary_form_morpheme().reading_form()
+    return m.dictionary_form(), pos[0], pos[1], pos[2], pos[3], reading
 
 
 @dataclass(frozen=True, slots=True)

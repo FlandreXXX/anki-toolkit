@@ -88,16 +88,53 @@ def _pairs(lemma: str, entry: LexicalEntry) -> set[tuple[str, int]]:
     }
 
 
-def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, set[str]]:
-    lemma = head.dictionary_form()
-    forms: dict[str, set[str]] = {lemma: set()}
+def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, set[str] | None]:
+    lemma = term_key(head.dictionary_form())
+    linked: dict[str, set[str]] = {}
+    confirmed: set[str] = set()
     for entry in view.lexical(lemma):
         pairs = _pairs(lemma, entry)
+        confirmed.update(r for r, _ in pairs)
         for spelling in entry["spellings"]:
             key = term_key(spelling["text"])
             if key != lemma and (common := pairs & _pairs(key, entry)):
-                forms.setdefault(key, set()).update(r for r, _ in common)
+                linked.setdefault(key, set()).update(r for r, _ in common)
+    head_reading = reading_key(head.dictionary_form_morpheme().reading_form())
+    forms: dict[str, set[str] | None] = dict(linked)
+    forms[lemma] = ({head_reading} | confirmed) if confirmed else None
     return forms
+
+
+def _pos_parts(pos: str | None) -> tuple[str, ...]:
+    return tuple(part for part in (pos or "").split("-") if part and part != "*")
+
+
+def _pos_compatible(one: str | None, other: str | None) -> bool:
+    left, right = _pos_parts(one), _pos_parts(other)
+    return bool(left and right and (left == right[: len(left)] or right == left[: len(right)]))
+
+
+def _sudachi_pos(levels: tuple[str, ...]) -> str:
+    return "-".join(part for part in levels if part != "*")
+
+
+def _confirmed(
+    identity: Identity,
+    allowed: set[str] | None,
+    entries: tuple[tuple[str, str], ...],
+) -> bool:
+    matching = [pos for reading, pos in entries if reading == identity.reading]
+    if allowed is not None:
+        if (
+            matching
+            and identity.pos
+            and not any(_pos_compatible(pos, identity.pos) for pos in matching)
+        ):
+            return False
+        return identity.reading in allowed or bool(matching)
+    return bool(matching) and (
+        not identity.pos or any(_pos_compatible(pos, identity.pos) for pos in matching)
+    )
 
 
 def _matches(candidate: Identity, request: Request) -> bool:
@@ -131,6 +168,11 @@ def _estimate(result: Result) -> Result:
         if e.count is not None and e.tokens
     )
     if len(data) != 2:
+        statuses = {e.status for e in result.evidence}
+        if statuses == {"unavailable"}:
+            return replace(result, status="unavailable", reason="Нет источников.")
+        if statuses == {"not_listed"}:
+            return replace(result, status="not_listed", reason="Лемма не найдена в таблицах.")
         return replace(result, status="incomplete", reason="Нет обоих измеренных итогов.")
     calc = calculate(data)
     if calc.pmw:
@@ -165,6 +207,11 @@ def _choose(
             result,
             status="ambiguous" if choices else "unresolved",
             reason="Уточните написание, чтение или часть речи.",
+            candidates=tuple(
+                sorted(
+                    choices, key=lambda i: (i.lemma, i.reading or "", i.pos or "", i.sublemma or "")
+                )
+            ),
         )
     chosen = choices[0]
     rows = options[chosen]
@@ -181,12 +228,15 @@ def _choose(
 
 
 def _collect(
-    response: FrequencyResult, allowed: set[str], options: dict[Identity, dict[str, FrequencyEntry]]
+    response: FrequencyResult,
+    allowed: set[str] | None,
+    entries: tuple[tuple[str, str], ...],
+    options: dict[Identity, dict[str, FrequencyEntry]],
 ) -> Identity | None:
     source = response.corpus.source.id
     for row in response.entries:
         identity = Identity(row.term, reading_key(row.reading or "") or None, row.pos, row.sublemma)
-        if allowed and identity.reading not in allowed:
+        if not _confirmed(identity, allowed, entries):
             continue
         by_source = options.setdefault(identity, {})
         if source in by_source and by_source[source] != row:
@@ -195,15 +245,17 @@ def _collect(
     return None
 
 
-def _word(view: FrequencySnapshot, result: Result, head: Morpheme) -> Result:
+def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: Morpheme) -> Result:
     options: dict[Identity, dict[str, FrequencyEntry]] = {}
     statuses: dict[str, str] = {}
-    for key, allowed in sorted(_variants(view, head).items()):
+    variants = _variants(view, head)
+    for key, allowed in sorted(variants.items()):
+        entries = analyzer.lexicon(key)
         for response in view.words(key):
             source = response.corpus.source.id
             if statuses.get(source) != "match":
                 statuses[source] = response.status
-            duplicate = _collect(response, allowed, options)
+            duplicate = _collect(response, allowed, entries, options)
             if duplicate:
                 return replace(
                     result,
@@ -217,12 +269,34 @@ def _word(view: FrequencySnapshot, result: Result, head: Morpheme) -> Result:
     )
     result = replace(result, candidates=tuple(options), evidence=evidence)
     if not options:
-        absent = all(e.status == "unavailable" for e in evidence)
-        return replace(
-            result,
-            status="unavailable" if absent else "not_listed",
-            reason="Нет источников." if absent else "Лемма не найдена в таблицах.",
-        )
+        statuses_set = {e.status for e in evidence}
+        if statuses_set == {"unavailable"}:
+            return replace(result, status="unavailable", reason="Нет источников.")
+        if "unavailable" in statuses_set or not statuses_set <= {"not_listed", "match"}:
+            return replace(
+                result, status="incomplete", reason="Часть обязательных источников недоступна."
+            )
+        return replace(result, status="not_listed", reason="Лемма не найдена в таблицах.")
+    for key, allowed in sorted(variants.items()):
+        for reading, pos_text in analyzer.lexicon(key):
+            if allowed is not None and reading not in allowed:
+                continue
+            if any(
+                identity.reading == reading and _pos_compatible(identity.pos, pos_text)
+                for identity in options
+            ):
+                continue
+            observed = next(
+                (identity.pos for identity in options if _pos_compatible(identity.pos, pos_text)),
+                None,
+            )
+            options.setdefault(Identity(key, reading, observed or pos_text, None), {})
+    result = replace(
+        result,
+        candidates=tuple(
+            sorted(options, key=lambda i: (i.lemma, i.reading or "", i.pos or "", i.sublemma or ""))
+        ),
+    )
     return _choose(result, head, options)
 
 
@@ -230,13 +304,29 @@ class Analyzer:
     def __init__(self, view: FrequencySnapshot, operation: Operation | None = None):
         self.view = view
         self.operation = operation or Operation()
-        self.tokenizer = Dictionary(dict="core").tokenizer(mode=SplitMode.A)
+        self._dictionary = Dictionary(dict="core")
+        self.tokenizer = self._dictionary.tokenizer(mode=SplitMode.A)
+        self._lexicon: dict[str, tuple[tuple[str, str], ...]] = {}
         self.positions: Positions | None = None
         self.revisions = {
             name: (i.archive.index.revision, i.archive.sha256)
             for name, i in sorted(view.sources.items())
         }
         self.revisions["sudachi"] = (version("sudachipy"), version("sudachidict-core"))
+
+    def lexicon(self, term: str) -> tuple[tuple[str, str], ...]:
+        key = term_key(term)
+        if key not in self._lexicon:
+            items = set()
+            for morpheme in self._dictionary.lookup(key):
+                if term_key(morpheme.dictionary_form()) != key:
+                    continue
+                reading = reading_key(morpheme.dictionary_form_morpheme().reading_form())
+                pos = _sudachi_pos(morpheme.part_of_speech()[:4])
+                if reading and pos:
+                    items.add((reading, pos))
+            self._lexicon[key] = tuple(sorted(items))
+        return self._lexicon[key]
 
     def analyze(self, request: Request) -> Result:
         self.view.check_active()
@@ -271,7 +361,7 @@ class Analyzer:
         if not parts or any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts):
             return result
         if unit == "word":
-            return _word(self.view, result, parts[0]) if word else result
+            return _word(self.view, self, result, parts[0]) if word else result
         if request.reading or request.pos:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Чтение и часть речи применимы к словам."

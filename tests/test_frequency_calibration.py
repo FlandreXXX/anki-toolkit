@@ -1,0 +1,141 @@
+"""Синтетические проверки ручной калибровки и её группировки."""
+
+import hashlib
+from pathlib import Path
+
+import pytest
+from sudachipy import Dictionary, SplitMode
+
+from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.modules.frequency import Analyzer, Request
+
+from . import frequency_calibration as calibration
+from .dictionary_fixtures import jmdict_file
+
+ARTICLE = (
+    "<entry><ent_seq>1</ent_seq><k_ele><keb>綺麗</keb></k_ele>"
+    "<k_ele><keb>奇麗</keb></k_ele><r_ele><reb>きれい</reb></r_ele>"
+    "<sense><gloss>красивый</gloss></sense></entry>"
+    "<entry><ent_seq>2</ent_seq><k_ele><keb>端</keb></k_ele>"
+    "<r_ele><reb>はし</reb></r_ele><sense><gloss>край</gloss></sense></entry>"
+    "<entry><ent_seq>3</ent_seq><k_ele><keb>端</keb></k_ele>"
+    "<r_ele><reb>はた</reb></r_ele><sense><gloss>сторона</gloss></sense></entry>"
+    "<entry><ent_seq>4</ent_seq><k_ele><keb>明日</keb></k_ele>"
+    "<r_ele><reb>あす</reb></r_ele><r_ele><reb>あした</reb></r_ele>"
+    "<sense><gloss>завтра</gloss></sense></entry>"
+    "<entry><ent_seq>5</ent_seq><k_ele><keb>猫</keb></k_ele>"
+    "<r_ele><reb>ねこ</reb></r_ele><sense><gloss>кошка</gloss></sense></entry>"
+)
+
+
+def test_manual_calibration_requires_jmdict_snapshot(tmp_path: Path):
+    with pytest.raises(SystemExit, match="jmdict"):
+        calibration.main(
+            tmp_path / "data",
+            tmp_path / "bccwj.tsv",
+            tmp_path / "cejc.tsv",
+            tmp_path / "jpn.tsv",
+        )
+
+
+def test_snapshot_revision_and_hash_are_checked():
+    good = dict(calibration.SNAPSHOTS)
+    calibration.verify_snapshots(good)
+    for name in good:
+        missing = dict(good)
+        del missing[name]
+        with pytest.raises(SystemExit, match=name):
+            calibration.verify_snapshots(missing)
+        revision, checksum = good[name]
+        for changed in ((revision + "-иной", checksum), (revision, "0" * 64)):
+            bad = dict(good)
+            bad[name] = changed
+            with pytest.raises(SystemExit, match=name):
+                calibration.verify_snapshots(bad)
+
+
+def test_input_files_keep_sha256_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    spelling = {
+        "bccwj-suw": ("bccwj.tsv", b"written"),
+        "cejc-suw": ("cejc.tsv", b"spoken"),
+        "tatoeba-jpn": ("jpn.tsv", b"sentence"),
+        "jmdict": ("jmdict.gz", b"dictionary"),
+    }
+    paths = {}
+    snapshots = {}
+    for name, (filename, content) in spelling.items():
+        path = tmp_path / filename
+        path.write_bytes(content)
+        paths[name] = path
+        snapshots[name] = ("test", hashlib.sha256(content).hexdigest())
+    monkeypatch.setattr(calibration, "SNAPSHOTS", snapshots)
+    revisions = dict(snapshots)
+    arguments = (paths["bccwj-suw"], paths["cejc-suw"], paths["tatoeba-jpn"])
+    calibration.verify_inputs(revisions, *arguments)
+    for name in ("bccwj-suw", "cejc-suw", "tatoeba-jpn"):
+        path = paths[name]
+        original = path.read_bytes()
+        path.write_bytes(b"changed")
+        with pytest.raises(SystemExit, match=name):
+            calibration.verify_inputs(revisions, *arguments)
+        path.write_bytes(original)
+
+
+def test_lexical_groups_and_stratified_split(tmp_path: Path):
+    service = DictionaryService(tmp_path / "data")
+    service.import_archive(jmdict_file(tmp_path / "dict.gz", ARTICLE))
+    keys = [
+        ("キレイ", "奇麗", "形状詞-一般", ""),
+        ("キレイ", "綺麗", "形状詞-一般", ""),
+        ("ハシ", "端", "名詞", ""),
+        ("ハタ", "端", "名詞", ""),
+        ("アス", "明日", "名詞", ""),
+        ("アシタ", "明日", "名詞", ""),
+        ("ネコ", "猫", "名詞", ""),
+    ]
+    with service.frequency_snapshot() as view:
+        groups = calibration.lexical_groups(keys, view)
+    assert len(groups) == 5
+    by_key = {row: group.id for group in groups for row in group.rows}
+    assert by_key[keys[0]] == by_key[keys[1]]
+    assert by_key[keys[4]] == by_key[keys[5]]
+    assert by_key[keys[2]] != by_key[keys[3]]
+    written = dict(zip(keys, (100, 100, 100, 0, 50, 50, 1), strict=True))
+    spoken = dict(zip(keys, (100, 100, 0, 100, 50, 50, 1), strict=True))
+    selected = calibration.select_groups(groups, limit=len(keys))
+    assert {row for group in selected for row in group.rows} == set(keys)
+    assignment, composition = calibration.assign_splits(groups, selected, written, spoken, 200, 200)
+    assert set(assignment) == set(keys)
+    for group in groups:
+        assert len({assignment[row] for row in group.rows}) == 1
+    repeat, repeat_composition = calibration.assign_splits(
+        groups, selected, written, spoken, 200, 200
+    )
+    assert repeat == assignment
+    assert repeat_composition == composition
+    assert sum(part["групп"] for part in composition) == len(groups)
+    assert sum(part["строк"] for part in composition) == len(keys)
+    for part in composition:
+        for feature in ("частотный диапазон", "POS", "омонимия", "варианты"):
+            assert sum(part[feature].values()) == part["групп"]
+    assert sum(part["варианты"]["написание"] for part in composition) == 1
+    assert sum(part["варианты"]["чтение"] for part in composition) == 1
+    assert sum(part["омонимия"]["да"] for part in composition) == 2
+    limited = calibration.select_groups(groups, limit=2)
+    assert sum(len(group.rows) for group in limited) <= 2
+    assert all(len(group.rows) <= 2 for group in limited)
+
+
+def test_direct_tatoeba_counts_use_raw_snapshot(tmp_path: Path):
+    tokenizer = Dictionary(dict="core").tokenizer(mode=SplitMode.A)
+    path = tmp_path / "jpn.tsv"
+    path.write_text(
+        "1\tjpn\t雪が降る。雪が降った。\n2\tjpn\t雨が降る。\n",
+        encoding="utf8",
+    )
+    service = DictionaryService(tmp_path / "data")
+    with service.frequency_snapshot() as view:
+        sequence = Analyzer(view).analyze(Request("雪が降る")).sequence
+    counts, total = calibration.direct_counts(tokenizer, path, {sequence})
+    assert counts[sequence] == 2
+    assert total == 10
