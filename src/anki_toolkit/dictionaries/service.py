@@ -120,9 +120,7 @@ def _open_source(
     elif format == "ninjal" or header.startswith(b"rank\t"):
         yield frequency.FrequencyArchive(stream, operation, False)
     elif format == "tatoeba" or re.match(rb"\d+\tjpn\t", header):
-        yield frequency.FrequencyArchive(
-            stream, operation, True, confirmed_tatoeba=format == "tatoeba" or confirm_tatoeba
-        )
+        yield frequency.FrequencyArchive(stream, operation, True, confirmed_tatoeba=confirm_tatoeba)
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
     else:
@@ -386,6 +384,12 @@ def _observations(
     )
 
 
+def _usable_frequency(installation: Installation) -> bool:
+    return "frequency" in installation.source.capabilities and (
+        installation.source.id != _TATOEBA_ID or installation.origin_confirmed
+    )
+
+
 class DictionaryService:
     """Локальный сервис, не открывающий хранилище и сеть при создании."""
 
@@ -505,7 +509,7 @@ class DictionaryService:
                     installed = {
                         i.installation.source.id: i.installation
                         for i in storage.installations(db)
-                        if "frequency" in i.installation.source.capabilities
+                        if _usable_frequency(i.installation)
                     }
                     return tuple(
                         _observations(db, corpus, installed.get(name), key, unit == "expression")
@@ -579,6 +583,7 @@ class DictionaryService:
                 datetime.now(UTC).isoformat(),
                 priority,
                 "installed",
+                origin_confirmed=source.id == _TATOEBA_ID and source.format == "tatoeba",
             )
             storage.save(db, current, token, installation, stream, operation)
             operation.check()
@@ -599,11 +604,18 @@ class DictionaryService:
             raise DictionaryError(
                 ErrorKind.CONFLICT, "ID уже занят источником другого формата.", source.id
             )
+        legacy_tatoeba = (
+            old.source.id == _TATOEBA_ID
+            and old.source.format == "tatoeba"
+            and not current.installation.origin_confirmed
+        )
         if (
             old.archive.sha256 == digest
             and old.publication == publication
             and current.user_contours in (None, "current")
         ):
+            if legacy_tatoeba:
+                return None
             try:
                 return self._unchanged(db, current, operation)
             except DictionaryError as error:
@@ -907,11 +919,22 @@ class DictionaryService:
         db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> Iterator[_Archive]:
         expected = current.installation.archive
+        if expected.index.format == "tatoeba" and not current.installation.origin_confirmed:
+            raise DictionaryError(
+                ErrorKind.METADATA_MISMATCH,
+                "Происхождение Tatoeba не подтверждено. "
+                "Импортируйте снимок заново с ID tatoeba-jpn.",
+                current.installation.source.id,
+            )
         try:
             with (
                 storage.archive_copy(db, current, operation) as stream,
                 _open_source(
-                    stream, operation, expected.index.format, user_contours=current.user_contours
+                    stream,
+                    operation,
+                    expected.index.format,
+                    user_contours=current.user_contours,
+                    confirm_tatoeba=current.installation.origin_confirmed,
                 ) as archive,
             ):
                 if archive.digest != expected.sha256:

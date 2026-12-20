@@ -18,6 +18,7 @@ from anki_toolkit.dictionaries import (
     frequency,
 )
 from anki_toolkit.dictionaries.storage import (
+    ARCHIVES_NAME,
     INDEX_NAME,
     Storage,
     frequency_keys,
@@ -110,6 +111,35 @@ def test_tatoeba_bom_is_accepted(tmp_path: Path) -> None:
     assert source.id == "tatoeba-jpn"
     assert service.lookup_frequency("雨が降る", unit="expression")[-1].status == "match"
     assert service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+
+
+def test_legacy_tatoeba_installation_requires_explicit_reconfirmation(tmp_path: Path) -> None:
+    path = sentences(tmp_path)
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    installed = service.import_archive(path, source_id="tatoeba-jpn").installation
+    assert installed.origin_confirmed is True
+    with closing(sqlite3.connect(data / ARCHIVES_NAME, autocommit=True)) as db:
+        db.execute(
+            "UPDATE sources SET manifest = json_remove(manifest, '$.origin_confirmed') "
+            "WHERE id = ?",
+            ("tatoeba-jpn",),
+        )
+    legacy = service.list()[0]
+    assert legacy.origin_confirmed is False
+    for operation in (service.verify, service.rebuild):
+        with pytest.raises(DictionaryError) as error:
+            operation("tatoeba-jpn")
+        assert error.value.kind == ErrorKind.METADATA_MISMATCH
+        assert "tatoeba-jpn" in error.value.message
+    assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "unavailable"
+    with closing(sqlite3.connect(data / ARCHIVES_NAME)) as db:
+        raw = db.execute("SELECT manifest FROM sources WHERE id = 'tatoeba-jpn'").fetchone()[0]
+        assert "origin_confirmed" not in json.loads(raw)
+    migrated = service.import_archive(path, source_id="tatoeba-jpn").installation
+    assert migrated.origin_confirmed is True
+    assert service.verify("tatoeba-jpn").origin_confirmed is True
+    assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "match"
 
 
 def test_tatoeba_origin_is_confirmed_in_cli(
@@ -444,6 +474,12 @@ def test_frequency_cli_json_preserves_corpus_metadata(
     assert expression == expected
     assert expression["tatoeba-jpn"]["period"] is None
     assert expression["tatoeba-jpn"]["minimum_observed_count"] is None
+
+
+def test_ninjal_frequency_sources_do_not_claim_open_license() -> None:
+    assert frequency.CORPORA["bccwj-suw"].source.license is None
+    assert frequency.CORPORA["cejc-suw"].source.license is None
+    assert frequency.CORPORA["tatoeba-jpn"].source.license == "CC BY 2.0 FR"
 
 
 def test_mixed_migration_and_recovery(tmp_path: Path) -> None:

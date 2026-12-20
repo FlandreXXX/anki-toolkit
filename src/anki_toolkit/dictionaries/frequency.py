@@ -36,7 +36,7 @@ _BCCWJ = Corpus(
         "bccwj-suw",
         "BCCWJ1 SUW",
         "https://doi.org/10.15084/00003218",
-        "Research and education",
+        None,
         "local",
         format="ninjal",
         attribution="NINJAL",

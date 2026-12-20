@@ -152,6 +152,7 @@ class Installation:
         "installed", "archive_missing", "index_missing", "index_mismatch", "index_unavailable"
     ]
     issue: ErrorKind | None = None
+    origin_confirmed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

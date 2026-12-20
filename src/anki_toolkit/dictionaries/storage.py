@@ -454,6 +454,9 @@ def _stored(row: sqlite3.Row) -> Stored:
         imported_at, priority = manifest["imported_at"], row["priority"]
         if not isinstance(imported_at, str) or not imported_at.strip() or not _count(priority):
             raise ValueError("некорректная дата импорта или приоритет")
+        origin_confirmed = manifest.get("origin_confirmed", False)
+        if not isinstance(origin_confirmed, bool):
+            raise ValueError("некорректный признак подтверждения происхождения")
         installation = Installation(
             source,
             archive,
@@ -461,6 +464,7 @@ def _stored(row: sqlite3.Row) -> Stored:
             imported_at,
             priority,
             "installed",
+            origin_confirmed=origin_confirmed,
         )
     except (ValueError, KeyError, TypeError, DictionaryError) as error:
         raise DictionaryError(
