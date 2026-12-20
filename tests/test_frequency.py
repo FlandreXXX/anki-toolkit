@@ -182,6 +182,7 @@ def test_mixed_migration_and_recovery(tmp_path: Path) -> None:
 def test_bad_sentence(tmp_path: Path, line: bytes) -> None:
     path = tmp_path / "bad.tsv"
     path.write_bytes(line)
+    service = DictionaryService(None)
     with pytest.raises(DictionaryError) as error:
-        DictionaryService(None).verify_archive(path)
+        service.verify_archive(path)
     assert error.value.kind == ErrorKind.INVALID_ARCHIVE

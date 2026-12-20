@@ -212,6 +212,12 @@ class FrequencyArchive:
             None,
         )
 
+    def _progress(self, phase: Literal["validate", "verify"] | None, count: int) -> None:
+        if phase is None:
+            self.operation.check()
+        else:
+            self.operation.report(Progress(phase, count, unit="records"))
+
     def scan(
         self,
         consume: Callable[[FrequencyRecord], None] | None = None,
@@ -225,9 +231,7 @@ class FrequencyArchive:
         count = skipped = 0
         for record in records:
             if count % 512 == 0:
-                self.operation.check()
-                if phase:
-                    self.operation.report(Progress(phase, count, unit="records"))
+                self._progress(phase, count)
             if not record.document:
                 skipped += 1
                 continue

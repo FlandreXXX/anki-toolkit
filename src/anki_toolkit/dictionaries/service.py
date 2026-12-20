@@ -108,7 +108,7 @@ def _open_source(
         yield user.UserArchive(stream, operation, user_contours or "unknown")
     elif format == "ninjal" or header.startswith(b"rank\t"):
         yield frequency.FrequencyArchive(stream, operation, False)
-    elif format == "tatoeba" or re.match(rb"[0-9]+\tjpn\t", header):
+    elif format == "tatoeba" or re.match(rb"\d+\tjpn\t", header):
         yield frequency.FrequencyArchive(stream, operation, True)
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
@@ -148,7 +148,7 @@ def _consistent(source: Source, index: ArchiveIndex) -> None:
     if source.title != index.title or source.format != index.format:
         raise _mismatch("Название или формат источника расходятся с исходными данными.")
     if source.format in ("ninjal", "tatoeba"):
-        if source.id not in frequency.CORPORA or source != frequency.CORPORA[source.id].source:
+        if all(source != corpus.source for corpus in frequency.CORPORA.values()):
             raise _mismatch("Метаданные корпуса расходятся с источником.")
         return
     if source.format == "jmdict":
