@@ -6,6 +6,18 @@
 
 Используйте установленную команду `anki-toolkit` или `python -m anki_toolkit`. В корне исходников можно запускать `uv run anki-toolkit` (среда разработчика) или `uv run --no-dev anki-toolkit` (пользовательская установка).
 
+## Оценка частотности
+
+Установите дополнительную группу `frequency` по [инструкции анализа](frequency-analysis.md). Команда принимает японский текст, `--unit auto|word|expression` и, для слов, `--reading` и `--pos`. Доступны общие параметры ниже.
+
+```console
+anki-toolkit frequency 食べた --json
+anki-toolkit frequency 端 --reading はし --pos 名詞
+anki-toolkit frequency 雪が降る --unit expression --json
+```
+
+Диагностический ответ без числа также означает успешное выполнение запроса. Для автоматического использования нужны `automatic=true` и числовой `score`. Ошибка ввода даёт код 5, отсутствие морфологического пакета — 4. Исходные наблюдения по-прежнему доступны через `dictionary frequency`.
+
 ## Справка и общие параметры
 
 ```console

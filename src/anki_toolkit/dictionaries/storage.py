@@ -994,6 +994,11 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
 def _lexical_readings(
     db: sqlite3.Connection, term_key: str, sources: dict[str, str]
 ) -> Iterator[ReadingFacts]:
+    for source_id, entry in lexical_matches(db, term_key):
+        yield from facts(term_key, entry, source_id, sources[source_id])
+
+
+def lexical_matches(db: sqlite3.Connection, term_key: str) -> Iterator[tuple[str, LexicalEntry]]:
     rows = _query(
         db,
         """SELECT e.source, e.document FROM indexed.lexical_keys k
@@ -1004,12 +1009,7 @@ def _lexical_readings(
         (term_key,),
     )
     for source_id, document in rows:
-        yield from facts(
-            term_key,
-            cast(LexicalEntry, json.loads(document)),
-            source_id,
-            sources[source_id],
-        )
+        yield source_id, cast(LexicalEntry, json.loads(document))
 
 
 def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
