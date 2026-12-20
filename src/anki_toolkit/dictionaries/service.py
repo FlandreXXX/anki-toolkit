@@ -384,9 +384,17 @@ def _observations(
     )
 
 
+def _unconfirmed_tatoeba(installation: Installation) -> bool:
+    return (
+        installation.source.id == _TATOEBA_ID
+        and installation.source.format == "tatoeba"
+        and not installation.origin_confirmed
+    )
+
+
 def _usable_frequency(installation: Installation) -> bool:
-    return "frequency" in installation.source.capabilities and (
-        installation.source.id != _TATOEBA_ID or installation.origin_confirmed
+    return "frequency" in installation.source.capabilities and not _unconfirmed_tatoeba(
+        installation
     )
 
 
@@ -604,11 +612,7 @@ class DictionaryService:
             raise DictionaryError(
                 ErrorKind.CONFLICT, "ID уже занят источником другого формата.", source.id
             )
-        legacy_tatoeba = (
-            old.source.id == _TATOEBA_ID
-            and old.source.format == "tatoeba"
-            and not current.installation.origin_confirmed
-        )
+        legacy_tatoeba = _unconfirmed_tatoeba(current.installation)
         if (
             old.archive.sha256 == digest
             and old.publication == publication
@@ -919,7 +923,7 @@ class DictionaryService:
         db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> Iterator[_Archive]:
         expected = current.installation.archive
-        if expected.index.format == "tatoeba" and not current.installation.origin_confirmed:
+        if _unconfirmed_tatoeba(current.installation):
             raise DictionaryError(
                 ErrorKind.METADATA_MISMATCH,
                 "Происхождение Tatoeba не подтверждено. "
@@ -1039,6 +1043,9 @@ class DictionaryService:
                 storage.prepare_index(db)
                 others = (row for row in storage.installations(db) if row.key != current.key)
                 for row in chain((current,), others):
+                    if row.key != current.key and _unconfirmed_tatoeba(row.installation):
+                        storage.mark_source(db, row.installation.source.id, row.token)
+                        continue
                     self._reindex(db, row, operation)
                 db.execute(
                     "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)

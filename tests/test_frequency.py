@@ -142,6 +142,38 @@ def test_legacy_tatoeba_installation_requires_explicit_reconfirmation(tmp_path: 
     assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "match"
 
 
+def test_rebuild_other_source_skips_unconfirmed_legacy_tatoeba(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    example = service.import_archive(
+        archive(tmp_path / "pitch.zip", index("A"), [pitch()]), source_id="example"
+    ).installation
+    tatoeba = sentences(tmp_path)
+    service.import_archive(tatoeba, source_id="tatoeba-jpn")
+    with closing(sqlite3.connect(data / ARCHIVES_NAME, autocommit=True)) as db:
+        db.execute(
+            "UPDATE sources SET manifest = json_remove(manifest, '$.origin_confirmed') "
+            "WHERE id = ?",
+            ("tatoeba-jpn",),
+        )
+    (data / INDEX_NAME).unlink()
+    rebuilt = service.rebuild("example")
+    assert rebuilt.status == "rebuilt"
+    assert rebuilt.installation == example
+    assert service.verify("example") == example
+    assert service.lookup("文句", "もんく").matches
+    assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "unavailable"
+    with pytest.raises(DictionaryError) as error:
+        service.verify("tatoeba-jpn")
+    assert error.value.kind == ErrorKind.METADATA_MISMATCH
+    with pytest.raises(DictionaryError) as error:
+        service.rebuild("tatoeba-jpn")
+    assert error.value.kind == ErrorKind.METADATA_MISMATCH
+    listed = {item.source.id: item for item in service.list()}
+    assert listed["example"].state == "installed"
+    assert listed["tatoeba-jpn"].state == "installed"
+
+
 def test_tatoeba_origin_is_confirmed_in_cli(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

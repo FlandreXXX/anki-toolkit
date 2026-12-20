@@ -723,13 +723,17 @@ def _term_search(db: sqlite3.Connection, term: str, version: int) -> tuple[_Term
     return _TermCondition.NORMALIZED, term
 
 
+def mark_source(db: sqlite3.Connection, source_id: str, token: str) -> None:
+    db.execute("DELETE FROM indexed.sources WHERE id = ?", (source_id,))
+    db.execute("INSERT INTO indexed.sources VALUES (?, ?)", (source_id, token))
+
+
 class IndexWriter:
     def __init__(self, db: sqlite3.Connection, source_id: str, token: str) -> None:
         self.db = db
         self.source_id = source_id
         self.ordinal = 0
-        db.execute("DELETE FROM indexed.sources WHERE id = ?", (source_id,))
-        db.execute("INSERT INTO indexed.sources VALUES (?, ?)", (source_id, token))
+        mark_source(db, source_id, token)
 
     def add(self, record: Record) -> None:
         term, reading, pitches = record
