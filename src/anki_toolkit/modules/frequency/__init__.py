@@ -321,7 +321,6 @@ def _merge_observed(candidates: list[_Candidate], base_key: str) -> list[_Candid
 
 
 def _row_candidate(
-    key: str,
     row: FrequencyEntry,
     reading: str,
     positions: list[str],
@@ -346,6 +345,33 @@ def _ordered_keys(
     return keys
 
 
+def _positions(forms: tuple[tuple[str, str], ...], reading: str, row_pos: str | None) -> list[str]:
+    return [
+        pos
+        for form_reading, pos in forms
+        if form_reading == reading and (row_pos is None or _pos_compatible(row_pos, pos))
+    ]
+
+
+def _observe_row(
+    candidates: list[_Candidate],
+    key: str,
+    mapping: dict[str, set[tuple[str, int]]] | None,
+    forms: tuple[tuple[str, str], ...],
+    row: FrequencyEntry,
+    source: str,
+) -> Identity | None:
+    reading = reading_key(row.reading or "") or None
+    if reading is None:
+        return None
+    positions = _positions(forms, reading, row.pos)
+    built = _row_candidate(row, reading, positions, mapping)
+    if built is None:
+        return None
+    identity, lexical_pos, anchors = built
+    return _add_observed(candidates, identity, key, lexical_pos, anchors, source, row)
+
+
 def _observations(
     view: FrequencySnapshot,
     analyzer: "Analyzer",
@@ -362,21 +388,7 @@ def _observations(
             if statuses.get(source) != "match":
                 statuses[source] = response.status
             for row in response.entries:
-                reading = reading_key(row.reading or "") or None
-                if reading is None:
-                    continue
-                positions = [
-                    pos
-                    for r, pos in forms
-                    if r == reading and (row.pos is None or _pos_compatible(row.pos, pos))
-                ]
-                built = _row_candidate(key, row, reading, positions, mapping)
-                if built is None:
-                    continue
-                identity, lexical_pos, anchors = built
-                duplicate = _add_observed(
-                    candidates, identity, key, lexical_pos, anchors, source, row
-                )
+                duplicate = _observe_row(candidates, key, mapping, forms, row, source)
                 if duplicate:
                     return candidates, statuses, duplicate
     return candidates, statuses, None
