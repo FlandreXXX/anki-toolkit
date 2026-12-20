@@ -11,7 +11,7 @@ from sudachipy.errors import SudachiError
 
 from anki_toolkit.core.text import reading_key, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
-from anki_toolkit.dictionaries.frequency import FrequencyEntry, FrequencyResult
+from anki_toolkit.dictionaries.frequency import FrequencyEntry, Observation
 from anki_toolkit.dictionaries.lexical import LexicalEntry, facts
 from anki_toolkit.dictionaries.model import usable_text
 from anki_toolkit.dictionaries.service import FrequencySnapshot
@@ -26,6 +26,7 @@ class Request:
     unit: Literal["auto", "word", "expression"] = "auto"
     reading: str | None = None
     pos: str | None = None
+    sublemma: str | None = None
 
     def __post_init__(self):
         if (
@@ -33,11 +34,14 @@ class Request:
             or not self.text
             or any(
                 not isinstance(v, str) or not usable_text(v) or len(v) > 512
-                for v in (self.text, self.reading, self.pos)
+                for v in (self.text, self.reading, self.pos, self.sublemma)
                 if v is not None
             )
         ):
-            raise DictionaryError(ErrorKind.INVALID_INPUT, "Проверьте текст, чтение и тип запроса.")
+            raise DictionaryError(
+                ErrorKind.INVALID_INPUT,
+                "Проверьте текст, чтение, часть речи, подтип и тип запроса.",
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,28 +85,52 @@ class Result:
     removal_floor: int | None = None
 
 
-def _pairs(lemma: str, entry: LexicalEntry) -> set[tuple[str, int]]:
-    return {
-        (reading_key(f.reading), index)
-        for f in facts(lemma, entry, "", "")
-        for index, _ in f.senses
-    }
+@dataclass(slots=True)
+class _Candidate:
+    identity: Identity
+    keys: set[str]
+    reading: str | None
+    pos: tuple[str, ...]
+    anchors: set[tuple[str, int]]
+    rows: dict[str, dict[Identity, FrequencyEntry]]
 
 
-def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, set[str] | None]:
+def _facts(term: str, entry: LexicalEntry) -> dict[str, set[tuple[str, int]]]:
+    result: dict[str, set[tuple[str, int]]] = {}
+    for fact in facts(term, entry, "", ""):
+        reading = reading_key(fact.reading)
+        for index, _ in fact.senses:
+            result.setdefault(reading, set()).add((entry["id"], index))
+    return result
+
+
+def _variants(
+    view: FrequencySnapshot, head: Morpheme
+) -> dict[str, dict[str, set[tuple[str, int]]] | None]:
     lemma = term_key(head.dictionary_form())
-    linked: dict[str, set[str]] = {}
-    confirmed: set[str] = set()
+    linked: dict[str, dict[str, set[tuple[str, int]]]] = {}
+    confirmed: dict[str, set[tuple[str, int]]] = {}
     for entry in view.lexical(lemma):
-        pairs = _pairs(lemma, entry)
-        confirmed.update(r for r, _ in pairs)
+        pairs = _facts(lemma, entry)
+        for reading, anchors in pairs.items():
+            confirmed.setdefault(reading, set()).update(anchors)
         for spelling in entry["spellings"]:
             key = term_key(spelling["text"])
-            if key != lemma and (common := pairs & _pairs(key, entry)):
-                linked.setdefault(key, set()).update(r for r, _ in common)
+            if key == lemma:
+                continue
+            other = _facts(key, entry)
+            for reading in pairs.keys() & other.keys():
+                anchors = pairs[reading] & other[reading]
+                linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
     head_reading = reading_key(head.dictionary_form_morpheme().reading_form())
-    forms: dict[str, set[str] | None] = dict(linked)
-    forms[lemma] = ({head_reading} | confirmed) if confirmed else None
+    forms: dict[str, dict[str, set[tuple[str, int]]] | None] = {}
+    if confirmed:
+        confirmed.setdefault(head_reading, set())
+        forms[lemma] = confirmed
+    else:
+        forms[lemma] = None
+    for key in sorted(linked):
+        forms[key] = linked[key]
     return forms
 
 
@@ -123,29 +151,17 @@ def _sudachi_pos(levels: tuple[str, ...]) -> str:
     return "-".join(part for part in levels if part != "*")
 
 
-def _confirmed(
-    identity: Identity,
-    allowed: set[str] | None,
-    entries: tuple[tuple[str, str], ...],
-) -> bool:
-    matching = [pos for reading, pos in entries if reading == identity.reading]
-    if allowed is not None:
-        if (
-            matching
-            and identity.pos
-            and not any(_pos_compatible(pos, identity.pos) for pos in matching)
-        ):
-            return False
-        return identity.reading in allowed or bool(matching)
-    return bool(matching) and (
-        not identity.pos or any(_pos_compatible(pos, identity.pos) for pos in matching)
-    )
+def _pos_matches(candidate: str | None, requested: str) -> bool:
+    actual, asked = _pos_parts(candidate), _pos_parts(requested)
+    return bool(actual and asked and actual[: len(asked)] == asked)
 
 
 def _matches(candidate: Identity, request: Request) -> bool:
     if request.reading and reading_key(request.reading) != candidate.reading:
         return False
-    return not request.pos or request.pos in (candidate.pos, (candidate.pos or "").split("-")[0])
+    if request.pos and not _pos_matches(candidate.pos, request.pos):
+        return False
+    return request.sublemma is None or candidate.sublemma == request.sublemma
 
 
 def _evidence(source: str, status: str, entry: FrequencyEntry | None, weight: float) -> Evidence:
@@ -200,18 +216,13 @@ def _estimate(result: Result) -> Result:
     )
 
 
-def _choose(
-    result: Result, head: Morpheme, options: dict[Identity, dict[str, FrequencyEntry]]
-) -> Result:
+def _choose(result: Result, options: dict[Identity, dict[str, FrequencyEntry]]) -> Result:
     choices = [i for i in options if _matches(i, result.request)]
-    if not result.request.pos:
-        pos = head.part_of_speech()[0]
-        choices = [i for i in choices if (i.pos or "").split("-")[0] == pos]
     if len(choices) != 1:
         return replace(
             result,
             status="ambiguous" if choices else "unresolved",
-            reason="Уточните написание, чтение или часть речи.",
+            reason="Уточните написание, чтение, часть речи или подтип.",
             candidates=tuple(sorted(choices, key=_identity_order)),
         )
     chosen = choices[0]
@@ -228,41 +239,147 @@ def _choose(
     return _estimate(replace(result, identity=chosen, evidence=evidence))
 
 
-def _collect(
-    response: FrequencyResult,
-    allowed: set[str] | None,
-    entries: tuple[tuple[str, str], ...],
-    options: dict[Identity, dict[str, FrequencyEntry]],
+def _add_observed(
+    candidates: list[_Candidate],
+    identity: Identity,
+    key: str,
+    lexical_pos: tuple[str, ...],
+    anchors: frozenset[tuple[str, int]],
+    source: str,
+    row: FrequencyEntry,
 ) -> Identity | None:
-    source = response.corpus.source.id
-    for row in response.entries:
-        identity = Identity(row.term, reading_key(row.reading or "") or None, row.pos, row.sublemma)
-        if not _confirmed(identity, allowed, entries):
+    for candidate in candidates:
+        if candidate.identity != identity:
             continue
-        by_source = options.setdefault(identity, {})
-        if source in by_source and by_source[source] != row:
-            return identity
-        by_source[source] = row
+        previous = candidate.rows.setdefault(source, {}).get(identity)
+        if previous is not None:
+            return identity if previous != row else None
+        candidate.rows[source][identity] = row
+        candidate.keys.add(key)
+        candidate.anchors.update(anchors)
+        return None
+    candidates.append(
+        _Candidate(
+            identity,
+            {key},
+            identity.reading,
+            lexical_pos,
+            set(anchors),
+            {source: {identity: row}},
+        )
+    )
     return None
+
+
+def _equivalent(one: _Candidate, other: _Candidate) -> bool:
+    if (
+        one.reading != other.reading
+        or one.pos != other.pos
+        or one.identity.sublemma != other.identity.sublemma
+    ):
+        return False
+    if one.anchors and other.anchors:
+        return bool(one.anchors & other.anchors)
+    return not one.anchors and not other.anchors and bool(one.keys & other.keys)
+
+
+def _can_aggregate(one: _Candidate, other: _Candidate) -> bool:
+    for source in one.rows.keys() & other.rows.keys():
+        totals = [_total(row) for row in (*one.rows[source].values(), *other.rows[source].values())]
+        tokens = {total.tokens for total in totals}
+        if len(tokens) != 1 or None in tokens or 0 in tokens:
+            return False
+        if any(total.count is None for total in totals):
+            return False
+    return True
+
+
+def _merge_observed(candidates: list[_Candidate], base_key: str) -> list[_Candidate]:
+    merged: list[_Candidate] = []
+    for candidate in candidates:
+        target = next(
+            (
+                item
+                for item in merged
+                if _equivalent(item, candidate) and _can_aggregate(item, candidate)
+            ),
+            None,
+        )
+        if target is None:
+            merged.append(candidate)
+            continue
+        target.keys.update(candidate.keys)
+        target.anchors.update(candidate.anchors)
+        for source, entries in candidate.rows.items():
+            target.rows.setdefault(source, {}).update(entries)
+        if (
+            term_key(candidate.identity.lemma) == base_key
+            and term_key(target.identity.lemma) != base_key
+        ):
+            target.identity = candidate.identity
+    return merged
+
+
+def _row_candidate(
+    key: str,
+    row: FrequencyEntry,
+    reading: str,
+    positions: list[str],
+    mapping: dict[str, set[tuple[str, int]]] | None,
+) -> tuple[Identity, tuple[str, ...], frozenset[tuple[str, int]]] | None:
+    anchors = frozenset(mapping.get(reading, ())) if mapping is not None else frozenset()
+    if len(positions) == 1:
+        pos = positions[0]
+        return Identity(row.term, reading, pos, row.sublemma), _pos_parts(pos), anchors
+    if positions or (mapping is not None and reading in mapping):
+        return Identity(row.term, reading, row.pos, row.sublemma), _pos_parts(row.pos), anchors
+    return None
+
+
+def _ordered_keys(
+    variants: dict[str, dict[str, set[tuple[str, int]]] | None], base_key: str
+) -> list[str]:
+    keys = sorted(variants)
+    if base_key in variants:
+        keys.remove(base_key)
+        keys.insert(0, base_key)
+    return keys
 
 
 def _observations(
     view: FrequencySnapshot,
     analyzer: "Analyzer",
-    variants: dict[str, set[str] | None],
-) -> tuple[dict[Identity, dict[str, FrequencyEntry]], dict[str, str], Identity | None]:
-    options: dict[Identity, dict[str, FrequencyEntry]] = {}
+    variants: dict[str, dict[str, set[tuple[str, int]]] | None],
+    base_key: str,
+) -> tuple[list[_Candidate], dict[str, str], Identity | None]:
+    candidates: list[_Candidate] = []
     statuses: dict[str, str] = {}
-    for key, allowed in sorted(variants.items()):
-        entries = analyzer.lexicon(key)
+    for key in _ordered_keys(variants, base_key):
+        mapping = variants[key]
+        forms = analyzer.lexicon(key)
         for response in view.words(key):
             source = response.corpus.source.id
             if statuses.get(source) != "match":
                 statuses[source] = response.status
-            duplicate = _collect(response, allowed, entries, options)
-            if duplicate:
-                return options, statuses, duplicate
-    return options, statuses, None
+            for row in response.entries:
+                reading = reading_key(row.reading or "") or None
+                if reading is None:
+                    continue
+                positions = [
+                    pos
+                    for r, pos in forms
+                    if r == reading and (row.pos is None or _pos_compatible(row.pos, pos))
+                ]
+                built = _row_candidate(key, row, reading, positions, mapping)
+                if built is None:
+                    continue
+                identity, lexical_pos, anchors = built
+                duplicate = _add_observed(
+                    candidates, identity, key, lexical_pos, anchors, source, row
+                )
+                if duplicate:
+                    return candidates, statuses, duplicate
+    return candidates, statuses, None
 
 
 def _missing(result: Result) -> Result:
@@ -276,34 +393,98 @@ def _missing(result: Result) -> Result:
     return replace(result, status="not_listed", reason="Лемма не найдена в таблицах.")
 
 
-def _covered(options: Mapping[Identity, object], reading: str | None, pos_text: str) -> bool:
-    return any(
-        identity.reading == reading and _pos_compatible(identity.pos, pos_text)
-        for identity in options
-    )
+def _covered(
+    candidates: list[_Candidate],
+    key: str,
+    reading: str | None,
+    pos_text: str,
+    anchors: frozenset[tuple[str, int]],
+) -> bool:
+    parts = _pos_parts(pos_text)
+    for candidate in candidates:
+        if candidate.reading != reading or candidate.pos != parts:
+            continue
+        if anchors and candidate.anchors and anchors & candidate.anchors:
+            return True
+        if not anchors and not candidate.anchors and key in candidate.keys:
+            return True
+    return False
 
 
 def _add_lexical(
-    options: dict[Identity, dict[str, FrequencyEntry]],
+    candidates: list[_Candidate],
     analyzer: "Analyzer",
-    variants: dict[str, set[str] | None],
+    variants: dict[str, dict[str, set[tuple[str, int]]] | None],
 ) -> None:
-    for key, allowed in sorted(variants.items()):
+    for key in sorted(variants):
+        mapping = variants[key]
         for reading, pos_text in analyzer.lexicon(key):
-            if allowed is not None and reading not in allowed:
+            if mapping is not None and reading not in mapping:
                 continue
-            if _covered(options, reading, pos_text):
+            anchors = frozenset(mapping.get(reading, ())) if mapping is not None else frozenset()
+            if _covered(candidates, key, reading, pos_text, anchors):
                 continue
-            observed = next(
-                (identity.pos for identity in options if _pos_compatible(identity.pos, pos_text)),
-                None,
+            candidates.append(
+                _Candidate(
+                    Identity(key, reading, pos_text, None),
+                    {key},
+                    reading,
+                    _pos_parts(pos_text),
+                    set(anchors),
+                    {},
+                )
             )
-            options.setdefault(Identity(key, reading, observed or pos_text, None), {})
+
+
+def _total(entry: FrequencyEntry) -> Observation:
+    totals = [item for item in entry.observations if item.group == "total"]
+    if len(totals) != 1:
+        raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Нарушена структура итогов.")
+    return totals[0]
+
+
+def _combined_entry(
+    entries: Mapping[Identity, FrequencyEntry], identity: Identity
+) -> FrequencyEntry:
+    if len(entries) == 1:
+        return next(iter(entries.values()))
+    totals = [_total(row) for row in entries.values()]
+    tokens = {total.tokens for total in totals}
+    if len(tokens) != 1 or None in tokens or 0 in tokens or any(t.count is None for t in totals):
+        return FrequencyEntry(
+            identity.lemma,
+            identity.reading,
+            identity.pos,
+            identity.sublemma,
+            None,
+            (Observation("total", None, None, None, None),),
+        )
+    count = 0
+    for total in totals:
+        if total.count is None:
+            return FrequencyEntry(
+                identity.lemma,
+                identity.reading,
+                identity.pos,
+                identity.sublemma,
+                None,
+                (Observation("total", None, None, None, None),),
+            )
+        count += total.count
+    return FrequencyEntry(
+        identity.lemma,
+        identity.reading,
+        identity.pos,
+        identity.sublemma,
+        None,
+        (Observation("total", count, next(iter(tokens)), None, None),),
+    )
 
 
 def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: Morpheme) -> Result:
     variants = _variants(view, head)
-    options, statuses, duplicate = _observations(view, analyzer, variants)
+    base_key = term_key(head.dictionary_form())
+    candidates, statuses, duplicate = _observations(view, analyzer, variants, base_key)
     if duplicate:
         return replace(
             result,
@@ -315,15 +496,23 @@ def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: M
         Evidence(name, statuses[name], "UniDic-SUW", weight)
         for name, weight in (("bccwj-suw", PROFILE.written), ("cejc-suw", 1 - PROFILE.written))
     )
-    result = replace(result, candidates=tuple(options), evidence=evidence)
-    if not options:
+    result = replace(result, evidence=evidence)
+    if not candidates:
+        result = replace(result, candidates=())
         return _missing(result)
-    _add_lexical(options, analyzer, variants)
+    candidates = _merge_observed(candidates, base_key)
+    _add_lexical(candidates, analyzer, variants)
+    options: dict[Identity, dict[str, FrequencyEntry]] = {}
+    for candidate in candidates:
+        options[candidate.identity] = {
+            source: _combined_entry(entries, candidate.identity)
+            for source, entries in candidate.rows.items()
+        }
     result = replace(
         result,
         candidates=tuple(sorted(options, key=_identity_order)),
     )
-    return _choose(result, head, options)
+    return _choose(result, options)
 
 
 class Analyzer:

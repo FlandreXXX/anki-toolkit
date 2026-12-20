@@ -182,7 +182,7 @@ def test_missing_frequency_rows_do_not_confirm_lexical_identity(
         assert not both.automatic
         assert both.score is None
         assert {c.reading for c in both.candidates} == {"はし", "はた"}
-        assert all(c.pos == "名詞" for c in both.candidates)
+        assert all(c.pos == "名詞-普通名詞-一般" for c in both.candidates)
         assert a.analyze(Request("端", pos="名詞")).status == "ambiguous"
         assert a.analyze(Request("端", reading="はし")).score == 80
         missing_reading = a.analyze(Request("端", reading="はた"))
@@ -197,6 +197,189 @@ def test_missing_frequency_rows_do_not_confirm_lexical_identity(
         assert missing_pos.status == "not_listed"
         assert missing_pos.identity
         assert missing_pos.identity.pos == "接頭辞"
+
+
+def test_pos_alternatives_and_subtypes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    written = (
+        "1\tナマ\t生\t名詞\t\t和\t100\t\t1\t100\t\n"
+        "2\tタン\t端\t名詞-普通名詞-一般\t\t和\t100\t\t2\t100\t\n"
+        "3\t\t\t\t\t\t800\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tナマ\t生\t名詞\t\t和\t101\t\t1\t101\t\n"
+        "2\tタン\t端\t名詞-普通名詞-一般\t\t和\t101\t\t2\t101\t\n"
+        "3\t\t\t\t\t\t799\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>生</keb></k_ele>"
+            "<r_ele><reb>なま</reb></r_ele><sense><gloss>сырой</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        raw = a.analyze(Request("生"))
+        assert raw.status == "ambiguous"
+        assert not raw.automatic
+        assert raw.score is None
+        assert {c.pos for c in raw.candidates} >= {"名詞-普通名詞-形状詞可能", "接頭辞"}
+        assert a.analyze(Request("生", pos="名詞")).score == 100
+        assert a.analyze(Request("生", pos="名詞-普通名詞-形状詞可能")).score == 100
+        prefix = a.analyze(Request("生", pos="接頭辞"))
+        assert prefix.status == "not_listed"
+        assert prefix.score is None
+        assert prefix.preliminary is None
+        assert prefix.identity
+        assert prefix.identity.pos == "接頭辞"
+
+        tan = a.analyze(Request("端", reading="たん"))
+        assert tan.status == "ambiguous"
+        assert {
+            "名詞-普通名詞-一般",
+            "名詞-普通名詞-助数詞可能",
+            "接尾辞-名詞的-一般",
+        } <= {c.pos for c in tan.candidates}
+        assert a.analyze(Request("端", reading="たん", pos="名詞")).status == "ambiguous"
+        assert a.analyze(Request("端", reading="たん", pos="名詞-普通名詞-一般")).score == 100
+        counter = a.analyze(Request("端", reading="たん", pos="名詞-普通名詞-助数詞可能"))
+        assert counter.status == "not_listed"
+        assert counter.score is None
+        assert counter.preliminary is None
+
+
+def test_sublemma_refinement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    written = (
+        "1\tハシ\t端\t名詞\tA\t和\t100\t\t1\t100\t\n"
+        "2\tハシ\t端\t名詞\tB\t和\t100\t\t2\t100\t\n"
+        "3\t\t\t\t\t\t800\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tハシ\t端\t名詞\tA\t和\t101\t\t1\t101\t\n"
+        "2\tハシ\t端\t名詞\tB\t和\t101\t\t2\t101\t\n"
+        "3\t\t\t\t\t\t799\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    data = tmp_path / "data"
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        raw = a.analyze(Request("端", reading="はし"))
+        assert raw.status == "ambiguous"
+        assert raw.score is None
+        assert raw.preliminary is None
+        assert {c.sublemma for c in raw.candidates} == {"A", "B"}
+        assert a.analyze(Request("端", reading="はし", sublemma="A")).score == 100
+        assert a.analyze(Request("端", reading="はし", pos="名詞", sublemma="B")).score == 100
+        assert a.analyze(Request("端", reading="はし", sublemma="C")).status == "unresolved"
+    args = ["frequency", "端", "--reading", "はし", "--data-dir", str(data)]
+    assert main([*args, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "ambiguous"
+    assert report["score"] is None
+    assert {c["sublemma"] for c in report["candidates"]} == {"A", "B"}
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "Нет числовой оценки (ambiguous)." in text
+    assert "A" in text
+    assert "B" in text
+    assert main([*args, "--sublemma", "A", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "complete"
+    assert report["score"] == 100
+    assert report["identity"]["sublemma"] == "A"
+
+
+def test_equivalent_variants_aggregate_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    written = (
+        "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tキレイ\t綺麗\t形状詞-一般\t\t和\t50\t\t2\t50\t\n"
+        "3\t\t\t\t\t\t850\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\tキレイ\t綺麗\t形状詞-一般\t\t和\t51\t\t2\t51\t\n"
+        "3\t\t\t\t\t\t849\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>91</ent_seq><k_ele><keb>綺麗</keb></k_ele>"
+            "<k_ele><keb>奇麗</keb></k_ele><r_ele><reb>きれい</reb></r_ele>"
+            "<sense><gloss>красивый</gloss></sense></entry>",
+        )
+    )
+    expected = calculate((Sample(150, 1000, 0.7), Sample(152, 1001, 0.3))).points
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        for text in ("綺麗", "奇麗"):
+            result = a.analyze(Request(text))
+            assert result.status == "complete"
+            assert result.automatic
+            assert result.score == expected
+            assert result.identity
+            assert result.identity.lemma == text
+            assert [e.count for e in result.evidence] == [150, 152]
+            assert [e.tokens for e in result.evidence] == [1000, 1001]
+            assert len(result.candidates) == 1
+
+
+def test_zero_count_is_not_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    written = "1\tハタ\t端\t名詞\t\t和\t0\t\t1\t0\t\n2\t\t\t\t\t\t1000\t\t2\t0\t\n"
+    spoken = "1\tハタ\t端\t名詞\t\t和\t0\t\t1\t0\t\n2\t\t\t\t\t\t1001\t\t2\t0\t\n"
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("端", reading="はた", pos="名詞"))
+        assert result.status == "preliminary"
+        assert result.preliminary == 0
+        assert result.preliminary is not None
+        assert result.score is None
+        assert not result.automatic
+        assert [e.count for e in result.evidence] == [0, 0]
+        absent = Analyzer(view).analyze(Request("端", reading="ねこ"))
+        assert absent.status == "unresolved"
+        assert absent.preliminary is None
+
+
+def test_equivalent_rows_with_unknown_count_stay_separate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    written = (
+        "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tキレイ\t綺麗\t形状詞-一般\t\t和\t\t\t2\t\t\n"
+        "3\t\t\t\t\t\t900\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\tキレイ\t綺麗\t形状詞-一般\t\t和\t51\t\t2\t51\t\n"
+        "3\t\t\t\t\t\t849\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>91</ent_seq><k_ele><keb>綺麗</keb></k_ele>"
+            "<k_ele><keb>奇麗</keb></k_ele><r_ele><reb>きれい</reb></r_ele>"
+            "<sense><gloss>красивый</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("綺麗"))
+        assert result.status == "ambiguous"
+        assert result.score is None
+        assert result.preliminary is None
+        assert not result.automatic
+        assert {c.lemma for c in result.candidates} == {"綺麗", "奇麗"}
 
 
 def test_partial_coverage_statuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

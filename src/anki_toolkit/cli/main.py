@@ -202,6 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
     frequency.add_argument("--unit", choices=("auto", "word", "expression"), default="auto")
     frequency.add_argument("--reading", help="чтение леммы")
     frequency.add_argument("--pos", help="часть речи UniDic")
+    frequency.add_argument("--sublemma", help="подтип леммы UniDic")
     _add_common_options(frequency)
     pitch.add_commands(
         commands.add_parser("pitch", help="анализ японского тонального акцента"),
@@ -331,7 +332,7 @@ def _run_frequency(args: argparse.Namespace, config: Config, *, as_json: bool) -
     try:
         from anki_toolkit.modules.frequency import Analyzer, Request
 
-        request = Request(args.text, args.unit, args.reading, args.pos)
+        request = Request(args.text, args.unit, args.reading, args.pos, args.sublemma)
         directory = config.dictionaries.data_dir
         with DictionaryService(Path(directory) if directory else None).frequency_snapshot() as view:
             report = Analyzer(view).analyze(request)
@@ -363,7 +364,8 @@ def _print_frequency(report: Result) -> None:
     else:
         print(f"Нет числовой оценки ({report.status}). {report.reason}")
     for candidate in (report.identity,) if report.identity else report.candidates:
-        print(_printable(f"{candidate.lemma} ({candidate.reading}, {candidate.pos})"))
+        subtype = f", {candidate.sublemma}" if candidate.sublemma else ""
+        print(_printable(f"{candidate.lemma} ({candidate.reading}, {candidate.pos}{subtype})"))
     for e in report.evidence:
         count = e.count if e.count is not None else "—"
         print(f"{e.source} {e.status} {count}/{e.tokens or '—'} {e.unit}")
