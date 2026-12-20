@@ -236,6 +236,7 @@ def test_cejc_zero_count_with_empty_pmw(tmp_path: Path, monkeypatch: pytest.Monk
         (0, _stored_frequency([3, -1.0, 1])),
         (0, _stored_frequency([3, float("nan"), 1])),
         (0, _stored_frequency([3, float("inf"), 1])),
+        (0, _stored_frequency([3, 10**400, 1])),
         (1, "{"),
         (1, json.dumps({"не": "список"})),
     ],
@@ -317,6 +318,27 @@ def test_frequency_corpus_ids_are_reserved_for_other_formats(
     with pytest.raises(DictionaryError) as error:
         service.import_archive(xml_path, source_id=source_id)
     assert error.value.kind == ErrorKind.CONFLICT
+
+
+def test_legacy_non_frequency_sources_with_reserved_ids_still_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.dictionaries import service as dictionary_service
+
+    service = DictionaryService(tmp_path / "data")
+    xml_path = jmdict_file(tmp_path / "jmdict.gz")
+    zip_path = archive(tmp_path / "pitch.zip", index("A"), [pitch()])
+    legacy_reserved = dictionary_service._RESERVED_IDS - set(frequency.CORPORA)
+    with monkeypatch.context() as patch:
+        patch.setattr(dictionary_service, "_RESERVED_IDS", legacy_reserved)
+        service.import_archive(xml_path, source_id="bccwj-suw")
+        service.import_archive(zip_path, source_id="tatoeba-jpn")
+    assert service.verify("bccwj-suw").source.id == "bccwj-suw"
+    assert service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+    assert service.import_archive(xml_path, source_id="bccwj-suw").status == "unchanged"
+    assert service.import_archive(zip_path, source_id="tatoeba-jpn").status == "unchanged"
+    assert service.check_updates("bccwj-suw")[0].status == "unsupported"
+    assert service.check_updates("tatoeba-jpn")[0].status == "unsupported"
 
 
 def test_frequency_verify_reads_document_once_and_checks_all_keys(tmp_path: Path) -> None:

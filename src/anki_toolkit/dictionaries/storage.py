@@ -228,8 +228,12 @@ def _ensure_archive_hashes(db: sqlite3.Connection) -> None:
         ).fetchone()
         is None
     ):
-        with transaction(db, write=True):
-            db.execute("CREATE INDEX IF NOT EXISTS main.archive_hashes ON archives(sha256)")
+        try:
+            with transaction(db, write=True):
+                db.execute("CREATE INDEX IF NOT EXISTS main.archive_hashes ON archives(sha256)")
+        except sqlite3.Error as error:
+            if (getattr(error, "sqlite_errorcode", 0) & 0xFF) != sqlite3.SQLITE_READONLY:
+                raise
 
 
 def _rollback_journal(db: sqlite3.Connection, schema: _SchemaName) -> None:

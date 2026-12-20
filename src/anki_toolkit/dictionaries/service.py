@@ -71,7 +71,8 @@ _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
 _HAS_SOURCES_SQL = "SELECT 1 FROM main.sources LIMIT 1"
 _CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
-_RESERVED_IDS = {*_CATALOG, user.SOURCE.id, *frequency.CORPORA}
+_FREQUENCY_IDS = {*frequency.CORPORA}
+_RESERVED_IDS = {*_CATALOG, user.SOURCE.id, *_FREQUENCY_IDS}
 _TATOEBA_ID = "tatoeba-jpn"
 
 type _Record = Record | LexicalEntry | frequency.FrequencyRecord
@@ -206,9 +207,14 @@ def _catalog(source: Source) -> None:
 def _lexical_source(source_id: str) -> Source:
     if source_id == jmdict.CATALOG.id:
         return jmdict.CATALOG
-    if source_id in _RESERVED_IDS:
+    if source_id in {_KANJIUM.id, user.SOURCE.id}:
         raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
     return replace(jmdict.CATALOG, id=_id(source_id), channel="local", index_url=None)
+
+
+def _check_reserved(source_id: str, *, allow_legacy: bool) -> None:
+    if source_id in _RESERVED_IDS and not (allow_legacy and source_id in _FREQUENCY_IDS):
+        raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
 
 
 def _frequency_source(archive: frequency.FrequencyArchive, source_id: str | None) -> Source:
@@ -222,12 +228,15 @@ def _frequency_source(archive: frequency.FrequencyArchive, source_id: str | None
     return archive.source
 
 
-def _source(archive: _Archive, source_id: str | None) -> Source:
+def _source(archive: _Archive, source_id: str | None, *, allow_reserved: bool = False) -> Source:
     index = archive.index
     if isinstance(archive, frequency.FrequencyArchive):
         return _frequency_source(archive, source_id)
     if index.format == "jmdict":
-        return _lexical_source(jmdict.CATALOG.id if source_id is None else source_id)
+        resolved = jmdict.CATALOG.id if source_id is None else source_id
+        if resolved != jmdict.CATALOG.id:
+            _check_reserved(resolved, allow_legacy=allow_reserved)
+        return _lexical_source(resolved)
     _channel(index)
     if source_id in {None, _KANJIUM.id} and archive.digest == _KANJIUM_INITIAL[2]:
         return _KANJIUM
@@ -238,8 +247,7 @@ def _source(archive: _Archive, source_id: str | None) -> Source:
             if index_url is not None
             else "local-" + archive.digest[:32]
         )
-    if _id(source_id) in _RESERVED_IDS:
-        raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
+    _check_reserved(_id(source_id), allow_legacy=allow_reserved)
     return Source(
         source_id,
         index.title,
@@ -468,7 +476,7 @@ class DictionaryService:
             stage_file(path, operation) as stream,
             _open_source(stream, operation, confirm_tatoeba=source_id == _TATOEBA_ID) as archive,
         ):
-            source = _source(archive, source_id)
+            source = _source(archive, source_id, allow_reserved=source_id in expected)
             if source.id in expected and confirm_replace is not None:
                 if not confirm_replace(source.id):
                     raise DictionaryError(ErrorKind.CANCELLED, "Импорт словаря отменён.")
@@ -1157,7 +1165,9 @@ class DictionaryService:
                     return self._publish(
                         output,
                         archive,
-                        _source(archive, source.id) if source.channel == "yomitan" else source,
+                        _source(archive, source.id, allow_reserved=current is not None)
+                        if source.channel == "yomitan"
+                        else source,
                         current.token if current else None,
                         publication=release.publication,
                         allow_change=allow_change,

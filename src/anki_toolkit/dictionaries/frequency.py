@@ -364,7 +364,7 @@ def _stored_entry(document: str, groups: list[tuple[str, int]]) -> FrequencyEntr
             word_type or None,
             observations,
         )
-    except (ValueError, TypeError, KeyError, IndexError, RecursionError) as error:
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, _CORRUPT_FREQUENCY) from error
 
 
