@@ -160,7 +160,7 @@ $ anki-toolkit config validate -c ./config.json --json
 | --- | --- |
 | `catalog` | Показать известные источники, условия использования и каналы |
 | `list` | Показать установленные источники, ревизии, приоритеты, статистику и состояние |
-| `import ARCHIVE [--id ID] [--replace]` | Установить локальный Yomitan ZIP, XML или gzip JMdict, частотный TSV. Для адресной замены укажите `--id ID --replace` |
+| `import ARCHIVE [--id ID] [--replace]` | Установить локальный Yomitan ZIP, XML или gzip JMdict, частотный TSV. Для японской выгрузки Tatoeba обязателен `--id tatoeba-jpn`, подтверждающий происхождение снимка. Для адресной замены укажите `--id ID --replace` |
 | `install kanjium` / `install jmdict` | Скачать и установить источник из каталога |
 | `verify --archive ARCHIVE` | Проверить исходный файл и вывести статистику |
 | `verify --id ID` | Сверить сохранённые данные, метаданные, строки и целостность индекса |

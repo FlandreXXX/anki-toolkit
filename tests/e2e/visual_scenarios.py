@@ -126,7 +126,7 @@ def prepare_isolated(scenario: str, data: Path) -> str:
     if scenario == "frequency":
         file = data.with_suffix(".tsv")
         file.write_bytes("1\tjpn\t雪が降る。\n".encode())
-        return service.import_archive(file).installation.archive.sha256
+        return service.import_archive(file, source_id="tatoeba-jpn").installation.archive.sha256
     if scenario == "dictionary-remove-long":
         file = data.with_suffix(".zip")
         with ZipFile(file, "w") as archive:

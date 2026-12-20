@@ -35,10 +35,23 @@ def test_expression_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     service = DictionaryService(data)
     assert all(r.status == "unavailable" for r in service.lookup_frequency("降る"))
     path = sentences(tmp_path)
-    assert service.verify_archive(path).statistics.records_read == 4
-    first = service.import_archive(path).installation
+    report = service.verify_archive(path)
+    assert report.statistics.records_read == 4
+    assert report.index.title == "TSV японских предложений"
+    assert report.index.url is None
+    assert report.index.license is None
+    assert report.index.attribution is None
+    assert "происхождение не подтверждено" in (report.index.description or "")
+    with pytest.raises(DictionaryError, match="tatoeba-jpn"):
+        service.import_archive(path)
+    assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "unavailable"
+    first = service.import_archive(path, source_id="tatoeba-jpn").installation
+    assert first.source.id == "tatoeba-jpn"
+    assert first.source.origin == "https://tatoeba.org/en/downloads"
+    assert first.source.license == "CC BY 2.0 FR"
+    assert first.source.attribution == "Tatoeba contributors"
     assert first.source.capabilities == ("frequency",)
-    assert service.import_archive(path).status == "unchanged"
+    assert service.import_archive(path, source_id="tatoeba-jpn").status == "unchanged"
     assert service.check_updates(first.source.id)[0].status == "unsupported"
     assert service.lookup("雪", "ゆき").status == "no_dictionary"
     assert service.lookup_readings("雪").status == "no_dictionary"
@@ -80,6 +93,41 @@ def test_expression_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "unavailable"
 
 
+def test_tatoeba_origin_is_confirmed_in_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = sentences(tmp_path)
+    data = tmp_path / "cli-data"
+    common = ["--data-dir", str(data), "--json"]
+
+    assert main(["dictionary", "verify", "--archive", str(path), "--json"]) == 0
+    verified = json.loads(capsys.readouterr().out)
+    index = verified["archive"]["index"]
+    assert index["title"] == "TSV японских предложений"
+    assert index["format"] == "tatoeba"
+    assert index["url"] is None
+    assert index["license"] is None
+    assert index["attribution"] is None
+    assert "происхождение не подтверждено" in index["description"]
+    rendered = json.dumps(verified, ensure_ascii=False)
+    assert "tatoeba-jpn" not in rendered
+    assert "tatoeba.org" not in rendered
+    assert "CC BY 2.0 FR" not in rendered
+
+    assert main(["dictionary", "import", str(path), *common]) == 5
+    missing = json.loads(capsys.readouterr().out)["error"]
+    assert missing["kind"] == "invalid_input"
+    assert "tatoeba-jpn" in missing["message"]
+    assert main(["dictionary", "import", str(path), "--id", "other", *common]) == 5
+    assert json.loads(capsys.readouterr().out)["error"]["kind"] == "invalid_input"
+    assert main(["dictionary", "import", str(path), "--id", "tatoeba-jpn", *common]) == 0
+    source = json.loads(capsys.readouterr().out)["installation"]["source"]
+    assert source["id"] == "tatoeba-jpn"
+    assert source["origin"] == "https://tatoeba.org/en/downloads"
+    assert source["license"] == "CC BY 2.0 FR"
+    assert source["attribution"] == "Tatoeba contributors"
+
+
 def test_lemma_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "list.tsv"
     path.write_bytes(
@@ -110,8 +158,91 @@ def test_lemma_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert word.entries[1].observations[2] == frequency.Observation("X", None, 0, None, None)
     assert service.lookup_frequency("箸")[0].status == "not_listed"
     assert service.lookup_frequency("橋を渡る", unit="expression")[0].status == "unsupported_unit"
-    assert frequency.Observation("total", None, None, None, 8).rank_only
-    assert not word.entries[0].observations[0].rank_only
+    rank_only = frequency.Observation("total", None, None, None, 8)
+    assert (rank_only.rank, rank_only.count, rank_only.pmw) == (8, None, None)
+    total = word.entries[0].observations[0]
+    assert (total.rank, total.count, total.pmw) == (1, 3, 600000)
+
+
+def test_frequency_cli_json_preserves_corpus_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    header = (
+        "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw"
+        "\tX_rank\tX_frequency\tX_pmw\n"
+    )
+    files = {
+        "bccwj-suw": tmp_path / "bccwj.tsv",
+        "cejc-suw": tmp_path / "cejc.tsv",
+    }
+    files["bccwj-suw"].write_text(
+        header + "1\tハシ\t橋\t名詞\t\t和\t3\t600000\t1\t2\t1000000\t1\t0\t0.0\n",
+        encoding="utf-8",
+    )
+    files["cejc-suw"].write_text(
+        header + "1\tハシ\t橋\t名詞\t\t和\t2\t400000\t1\t2\t1000000\t1\t0\t0.0\n",
+        encoding="utf-8",
+    )
+    for name, path in files.items():
+        monkeypatch.setitem(
+            frequency._LISTS,
+            sha256(path.read_bytes()).hexdigest(),
+            (frequency.CORPORA[name], f"fixture-{name}"),
+        )
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    service.import_archive(files["bccwj-suw"])
+    service.import_archive(files["cejc-suw"])
+    service.import_archive(sentences(tmp_path), source_id="tatoeba-jpn")
+
+    expected = {
+        "bccwj-suw": {
+            "period": "1976–2005",
+            "coverage": "published_lemmas_overlapping_samples",
+            "minimum_observed_count": 1,
+        },
+        "cejc-suw": {
+            "period": "2016–2020",
+            "coverage": "published_lemmas_overlapping_speaker_and_conversation_groups",
+            "minimum_observed_count": 1,
+        },
+        "tatoeba-jpn": {
+            "period": None,
+            "coverage": "local_jpn_sentences_overlapping_substrings_min_2",
+            "minimum_observed_count": None,
+        },
+    }
+
+    def corpus_metadata(unit: str, term: str) -> dict[str, dict[str, object]]:
+        assert (
+            main(
+                [
+                    "dictionary",
+                    "frequency",
+                    "--term",
+                    term,
+                    "--unit",
+                    unit,
+                    "--data-dir",
+                    str(data),
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        results = json.loads(capsys.readouterr().out)["results"]
+        return {
+            item["corpus"]["source"]["id"]: {
+                key: item["corpus"][key] for key in ("period", "coverage", "minimum_observed_count")
+            }
+            for item in results
+        }
+
+    assert corpus_metadata("word", "橋") == expected
+    expression = corpus_metadata("expression", "雪が降る")
+    assert expression == expected
+    assert expression["tatoeba-jpn"]["period"] is None
+    assert expression["tatoeba-jpn"]["minimum_observed_count"] is None
 
 
 def test_mixed_migration_and_recovery(tmp_path: Path) -> None:
@@ -129,13 +260,13 @@ def test_mixed_migration_and_recovery(tmp_path: Path) -> None:
         )
     assert service.lookup("文句", "もんく") == accent
     path = sentences(tmp_path)
-    item = service.import_archive(path).installation
+    item = service.import_archive(path, source_id="tatoeba-jpn").installation
     name = item.source.id
     assert service.verify(name) == item
     expected = service.lookup_frequency("雪が降る", unit="expression")
     path.write_bytes(b"1\tjpn\tabc\n2\teng\tinvalid\n")
     with pytest.raises(DictionaryError, match="TSV"):
-        service.import_archive(path, replace_existing=True)
+        service.import_archive(path, source_id="tatoeba-jpn", replace_existing=True)
     path.write_bytes(b"1\tjpn\tabc\n")
     cancel = False
 
@@ -146,6 +277,7 @@ def test_mixed_migration_and_recovery(tmp_path: Path) -> None:
     with pytest.raises(DictionaryError) as error:
         service.import_archive(
             path,
+            source_id="tatoeba-jpn",
             replace_existing=True,
             operation=Operation(progress=progress, cancelled=lambda: cancel),
         )

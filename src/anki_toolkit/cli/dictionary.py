@@ -42,7 +42,11 @@ match_payload = partial(
 def _source_arguments(command: argparse.ArgumentParser, name: str) -> None:
     if name == "import":
         command.add_argument("archive", type=Path, metavar="ARCHIVE")
-        command.add_argument("--id", metavar="ID", help="устойчивый ID источника")
+        command.add_argument(
+            "--id",
+            metavar="ID",
+            help="устойчивый ID источника; tatoeba-jpn подтверждает японскую выгрузку Tatoeba",
+        )
         command.add_argument("--replace", action="store_true", help="подтвердить замену данных")
     elif name == "verify":
         target = command.add_mutually_exclusive_group(required=True)

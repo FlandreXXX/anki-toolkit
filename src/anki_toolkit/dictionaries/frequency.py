@@ -101,10 +101,6 @@ class Observation:
     sentences: int | None = None
     matching_sentences: int | None = None
 
-    @property
-    def rank_only(self) -> bool:
-        return self.rank is not None and self.count is None and self.pmw is None
-
 
 @dataclass(frozen=True, slots=True)
 class FrequencyEntry:
@@ -187,30 +183,55 @@ def _lemmas(rows: Iterator[list[str]]) -> Iterator[FrequencyRecord]:
 
 
 class FrequencyArchive:
-    def __init__(self, stream: IO[bytes], operation: Operation, sentences: bool) -> None:
+    def __init__(
+        self,
+        stream: IO[bytes],
+        operation: Operation,
+        sentences: bool,
+        *,
+        confirmed_tatoeba: bool = False,
+    ) -> None:
         self.stream = stream
         self.operation = operation
         self.digest, self.size = archive_hash(stream, operation)
+        corpus: Corpus | None
         if sentences:
-            corpus, revision = _TATOEBA, self.digest
+            corpus, revision = (_TATOEBA if confirmed_tatoeba else None), self.digest
         elif self.digest in _LISTS:
             corpus, revision = _LISTS[self.digest]
         else:
             raise _invalid()
-        self.source = source = corpus.source
-        self.index = ArchiveIndex(
-            source.title,
-            revision,
-            source.format,
-            source.attribution,
-            source.origin,
-            None,
-            source.attribution,
-            source.license,
-            False,
-            None,
-            None,
-        )
+        self.sentences = sentences
+        self.source: Source | None = corpus.source if corpus is not None else None
+        if self.source is None:
+            self.index = ArchiveIndex(
+                "TSV японских предложений",
+                revision,
+                "tatoeba",
+                None,
+                None,
+                "Совместим по структуре с японской выгрузкой Tatoeba; "
+                "происхождение не подтверждено.",
+                None,
+                None,
+                False,
+                None,
+                None,
+            )
+        else:
+            self.index = ArchiveIndex(
+                self.source.title,
+                revision,
+                self.source.format,
+                self.source.attribution,
+                self.source.origin,
+                None,
+                self.source.attribution,
+                self.source.license,
+                False,
+                None,
+                None,
+            )
 
     def _progress(self, phase: Literal["validate", "verify"] | None, count: int) -> None:
         if phase is None:
@@ -226,8 +247,7 @@ class FrequencyArchive:
         phase: Literal["validate", "verify"] | None = "validate",
     ) -> ArchiveReport:
         rows = _lines(self.stream)
-        words = self.source.format == "ninjal"
-        records = _lemmas(rows) if words else _sentences(rows)
+        records = _lemmas(rows) if not self.sentences else _sentences(rows)
         count = skipped = 0
         for record in records:
             if count % 512 == 0:

@@ -71,6 +71,7 @@ _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
 _HAS_SOURCES_SQL = "SELECT 1 FROM main.sources LIMIT 1"
 _CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
+_TATOEBA_ID = "tatoeba-jpn"
 
 type _Record = Record | LexicalEntry | frequency.FrequencyRecord
 
@@ -96,6 +97,7 @@ def _open_source(
     format: SourceFormat | None = None,
     *,
     user_contours: user.ContourSemantics | None = None,
+    confirm_tatoeba: bool = False,
 ) -> Iterator[_Archive]:
     stream.seek(0)
     header = b""
@@ -108,8 +110,10 @@ def _open_source(
         yield user.UserArchive(stream, operation, user_contours or "unknown")
     elif format == "ninjal" or header.startswith(b"rank\t"):
         yield frequency.FrequencyArchive(stream, operation, False)
-    elif format == "tatoeba" or re.match(rb"\d+\tjpn\t", header):
-        yield frequency.FrequencyArchive(stream, operation, True)
+    elif format == "tatoeba" or (format is None and re.match(rb"\d+\tjpn\t", header)):
+        yield frequency.FrequencyArchive(
+            stream, operation, True, confirmed_tatoeba=format == "tatoeba" or confirm_tatoeba
+        )
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
     else:
@@ -202,6 +206,14 @@ def _lexical_source(source_id: str) -> Source:
 def _source(archive: _Archive, source_id: str | None) -> Source:
     index = archive.index
     if isinstance(archive, frequency.FrequencyArchive):
+        if archive.source is None:
+            if source_id is None:
+                raise DictionaryError(
+                    ErrorKind.INVALID_INPUT,
+                    "Подтвердите происхождение: укажите ID tatoeba-jpn "
+                    "для японской выгрузки Tatoeba.",
+                )
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
         if source_id is not None and source_id != archive.source.id:
             raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
         return archive.source
@@ -423,7 +435,10 @@ class DictionaryService:
         # Токены снимаются до чтения ZIP: при автоматическом ID он станет известен только
         # после разбора index.json, и поздний снимок узаконил бы конкурентную публикацию.
         expected = self._tokens()
-        with stage_file(path, operation) as stream, _open_source(stream, operation) as archive:
+        with (
+            stage_file(path, operation) as stream,
+            _open_source(stream, operation, confirm_tatoeba=source_id == _TATOEBA_ID) as archive,
+        ):
             source = _source(archive, source_id)
             if source.id in expected and confirm_replace is not None:
                 if not confirm_replace(source.id):
