@@ -160,10 +160,11 @@ $ anki-toolkit config validate -c ./config.json --json
 | --- | --- |
 | `catalog` | Показать известные источники, условия использования и каналы |
 | `list` | Показать установленные источники, ревизии, приоритеты, статистику и состояние |
-| `import ARCHIVE [--id ID] [--replace]` | Установить локальный Yomitan ZIP, XML или gzip JMdict. Для адресной замены укажите `--id ID --replace` |
+| `import ARCHIVE [--id ID] [--replace]` | Установить локальный Yomitan ZIP, XML или gzip JMdict, частотный TSV. Для адресной замены укажите `--id ID --replace` |
 | `install kanjium` / `install jmdict` | Скачать и установить источник из каталога |
 | `verify --archive ARCHIVE` | Проверить исходный файл и вывести статистику |
 | `verify --id ID` | Сверить сохранённые данные, метаданные, строки и целостность индекса |
+| `frequency --term TERM [--unit word\|expression]` | Получить [наблюдения всех корпусов](frequency.md) и причины отсутствия данных. По умолчанию ищется лемма |
 | `lookup --term TERM --reading READING` | Получить точную пару и все её акценты |
 | `check-updates [ID]` | Сверить публикацию для одного или всех установленных источников |
 | `update ID [--replace]` | Скачать и применить проверенную публикацию; `--replace` подтверждает замену байтов при той же ревизии или публикации |

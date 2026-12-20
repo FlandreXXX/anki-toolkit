@@ -74,9 +74,9 @@ def test_native_language_and_theme_lifetime(
     assert result == {"ok": True, "value": None}
     picker.getOpenFileName.assert_called_once_with(
         dialog,
-        "选择词典压缩包或 JMdict XML 文件",
+        "选择词典压缩包、JMdict XML 或词频 TSV 文件",
         "",
-        "词典 (*.zip *.xml *.gz *.jmdict);;所有文件 (*)",
+        "词典 (*.zip *.xml *.gz *.jmdict *.tsv);;所有文件 (*)",
     )
     dialog.done(0)
     dialog.done(1)

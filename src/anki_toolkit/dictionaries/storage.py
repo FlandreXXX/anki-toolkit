@@ -37,7 +37,7 @@ from .model import (
 from .user import SOURCE as USER_SOURCE
 
 SCHEMA_VERSION = 1
-_INDEX_VERSION = 3
+_INDEX_VERSION = 4
 BUSY_TIMEOUT = 2.0
 ARCHIVES_NAME = "archives.sqlite3"
 INDEX_NAME = "index.sqlite3"
@@ -72,6 +72,15 @@ _INDEX_SCHEMA = (
          entry INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
          ordinal INTEGER NOT NULL, pitch TEXT NOT NULL, PRIMARY KEY (entry, ordinal)
        ) WITHOUT ROWID""",
+)
+_FREQUENCY_SCHEMA = (
+    """CREATE TABLE indexed.frequencies (
+        id INTEGER PRIMARY KEY, source TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL, document TEXT NOT NULL, UNIQUE(source, ordinal))""",
+    """CREATE TABLE indexed.frequency_keys (
+        entry INTEGER NOT NULL REFERENCES frequencies(id) ON DELETE CASCADE,
+        key TEXT NOT NULL, PRIMARY KEY(entry, key)) WITHOUT ROWID""",
+    "CREATE INDEX indexed.frequency_lookup ON frequency_keys(key)",
 )
 _LEXICAL_SCHEMA = (
     """CREATE TABLE indexed.lexical_entries (
@@ -173,9 +182,9 @@ def _check_schema(
             raise DictionaryError(
                 ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
             )
-        if version == 1:
+        if version in (1, 3):
             if write:
-                _upgrade_legacy_index(db)
+                _upgrade_legacy_index(db, version)
             return
     expected = _INDEX_VERSION if schema == "indexed" else SCHEMA_VERSION
     if version != expected or application != _APPLICATION_ID:
@@ -200,11 +209,14 @@ def _initialize_schema(
     db.execute(queries.set_user_version)
 
 
-def _upgrade_legacy_index(db: sqlite3.Connection) -> None:
-    for statement in _LEXICAL_SCHEMA:
+def _upgrade_legacy_index(db: sqlite3.Connection, version: int) -> None:
+    if version == 1:
+        for statement in _LEXICAL_SCHEMA:
+            db.execute(statement)
+        db.create_function("normalized_term", 1, term_key, deterministic=True)
+        db.execute("UPDATE indexed.entries SET term_key = normalized_term(term_key)")
+    for statement in _FREQUENCY_SCHEMA:
         db.execute(statement)
-    db.create_function("normalized_term", 1, term_key, deterministic=True)
-    db.execute("UPDATE indexed.entries SET term_key = normalized_term(term_key)")
     db.execute(_SCHEMA_QUERIES["indexed"].set_user_version)
 
 
@@ -343,7 +355,7 @@ def transaction(
             _check_schema(
                 db,
                 "indexed",
-                _INDEX_SCHEMA + _LEXICAL_SCHEMA if initialize_index else (),
+                _INDEX_SCHEMA + _LEXICAL_SCHEMA + _FREQUENCY_SCHEMA if initialize_index else (),
                 write=write,
             )
         yield
@@ -365,7 +377,7 @@ def transaction(
 
 
 def prepare_index(db: sqlite3.Connection) -> None:
-    _check_schema(db, "indexed", _INDEX_SCHEMA + _LEXICAL_SCHEMA, write=True)
+    _check_schema(db, "indexed", _INDEX_SCHEMA + _LEXICAL_SCHEMA + _FREQUENCY_SCHEMA, write=True)
 
 
 def json_text(value: Any) -> str:
@@ -472,11 +484,15 @@ def _check_capabilities(source: Source, value: dict[str, Any]) -> None:
     expected_channels = {
         3: {"local", "yomitan", "github_release"},
         "jmdict": {"local", "edrdg"},
+        "ninjal": {"local"},
+        "tatoeba": {"local"},
         "user": {"local"},
     }
     expected_capabilities = {
         3: ("pitch",),
         "jmdict": ("readings", "meanings"),
+        "ninjal": ("frequency",),
+        "tatoeba": ("frequency",),
         "user": ("pitch", "readings"),
     }
     if (
@@ -488,7 +504,7 @@ def _check_capabilities(source: Source, value: dict[str, Any]) -> None:
 
 
 def _supported_format(value: object) -> bool:
-    return (type(value) is int and value == 3) or value in ("jmdict", "user")
+    return (type(value) is int and value == 3) or value in ("jmdict", "user", "ninjal", "tatoeba")
 
 
 def _archive_index(value: Any) -> ArchiveIndex:
@@ -582,6 +598,8 @@ def save(
     stream: IO[bytes],
     operation: Operation,
 ) -> None:
+    # Без покрывающего индекса SQLite проходит цепочки страниц BLOB ради SHA-256.
+    db.execute("CREATE INDEX IF NOT EXISTS main.archive_hashes ON archives(sha256)")
     serialized = asdict(installation)
     serialized.pop("priority")
     serialized.pop("state")
@@ -677,7 +695,7 @@ class _TermCondition(StrEnum):
 
 def _term_search(db: sqlite3.Connection, term: str, version: int) -> tuple[_TermCondition, str]:
     """Вернуть условие точного поиска для ключей соответствующей схемы."""
-    if version == _INDEX_VERSION or not any(c.isascii() and c.isalpha() for c in term):
+    if version >= 3 or not any(c.isascii() and c.isalpha() for c in term):
         return _TermCondition.EXACT, term
     pattern = term_pattern(term, limit=db.getlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH))
     if pattern is not None:
@@ -704,6 +722,17 @@ class IndexWriter:
         self.db.executemany(
             "INSERT INTO indexed.variants VALUES (?, ?, ?)",
             ((entry, order, json_text(pitch)) for order, pitch in enumerate(pitches)),
+        )
+        self.ordinal += 1
+
+    def add_frequency(self, document: str, keys: tuple[str, ...]) -> None:
+        cursor = self.db.execute(
+            "INSERT INTO indexed.frequencies(source, ordinal, document) VALUES (?, ?, ?)",
+            (self.source_id, self.ordinal, document),
+        )
+        self.db.executemany(
+            "INSERT INTO indexed.frequency_keys VALUES (?, ?)",
+            ((cursor.lastrowid, key) for key in keys),
         )
         self.ordinal += 1
 
@@ -772,6 +801,26 @@ def pitch_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
            WHERE e.source = ? ORDER BY e.ordinal, v.ordinal""",
         (source_id,),
     )
+
+
+def frequency_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
+    return db.execute(
+        """SELECT e.ordinal, e.document, k.key FROM indexed.frequencies e
+           LEFT JOIN indexed.frequency_keys k ON e.id = k.entry
+           WHERE e.source = ? ORDER BY e.ordinal, k.key""",
+        (source_id,),
+    )
+
+
+def frequency_documents(db: sqlite3.Connection, source_id: str, key: str) -> Iterator[str]:
+    rows = db.execute(
+        """SELECT e.document FROM indexed.frequency_keys k INDEXED BY frequency_lookup
+           JOIN indexed.frequencies e ON e.id = k.entry
+           WHERE k.key = ? AND e.source = ? ORDER BY k.entry""",
+        (key, source_id),
+    )
+    for row in rows:
+        yield row[0]
 
 
 def lexical_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:

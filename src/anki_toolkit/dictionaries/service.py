@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from anki_toolkit.core.text import term_key
 
-from . import jmdict, storage, user
+from . import frequency, jmdict, storage, user
 from .archive import (
     CHUNK,
     MAX_ARCHIVE,
@@ -72,7 +72,7 @@ _DEFAULT_OPERATION = Operation()
 _HAS_SOURCES_SQL = "SELECT 1 FROM main.sources LIMIT 1"
 _CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
 
-type _Record = Record | LexicalEntry
+type _Record = Record | LexicalEntry | frequency.FrequencyRecord
 
 
 class _Archive(Protocol):
@@ -106,6 +106,10 @@ def _open_source(
     stream.seek(0)
     if format == "user":
         yield user.UserArchive(stream, operation, user_contours or "unknown")
+    elif format == "ninjal" or header.startswith(b"rank\t"):
+        yield frequency.FrequencyArchive(stream, operation, False)
+    elif format == "tatoeba" or re.match(rb"[0-9]+\tjpn\t", header):
+        yield frequency.FrequencyArchive(stream, operation, True)
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
     else:
@@ -143,6 +147,10 @@ def _consistent(source: Source, index: ArchiveIndex) -> None:
     """Сверить сохранённый источник с исходными данными."""
     if source.title != index.title or source.format != index.format:
         raise _mismatch("Название или формат источника расходятся с исходными данными.")
+    if source.format in ("ninjal", "tatoeba"):
+        if source.id not in frequency.CORPORA or source != frequency.CORPORA[source.id].source:
+            raise _mismatch("Метаданные корпуса расходятся с источником.")
+        return
     if source.format == "jmdict":
         if source != _lexical_source(source.id):
             raise _mismatch("Метаданные источника расходятся с описанием JMdict.")
@@ -193,6 +201,10 @@ def _lexical_source(source_id: str) -> Source:
 
 def _source(archive: _Archive, source_id: str | None) -> Source:
     index = archive.index
+    if isinstance(archive, frequency.FrequencyArchive):
+        if source_id is not None and source_id != archive.source.id:
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
+        return archive.source
     if index.format == "jmdict":
         return _lexical_source(jmdict.CATALOG.id if source_id is None else source_id)
     _channel(index)
@@ -262,7 +274,12 @@ class _IndexComparison:
         return tuple(row) if row is not None else None
 
     def compare(self, record: _Record) -> None:
-        if isinstance(record, dict):
+        if isinstance(record, frequency.FrequencyRecord):
+            matches = all(
+                self.next_row() == (self.ordinal, record.document, key)
+                for key in record.keys or (None,)
+            )
+        elif isinstance(record, dict):
             document = storage.json_text(record)
             expected = tuple(
                 (self.ordinal, document, key, 1) for key in sorted(spelling_keys(record))
@@ -287,6 +304,37 @@ class _IndexComparison:
                 f"{self.source_id}/{self.ordinal}",
             )
         self.ordinal += 1
+
+
+def _observations(
+    db: sqlite3.Connection,
+    corpus: frequency.Corpus,
+    item: Installation | None,
+    key: str,
+    expression: bool,
+) -> frequency.FrequencyResult:
+    if item is None:
+        return frequency.FrequencyResult(corpus, "unavailable")
+    archive = item.archive
+    _consistent(item.source, archive.index)
+    entries = ()
+    status: frequency.Status = "unsupported_unit"
+    source_id = item.source.id
+    if expression and corpus.unit == "substring" and len(key) >= 2:
+        sentences = storage.frequency_documents(db, source_id, key[:2])
+        entries = (frequency.expression(key, sentences, archive.statistics.records_imported),)
+        status = "match"
+    elif not expression and corpus.unit == "UniDic-SUW":
+        entries = tuple(
+            frequency.lemmas(
+                storage.frequency_documents(db, source_id, key),
+                storage.frequency_documents(db, source_id, ""),
+            )
+        )
+        status = "match" if entries else "not_listed"
+    return frequency.FrequencyResult(
+        corpus, status, archive.index.revision, archive.sha256, entries
+    )
 
 
 class DictionaryService:
@@ -389,6 +437,33 @@ class DictionaryService:
                 publication=_KANJIUM_INITIAL[0] if source.id == _KANJIUM.id else None,
                 allow_change=replace_existing,
                 operation=operation,
+            )
+
+    def lookup_frequency(
+        self, term: str, *, unit: Literal["word", "expression"] = "word"
+    ) -> tuple[frequency.FrequencyResult, ...]:
+        if not usable_text(term) or unit not in ("word", "expression"):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите текст и единицу поиска.")
+        key = term_key(term)
+        try:
+            with self._storage.connect() as db:
+                index = self._storage.attach(db)
+                with storage.transaction(db, index=index):
+                    storage.check_markers(db)
+                    installed = {
+                        i.installation.source.id: i.installation
+                        for i in storage.installations(db)
+                        if "frequency" in i.installation.source.capabilities
+                    }
+                    return tuple(
+                        _observations(db, corpus, installed.get(name), key, unit == "expression")
+                        for name, corpus in frequency.CORPORA.items()
+                    )
+        except DictionaryError as error:
+            if error.kind != ErrorKind.STORAGE_MISSING:
+                raise
+            return tuple(
+                frequency.FrequencyResult(c, "unavailable") for c in frequency.CORPORA.values()
             )
 
     def _tokens(self) -> dict[str, str]:
@@ -549,7 +624,9 @@ class DictionaryService:
         writer = storage.IndexWriter(db, source_id, token)
 
         def consume(record: _Record) -> None:
-            if isinstance(record, dict):
+            if isinstance(record, frequency.FrequencyRecord):
+                writer.add_frequency(record.document, record.keys)
+            elif isinstance(record, dict):
                 writer.add_lexical(record)
             else:
                 writer.add(record)
@@ -812,16 +889,18 @@ class DictionaryService:
                 storage.verify_index(db, current)
                 version = storage.index_version(db)
                 lexical = current.installation.source.format == "jmdict"
-                if lexical and version == 1:
+                corpus = "frequency" in current.installation.source.capabilities
+                if (lexical and version == 1) or (corpus and version < 4):
                     raise DictionaryError(
                         ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
                     )
                 pitch_keys = storage.legacy_keys if version == 1 else storage.keys
-                cursor = (
-                    storage.lexical_rows(db, source_id)
-                    if lexical
-                    else storage.pitch_rows(db, source_id)
-                )
+                if corpus:
+                    cursor = storage.frequency_rows(db, source_id)
+                elif lexical:
+                    cursor = storage.lexical_rows(db, source_id)
+                else:
+                    cursor = storage.pitch_rows(db, source_id)
                 with closing(cursor) as rows:
                     comparison = _IndexComparison(rows, source_id, pitch_keys)
                     with self._verified_archive(db, current, operation) as archive:

@@ -43,9 +43,9 @@ export type Analysis = {
   candidates: { reading: string; decision: string }[];
 };
 export type Source = {
-  id: string; title: string; channel: string; capabilities: string[];
+  id: string; title: string; channel: string; capabilities: ('pitch' | 'readings' | 'meanings' | 'frequency')[];
   origin: string | null; license: string | null; attribution: string | null;
-  format: number | 'user' | 'jmdict'; state: string; revision: string | null;
+  format: 3 | 'user' | 'jmdict' | 'ninjal' | 'tatoeba'; state: string; revision: string | null;
   issue: string | null; issueMessage: string | null;
   archive: { sha256: string; size: number } | null;
 };

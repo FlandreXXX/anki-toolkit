@@ -48,6 +48,9 @@ def _source_arguments(command: argparse.ArgumentParser, name: str) -> None:
         target = command.add_mutually_exclusive_group(required=True)
         target.add_argument("--archive", type=Path, metavar="ARCHIVE", help="локальный файл")
         target.add_argument("--id", metavar="ID", help="установленный источник")
+    elif name == "frequency":
+        command.add_argument("--term", required=True, help="лемма или последовательность")
+        command.add_argument("--unit", choices=("word", "expression"), default="word")
     elif name == "lookup":
         command.add_argument("--term", required=True, metavar="TERM", help="написание")
         command.add_argument("--reading", required=True, metavar="READING", help="чтение")
@@ -72,9 +75,10 @@ def add_commands(
     for name, description in (
         ("catalog", "показать каталог источников"),
         ("list", "показать установленные источники"),
-        ("import", "проверить и импортировать локальный архив или XML JMdict"),
+        ("import", "проверить и импортировать архив, XML JMdict или частотный TSV"),
         ("install", "скачать и установить источник из каталога"),
         ("verify", "проверить исходный файл или установленный словарь"),
+        ("frequency", "найти частотные наблюдения по корпусам"),
         ("lookup", "найти акценты по написанию и чтению"),
         ("check-updates", "проверить наличие новых публикаций"),
         ("update", "применить проверенную публикацию"),
@@ -150,6 +154,13 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
                         "archive": _public(service.verify_archive(args.archive)),
                     }
                 return 0, {"valid": True, "installation": _public(service.verify(args.id))}
+            case "frequency":
+                results = service.lookup_frequency(args.term, unit=args.unit)
+                return 0, {
+                    "term": args.term,
+                    "unit": args.unit,
+                    "results": [_public(item) for item in results],
+                }
             case "lookup":
                 found = service.lookup(args.term, args.reading)
                 code = {

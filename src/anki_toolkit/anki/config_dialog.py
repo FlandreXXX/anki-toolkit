@@ -374,9 +374,11 @@ class ConfigDialog(_qt.QDialog):
                 identifier = source_id(args["id"]) if "id" in args else None
                 selected, _ = _qt.QFileDialog.getOpenFileName(
                     self,
-                    translate("Выберите архив словаря или XML JMdict", self.locale),
+                    translate("Выберите архив словаря, XML JMdict или частотный TSV", self.locale),
                     "",
-                    translate("Словари (*.zip *.xml *.gz *.jmdict);;Все файлы (*)", self.locale),
+                    translate(
+                        "Словари (*.zip *.xml *.gz *.jmdict *.tsv);;Все файлы (*)", self.locale
+                    ),
                 )
                 if selected:
                     self._start(
