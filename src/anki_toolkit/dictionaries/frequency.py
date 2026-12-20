@@ -1,6 +1,7 @@
 """Частоты коротких единиц NINJAL и точных последовательностей в Tatoeba."""
 
 import json
+import math
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import IO, Literal
@@ -135,25 +136,35 @@ def _optional_int(value: str) -> int | None:
     if not value:
         return None
     try:
-        return int(value)
+        number = int(value)
     except ValueError as error:
         raise _invalid() from error
+    if number < 0:
+        raise _invalid()
+    return number
 
 
 def _optional_float(value: str) -> float | None:
     if not value:
         return None
     try:
-        return float(value)
+        number = float(value)
     except ValueError as error:
         raise _invalid() from error
+    if not math.isfinite(number) or number < 0:
+        raise _invalid()
+    return number
 
 
 def _lines(stream: IO[bytes]) -> Iterator[list[str]]:
     stream.seek(0)
+    first = True
     while line := stream.readline(16385):
         if len(line) > 16384:
             raise _invalid()
+        if first:
+            line = line.removeprefix(b"\xef\xbb\xbf")
+            first = False
         try:
             yield line.decode("utf8").rstrip("\r\n").split("\t")
         except UnicodeError as error:
@@ -320,11 +331,11 @@ def _stored_observation(group: str, total: int, value: object) -> Observation:
     if not isinstance(value, list) or len(value) != 3:
         raise ValueError("Некорректное наблюдение леммы.")
     count, pmw, rank = value
-    if count is not None and type(count) is not int:
+    if count is not None and (type(count) is not int or count < 0):
         raise ValueError("Некорректное количество.")
-    if rank is not None and type(rank) is not int:
+    if rank is not None and (type(rank) is not int or rank < 0):
         raise ValueError("Некорректный ранг.")
-    if pmw is not None and type(pmw) not in (int, float):
+    if pmw is not None and (type(pmw) not in (int, float) or not math.isfinite(pmw) or pmw < 0):
         raise ValueError("Некорректный PMW.")
     return Observation(group, count, total, pmw if total else None, rank)
 

@@ -57,6 +57,7 @@ _ARCHIVES_SCHEMA = (
          source INTEGER PRIMARY KEY REFERENCES sources(key) ON DELETE CASCADE,
          data BLOB NOT NULL, sha256 TEXT NOT NULL
        )""",
+    "CREATE INDEX archive_hashes ON archives(sha256)",
 )
 _INDEX_SCHEMA = (
     """CREATE TABLE indexed.sources (
@@ -220,6 +221,17 @@ def _upgrade_legacy_index(db: sqlite3.Connection, version: int) -> None:
     db.execute(_SCHEMA_QUERIES["indexed"].set_user_version)
 
 
+def _ensure_archive_hashes(db: sqlite3.Connection) -> None:
+    if (
+        db.execute(
+            "SELECT 1 FROM main.sqlite_schema WHERE type = 'index' AND name = 'archive_hashes'"
+        ).fetchone()
+        is None
+    ):
+        with transaction(db, write=True):
+            db.execute("CREATE INDEX IF NOT EXISTS main.archive_hashes ON archives(sha256)")
+
+
 def _rollback_journal(db: sqlite3.Connection, schema: _SchemaName) -> None:
     queries = _SCHEMA_QUERIES[schema]
     mode = db.execute(queries.journal_mode).fetchone()[0]
@@ -286,6 +298,7 @@ class Storage:
                         _check_schema(db, "main", _ARCHIVES_SCHEMA)
                 else:
                     _check_schema(db, "main")
+                    _ensure_archive_hashes(db)
                 yield db
         except sqlite3.Error as error:
             raise failure(error) from error
@@ -598,8 +611,6 @@ def save(
     stream: IO[bytes],
     operation: Operation,
 ) -> None:
-    # Без покрывающего индекса SQLite проходит цепочки страниц BLOB ради SHA-256.
-    db.execute("CREATE INDEX IF NOT EXISTS main.archive_hashes ON archives(sha256)")
     serialized = asdict(installation)
     serialized.pop("priority")
     serialized.pop("state")

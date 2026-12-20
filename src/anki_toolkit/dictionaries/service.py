@@ -71,6 +71,7 @@ _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
 _HAS_SOURCES_SQL = "SELECT 1 FROM main.sources LIMIT 1"
 _CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
+_RESERVED_IDS = {*_CATALOG, user.SOURCE.id, *frequency.CORPORA}
 _TATOEBA_ID = "tatoeba-jpn"
 
 type _Record = Record | LexicalEntry | frequency.FrequencyRecord
@@ -205,15 +206,13 @@ def _catalog(source: Source) -> None:
 def _lexical_source(source_id: str) -> Source:
     if source_id == jmdict.CATALOG.id:
         return jmdict.CATALOG
-    if source_id in {_KANJIUM.id, user.SOURCE.id}:
+    if source_id in _RESERVED_IDS:
         raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
     return replace(jmdict.CATALOG, id=_id(source_id), channel="local", index_url=None)
 
 
 def _frequency_source(archive: frequency.FrequencyArchive, source_id: str | None) -> Source:
     if archive.source is None:
-        if source_id is not None:
-            raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
         raise DictionaryError(
             ErrorKind.INVALID_INPUT,
             "Подтвердите происхождение: укажите ID tatoeba-jpn для японской выгрузки Tatoeba.",
@@ -239,7 +238,7 @@ def _source(archive: _Archive, source_id: str | None) -> Source:
             if index_url is not None
             else "local-" + archive.digest[:32]
         )
-    if _id(source_id) in {*_CATALOG, user.SOURCE.id}:
+    if _id(source_id) in _RESERVED_IDS:
         raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
     return Source(
         source_id,

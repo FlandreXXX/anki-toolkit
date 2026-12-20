@@ -100,3 +100,30 @@ def test_pinned_kanjium_rejects_conflicting_published_digest() -> None:
     with pytest.raises(DictionaryError) as failure:
         _github_release(source, conflict)
     assert failure.value.kind == ErrorKind.INTEGRITY
+
+
+def test_archive_hash_index_is_restored_for_existing_store(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="one")
+    with closing(sqlite3.connect(root / ARCHIVES_NAME, autocommit=True)) as db:
+        assert (
+            db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'archive_hashes'"
+            ).fetchone()
+            is not None
+        )
+        db.execute("DROP INDEX archive_hashes")
+        assert (
+            db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'archive_hashes'"
+            ).fetchone()
+            is None
+        )
+    service.list()
+    with closing(sqlite3.connect(root / ARCHIVES_NAME)) as db:
+        row = db.execute(
+            "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'archive_hashes'"
+        ).fetchone()
+        assert row is not None and "archives(sha256)" in row[0]
+        assert [info[2] for info in db.execute("PRAGMA index_info(archive_hashes)")] == ["sha256"]

@@ -35,6 +35,10 @@ def sentences(tmp_path: Path) -> Path:
     return path
 
 
+def _stored_frequency(value: object) -> str:
+    return json.dumps([["ハシ", "橋", "名詞", "", "和"], [value, [0, 0.0, 1], [0, 0.0, 1]]])
+
+
 def test_expression_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     data = tmp_path / "data"
     service = DictionaryService(data)
@@ -98,6 +102,16 @@ def test_expression_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "unavailable"
 
 
+def test_tatoeba_bom_is_accepted(tmp_path: Path) -> None:
+    path = tmp_path / "bom.tsv"
+    path.write_bytes("\ufeff1\tjpn\t雨が降る\n".encode())
+    service = DictionaryService(tmp_path / "data")
+    source = service.import_archive(path, source_id="tatoeba-jpn").installation.source
+    assert source.id == "tatoeba-jpn"
+    assert service.lookup_frequency("雨が降る", unit="expression")[-1].status == "match"
+    assert service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+
+
 def test_tatoeba_origin_is_confirmed_in_cli(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -124,7 +138,9 @@ def test_tatoeba_origin_is_confirmed_in_cli(
     assert missing["kind"] == "invalid_input"
     assert "tatoeba-jpn" in missing["message"]
     assert main(["dictionary", "import", str(path), "--id", "other", *common]) == 5
-    assert json.loads(capsys.readouterr().out)["error"]["kind"] == "invalid_input"
+    wrong = json.loads(capsys.readouterr().out)["error"]
+    assert wrong["kind"] == "invalid_input"
+    assert "tatoeba-jpn" in wrong["message"]
     assert main(["dictionary", "import", str(path), "--id", "tatoeba-jpn", *common]) == 0
     source = json.loads(capsys.readouterr().out)["installation"]["source"]
     assert source["id"] == "tatoeba-jpn"
@@ -215,6 +231,11 @@ def test_cejc_zero_count_with_empty_pmw(tmp_path: Path, monkeypatch: pytest.Monk
     [
         (0, "{"),
         (0, json.dumps([["только"], []])),
+        (0, _stored_frequency([-1, 600000, 1])),
+        (0, _stored_frequency([3, 600000, -1])),
+        (0, _stored_frequency([3, -1.0, 1])),
+        (0, _stored_frequency([3, float("nan"), 1])),
+        (0, _stored_frequency([3, float("inf"), 1])),
         (1, "{"),
         (1, json.dumps({"не": "список"})),
     ],
@@ -251,6 +272,50 @@ def test_corrupt_frequency_index_is_dictionary_error(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert json.loads(captured.out)["error"]["kind"] == "metadata_mismatch"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "1\tハシ\t橋\t名詞\t\t和\t-1\t600000\t1\t2\t1000000\t1\t0\t0.0\n",
+        "1\tハシ\t橋\t名詞\t\t和\t3\t600000\t-1\t2\t1000000\t1\t0\t0.0\n",
+        "1\tハシ\t橋\t名詞\t\t和\t3\t-1.0\t1\t2\t1000000\t1\t0\t0.0\n",
+        "1\tハシ\t橋\t名詞\t\t和\t3\tnan\t1\t2\t1000000\t1\t0\t0.0\n",
+        "1\tハシ\t橋\t名詞\t\t和\t3\tinf\t1\t2\t1000000\t1\t0\t0.0\n",
+    ],
+)
+def test_frequency_parser_rejects_invalid_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    path = tmp_path / "bad.tsv"
+    path.write_text(
+        "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw"
+        "\tX_rank\tX_frequency\tX_pmw\n" + row,
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(
+        frequency._LISTS,
+        sha256(path.read_bytes()).hexdigest(),
+        (frequency.CORPORA["bccwj-suw"], "fixture"),
+    )
+    with pytest.raises(DictionaryError) as error:
+        DictionaryService(tmp_path / "data").import_archive(path)
+    assert error.value.kind == ErrorKind.INVALID_ARCHIVE
+
+
+@pytest.mark.parametrize("source_id", ["bccwj-suw", "cejc-suw", "tatoeba-jpn"])
+def test_frequency_corpus_ids_are_reserved_for_other_formats(
+    tmp_path: Path, source_id: str
+) -> None:
+    service = DictionaryService(tmp_path / "data")
+    zip_path = archive(tmp_path / "pitch.zip", index("A"), [pitch()])
+    with pytest.raises(DictionaryError) as error:
+        service.import_archive(zip_path, source_id=source_id)
+    assert error.value.kind == ErrorKind.CONFLICT
+    xml_path = jmdict_file(tmp_path / "jmdict.gz")
+    with pytest.raises(DictionaryError) as error:
+        service.import_archive(xml_path, source_id=source_id)
+    assert error.value.kind == ErrorKind.CONFLICT
 
 
 def test_frequency_verify_reads_document_once_and_checks_all_keys(tmp_path: Path) -> None:
