@@ -17,7 +17,12 @@ from anki_toolkit.dictionaries import (
     Progress,
     frequency,
 )
-from anki_toolkit.dictionaries.storage import INDEX_NAME
+from anki_toolkit.dictionaries.storage import (
+    INDEX_NAME,
+    Storage,
+    frequency_keys,
+    frequency_rows,
+)
 
 from .dictionary_fixtures import archive, index, jmdict_file, pitch
 
@@ -137,6 +142,8 @@ def test_lemma_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             "1\tハシ\t橋\t名詞\t\t和\t3\t600000\t1\t2\t1000000\t1\t0\t0.0\n"
             "2\tキョウ\t橋\t接尾辞\t\t漢\t1\t200000\t2\t0\t0.0\t\t\t\n"
             "2\t\t\t歌\t\t\t1\t200000\t\t\t\t\t\t\n"
+            "3\tハシ\t端\t名詞\t\t和\t\t123.5\t7\t\t7.5\t\t\t\n"
+            "4\tハシ\t片\t名詞\t\t和\t\t\t9\t\t\t\t\t\n"
         ).encode()
     )
     service = DictionaryService(tmp_path / "data")
@@ -158,10 +165,116 @@ def test_lemma_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert word.entries[1].observations[2] == frequency.Observation("X", None, 0, None, None)
     assert service.lookup_frequency("箸")[0].status == "not_listed"
     assert service.lookup_frequency("橋を渡る", unit="expression")[0].status == "unsupported_unit"
-    rank_only = frequency.Observation("total", None, None, None, 8)
-    assert (rank_only.rank, rank_only.count, rank_only.pmw) == (8, None, None)
+    ranked = service.lookup_frequency("端")[0]
+    assert ranked.status == "match"
+    assert ranked.entries[0].observations == (
+        frequency.Observation("total", None, 5, 123.5, 3),
+        frequency.Observation("PB", None, 2, 7.5, 7),
+        frequency.Observation("X", None, 0, None, None),
+    )
+    rank_only = service.lookup_frequency("片")[0]
+    assert rank_only.status == "match"
+    assert rank_only.entries[0].observations == (
+        frequency.Observation("total", None, 5, None, 4),
+        frequency.Observation("PB", None, 2, None, 9),
+        frequency.Observation("X", None, 0, None, None),
+    )
     total = word.entries[0].observations[0]
     assert (total.rank, total.count, total.pmw) == (1, 3, 600000)
+
+
+def test_cejc_zero_count_with_empty_pmw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "cejc.tsv"
+    path.write_bytes(
+        (
+            "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw"
+            "\tX_rank\tX_frequency\tX_pmw\n"
+            "1\tハシ\t橋\t名詞\t\t和\t0\t\t2\t0\t\t\t\t\n"
+        ).encode()
+    )
+    monkeypatch.setitem(
+        frequency._LISTS,
+        sha256(path.read_bytes()).hexdigest(),
+        (frequency.CORPORA["cejc-suw"], "202209"),
+    )
+    service = DictionaryService(tmp_path / "data")
+    source = service.import_archive(path).installation.source
+    assert source.id == "cejc-suw"
+    word = service.lookup_frequency("橋")[1]
+    assert word.status == "match"
+    assert word.entries[0].observations == (
+        frequency.Observation("total", 0, 0, None, 1),
+        frequency.Observation("PB", 0, 0, None, 2),
+        frequency.Observation("X", None, 0, None, None),
+    )
+    assert service.verify("cejc-suw").source.id == "cejc-suw"
+
+
+@pytest.mark.parametrize(
+    ("ordinal", "document"),
+    [
+        (0, "{"),
+        (0, json.dumps([["только"], []])),
+        (1, "{"),
+        (1, json.dumps({"не": "список"})),
+    ],
+)
+def test_corrupt_frequency_index_is_dictionary_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    ordinal: int,
+    document: str,
+) -> None:
+    path = tmp_path / "bccwj.tsv"
+    path.write_text(
+        "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw"
+        "\tX_rank\tX_frequency\tX_pmw\n"
+        "1\tハシ\t橋\t名詞\t\t和\t3\t600000\t1\t2\t1000000\t1\t0\t0.0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(
+        frequency._LISTS,
+        sha256(path.read_bytes()).hexdigest(),
+        (frequency.CORPORA["bccwj-suw"], "fixture"),
+    )
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    service.import_archive(path)
+    with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
+        db.execute("UPDATE frequencies SET document = ? WHERE ordinal = ?", (document, ordinal))
+    with pytest.raises(DictionaryError) as error:
+        service.lookup_frequency("橋")
+    assert error.value.kind == ErrorKind.METADATA_MISMATCH
+    assert error.value.__cause__ is not None
+    assert main(["dictionary", "frequency", "--term", "橋", "--data-dir", str(data), "--json"]) == 5
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out)["error"]["kind"] == "metadata_mismatch"
+
+
+def test_frequency_verify_reads_document_once_and_checks_all_keys(tmp_path: Path) -> None:
+    path = tmp_path / "long.tsv"
+    sentence = "".join(chr(0x4E00 + i) for i in range(400))
+    path.write_bytes(f"1\tjpn\t{sentence}\n2\tjpn\t雨\n".encode())
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    item = service.import_archive(path, source_id="tatoeba-jpn").installation
+    assert item.archive.statistics.records_imported == 2
+    storage = Storage(data)
+    with storage.connect() as db:
+        storage.attach(db)
+        documents = list(frequency_rows(db, "tatoeba-jpn"))
+        keys = list(frequency_keys(db, "tatoeba-jpn"))
+    assert len(documents) == 2
+    assert documents[0][1] == sentence
+    assert len(keys) == 399
+    assert service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+    with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
+        db.execute("DELETE FROM frequency_keys WHERE key = ?", (keys[0][1],))
+    with pytest.raises(DictionaryError) as error:
+        service.verify("tatoeba-jpn")
+    assert error.value.kind == ErrorKind.INDEX_MISMATCH
 
 
 def test_frequency_cli_json_preserves_corpus_metadata(

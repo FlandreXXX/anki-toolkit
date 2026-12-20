@@ -3,7 +3,7 @@
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -281,12 +281,16 @@ class _IndexComparison:
         rows: sqlite3.Cursor,
         source_id: str,
         pitch_keys: Callable[[str, str], tuple[str, str]],
+        *,
+        frequency_keys: sqlite3.Cursor | None = None,
     ) -> None:
         self.rows = rows
         self.source_id = source_id
         self.pitch_keys = pitch_keys
+        self.frequency_keys = frequency_keys
         self.ordinal = 0
         self.pending: tuple[Any, ...] | None = None
+        self.pending_key: tuple[Any, ...] | None = None
 
     def next_row(self) -> tuple[Any, ...] | None:
         if self.pending is not None:
@@ -295,12 +299,28 @@ class _IndexComparison:
         row = next(self.rows, None)
         return tuple(row) if row is not None else None
 
+    def next_key_row(self) -> tuple[Any, ...] | None:
+        if self.frequency_keys is None:
+            return None
+        if self.pending_key is not None:
+            row, self.pending_key = self.pending_key, None
+            return row
+        row = next(self.frequency_keys, None)
+        return tuple(row) if row is not None else None
+
+    def _compare_frequency(self, record: frequency.FrequencyRecord) -> bool:
+        keys = []
+        while (row := self.next_key_row()) is not None and row[0] == self.ordinal:
+            keys.append(row[1])
+        self.pending_key = row
+        return self.next_row() == (self.ordinal, record.document) and tuple(keys) == record.keys
+
+    def has_extra(self) -> bool:
+        return self.next_row() is not None or self.next_key_row() is not None
+
     def compare(self, record: _Record) -> None:
         if isinstance(record, frequency.FrequencyRecord):
-            matches = all(
-                self.next_row() == (self.ordinal, record.document, key)
-                for key in record.keys or (None,)
-            )
+            matches = self._compare_frequency(record)
         elif isinstance(record, dict):
             document = storage.json_text(record)
             expected = tuple(
@@ -922,16 +942,24 @@ class DictionaryService:
                 pitch_keys = storage.legacy_keys if version == 1 else storage.keys
                 if corpus:
                     cursor = storage.frequency_rows(db, source_id)
+                    key_cursor: sqlite3.Cursor | None = storage.frequency_keys(db, source_id)
                 elif lexical:
                     cursor = storage.lexical_rows(db, source_id)
+                    key_cursor = None
                 else:
                     cursor = storage.pitch_rows(db, source_id)
-                with closing(cursor) as rows:
-                    comparison = _IndexComparison(rows, source_id, pitch_keys)
+                    key_cursor = None
+                with (
+                    closing(cursor) as rows,
+                    closing(key_cursor) if key_cursor is not None else nullcontext(),
+                ):
+                    comparison = _IndexComparison(
+                        rows, source_id, pitch_keys, frequency_keys=key_cursor
+                    )
                     with self._verified_archive(db, current, operation) as archive:
                         operation.report(Progress("verify", 0))
                         report = archive.scan(comparison.compare, phase="verify")
-                    if comparison.next_row() is not None:
+                    if comparison.has_extra():
                         raise DictionaryError(ErrorKind.INDEX_MISMATCH, "В индексе лишние записи.")
                 self._match_report(current, report)
                 return current.installation

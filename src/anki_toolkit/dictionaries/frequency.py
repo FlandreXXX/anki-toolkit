@@ -124,8 +124,29 @@ class FrequencyResult:
     entries: tuple[FrequencyEntry, ...] = ()
 
 
+_CORRUPT_FREQUENCY = "Повреждены данные частотного индекса."
+
+
 def _invalid() -> DictionaryError:
     return DictionaryError(ErrorKind.INVALID_ARCHIVE, "Неизвестная редакция или неверный TSV.")
+
+
+def _optional_int(value: str) -> int | None:
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError as error:
+        raise _invalid() from error
+
+
+def _optional_float(value: str) -> float | None:
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError as error:
+        raise _invalid() from error
 
 
 def _lines(stream: IO[bytes]) -> Iterator[list[str]]:
@@ -161,19 +182,28 @@ def _sentences(rows: Iterator[list[str]]) -> Iterator[FrequencyRecord]:
 
 
 def _lemmas(rows: Iterator[list[str]]) -> Iterator[FrequencyRecord]:
-    header = next(rows)
+    header = next(rows, None)
+    if header is None:
+        raise _invalid()
     groups = ["total", *(name.removesuffix("_rank") for name in header[8::3])]
     totals = [0] * len(groups)
     for row in rows:
-        values = []
-        for i, count in enumerate(row[6::3]):
-            offset = 6 + 3 * i
-            rank = row[offset - 1] if i else row[0]
-            totals[i] += int(count or 0)
-            values.append((int(count), float(row[offset + 1]), int(rank)) if count else None)
-        if row[2]:
+        try:
+            values = []
+            for i, count_text in enumerate(row[6::3]):
+                offset = 6 + 3 * i
+                count = _optional_int(count_text)
+                totals[i] += count or 0
+                rank_text = row[offset - 1] if i else row[0]
+                values.append((count, _optional_float(row[offset + 1]), _optional_int(rank_text)))
+            lemma = row[2]
+        except IndexError as error:
+            raise _invalid() from error
+        if len(values) != len(groups):
+            raise _invalid()
+        if lemma:
             yield FrequencyRecord(
-                json.dumps([row[1:6], values], ensure_ascii=False), (term_key(row[2]),)
+                json.dumps([row[1:6], values], ensure_ascii=False), (term_key(lemma),)
             )
         else:
             yield FrequencyRecord("", ())
@@ -267,26 +297,73 @@ class FrequencyArchive:
         return ArchiveReport(self.index, self.digest, self.size, self.size, 1, stats, ())
 
 
+def _stored_groups(data: str) -> list[tuple[str, int]]:
+    try:
+        groups = json.loads(data)
+        if not isinstance(groups, list) or any(
+            not isinstance(group, list)
+            or len(group) != 2
+            or not isinstance(group[0], str)
+            or type(group[1]) is not int
+            or group[1] < 0
+            for group in groups
+        ):
+            raise ValueError("Некорректная сводка частот.")
+        return [(group[0], group[1]) for group in groups]
+    except (ValueError, TypeError, RecursionError) as error:
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, _CORRUPT_FREQUENCY) from error
+
+
+def _stored_observation(group: str, total: int, value: object) -> Observation:
+    if value is None:
+        return Observation(group, None, total, None, None)
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError("Некорректное наблюдение леммы.")
+    count, pmw, rank = value
+    if count is not None and type(count) is not int:
+        raise ValueError("Некорректное количество.")
+    if rank is not None and type(rank) is not int:
+        raise ValueError("Некорректный ранг.")
+    if pmw is not None and type(pmw) not in (int, float):
+        raise ValueError("Некорректный PMW.")
+    return Observation(group, count, total, pmw if total else None, rank)
+
+
+def _stored_entry(document: str, groups: list[tuple[str, int]]) -> FrequencyEntry:
+    try:
+        metadata, values = json.loads(document)
+        if (
+            not isinstance(metadata, list)
+            or len(metadata) != 5
+            or not all(isinstance(item, str) for item in metadata)
+        ):
+            raise ValueError("Некорректные поля леммы.")
+        if not isinstance(values, list) or len(values) != len(groups):
+            raise ValueError("Некорректные наблюдения леммы.")
+        observations = tuple(
+            _stored_observation(group, total, value)
+            for (group, total), value in zip(groups, values, strict=True)
+        )
+        reading, term, pos, sublemma, word_type = metadata
+        return FrequencyEntry(
+            term,
+            reading or None,
+            pos or None,
+            sublemma or None,
+            word_type or None,
+            observations,
+        )
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError) as error:
+        raise DictionaryError(ErrorKind.METADATA_MISMATCH, _CORRUPT_FREQUENCY) from error
+
+
 def lemmas(documents: Iterator[str], summary: Iterator[str]) -> Iterator[FrequencyEntry]:
     data = next(summary, None)
     if data is None:
         raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс.")
-    groups = json.loads(data)
+    groups = _stored_groups(data)
     for document in documents:
-        (reading, term, pos, sublemma, word_type), values = json.loads(document)
-        observations = tuple(
-            Observation(
-                group,
-                value[0] if value else None,
-                total,
-                value[1] if value and total else None,
-                value[2] if value else None,
-            )
-            for (group, total), value in zip(groups, values, strict=True)
-        )
-        yield FrequencyEntry(
-            term, reading or None, pos or None, sublemma or None, word_type or None, observations
-        )
+        yield _stored_entry(document, groups)
 
 
 def expression(term: str, documents: Iterator[str], size: int) -> FrequencyEntry:

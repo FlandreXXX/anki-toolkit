@@ -805,8 +805,16 @@ def pitch_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
 
 def frequency_rows(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
     return db.execute(
-        """SELECT e.ordinal, e.document, k.key FROM indexed.frequencies e
-           LEFT JOIN indexed.frequency_keys k ON e.id = k.entry
+        """SELECT e.ordinal, e.document FROM indexed.frequencies e
+           WHERE e.source = ? ORDER BY e.ordinal""",
+        (source_id,),
+    )
+
+
+def frequency_keys(db: sqlite3.Connection, source_id: str) -> sqlite3.Cursor:
+    return db.execute(
+        """SELECT e.ordinal, k.key FROM indexed.frequency_keys k
+           JOIN indexed.frequencies e ON e.id = k.entry
            WHERE e.source = ? ORDER BY e.ordinal, k.key""",
         (source_id,),
     )
