@@ -90,6 +90,16 @@ class _Archive(Protocol):
     ) -> ArchiveReport: ...
 
 
+def _header(stream: IO[bytes]) -> bytes:
+    stream.seek(0)
+    header = b""
+    chunk = stream.read(CHUNK).removeprefix(b"\xef\xbb\xbf")
+    while chunk and not (header := chunk.lstrip()):
+        chunk = stream.read(CHUNK)
+    stream.seek(0)
+    return header
+
+
 @contextmanager
 def _open_source(
     stream: IO[bytes],
@@ -102,15 +112,12 @@ def _open_source(
     stream.seek(0)
     header = b""
     if format is None:
-        chunk = stream.read(CHUNK).removeprefix(b"\xef\xbb\xbf")
-        while chunk and not (header := chunk.lstrip()):
-            chunk = stream.read(CHUNK)
-    stream.seek(0)
+        header = _header(stream)
     if format == "user":
         yield user.UserArchive(stream, operation, user_contours or "unknown")
     elif format == "ninjal" or header.startswith(b"rank\t"):
         yield frequency.FrequencyArchive(stream, operation, False)
-    elif format == "tatoeba" or (format is None and re.match(rb"\d+\tjpn\t", header)):
+    elif format == "tatoeba" or re.match(rb"\d+\tjpn\t", header):
         yield frequency.FrequencyArchive(
             stream, operation, True, confirmed_tatoeba=format == "tatoeba" or confirm_tatoeba
         )
@@ -203,20 +210,23 @@ def _lexical_source(source_id: str) -> Source:
     return replace(jmdict.CATALOG, id=_id(source_id), channel="local", index_url=None)
 
 
+def _frequency_source(archive: frequency.FrequencyArchive, source_id: str | None) -> Source:
+    if archive.source is None:
+        if source_id is not None:
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
+        raise DictionaryError(
+            ErrorKind.INVALID_INPUT,
+            "Подтвердите происхождение: укажите ID tatoeba-jpn для японской выгрузки Tatoeba.",
+        )
+    if source_id is not None and source_id != archive.source.id:
+        raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
+    return archive.source
+
+
 def _source(archive: _Archive, source_id: str | None) -> Source:
     index = archive.index
     if isinstance(archive, frequency.FrequencyArchive):
-        if archive.source is None:
-            if source_id is None:
-                raise DictionaryError(
-                    ErrorKind.INVALID_INPUT,
-                    "Подтвердите происхождение: укажите ID tatoeba-jpn "
-                    "для японской выгрузки Tatoeba.",
-                )
-            raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
-        if source_id is not None and source_id != archive.source.id:
-            raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
-        return archive.source
+        return _frequency_source(archive, source_id)
     if index.format == "jmdict":
         return _lexical_source(jmdict.CATALOG.id if source_id is None else source_id)
     _channel(index)
