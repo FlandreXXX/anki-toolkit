@@ -526,3 +526,57 @@ def test_import_tatoeba_uses_explicit_source_choice_from_window(
     assert source["license"] == "CC BY 2.0 FR"
     assert source["attribution"] == "Tatoeba contributors"
     assert dialog.model.service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+
+
+def test_note_types_and_rule_validation_use_the_active_collection(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    model = {
+        "id": 10,
+        "name": "Японский",
+        "flds": [
+            {"id": 101, "name": "Слово"},
+            {"id": 102, "name": "Чтение"},
+            {"id": 103, "name": "Частотность"},
+        ],
+    }
+    mw = SimpleNamespace(
+        col=SimpleNamespace(crt=123, models=SimpleNamespace(all=lambda: [model])),
+        pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
+    )
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    context = module._note_types()
+    (note_type,) = context["types"]
+    assert context == module._note_types()
+    assert note_type["model"] == "10"
+    assert note_type["fields"] == ["Слово", "Чтение", "Частотность"]
+    scope = context["collection"]
+    raw = {
+        "collection": scope,
+        "model": "10",
+        "name": "Японский",
+        "schema": note_type["schema"],
+        "source": "Слово",
+        "targets": ["Частотность"],
+        "prefix": "Частотность",
+    }
+    old = default_config()
+    saved = module.Config.from_mapping({"frequency": {"rules": [raw], "overwrite": True}})
+    module._validate_rules(old, saved)
+    module._validate_rules(saved, old)
+    unknown_rule = module.Config.from_mapping({"frequency": {"rules": [raw | {"model": "99"}]}})
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, unknown_rule)
+    foreign = module.Config.from_mapping(
+        {"frequency": {"rules": [raw | {"collection": "other-profile"}]}}
+    )
+    with pytest.raises(ValueError, match="другой коллекции"):
+        module._validate_rules(old, foreign)
+    renamed = module.Config.from_mapping({"frequency": {"rules": [raw | {"name": "Старое имя"}]}})
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, renamed)
+    model["flds"] = [{"id": 101, "name": "Слово"}, {"id": 103, "name": "Частотность"}]
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, saved)
+    module._validate_rules(saved, old)

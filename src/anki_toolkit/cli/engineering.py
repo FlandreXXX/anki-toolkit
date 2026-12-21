@@ -80,12 +80,16 @@ def _load_entries(path: Path) -> list[UserEntry]:
     for item in doc["entries"]:
         if (
             not isinstance(item, dict)
-            or set(item) != {"term", "reading", "positions"}
+            or not {"term", "reading", "positions"}
+            <= set(item)
+            <= UserEntry.__dataclass_fields__.keys()
             or not isinstance(item["positions"], list)
         ):
             raise InvalidInput
         try:
-            result.append(validated(item["term"], item["reading"], tuple(item["positions"])))
+            fields: dict[str, Any] = item.copy()
+            fields["positions"] = tuple(item["positions"])
+            result.append(validated(**fields))
         except (ValueError, OverflowError) as error:
             raise InvalidInput from error
     return result
@@ -108,9 +112,11 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
         return 0, result | {"count": len(entries)}
     drafts = _load_entries(args.input)
     existing = {e.key: e for e in entries}
+    existing_pairs = {key[:2] for key in existing}
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
     seen = {entry.key for entry in drafts}
-    if len(seen) != len(drafts) or not allowed <= seen & existing.keys():
+    seen_pairs = {key[:2] for key in seen}
+    if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
         raise InvalidInput
     changes: list[UserEntry] = []
     conflicts = []
@@ -120,7 +126,7 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
         if existing.get(key) == entry:
             continue
         if key in existing:
-            if key not in allowed:
+            if key not in allowed and key[:2] not in allowed:
                 conflicts.append(i)
                 continue
             replace.add(key)

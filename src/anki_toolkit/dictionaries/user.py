@@ -1,7 +1,7 @@
 """Проверка и сохранение редактируемых записей в общем словарном хранилище."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import IO, Literal
 
 from anki_toolkit.core.errors import Message
@@ -25,6 +25,7 @@ from .model import (
     Progress,
     Source,
     Statistics,
+    usable_text,
 )
 
 SOURCE = Source(
@@ -34,7 +35,7 @@ SOURCE = Source(
     None,
     "local",
     format="user",
-    capabilities=("pitch", "readings"),
+    capabilities=("pitch", "readings", "frequency"),
 )
 
 
@@ -44,26 +45,75 @@ class UserEntry:
     reading: str
     positions: tuple[int | str, ...]
 
+    frequency: int | None = None
+    unit: str = "word"
+    pos: str | None = None
+    sublemma: str | None = None
+
     @property
-    def key(self) -> tuple[str, str]:
+    def pair(self) -> tuple[str, str]:
         return term_key(self.term), reading_key(self.reading)
 
+    @property
+    def key(self) -> tuple[str, ...]:
+        if self.unit == "word" and not self.pos and not self.sublemma:
+            return self.pair
+        return (*self.pair, self.unit, self.pos or "", self.sublemma or "")
 
-def validated(term: str, reading: str, positions: tuple[int | str, ...]) -> UserEntry:
-    return _validate(term, reading, positions, "current")
+
+def validated(
+    term: str,
+    reading: str,
+    positions: tuple[int | str, ...],
+    frequency: int | None = None,
+    unit: str = "word",
+    pos: str | None = None,
+    sublemma: str | None = None,
+) -> UserEntry:
+    return _validate(term, reading, positions, "current", frequency, unit, pos, sublemma)
 
 
 def _validate(
-    term: str, reading: str, positions: tuple[int | str, ...], semantics: ContourSemantics
+    term: str,
+    reading: str,
+    positions: tuple[int | str, ...],
+    semantics: ContourSemantics,
+    frequency: int | None = None,
+    unit: str = "word",
+    pos: str | None = None,
+    sublemma: str | None = None,
 ) -> UserEntry:
     if not (isinstance(term, str) and isinstance(reading, str) and isinstance(positions, tuple)):
         raise ValueError("Запись имеет неверный формат.")
-    pair = parse_input(f"{reading}{{{term}}}")
-    moras = segment_morae(pair.display_reading)
-    if not positions:
+    if frequency is not None and (type(frequency) is not int or not 0 <= frequency <= 100):
+        raise ValueError("Укажите целую частотность от 0 до 100.")
+    if unit not in ("word", "expression") or (
+        unit == "expression" and (reading or positions or pos is not None or sublemma is not None)
+    ):
+        raise ValueError("Для выражения укажите только написание и частотность.")
+    if any(
+        not isinstance(v, str) or not usable_text(v) or v != v.strip() or len(v) > 512
+        for v in (pos, sublemma)
+        if v is not None
+    ):
+        raise ValueError("Проверьте часть речи и подтип леммы.")
+    if frequency is None and (not positions or pos or sublemma):
         raise ValueError("Укажите хотя бы один тональный вариант.")
-    validate_positions(positions, moras, semantics)
-    return UserEntry(pair.term, pair.reading, positions)
+    if frequency is not None and (not usable_text(term) or len(term) > 512 or len(reading) > 512):
+        raise ValueError("Проверьте написание и чтение.")
+    if reading or positions:
+        pair = parse_input(f"{reading}{{{term}}}")
+        moras = segment_morae(pair.display_reading)
+        if positions:
+            validate_positions(positions, moras, semantics)
+        term, reading = pair.term, pair.reading
+    return UserEntry(term.strip(), reading, positions, frequency, unit, pos, sublemma)
+
+
+def check_accents(entries: tuple[UserEntry, ...]) -> None:
+    pairs = [e.pair for e in entries if e.positions]
+    if len(set(pairs)) != len(pairs):
+        raise ValueError("Акцент для этой пары уже задан.")
 
 
 class UserArchive:
@@ -90,9 +140,19 @@ class UserArchive:
             ):
                 raise ValueError("Сохранённая запись имеет неверный формат.")
             self.entries = tuple(
-                _validate(item["term"], item["reading"], tuple(item["positions"]), semantics)
+                _validate(
+                    item["term"],
+                    item["reading"],
+                    tuple(item["positions"]),
+                    semantics,
+                    item.get("frequency"),
+                    item.get("unit", "word"),
+                    item.get("pos"),
+                    item.get("sublemma"),
+                )
                 for item in document
             )
+            check_accents(self.entries)
             if len({item.key for item in self.entries}) != len(self.entries):
                 raise ValueError("В словаре найдены одинаковые пары.")
         except ValueError as error:
@@ -129,7 +189,7 @@ class UserArchive:
                 except ValueError:
                     same = False
                 positions.append(position if same else explicit)
-            entries.append(UserEntry(item.term, item.reading, tuple(positions)))
+            entries.append(replace(item, positions=tuple(positions)))
         return tuple(entries)
 
     def scan(
@@ -150,7 +210,7 @@ class UserArchive:
                 raise DictionaryError(
                     ErrorKind.INVALID_ARCHIVE, "Превышено допустимое число строк индекса."
                 )
-            if consume is not None:
+            if consume is not None and entry.positions:
                 consume((entry.term, entry.reading, [Pitch(position=p) for p in entry.positions]))
         count = len(self.entries)
         if phase is not None:

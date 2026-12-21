@@ -357,7 +357,7 @@ def _run_frequency(args: argparse.Namespace, config: Config, *, as_json: bool) -
 
 
 def _print_frequency(report: Result) -> None:
-    if report.automatic and report.score is not None:
+    if report.score is not None:
         print(f"Оценка — {report.score}. {report.reason}")
     elif report.preliminary is not None:
         print(f"Предварительно — {report.preliminary}. {report.reason}")

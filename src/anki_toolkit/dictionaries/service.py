@@ -393,7 +393,7 @@ def _unconfirmed_tatoeba(installation: Installation) -> bool:
 
 
 def _usable_frequency(installation: Installation) -> bool:
-    return "frequency" in installation.source.capabilities and not _unconfirmed_tatoeba(
+    return installation.source.format in ("ninjal", "tatoeba") and not _unconfirmed_tatoeba(
         installation
     )
 
@@ -403,6 +403,7 @@ class FrequencySnapshot:
     _db: sqlite3.Connection | None
     sources: dict[str, Installation]
     _stack: ExitStack | None = None
+    personal: tuple[user.UserEntry, ...] = ()
 
     _closed: bool = False
 
@@ -473,7 +474,7 @@ class DictionaryService:
 
     @staticmethod
     def catalog() -> tuple[Source, ...]:
-        return tuple(_CATALOG.values())
+        return (*_CATALOG.values(), *(c.source for c in frequency.CORPORA.values()))
 
     def list(self) -> tuple[Installation, ...]:
         with self._storage.connect() as db:
@@ -588,7 +589,18 @@ class DictionaryService:
                 for i in storage.installations(view._db)
                 if i.installation.source.format in ("jmdict", "ninjal", "tatoeba")
             }
-            snapshot = FrequencySnapshot(view._db, items, stack.pop_all())
+            personal = ()
+            current = storage.find(view._db, user.SOURCE.id)
+            if current is not None:
+                with self._verified_archive(view._db, current, _DEFAULT_OPERATION) as archive:
+                    if not isinstance(archive, user.UserArchive):
+                        raise DictionaryError(
+                            ErrorKind.CONFLICT, "ID user занят другим источником."
+                        )
+                    self._match_report(current, archive.scan())
+                    personal = tuple(e for e in archive.entries if e.frequency is not None)
+                    items[user.SOURCE.id] = current.installation
+            snapshot = FrequencySnapshot(view._db, items, stack.pop_all(), personal)
             try:
                 yield snapshot
             finally:
@@ -907,7 +919,11 @@ class DictionaryService:
         *,
         previous: user.UserEntry | None = None,
     ) -> user.UserEntry:
-        draft = user.UserEntry(term, reading, positions)
+        draft = (
+            replace(previous, term=term, reading=reading, positions=positions)
+            if previous
+            else user.UserEntry(term, reading, positions)
+        )
         return self.save_user_entries((draft,), previous=previous)[0]
 
     def save_user_entries(
@@ -916,7 +932,7 @@ class DictionaryService:
         *,
         previous: user.UserEntry | None = None,
         expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None,
-        replacements: frozenset[tuple[str, str]] = frozenset(),
+        replacements: frozenset[tuple[str, ...]] = frozenset(),
     ) -> tuple[user.UserEntry, ...]:
         """Сохранить набор записей одной публикацией; при правке заменить одну пару."""
         additions = _validated_drafts(drafts)
@@ -940,6 +956,10 @@ class DictionaryService:
             if entry.key in indexed:
                 raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
             indexed[entry.key] = entry
+        try:
+            user.check_accents(tuple(indexed.values()))
+        except ValueError as error:
+            raise DictionaryError(ErrorKind.CONFLICT, str(error)) from error
         self._save_user_entries(current, tuple(indexed.values()))
         return additions
 
@@ -1059,7 +1079,7 @@ class DictionaryService:
                 storage.verify_index(db, current)
                 version = storage.index_version(db)
                 lexical = current.installation.source.format == "jmdict"
-                corpus = "frequency" in current.installation.source.capabilities
+                corpus = current.installation.source.format in ("ninjal", "tatoeba")
                 if (lexical and version == 1) or (corpus and version < 4):
                     raise DictionaryError(
                         ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
@@ -1184,8 +1204,44 @@ class DictionaryService:
                 ErrorKind.STORAGE_UNAVAILABLE, "Не удалось сохранить ответ."
             ) from error
 
-    def install(self, source_id: str, *, operation: Operation = _DEFAULT_OPERATION) -> ImportResult:
+    def _install_corpus(
+        self, source_id: str, operation: Operation, replace_existing: bool
+    ) -> ImportResult:
+        current = self._snapshot(source_id, allow_missing=True)
+        if (
+            current
+            and current.installation.source.format != frequency.CORPORA[source_id].source.format
+        ):
+            raise DictionaryError(ErrorKind.CONFLICT, "ID корпуса занят другим словарём.")
+        url = frequency.DOWNLOADS[source_id][0]
+        with TemporaryFile("w+b") as compressed, TemporaryFile("w+b") as stream:
+            self._transport.fetch(url, compressed, 96 * 1024**2, operation)
+            frequency.unpack(source_id, compressed, stream, operation)
+            sentences = source_id == _TATOEBA_ID
+            archive = frequency.FrequencyArchive(
+                stream, operation, sentences, confirmed_tatoeba=sentences
+            )
+            source = _frequency_source(archive, source_id)
+            return self._publish(
+                stream,
+                archive,
+                source,
+                current.token if current else None,
+                publication=None,
+                allow_change=replace_existing,
+                operation=operation,
+            )
+
+    def install(
+        self,
+        source_id: str,
+        *,
+        operation: Operation = _DEFAULT_OPERATION,
+        replace_existing: bool = False,
+    ) -> ImportResult:
         _id(source_id)
+        if source_id in frequency.CORPORA:
+            return self._install_corpus(source_id, operation, replace_existing)
         if (source := _CATALOG.get(source_id)) is None:
             raise DictionaryError(
                 ErrorKind.UNKNOWN_SOURCE, "Источник отсутствует в каталоге.", source_id
@@ -1537,6 +1593,6 @@ def _github_release(source: Source, document: object) -> _Release:
 
 def _validated_drafts(drafts: Iterable[user.UserEntry]) -> tuple[user.UserEntry, ...]:
     try:
-        return tuple(user.validated(draft.term, draft.reading, draft.positions) for draft in drafts)
+        return tuple(user.validated(**asdict(draft)) for draft in drafts)
     except ValueError as error:
         raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error

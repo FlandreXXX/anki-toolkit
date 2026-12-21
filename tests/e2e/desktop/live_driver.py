@@ -461,6 +461,222 @@ def _exercise(dialog, current, worker_errors: list[dict]):
     }
 
 
+def _frequency(dialog) -> dict:
+    web = dialog.web
+    col = aqt.mw.col
+
+    def snapshot():
+        return (col.db.all("select id,flds,tags from notes"), col.db.all("select * from templates"))
+
+    if not col.note_count():
+        model = next(m for m in col.models.all() if m["type"] == 0)
+        note = col.new_note(model)
+        note.fields[0] = "今日"
+        note.tags = ["контроль"]
+        col.add_note(note, 1)
+    before = snapshot()
+    assert before[0]
+
+    def js(code):
+        return _evaluate(web, code)
+
+    def wait(code, seconds=25):
+        _note(code)
+        _wait_until(lambda: js(code), seconds)
+
+    def click(selector):
+        node = f"document.querySelector({json.dumps(selector)})"
+        wait(f"Boolean({node} && !{node}.disabled)")
+        js(f"{node}.click()")
+
+    def frame(name, selector="main"):
+        js(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block:'center'}})")
+        loop = qt.QEventLoop()
+        QTimer.singleShot(400, loop.quit)
+        loop.exec()
+        assert js(
+            "document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1"
+        )
+        assert dialog.grab().save(str(RESULT.with_name(RESULT.stem + "-" + name + ".png")))
+
+    def fill(selector, value):
+        js(f"""(()=>{{const e=document.querySelector({json.dumps(selector)});
+        e.value={json.dumps(value)};e.dispatchEvent(new Event('input',{{bubbles:true}}))}})()""")
+
+    def check(text, status):
+        fill("main form input", text)
+        click("main form button[type=submit]")
+        wait(f"!!document.querySelector('[data-frequency={status}]')", 120)
+        frame(status + "-" + text, "[data-frequency]")
+        return js("document.querySelector('[data-frequency] strong:nth-of-type(1)').innerText")
+
+    click("[data-section=dictionaries]")
+    wait("!!document.querySelector('[data-source=tatoeba-jpn]')")
+    frame("sources", "[data-source=cejc-suw]")
+    times = {}
+    if PHASE in ("frequency", "network"):
+        for key, path in json.loads(os.environ["TOOLKIT_CORPORA"]).items():
+            assert js(f"!!document.querySelector('[data-corpus={key}]')")
+            start = time.monotonic()
+            if PHASE == "network":
+                click(f"[data-install={key}]")
+                click("[role=alertdialog] button:last-child")
+                wait(
+                    f"!!document.querySelector('[data-source={key}] [data-state=installed]')"
+                    " || !!document.querySelector('main [role=alert]')",
+                    220,
+                )
+                assert js(
+                    f"!!document.querySelector('[data-source={key}] [data-state=installed]')"
+                ), js("document.querySelector('main').innerText")
+                times[key] = time.monotonic() - start
+                continue
+            with patch.object(qt.QFileDialog, "getOpenFileName", return_value=(path, "")):
+                click(f"[data-corpus={key}]")
+                if key == "tatoeba-jpn":
+                    click("[role=alertdialog] button:last-child")
+                wait(f"!!document.querySelector('[data-source={key}] [data-state=installed]')", 200)
+            times[key] = time.monotonic() - start
+        frame("installed", "[data-source=cejc-suw]")
+    click("[data-section=tools]")
+    wait("!!document.querySelector('main section button:not(:disabled)')")
+    if PHASE == "restart":
+        dialog.resize(650, 520)
+    frame("tools")
+    if (
+        PHASE in ("frequency", "network")
+        and not import_module("anki_toolkit.anki.morphology").installed()
+    ):
+        start = time.monotonic()
+        click("main section:last-child button")
+        wait("!!document.querySelector('main form input')", 160)
+        times["sudachi"] = time.monotonic() - start
+    wait("!!document.querySelector('main form input')")
+    if PHASE in ("frequency", "network") and not dialog.config.frequency.rules:
+        click("main section:first-of-type button")
+        wait("!!document.querySelector('[role=alertdialog] select option:nth-child(2)')")
+
+        def select(index):
+            js(f"""(()=>{{const e=document.querySelectorAll('[role=alertdialog] select')[{index}];
+            e.selectedIndex=1;e.dispatchEvent(new Event('change',{{bubbles:true}}))}})()""")
+
+        select(0)
+        wait("!document.querySelectorAll('[role=alertdialog] select')[1].disabled")
+        select(1)
+        click("fieldset input:not(:disabled)")
+        frame("rule", "[role=alertdialog]")
+        click("[role=alertdialog] input[type=checkbox]")
+        click("[role=alertdialog] fieldset + label input")
+        frame("advanced", "[role=alertdialog]")
+        click("[role=alertdialog] button:last-child")
+        click("main section:first-of-type input[type=checkbox]")
+        click(".footer-actions button:nth-child(3)")
+        _wait_until(lambda: dialog.config.frequency.rules)
+    assert dialog.config.frequency.overwrite
+    assert len(dialog.config.frequency.rules) == 1
+    assert js("document.querySelectorAll('main section:first-of-type button:disabled').length===2")
+    assert check("記憶", "complete") == "記憶"
+    assert js("document.querySelector('[data-frequency] strong + span')!==null")
+    assert js("document.querySelector('[data-frequency]').innerText.includes('76')")
+    assert check("食べた", "complete") == "食べる"
+    assert js("document.querySelector('[data-frequency]').innerText.includes('94')")
+    check("今日", "ambiguous")
+    click("[data-frequency] button")
+    wait("!!document.querySelector('[data-frequency=complete]')")
+    click("[data-section=words]")
+    wait("!!document.querySelector('[data-testid=word-count]')")
+    click("[data-section=tools]")
+    wait("!!document.querySelector('main form input')")
+    check("雪が降る", "preliminary")
+    check("。", "unresolved")
+    click("[data-section=words]")
+    wait("!!document.querySelector('[data-testid=word-count]')")
+    if PHASE != "restart":
+        click("main header button")
+        wait("!!document.querySelector('form input[type=number]')")
+        fill("form input[lang=ja]", "学校")
+        fill("form input[type=number]", "0")
+        click("form button[type=submit]")
+    wait("!!document.querySelector('tbody tr')")
+    frame("personal-list", "tbody tr")
+    assert js("document.querySelector('tbody tr').innerText.includes('学校')")
+    click("[data-section=tools]")
+    wait("!!document.querySelector('main form input')")
+    check("学校", "personal")
+    assert js(
+        "document.querySelector('[data-frequency] strong + span')"
+        ".previousElementSibling.innerText==='0'"
+    )
+    if PHASE == "restart":
+        click("[data-section=words]")
+        click("tbody tr button:first-child")
+        wait("!!document.querySelector('form input[type=number]')")
+        fill("form input[type=number]", "28")
+        click("form button[type=submit]")
+        wait("document.querySelector('tbody tr')?.innerText.includes('28')")
+        click("tbody tr button:last-child")
+        click("[role=menuitem]")
+        click("[role=alertdialog] button:last-child")
+        wait("document.querySelector('[data-testid=word-count]')?.dataset.total==='0'")
+        click("[data-section=tools]")
+        wait("!!document.querySelector('main form input')")
+        check("学校", "complete")
+        assert js("document.querySelector('[data-frequency]').innerText.includes('91')")
+        click("article button:first-child")
+        wait("!!document.querySelector('[role=alertdialog] fieldset')")
+        click("[role=alertdialog] label:has(+ fieldset) input")
+        wait("!document.querySelector('[role=alertdialog] fieldset')")
+        fill("[role=alertdialog] input:not([type=checkbox])", "Неверный тег")
+        wait("document.querySelector('[role=alertdialog] button:last-child').disabled")
+        fill("[role=alertdialog] input:not([type=checkbox])", "頻度")
+        click("[role=alertdialog] button:last-child")
+        click(".footer-actions button:nth-child(3)")
+        _wait_until(lambda: dialog.config.frequency.rules[0].prefix == "頻度")
+        assert not dialog.config.frequency.rules[0].targets
+        click("article button:last-child")
+        click(".footer-actions button:nth-child(3)")
+        _wait_until(lambda: not dialog.config.frequency.rules)
+        click("[data-section=dictionaries]")
+        row = "[data-source=cejc-suw]"
+
+        def menu(number):
+            click(row + " button[aria-haspopup=menu]")
+            click(f"[role=menuitem]:nth-child({number})")
+
+        def done():
+            wait("!!document.querySelector('main .notice:not(.operation)')", 120)
+            assert not js("!!document.querySelector('main [role=alert]')")
+
+        menu(3)
+        done()
+        menu(4)
+        done()
+        menu(1)
+        click("[role=alertdialog] button:last-child")
+        click("main .operation button")
+        done()
+        wrong = json.loads(os.environ["TOOLKIT_CORPORA"])["bccwj-suw"]
+        with patch.object(qt.QFileDialog, "getOpenFileName", return_value=(wrong, "")):
+            menu(2)
+            wait("!!document.querySelector('main [role=alert]')")
+        frame("error", "main [role=alert]")
+        menu(3)
+        done()
+        menu(6)
+        click("[role=alertdialog] button:last-child")
+        wait("!!document.querySelector('[data-corpus=cejc-suw]')")
+        click("[data-section=tools]")
+        wait("!!document.querySelector('main form input')")
+        check("記憶", "incomplete")
+    assert snapshot() == before
+    return {
+        "seconds": times,
+        "python": sys.version,
+        "anki": _version("aqt"),
+        "rules": len(dialog.config.frequency.rules),
+    }
+
+
 def _run(worker_errors: list[dict]) -> dict:
     _note("run-start")
     manager = aqt.mw.addonManager
@@ -548,7 +764,10 @@ def _run(worker_errors: list[dict]) -> dict:
                     widget.done(0)
             return
         try:
-            holder.update(_run_dialog(dialog, worker_errors))
+            if PHASE in ("frequency", "restart", "network"):
+                holder.update(_frequency(dialog))
+            else:
+                holder.update(_run_dialog(dialog, worker_errors))
         except BaseException as error:
             failures.append(error)
         finally:
@@ -575,7 +794,7 @@ def start() -> None:
     try:
         if PHASE == "install":
             result.update(_install_candidate())
-        elif PHASE == "run":
+        elif PHASE in ("run", "frequency", "restart", "network"):
             result.update(_run(worker_errors))
         else:
             raise ValueError(f"Неизвестный этап: {PHASE}")

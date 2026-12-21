@@ -1,10 +1,13 @@
 """Частоты коротких единиц NINJAL и точных последовательностей в Tatoeba."""
 
+import bz2
 import json
 import math
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import IO, Literal
+from zipfile import BadZipFile, ZipFile
 
 from anki_toolkit.core.text import term_key
 
@@ -79,6 +82,49 @@ _TATOEBA = Corpus(
     "local_jpn_sentences_overlapping_substrings_min_2",
 )
 CORPORA = {c.source.id: c for c in (_BCCWJ, _CEJC, _TATOEBA)}
+DOWNLOADS = {
+    "bccwj-suw": (
+        "https://repository.ninjal.ac.jp/record/3234/files/BCCWJ_frequencylist_suw_ver1_0.zip",
+        "BCCWJ_frequencylist_suw_ver1_0.tsv",
+        "1.0",
+    ),
+    "cejc-suw": (
+        "https://www2.ninjal.ac.jp/conversation/cejc/data/CEJC短単位語彙表_語彙素のみ_語形別_ver202209.zip",
+        "2_cejc_frequencylist_suw_token.tsv",
+        "2022.09",
+    ),
+    "tatoeba-jpn": (
+        "https://downloads.tatoeba.org/exports/per_language/jpn/jpn_sentences.tsv.bz2",
+        "jpn_sentences.tsv",
+        None,
+    ),
+}
+
+
+def unpack(source_id: str, compressed: IO[bytes], output: IO[bytes], operation: Operation) -> None:
+    compressed.seek(0)
+    try:
+        with ExitStack() as stack:
+            if source_id == "tatoeba-jpn":
+                stream = stack.enter_context(bz2.BZ2File(compressed))
+            else:
+                archive = stack.enter_context(ZipFile(compressed))
+                names = [
+                    n for n in archive.namelist() if n.rsplit("/", 1)[-1] == DOWNLOADS[source_id][1]
+                ]
+                if len(names) != 1:
+                    raise _invalid()
+                stream = stack.enter_context(archive.open(names[0]))
+            while chunk := stream.read(256 * 1024):
+                operation.check()
+                if output.tell() + len(chunk) > 64 * 1024**2:
+                    raise _invalid()
+                output.write(chunk)
+            output.seek(0)
+    except (BadZipFile, EOFError, OSError, RuntimeError) as error:
+        raise _invalid() from error
+
+
 # Только полные таблицы этих редакций имеют проверенные разметку и базу PMW.
 _LISTS = {
     "abdc1e9b1a4618cd4662f4d1469e62cab082167afb526267da4c7919d8d69801": (_BCCWJ, "1.0"),

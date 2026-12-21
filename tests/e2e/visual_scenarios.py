@@ -17,6 +17,7 @@ EXPECTED = {
     "ru": {
         "appearance": "Оформление",
         "dictionaries": "Словари",
+        "tools": "Инструменты",
         "words": "Мои слова",
         "analysis": "Проверка слов",
         "about": "О дополнении",
@@ -31,6 +32,7 @@ EXPECTED = {
     "en": {
         "appearance": "Appearance",
         "dictionaries": "Dictionaries",
+        "tools": "Tools",
         "words": "My Words",
         "analysis": "Word Analysis",
         "about": "About",
@@ -45,6 +47,7 @@ EXPECTED = {
     "zh-Hans": {
         "appearance": "外观",
         "dictionaries": "词典",
+        "tools": "工具",
         "words": "我的词条",
         "analysis": "词语分析",
         "about": "关于插件",
@@ -90,6 +93,8 @@ SCENARIOS = {
     "dictionaries": "Словари и сведения об источнике",
     "dictionaries-menu": "Меню действий словаря",
     "words": "Мои слова",
+    "tools": "Проверка частотности",
+    "frequency-rule": "Настройка частотности",
     "search-empty": "Поиск без результатов",
     "editor": "Незавершённый редактор",
     "editor-variants": "Независимые варианты контура",
@@ -721,6 +726,12 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             shown(surface, 'main [role="alert"]')
             contains(surface, 'main [role="alert"]', ui(surface, "refresh"))
             reveal(surface, 'main [role="alert"]')
+        case "tools" | "frequency-rule":
+            section(surface, "tools")
+            shown(surface, "main section button:not(:disabled)")
+            if scenario == "frequency-rule":
+                button(surface, ui(surface, "addRule"))
+                shown(surface, "[role=alertdialog] select")
         case "words" | "search-empty":
             section(surface, "words")
             shown(surface, '[data-testid="word-count"]')

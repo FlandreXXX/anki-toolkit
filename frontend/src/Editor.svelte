@@ -16,7 +16,7 @@
     contourStyle: ContourStyle;
     initial?: EntryView;
     previous: Entry | null;
-    returnTo?: 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'about';
+    returnTo?: 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
     onDone: (saved: boolean) => void;
     onDirty?: (dirty: boolean) => void;
     onSaving: (saving: boolean) => void;
@@ -40,6 +40,13 @@
   let reading = $state(starting?.entry.reading ?? '');
   let morae = $state(starting?.morae.slice() ?? []);
   let rows = $state<Draft[]>(initialRows());
+  let frequency = $state(starting?.entry.frequency?.toString() ?? '');
+  let unit = $state(starting?.entry.unit ?? 'word');
+  let pos = $state(starting?.entry.pos ?? '');
+  let sublemma = $state(starting?.entry.sublemma ?? '');
+  const expression = $derived(unit === 'expression');
+  const score = $derived(frequency === '' ? null : Number(frequency));
+  const invalid = $derived(score !== null && (!Number.isInteger(score) || score < 0 || score > 100));
   let busy = $state(false);
   let composing = $state(false);
   let segmenting = $state(false);
@@ -56,7 +63,9 @@
     state.term, state.reading, state.rows.map((row) => [row.tones, row.following]),
   ]);
   const baseline = snapshot({ term: starting?.entry.term ?? '', reading: starting?.entry.reading ?? '', rows: initialRows() });
-  const dirty = $derived(snapshot({ term, reading, rows }) !== baseline);
+  const dirty = $derived(snapshot({ term, reading, rows }) !== baseline
+    || score !== (starting?.entry.frequency ?? null) || unit !== (starting?.entry.unit ?? 'word')
+    || pos !== (starting?.entry.pos ?? '') || sublemma !== (starting?.entry.sublemma ?? ''));
   const hasTones = $derived(rows.some((row) => row.following || row.tones.some(Boolean)));
 
   $effect(() => {
@@ -82,7 +91,8 @@
     error = readingError = '';
     if (!value.trim()) {
       segmenting = false;
-      readingError = t('enterReading');
+      if (hasTones) readingError = t('enterReading');
+      else { rows = []; morae = []; acceptedReading = ''; }
       return;
     }
     segmenting = true;
@@ -112,14 +122,16 @@
   async function save() {
     if (busy || composing || segmenting || pendingMorae) return;
     attempted = true;
-    if (!term.trim() || !morae.length || !rows.length || reading !== acceptedReading
-        || rows.some((row) => row.tones.includes(null))) return;
+    if (!term.trim() || invalid || (score === null && !hasTones) || reading !== acceptedReading
+        || (hasTones && rows.some((row) => row.tones.includes(null)))) return;
     error = '';
     busy = true;
     onSaving(true);
     try {
-      const positions = rows.map((row) => row.original ?? row.tones.join('') + (row.following ?? ''));
-      await call('saveEntry', { entry: { term, reading, positions }, previous });
+      const positions = (hasTones ? rows : []).map((row) => row.original ?? row.tones.join('') + (row.following ?? ''));
+      await call('saveEntry', { entry: { term, reading, positions, frequency: score, unit,
+        pos: score === null || expression ? null : pos.trim() || null,
+        sublemma: score === null || expression ? null : sublemma.trim() || null }, previous });
       onDone(true);
     } catch (reason) {
       error = message(reason);
@@ -166,8 +178,8 @@
       </label>
       <label class="grid gap-1.5">
         <span class="text-[13px] font-medium">{t('reading')}</span>
-        <Input value={reading} lang="ja" disabled={busy}
-          class="h-10 text-[16px]" aria-invalid={Boolean(readingError) || (attempted && !reading.trim())}
+        <Input value={reading} lang="ja" disabled={busy || expression}
+          class="h-10 text-[16px]" aria-invalid={Boolean(readingError) || (attempted && score === null && !reading.trim())}
           oncompositionend={(event) => {
             reading = event.currentTarget.value;
             void segment(reading);
@@ -180,14 +192,37 @@
             }
           }} />
         {#if readingError}<small class="text-destructive text-[12px]">{readingError}</small>
-        {:else if attempted && !reading.trim()}<small class="text-destructive text-[12px]">{t('enterReading')}</small>{/if}
+        {:else if attempted && score === null && !reading.trim()}<small class="text-destructive text-[12px]">{t('enterReading')}</small>{/if}
       </label>
     </div>
 
-    {#if !morae.length && !readingError}
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="grid gap-1.5 text-[13px] font-medium">{t('freqRange')}
+        <Input type="number" min="0" max="100" step="1" placeholder="—" value={frequency} disabled={busy}
+          oninput={(event) => frequency = event.currentTarget.value} aria-invalid={invalid} />
+      </label>
+      <label class="grid gap-1.5 text-[13px] font-medium">{t('unitType')}
+        <select class="border-input bg-muted h-9 rounded-md border px-3" bind:value={unit} disabled={busy || Boolean(reading) || hasTones}>
+          <option value="word">{t('wordUnit')}</option><option value="expression">{t('exprUnit')}</option>
+        </select>
+      </label>
+    </div>
+    {#if !expression && score !== null}
+      <details open={Boolean(starting?.entry.pos || starting?.entry.sublemma)}>
+        <summary class="text-meta cursor-pointer">{t('partOfSpeech')} · {t('sublemma')}</summary>
+        <div class="mt-2 grid gap-3 sm:grid-cols-2">
+          <label>{t('partOfSpeech')}<Input bind:value={pos} disabled={busy} /></label>
+          <label>{t('sublemma')}<Input bind:value={sublemma} disabled={busy} /></label>
+        </div>
+      </details>
+    {/if}
+    {#if attempted && (invalid || (expression && score === null))}
+      <p class="text-destructive" role="alert">{t('freqRange')}</p>
+    {/if}
+    {#if !expression && !morae.length && !readingError}
       <p class="text-meta">{t('needReading')}</p>
     {/if}
-    {#if !rows.length && morae.length}
+    {#if !rows.length && morae.length && score === null}
       <p class="text-meta">{t('needVariant')}</p>
     {/if}
 
@@ -245,7 +280,7 @@
             </div>
           </div>
         </div>
-        {#if attempted && row.tones.includes(null)}
+        {#if attempted && (hasTones || score === null) && row.tones.includes(null)}
           <p class="text-destructive px-4 pb-3 text-[12px]" role="alert">{t('needPitch')}</p>
         {/if}
       </section>
@@ -255,7 +290,7 @@
 
     <div class="editor-footer flex flex-wrap items-center justify-between gap-3">
       <Button type="button" variant="outline" size="sm"
-        disabled={!morae.length || reading !== acceptedReading || busy}
+        disabled={expression || !morae.length || reading !== acceptedReading || busy}
         onclick={() => rows.push(blank())}><Plus size={15} /> {t('addVariant')}</Button>
       <div class="editor-actions flex flex-wrap items-center justify-end gap-2">
         {#if dirty}<span class="editor-dirty text-meta">{t('unsaved')}</span>{/if}
@@ -283,7 +318,7 @@
 {/if}
 
 <style>
-  @media (max-height: 580px) {
+  @media (max-height: 710px) {
     .editor-footer {
       display: contents;
     }

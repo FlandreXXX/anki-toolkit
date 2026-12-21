@@ -80,6 +80,7 @@ class Result:
     score: int | None = None
     preliminary: int | None = None
     automatic: bool = False
+    aggregated: bool = False
     profile: Profile = PROFILE
     reference: str = "bccwj-cejc"
     removal_floor: int | None = None
@@ -618,11 +619,52 @@ def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: M
         result,
         candidates=tuple(sorted(options, key=_identity_order)),
     )
-    return _choose(result, options)
+    chosen = _choose(result, options)
+    aggregated = any(
+        c.identity == chosen.identity and any(len(rows) > 1 for rows in c.rows.values())
+        for c in candidates
+    )
+    return replace(chosen, aggregated=True) if aggregated else chosen
+
+
+def _personal(result: Result, matches: list[tuple[Identity, int]]) -> Result:
+    if len(matches) != 1:
+        return replace(
+            result,
+            status="ambiguous",
+            reason="Уточните вариант личной записи.",
+            candidates=tuple(i for i, _ in matches),
+            identity=None,
+            score=None,
+            automatic=False,
+            preliminary=None,
+            calculation=None,
+            removal_floor=None,
+        )
+    identity, score = matches[0]
+    return replace(
+        result,
+        identity=result.identity or identity,
+        score=score,
+        reference="user",
+        status="personal",
+        reason="Оценка из пользовательского словаря.",
+        automatic=False,
+        evidence=(),
+        preliminary=None,
+        calculation=None,
+        removal_floor=None,
+    )
 
 
 class Analyzer:
-    def __init__(self, view: FrequencySnapshot, operation: Operation | None = None):
+    def __init__(
+        self,
+        view: FrequencySnapshot,
+        operation: Operation | None = None,
+        *,
+        versions: tuple[str, str] | None = None,
+    ):
         self.view = view
         self.operation = operation or Operation()
         try:
@@ -632,14 +674,22 @@ class Analyzer:
             raise DictionaryError(
                 ErrorKind.STORAGE_UNAVAILABLE,
                 "Не удалось загрузить словарь морфологического анализа.",
+                "sudachi",
             ) from error
         self._lexicon: dict[str, tuple[tuple[str, str], ...]] = {}
+        self.personal: dict[tuple[str, str], list[tuple[Identity, int]]] = {}
+        for e in view.personal:
+            if e.frequency is not None:
+                lemma, reading = e.pair
+                self.personal.setdefault((e.unit, lemma), []).append(
+                    (Identity(lemma, reading or None, e.pos, e.sublemma), e.frequency)
+                )
         self.positions: Positions | None = None
         self.revisions = {
             name: (i.archive.index.revision, i.archive.sha256)
             for name, i in sorted(view.sources.items())
         }
-        self.revisions["sudachi"] = (version("sudachipy"), version("sudachidict-core"))
+        self.revisions["sudachi"] = versions or (version("sudachipy"), version("sudachidict-core"))
 
     def lexicon(self, term: str) -> tuple[tuple[str, str], ...]:
         key = term_key(term)
@@ -688,14 +738,54 @@ class Analyzer:
         if not parts or any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts):
             return result
         if unit == "word":
-            return _word(self.view, self, result, parts[0]) if word else result
+            if not word:
+                return result
+            resolved = _word(self.view, self, result, parts[0])
+            return self._override(resolved, term_key(parts[0].dictionary_form()))
         if request.reading or request.pos or request.sublemma:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Чтение, часть речи и подтип применимы к словам."
             )
+        if personal := self.personal.get((unit, key)):
+            return _personal(result, personal)
         if len(parts) < 2 or any(m.is_oov() for m in parts):
             return result
         return self._expression(replace(result, reference="tatoeba-sudachi-a"))
+
+    def _override(self, result: Result, lemma: str) -> Result:
+        records = self.personal.get(("word", result.normalized)) or self.personal.get(
+            ("word", lemma)
+        )
+        if not records or result.status == "ambiguous":
+            return result
+        options = result.candidates or tuple(
+            Identity(lemma, r, p, None) for r, p in self.lexicon(lemma)
+        )
+        request = result.request
+        selected = [i for i in options if _matches(i, request)]
+        if len(selected) > 1:
+            return replace(
+                result,
+                status="ambiguous",
+                candidates=tuple(selected),
+                reason="Уточните вариант слова.",
+            )
+        matches = []
+        for identity, value in records:
+            if not _matches(identity, request):
+                continue
+            if options:
+                applicable = [
+                    i
+                    for i in options
+                    if (not identity.reading or i.reading == identity.reading)
+                    and (not identity.pos or i.pos == identity.pos)
+                    and (not identity.sublemma or i.sublemma == identity.sublemma)
+                ]
+                if applicable != selected or len(applicable) != 1:
+                    continue
+            matches.append((identity, value))
+        return _personal(result, matches) if matches else result
 
     def _expression(self, result: Result) -> Result:
         item = self.view.sources.get("tatoeba-jpn")

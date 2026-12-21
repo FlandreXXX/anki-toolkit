@@ -10,7 +10,7 @@
     Palette,
     RotateCcw,
     Search,
-    Waves,
+    Waves, Wrench,
   } from '@lucide/svelte';
   import AnalysisPanel, { type AnalysisForm } from './Analysis.svelte';
   import { AnalysisQuery } from './analysis-query.svelte';
@@ -18,6 +18,7 @@
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
   import Editor from './Editor.svelte';
+  import Tools from './Tools.svelte';
   import Words from './Words.svelte';
   import {
     BridgeError, call, connect, message, start,
@@ -27,7 +28,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { cn, validHex } from '$lib/utils';
 
-  type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'about';
+  type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
   type SourceAction = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
 
   const pages = [
@@ -35,6 +36,7 @@
     { id: 'dictionaries', title: t('dictionaries'), icon: BookOpen },
     { id: 'words', title: t('words'), icon: Waves },
     { id: 'analysis', title: t('analysis'), icon: Search },
+    { id: 'tools', title: t('tools'), icon: Wrench },
   ] as const;
   const stages: Record<Phase, string> = {
     download: t('download'), validate: t('validate'), import: t('index'),
@@ -181,6 +183,7 @@
     config = {
       ...$state.snapshot(initial.defaults),
       appearance: config.appearance,
+      frequency: config.frequency,
       dictionaries: { ...initial.defaults.dictionaries, data_dir: config.dictionaries.data_dir },
     };
     error = notice = '';
@@ -303,7 +306,7 @@
       rebuild: [t('rebuilding'), t('rebuilt')],
       removeSource: [t('removing'), t('removed')],
     } as const;
-    void runOperation(labels[action][0], start(action, { id }), action !== 'removeSource', () => {
+    void runOperation(labels[action][0], start(action, action === 'install' && replace ? { id, replace } : { id }), action !== 'removeSource', () => {
       if (action === 'removeSource' || action === 'install') delete updates[id];
       return labels[action][1];
     });
@@ -456,6 +459,8 @@
           {:else if current === 'words'}
             <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
               {dictionaryRevision} busy={Boolean(operation)} onEdit={openEditor} onRemove={removeEntry} />
+          {:else if current === 'tools'}
+            <Tools bind:config {dictionaryRevision} busy={Boolean(operation)} onInstall={() => runOperation(t('morphInstall'), start('installMorphology', {}), true)} />
           {:else if current === 'analysis'}
             <AnalysisPanel bind:form={analysisForm} {contourStyle} {analysis} onEdit={openEditor} />
           {:else}

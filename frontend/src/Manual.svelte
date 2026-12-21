@@ -1,0 +1,159 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { Search } from '@lucide/svelte';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
+  import { t } from '$lib/i18n';
+  import { BridgeError, call, start, message, type Frequency, type Identity } from './bridge';
+
+  let { busy, onInstall }: { busy: boolean; onInstall: () => Promise<void> } = $props();
+  let ready = $state<boolean>();
+  let componentError = $state(false);
+  let error = $state('');
+  let text = $state('');
+  let unit = $state('auto');
+  let reading = $state('');
+  let pos = $state('');
+  let sublemma = $state('');
+  let composing = $state(false);
+  let refine = $state(false);
+  let pending = $state(0);
+  let result = $state<Frequency>();
+  const score = $derived(result?.score ?? result?.preliminary);
+  const statuses: Record<string, string> = {
+    complete: t('freqComplete'), personal: t('personal'), preliminary: t('freqPreliminary'),
+    unavailable: t('freqMissing'), incomplete: t('freqIncomplete'), not_listed: t('freqNotListed'),
+    ambiguous: t('freqAmbiguous'), unresolved: t('freqUnresolved'), unconfirmed: t('freqUnconfirmed'),
+    insufficient: t('freqInsufficient')
+  };
+
+  onMount(() => {
+    call('morphology', {}).then(value => ready = value).catch(reason => { componentError = true; error = message(reason); });
+    return cancel;
+  });
+
+  function cancel() {
+    const id = pending;
+    pending = 0;
+    result = undefined;
+    componentError = false;
+    error = '';
+    if (id) void call('cancel', { id }).catch(reason => error = message(reason));
+  }
+
+  async function check() {
+    if (composing || pending || busy || !text.trim()) return;
+    cancel();
+    const filter = (value: string) => unit === 'expression' ? null : value.trim() || null;
+    const task = start('frequency', { text: text.trim(), unit, reading: filter(reading), pos: filter(pos), sublemma: filter(sublemma) });
+    pending = task.id;
+    try {
+      const answer = await task.result;
+      if (pending === task.id) {
+        result = answer;
+        await tick();
+        document.querySelector('[data-frequency]')?.scrollIntoView({ block: 'nearest' });
+      }
+    } catch (reason) {
+      if (pending === task.id) {
+        error = message(reason);
+        componentError = reason instanceof BridgeError && reason.diagnostic.location === 'sudachi';
+      }
+    } finally {
+      if (pending === task.id) pending = 0;
+    }
+  }
+
+  function choose(candidate: Identity) {
+    reading = candidate.reading ?? '';
+    pos = candidate.pos ?? '';
+    sublemma = candidate.sublemma ?? '';
+    unit = 'word';
+    refine = true;
+    void check();
+  }
+
+  function change() {
+    if (reading || pos || sublemma) {
+      reading = '';
+      pos = '';
+      sublemma = '';
+    }
+    cancel();
+  }
+</script>
+
+<section class="grid min-w-0 gap-3">
+  <h2 class="font-semibold">{t('manualCheck')}</h2>
+  {#if ready === undefined && !error}<p class="text-meta">{t('loading')}</p>{/if}
+  {#if ready === false || componentError}
+    <p class="text-meta">{t('morphInfo')}</p>
+    <Button class="w-fit" size="sm" variant="outline" disabled={busy} onclick={onInstall}>{t('morphInstall')}</Button>
+  {/if}
+  {#if ready}
+    <form class="grid min-w-0 gap-2" oninput={cancel} onsubmit={(e) => {e.preventDefault(); void check();}}
+      oncompositionstart={() => composing = true} oncompositionend={() => composing = false}>
+      <div class="flex min-w-0 gap-2">
+        <Input lang="ja" bind:value={text} placeholder={t('freqPrompt')} aria-label={t('freqPrompt')}
+          maxlength={512} oninput={change}/>
+        {#if pending}<Button type="button" variant="outline" onclick={cancel}>{t('cancel')}</Button>
+        {:else}<Button type="submit" variant="outline" disabled={busy || !text.trim() || composing}><Search size={14}/>{t('check')}</Button>{/if}
+      </div>
+      <details bind:open={refine}>
+        <summary class="text-meta cursor-pointer">{t('refine')}</summary>
+        <div class="mt-2 grid min-w-0 gap-2 sm:grid-cols-2">
+          <label class="grid gap-1">{t('unitType')}
+            <select class="border-input bg-muted h-9 min-w-0 rounded-md border px-2" bind:value={unit}>
+              <option value="auto">{t('auto')}</option><option value="word">{t('wordUnit')}</option><option value="expression">{t('exprUnit')}</option>
+            </select>
+          </label>
+          {#if unit !== 'expression'}
+            <label>{t('reading')}<Input bind:value={reading} lang="ja"/></label>
+            <label>{t('partOfSpeech')}<Input bind:value={pos} lang="ja"/></label>
+            <label>{t('sublemma')}<Input bind:value={sublemma} lang="ja"/></label>
+          {/if}
+        </div>
+      </details>
+    </form>
+  {/if}
+  {#if error}<p role="alert" class="notice error">{error}</p>{/if}
+  {#if pending}<progress class="w-full" aria-label={t('progress')}></progress>{/if}
+  {#if result}
+    <article role="status" data-frequency={result.status} class="bg-background grid min-w-0 gap-2 rounded-lg p-4 wrap-anywhere">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <strong lang="ja" class="text-[21px]">{result.identity?.lemma ?? result.normalized}</strong>
+          <p class="text-meta">{[result.identity?.reading, t(result.unit === 'expression' ? 'exprUnit' : 'wordUnit'), result.identity?.pos, result.identity?.sublemma].filter(Boolean).join(' · ')}</p>
+        </div>
+        {#if score != null}
+          <div class="shrink-0 text-right">
+            <strong class={['text-[30px] leading-none tabular-nums', result.status === 'complete' && 'text-success']}>{score}</strong>
+            <span class="text-meta"> / 100</span>
+          </div>
+        {/if}
+      </div>
+      {#if score != null}
+        <div class="bg-accent h-2 overflow-hidden rounded-full"><div class={['h-full rounded-full', result.status === 'complete' ? 'bg-success' : 'bg-primary']} style:width={score + '%'}></div></div>
+        <strong class="text-[13px]">{t(score < 35 ? 'freqRare' : score < 70 ? 'freqMedium' : 'freqCommon')}</strong>
+      {/if}
+      <p class="text-meta">{statuses[result.status] ?? t('freqUnresolved')}</p>
+      {#if result.status === 'ambiguous'}
+        {#each result.candidates as candidate (JSON.stringify(candidate))}
+          <Button class="h-auto justify-start whitespace-normal" size="sm" variant="outline" onclick={() => choose(candidate)}>
+            {[candidate.lemma,candidate.reading,candidate.pos,candidate.sublemma].filter(Boolean).join(' · ')}
+          </Button>
+        {/each}
+      {/if}
+      <details class="text-meta">
+        <summary class="cursor-pointer">{t('details')}</summary>
+        <p>{result.normalized} · {result.reference === 'user' ? t('personal') : result.reference === 'bccwj-cejc' ? result.profile.version : 'Tatoeba · Sudachi A'}</p>
+        {#each result.evidence as row (row.source)}
+          <p>{row.source} · {row.count ?? '—'} / {row.tokens ?? '—'}</p>
+        {/each}
+        {#each Object.entries(result.revisions) as [id, revision] (id)}
+          <p>{id} · {revision[0]}</p>
+        {/each}
+      </details>
+    </article>
+  {/if}
+</section>

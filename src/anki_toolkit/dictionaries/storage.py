@@ -482,6 +482,8 @@ def _source(value: Any) -> Source:
         if not isinstance(value["capabilities"], list):
             raise ValueError("возможности источника должны быть списком")
         fields["capabilities"] = tuple(value["capabilities"])
+    if fields.get("format") == "user" and fields.get("capabilities") == ("pitch", "readings"):
+        fields["capabilities"] = USER_SOURCE.capabilities
     source = Source(**fields)
     if not _supported_format(source.format):
         raise ValueError("недопустимый формат источника")
@@ -514,7 +516,7 @@ def _check_capabilities(source: Source, value: dict[str, Any]) -> None:
         "jmdict": ("readings", "meanings"),
         "ninjal": ("frequency",),
         "tatoeba": ("frequency",),
-        "user": ("pitch", "readings"),
+        "user": USER_SOURCE.capabilities,
     }
     if (
         source.channel not in expected_channels[source.format]

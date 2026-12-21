@@ -24,8 +24,8 @@
 | --- | --- |
 | Yomitan ZIP v3 | Чтения и акценты из `pitch` |
 | JMdict XML / gzip | Чтения и значения |
-| [Частотные TSV](frequency.md) | Леммы BCCWJ1 и CEJC, непрерывные последовательности Tatoeba |
-| Редактируемые записи `user` | Чтения и акценты |
+| [Частотные TSV](frequency.md) | Леммы BCCWJ1 и CEJC, непрерывные последовательности Tatoeba; закреплённая редакция скачивается кнопкой или импортируется из файла |
+| Редактируемые записи `user` | Чтения, акценты и личная частотность |
 
 Архив Yomitan v3 содержит `index.json` с `format: 3` или `version: 3` и хотя бы
 один `term_meta_bank_*.json` с пригодной записью `pitch`. Акцент хранится как
@@ -107,6 +107,11 @@
   обновляемых словарей автоматический ID определяется адресом индекса. Повторный
   импорт проверенного Kanjium с его исходным хешем без явного ID использует `kanjium`.
   Название не участвует в автоматическом выборе ID.
+- **Частотные корпуса** BCCWJ1 SUW, CEJC SUW и Tatoeba входят в каталог как
+  отдельные локальные источники с возможностью явного скачивания закреплённой
+  редакции с официального адреса. Автоматическое обновление для них не поддержано;
+  локальный импорт и сетевая кнопка используют одну проверку целостности и одну
+  карточку. Условия и ограничения — в [руководстве по частотным словарям](frequency.md).
 
 Поиск, просмотр и запуск CLI выполняются без сетевых запросов. Явная проверка
 работает при `dictionaries.check_for_updates: false`. Установка применяется только
@@ -215,6 +220,19 @@ Anki Desktop со встроенным Python. Для каждой попытк�
 ```console
 uv sync --locked --no-build --project tests/e2e/desktop
 uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/live.py .codex/local/tmp/candidate --mode both --output .codex/local/tmp/live
+```
+
+Частотная приёмка запускается тем же скриптом и проверяет три TSV, установку
+Sudachi, ручную проверку, личную оценку, изменение и удаление записи, правила
+типов заметок, проверку/восстановление/замену/удаление корпуса и перезапуск.
+Флаг `--network` дополнительно проверяет скачивание всех трёх корпусов с
+официальных серверов в чистом профиле и сверяет реальные байты:
+
+```console
+uv run --project tests/e2e/desktop --locked --no-build python -I tests/e2e/desktop/live.py \
+  .codex/local/tmp/candidate --frequency \
+  --corpora BCCWJ.tsv CEJC.tsv jpn_sentences.tsv \
+  --locale ru_RU --theme dark --network --output .codex/local/tmp/frequency-live
 ```
 
 Версия Anki должна соответствовать закреплению в `tests/e2e/desktop/pyproject.toml`.

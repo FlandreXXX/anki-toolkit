@@ -58,6 +58,16 @@
     onOrder(order);
   }
 
+  function downloadCorpus(source: Source) {
+    confirm = { title: source.title, description: [source.attribution, source.license, t(source.format === 'tatoeba' ? 'tatoebaTerms' : 'ninjalTerms'), source.revision ? t('replaceBody', {source: source.title}) : ''].filter(Boolean).join(' · '),
+      label: t('downloadCorpus'), run: () => onAction('install', source.id, Boolean(source.revision)) };
+  }
+
+  function importCorpus(source: Source) {
+    if (source.format !== 'tatoeba') return onImport(source.id);
+    confirm = { title: source.title, description: t('tatoebaBody'), label: t('confirmOrigin'), run: () => onImport(source.id) };
+  }
+
   function remove(source: Source) {
     confirm = {
       title: t('removeTitle'),
@@ -89,7 +99,7 @@
   </header>
 
   {#if data}
-    {#if !data.priority.length}
+    {#if !data.sources.some((source) => source.archive)}
       <p class="border-border bg-card text-meta rounded-xl border px-4 py-8 text-center">
         {t('noSources')}
       </p>
@@ -99,8 +109,9 @@
       {#each data.sources as source (source.id)}
         {@const update = updates[source.id]}
         {@const local = source.format === 'user'}
+        {@const corpus = source.format === 'ninjal' || source.format === 'tatoeba'}
         {@const state = states[source.state] ?? { label: t('needsCheck'), tone: 'wait' as const }}
-        <li class="source-row border-border bg-card rounded-xl border px-3 py-2.5">
+        <li data-source={source.id} class="source-row border-border bg-card rounded-xl border px-3 py-2.5">
           <div class="source-heading flex flex-wrap items-start gap-2.5">
             <span class="bg-muted text-muted-foreground grid size-8 flex-none place-items-center rounded-lg">
               {#if source.capabilities.includes('pitch')}<BookOpen size={17} />{:else}<Library size={17} />{/if}
@@ -110,7 +121,7 @@
               <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <h2 class="text-[14.5px] font-semibold">{source.title}</h2>
               </div>
-              <p class="text-meta mt-0.5">{source.capabilities.map((item) => capabilities[item]).join(' · ')}</p>
+              <p class="text-meta mt-0.5">{[...source.capabilities.map((item) => capabilities[item]), !source.revision && source.edition].filter(Boolean).join(' · ')}</p>
               <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]" data-state={source.state}>
                 <span class="inline-flex items-center gap-1.5">
                   <span class={cn('size-1.5 rounded-full',
@@ -137,12 +148,17 @@
                     {t('repair')}
                   </Button>
                 {/if}
+              {:else if corpus && source.state === 'absent'}
+                <Button size="sm" data-install={source.id} disabled={busy} onclick={() => downloadCorpus(source)}><Download size={14} />{t('install')}</Button>
+                <Button size="icon-sm" variant="outline" data-corpus={source.id} disabled={busy} aria-label={t('chooseFile')} title={t('chooseFile')} onclick={() => importCorpus(source)}><FileUp size={14}/></Button>
               {:else if source.state === 'absent'}
                 <Button size="sm" data-install={source.id} disabled={busy} onclick={() => onAction('install', source.id)}>
                   <Download size={14} /> {t('install')}
                 </Button>
               {:else}
-                {#if update?.status === 'available'}
+                {#if corpus && source.state === 'archive_missing'}
+                  <Button size="sm" disabled={busy} onclick={() => importCorpus(source)}>{t('chooseFile')}</Button>
+                {:else if update?.status === 'available'}
                   <Button size="sm" disabled={busy} onclick={() => onAction('update', source.id)}>
                     <RefreshCw size={14} /> {t('update')}
                   </Button>
@@ -165,14 +181,19 @@
                     {/snippet}
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Content align="end" class="w-56">
+                    {#if corpus}
+                      <DropdownMenu.Item disabled={busy} onSelect={() => downloadCorpus(source)}>{t('downloadCorpus')}</DropdownMenu.Item>
+                      <DropdownMenu.Item disabled={busy} onSelect={() => importCorpus(source)}>{t('chooseFile')}</DropdownMenu.Item>
+                    {:else}
                     <DropdownMenu.Item disabled={busy || checkBusy}
                       onSelect={() => onCheck(source.id)}>{t('checkUpdates')}</DropdownMenu.Item>
+                    {/if}
                     <DropdownMenu.Item disabled={busy}
                       onSelect={() => onAction('verify', source.id)}>{t('checkIntegrity')}</DropdownMenu.Item>
                     <DropdownMenu.Item disabled={busy || source.state === 'archive_missing'}
                       onSelect={() => onAction('rebuild', source.id)}>{t('repairDictionary')}</DropdownMenu.Item>
-                    <DropdownMenu.Item disabled={busy || source.channel === 'local'}
-                      onSelect={() => replace(source)}>{t('sameRevision')}</DropdownMenu.Item>
+                    {#if !corpus}<DropdownMenu.Item disabled={busy || source.channel === 'local'}
+                      onSelect={() => replace(source)}>{t('sameRevision')}</DropdownMenu.Item>{/if}
                     <DropdownMenu.Separator />
                     <DropdownMenu.Item disabled={busy} class="text-destructive" onSelect={() => remove(source)}>
                       <Trash2 size={14} /> {t('remove')}
@@ -189,6 +210,10 @@
                 <ChevronDown size={13} aria-hidden="true" /> {t('details')}
               </summary>
               <div class="grid wrap-anywhere gap-1.5 pt-2 text-[12.5px]">
+                {#if corpus}
+                  <strong>{[source.edition,source.file].filter(Boolean).join(' · ')}</strong>
+                  <p>{t(source.format === 'tatoeba' ? 'tatoebaTerms' : 'ninjalTerms')}</p>
+                {/if}
                 {#if source.attribution}<p class="text-muted-foreground">{source.attribution}</p>{/if}
                 <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
                   <dt class="text-muted-foreground">{t('id')}</dt><dd class="font-mono break-all">{source.id}</dd>

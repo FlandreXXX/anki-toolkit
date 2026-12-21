@@ -59,6 +59,7 @@ def test_bridge_actions_have_one_dispatch_path() -> None:
     assert {action for action, group in background.items() if group == "mutation"} == {
         "priority",
         "saveEntry",
+        "installMorphology",
         "removeEntry",
         "install",
         "verify",

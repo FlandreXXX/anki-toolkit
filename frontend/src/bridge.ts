@@ -3,7 +3,18 @@ export type Theme = 'inherit' | 'light' | 'dark';
 export type Tone = 'H' | 'L';
 export type Position = number | string;
 
+export type NoteType = { model: string; name: string; schema: string; fields: string[] };
+export type Collection = { collection: string; types: NoteType[] };
+export type Rule = Omit<NoteType, 'fields'> & { collection: string; source: string; targets: string[]; prefix: string | null };
+export type Identity = { lemma: string; reading: string | null; pos: string | null; sublemma: string | null };
+export type Frequency = {
+  status: string; normalized: string; unit: string; score: number | null; preliminary: number | null;
+  identity: Identity | null; candidates: Identity[]; profile: { version: string }; reference: string;
+  evidence: { source: string; count: number | null; tokens: number | null }[];
+  revisions: Record<string, [string,string]>;
+};
 export type Config = {
+  frequency: { rules: Rule[]; overwrite: boolean };
   schema_version: number;
   pitch_accent: { enabled: boolean };
   appearance: { theme: Theme };
@@ -17,7 +28,7 @@ export type Config = {
     font_scale: number;
   };
 };
-export type Entry = { term: string; reading: string; positions: Position[] };
+export type Entry = { term: string; reading: string; positions: Position[]; frequency?: number | null; unit?: string; pos?: string | null; sublemma?: string | null };
 export type Contour = { tones: Tone[]; following_tone: Tone | null };
 export type EntryView = { entry: Entry; morae: string[]; contours: Contour[] };
 export type EntryPage = {
@@ -28,7 +39,7 @@ export type Initial = {
   version: string; directory: string;
 };
 export type Diagnostic = {
-  message: string; kind: string; dictionary_kind?: string;
+  message: string; kind: string; location?: string | null; dictionary_kind?: string;
 };
 export type Variant = {
   source: string; revision: string; contour: Contour | null; diagnostic: Diagnostic | null;
@@ -46,6 +57,7 @@ export type Source = {
   id: string; title: string; channel: string; capabilities: ('pitch' | 'readings' | 'meanings' | 'frequency')[];
   origin: string | null; license: string | null; attribution: string | null;
   format: 3 | 'user' | 'jmdict' | 'ninjal' | 'tatoeba'; state: string; revision: string | null;
+  file?: string | null; edition?: string | null;
   issue: string | null; issueMessage: string | null;
   archive: { sha256: string; size: number } | null;
 };
@@ -63,6 +75,10 @@ export type Progress = {
 type NoArgs = Record<string, never>;
 type Contract = {
   initialize: [NoArgs, Initial];
+  noteTypes: [NoArgs, Collection];
+  morphology: [NoArgs, boolean];
+  installMorphology: [NoArgs, null];
+  frequency: [{ text: string; unit: string; reading: string | null; pos: string | null; sublemma: string | null }, Frequency];
   saveConfig: [{ config: Config }, Config];
   segment: [{ reading: string }, { morae: string[] }];
   claimCheck: [NoArgs, boolean];
@@ -81,7 +97,7 @@ type Contract = {
   analyze: [{ query: string }, Analysis];
   priority: [{ order: string[] }, string[]];
   check: [{ id?: string }, Update[]];
-  install: [{ id: string }, object];
+  install: [{ id: string; replace?: boolean }, object];
   verify: [{ id: string }, object];
   rebuild: [{ id: string }, object];
   removeSource: [{ id: string }, object];

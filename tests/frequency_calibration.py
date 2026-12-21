@@ -232,6 +232,7 @@ def _row_positions(key: RowKey, analyzer: Analyzer) -> tuple[str, ...]:
 
 
 def aggregated_keys(keys: Iterable[RowKey], view, analyzer: Analyzer) -> set[RowKey]:
+    keys = set(keys)
     anchors_by_key = _row_anchors(keys, view)
     buckets: dict[tuple[str, str, str], list[RowKey]] = defaultdict(list)
     for key in sorted(set(keys)):
@@ -523,6 +524,9 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
         queries = word_requests(key for key, _ in pairs)
         results = benchmark(a, queries)
         print("Разные написания", len({q.text for q in queries}))
+        aggregated.update(
+            key for (key, _), result in zip(pairs, results, strict=True) if result.aggregated
+        )
         print("Исключены агрегированные строки", len(aggregated))
         for side in (0, 1):
             print(
@@ -551,7 +555,13 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
                 if not sequence_confirms(x):
                     unconfirmed += 1
                     continue
-                assert [(e.count, e.tokens) for e in x.evidence] == [(b[key], nb), (c[key], nc)]
+                assert [(e.count, e.tokens) for e in x.evidence] == [(b[key], nb), (c[key], nc)], (
+                    key,
+                    x.identity,
+                    x.evidence,
+                    b[key],
+                    c[key],
+                )
                 ref = direct.get(x.sequence, 0)
                 rows.append((b[key], c[key], ref))
             print("Раздел", split, len(rows), nb, nc)

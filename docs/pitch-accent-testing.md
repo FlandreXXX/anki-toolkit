@@ -184,6 +184,20 @@ Kanjium и пользовательских записей, границы мо�
 Для сценария с пользовательским словарём запустите отдельный замер и добавьте
 `--pitch-benchmark-user-entries "$user_entries"`.
 
+Частотное направление использует те же правила `--benchmark-only` и `-n 0`.
+`--frequency-corpora` принимает три полных TSV BCCWJ, CEJC и Tatoeba и измеряет
+импорт, проверку и перестроение каждого корпуса. `--frequency-store` указывает
+подготовленное хранилище тех же редакций и измеряет открытие настроек, первый
+запрос, прогретую серию из 2048 запросов, повторную инициализацию, отмену,
+рабочий набор и освобождение снимка. Замеры не заменяют калибровку и не являются
+порогом CI.
+
+```sh
+uv run --no-sync pytest -n 0 tests/benchmarks/test_dictionary_benchmarks.py \
+  --benchmark-only --frequency-corpora "$bccwj" "$cejc" "$tatoeba" \
+  --frequency-store "$store" --benchmark-json="$reports/frequency-benchmark.json"
+```
+
 Запросы с фиксированными ожидаемыми совпадениями закреплены за Kanjium
 `pitch1` и JMdict от 2026-12-02 по SHA-256. С другими архивами доступны
 замеры импорта и перестроения.

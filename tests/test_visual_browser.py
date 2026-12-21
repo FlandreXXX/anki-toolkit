@@ -1729,3 +1729,148 @@ def test_editor_ignores_stale_segmentation(component_page: Page) -> None:
     expect(submit).to_be_enabled()
     expect(reading).to_have_value("ごい")
     expect(page.get_by_text("Ошибка чтения")).to_be_visible()
+
+
+def test_frequency_rules_validate_persist_and_do_not_duplicate(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    page.get_by_role("button", name="Добавить").click()
+    dialog = page.get_by_role("alertdialog")
+    selects = dialog.locator("select")
+    selects.nth(0).select_option("1")
+    selects.nth(1).select_option("表")
+    dialog.get_by_role("checkbox", name="裏").check()
+    expect(dialog.get_by_text("78", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Сохранить").click()
+    expect(dialog).to_have_count(0)
+
+    page.get_by_role("button", name="Добавить").click()
+    dialog = page.get_by_role("alertdialog")
+    selects = dialog.locator("select")
+    assert selects.nth(0).locator('option[value="1"]').is_disabled()
+    selects.nth(0).select_option("2")
+    selects.nth(1).select_option("Слово")
+    dialog.get_by_role("checkbox", name="Частотность").check()
+    dialog.get_by_label("Расширенный режим").check()
+    dialog.get_by_label("Записывать в поля заметки").uncheck()
+    dialog.get_by_label("Добавлять тег").check()
+    dialog.get_by_label("Префикс тега").fill("Частотность")
+    expect(dialog.get_by_text("Частотность::78", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Сохранить").click()
+
+    expect(page.get_by_role("button", name="Сканировать")).to_be_disabled()
+    expect(page.get_by_role("button", name="Заполнить", exact=True)).to_be_disabled()
+    page.get_by_role("button", name="Добавить").click()
+    dialog = page.get_by_role("alertdialog")
+    assert dialog.locator("select").nth(0).locator('option[value="1"]').is_disabled()
+    assert dialog.locator("select").nth(0).locator('option[value="2"]').is_disabled()
+    dialog.get_by_role("button", name="Отмена").click()
+
+    page.get_by_label("Переопределять существующие значения").check()
+    page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
+    expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
+    assert transport.config.frequency.overwrite is True
+    assert [
+        (rule.model, rule.source, rule.targets, rule.prefix)
+        for rule in transport.config.frequency.rules
+    ] == [
+        ("1", "表", ("裏",), None),
+        ("2", "Слово", (), "Частотность"),
+    ]
+
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    cards = page.locator("main section article")
+    expect(cards).to_have_count(2)
+    cards.first.get_by_role("button", name="Удалить").click()
+    page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
+    expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
+    assert [rule.model for rule in transport.config.frequency.rules] == ["2"]
+
+
+def test_manual_frequency_uses_real_analysis_and_personal_override(
+    visual_page: tuple[Page, Transport], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.dictionaries.user import validated
+    from tests.test_frequency_analysis import install
+
+    page, transport = visual_page
+    install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    transport.model.service.import_archive(tmp_path / "bccwj-suw.tsv")
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    transport.model.service.import_archive(tmp_path / "cejc-suw.tsv")
+    transport.model.service.save_user_entries([validated("学校", "", (), 0)])
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    field = page.get_by_role("textbox", name="Слово или выражение")
+    submit = page.get_by_role("button", name="Проверить", exact=True)
+    article = page.locator("[data-frequency]")
+
+    field.fill("食べた")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "complete")
+    expect(article.locator(".shrink-0 strong")).to_have_text("80")
+    expect(article).to_contain_text("По данным BCCWJ и CEJC")
+
+    field.fill("端")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "ambiguous")
+    expect(article.locator(".shrink-0 strong")).to_have_count(0)
+    candidates = article.locator("button")
+    assert candidates.count() >= 2
+    article.get_by_role("button", name=re.compile(r"^端 · はし ·")).click()
+    expect(article).to_have_attribute("data-frequency", "complete")
+
+    field.fill("学校")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "personal")
+    expect(article.locator(".shrink-0 strong")).to_have_text("0")
+    expect(article).to_contain_text("Из моих слов")
+
+    field.fill("猫")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "not_listed")
+    expect(article.locator(".shrink-0 strong")).to_have_count(0)
+
+    field.fill("。")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "unresolved")
+    expect(article.locator(".shrink-0 strong")).to_have_count(0)
+
+
+def test_frequency_only_entry_create_edit_and_list(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    from anki_toolkit.dictionaries.user import validated
+
+    page, transport = visual_page
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    page.get_by_role("button", name="Добавить слово").click()
+    page.locator("form input[lang=ja]").first.fill("学校")
+    page.locator("form input[type=number]").fill("0")
+    page.get_by_role("button", name="Сохранить запись").click()
+    row = page.locator("tbody tr").filter(has_text="学校")
+    expect(row).to_be_visible()
+    expect(row.locator("td").nth(1)).to_contain_text("Без акцента")
+    expect(row.locator("td").nth(2)).to_have_text("0")
+    entry = transport.model.service.user_entries()[0]
+    assert (entry.term, entry.reading, entry.positions, entry.frequency) == ("学校", "", (), 0)
+
+    row.get_by_role("button").first.click()
+    page.locator("form input[type=number]").fill("28")
+    page.get_by_role("button", name="Сохранить запись").click()
+    expect(page.locator("tbody tr").filter(has_text="学校").locator("td").nth(2)).to_have_text("28")
+    entry = transport.model.service.user_entries()[0]
+    assert entry.frequency == 28 and entry.positions == ()
+
+    transport.model.service.save_user_entries(
+        [validated("眉毛", "まゆげ", ("HLL",)), validated("客", "きゃく", (1,), 50)]
+    )
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    expect(page.locator("tbody tr")).to_have_count(3)
+    expect(page.locator("tbody tr").filter(has_text="眉毛").locator("td").nth(2)).to_have_text("—")
+    expect(page.locator("tbody tr").filter(has_text="客").locator("td").nth(2)).to_have_text("50")

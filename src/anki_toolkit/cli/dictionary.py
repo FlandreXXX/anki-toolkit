@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anki_toolkit.core.config import DictionariesConfig
-from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
+from anki_toolkit.core.text import normalize_kana_width
 
 from .arguments import local_path
 
@@ -118,11 +118,19 @@ def add_commands(
             command.add_argument("--semantics", required=True, choices=("legacy", "current"))
         elif action != "list":
             command.add_argument("term", metavar="НАПИСАНИЕ")
-            command.add_argument("reading", metavar="ЧТЕНИЕ")
+            command.add_argument("reading", metavar="ЧТЕНИЕ", nargs="?", default="")
+            command.add_argument("--unit", choices=("word", "expression"), default="word")
+            command.add_argument("--pos")
+            command.add_argument("--sublemma")
         if action in {"add", "edit", "preview"}:
-            command.add_argument(
+            score = command.add_mutually_exclusive_group()
+            score.add_argument("--frequency", type=int)
+            accent = command.add_mutually_exclusive_group()
+            if action == "edit":
+                score.add_argument("--clear-frequency", action="store_true")
+                accent.add_argument("--clear-accent", action="store_true")
+            accent.add_argument(
                 "--position",
-                required=True,
                 action="append",
                 metavar="H/L",
                 help="тон каждой моры, с дополнительным следующим тоном, или позиция падения",
@@ -214,9 +222,12 @@ def _user_command(
     if action == "identify-contours":
         service.set_user_contour_semantics(args.sha256, args.semantics)
         return 0, {"status": "identified", "sha256": args.sha256, "semantics": args.semantics}
+    from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+    from anki_toolkit.dictionaries.user import UserEntry, validated
+
     previous = None
     if action in {"edit", "remove"}:
-        key = term_key(args.term), reading_key(args.reading)
+        key = UserEntry(args.term, args.reading, (), None, args.unit, args.pos, args.sublemma).key
         previous = next((item for item in service.user_entries() if item.key == key), None)
         if previous is None:
             return EXIT_NOT_FOUND, {"status": "not_found"}
@@ -224,28 +235,37 @@ def _user_command(
             service.remove_user_entry(previous)
             return 0, {"status": "removed", "entry": asdict(previous)}
     positions = tuple(
-        int(item) if re.fullmatch(r"\d{1,9}", item, re.ASCII) else item for item in args.position
+        int(item) if re.fullmatch(r"\d{1,9}", item, re.ASCII) else item
+        for item in (args.position or [])
     )
+    frequency = args.frequency
+    if previous:
+        if not positions and not args.clear_accent:
+            positions = previous.positions
+        if frequency is None and not args.clear_frequency:
+            frequency = previous.frequency
+    try:
+        draft = validated(
+            args.new_term if previous and args.new_term is not None else args.term,
+            args.new_reading if previous and args.new_reading is not None else args.reading,
+            positions,
+            frequency,
+            args.unit,
+            args.pos if frequency is not None else None,
+            args.sublemma if frequency is not None else None,
+        )
+    except ValueError as error:
+        raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
     if action == "preview":
-        from anki_toolkit.dictionaries import DictionaryError, ErrorKind
-        from anki_toolkit.dictionaries.user import validated
         from anki_toolkit.modules.pitch_accent import interpret, segment_morae
 
-        try:
-            draft = validated(args.term, args.reading, positions)
-        except ValueError as error:
-            raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
-        morae = segment_morae(normalize_kana_width(draft.reading))
+        morae = segment_morae(normalize_kana_width(draft.reading)) if positions else ()
         return 0, {
+            "entry": asdict(draft),
             "morae": [asdict(mora) for mora in morae],
             "contours": [asdict(interpret(item, len(morae))) for item in draft.positions],
         }
-    entry = service.save_user_entry(
-        args.new_term if action == "edit" and args.new_term is not None else args.term,
-        args.new_reading if action == "edit" and args.new_reading is not None else args.reading,
-        positions,
-        previous=previous,
-    )
+    entry = service.save_user_entries((draft,), previous=previous)[0]
     return 0, {"status": "saved", "entry": asdict(entry)}
 
 

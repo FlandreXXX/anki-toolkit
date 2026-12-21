@@ -30,6 +30,11 @@ def load_live():
 live = load_live()
 
 
+def test_frequency_session_rejects_unknown_phase(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Неизвестный этап"):
+        live.frequency_session(tmp_path / "base", tmp_path / "candidate", tmp_path, "other", {})
+
+
 def load_live_driver(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     package_name = "desktop_live_driver_test"
     package = ModuleType(package_name)
