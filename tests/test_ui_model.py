@@ -117,6 +117,7 @@ def test_long_stored_entry_is_valid_on_all_ui_paths(tmp_path: Path) -> None:
         ("removeSource", {"id": "\ud800"}, "символы"),
         ("priority", {"order": "user"}, "порядок"),
         ("update", {"id": "user", "replace": 1}, "режим"),
+        ("install", {"id": "tatoeba-jpn", "expected": "bad"}, "версия"),
         ("entries", {"page": True, "refresh": False, "query": ""}, "страница"),
         ("removeEntry", {"entry": {}}, "написание"),
         ("saveEntry", {"entry": {"term": "語", "reading": "ご", "positions": [True]}}, "позицию"),

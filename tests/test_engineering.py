@@ -41,6 +41,9 @@ def test_transfer(tmp_path: Path) -> None:
     other = UserEntry("雨", "あめ", (1,))
     service.save_user_entries([first, other])
     assert main([*args, "export", "--data-dir", str(db), "--output", str(path)]) == 0
+    exported = json.loads(path.read_bytes())
+    assert exported["version"] == 1
+    assert all(set(item) == {"term", "reading", "positions"} for item in exported["entries"])
     new = tmp_path / "new"
     target = DictionaryService(new)
     load = [*args, "import", "--input", str(path), "--data-dir", str(new), "--json"]
@@ -64,6 +67,47 @@ def test_transfer(tmp_path: Path) -> None:
     path.write_text(json.dumps(doc), "utf-8")
     assert main([*load, "--apply"]) == 5
     assert target.user_entries() == (first, other)
+
+
+def test_transfer_plan_rejects_duplicate_accents_before_apply(tmp_path: Path) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    service.save_user_entries([UserEntry("雨", "あめ", (1,), 10, pos="名詞")])
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": "雨",
+                        "reading": "あめ",
+                        "positions": [1],
+                        "frequency": 20,
+                        "unit": "word",
+                        "pos": "動詞",
+                        "sublemma": None,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    before = service.user_entries()
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+    ]
+    assert main(args) == 5
+    assert main([*args, "--apply", "--replace", "雨", "あめ"]) == 5
+    assert service.user_entries() == before
 
 
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -324,6 +324,7 @@ def _launch(
 
 
 def frequency_session(
+    executable: Path,
     base: Path,
     candidate: Path,
     output: Path,
@@ -367,14 +368,20 @@ def frequency_session(
         TMP=str(temp),
         TMPDIR=str(temp),
     )
-    subprocess.run(
-        [sys.executable, "-I", "-c", "import aqt;aqt.run()", "-b", str(base), "-p", accept.NAME],
-        env=env,
-        cwd=base,
-        check=True,
-        timeout=600,
+    launch = _launch(
+        executable,
+        base,
+        accept.NAME,
+        env,
+        report,
+        600,
+        output / f"capture-{phase}",
     )
-    result = json.loads(report.read_text("utf8"))
+    result = launch["result"]
+    if launch["exit_code"] != 0 or not isinstance(result, dict):
+        raise RuntimeError(
+            f"Anki завершилась без отчёта (код {launch['exit_code']}): {launch['stderr'][-1000:]}"
+        )
     if not result["ok"]:
         raise RuntimeError(result["traceback"])
     return result
@@ -785,6 +792,7 @@ def main(argv: list[str] | None = None) -> int:
             local_out.mkdir()
             for phase in ("install", "frequency", "restart"):
                 result = frequency_session(
+                    executable,
                     local,
                     candidate,
                     local_out,
@@ -807,10 +815,24 @@ def main(argv: list[str] | None = None) -> int:
                 network_out = output / "network"
                 network_out.mkdir()
                 frequency_session(
-                    network, candidate, network_out, "install", {}, args.locale, args.theme
+                    executable,
+                    network,
+                    candidate,
+                    network_out,
+                    "install",
+                    {},
+                    args.locale,
+                    args.theme,
                 )
                 result = frequency_session(
-                    network, candidate, network_out, "network", inputs, args.locale, args.theme
+                    executable,
+                    network,
+                    candidate,
+                    network_out,
+                    "network",
+                    inputs,
+                    args.locale,
+                    args.theme,
                 )
                 print(
                     json.dumps(

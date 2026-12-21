@@ -17,7 +17,12 @@ from anki_toolkit.core.diagnostics import operation, private_opener
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
-from anki_toolkit.dictionaries.user import UserEntry, validated
+from anki_toolkit.dictionaries.user import (
+    UserEntry,
+    check_accents,
+    legacy_entry,
+    validated,
+)
 
 from . import pitch
 from .arguments import InvalidInput, local_path
@@ -71,7 +76,7 @@ def _load_entries(path: Path) -> list[UserEntry]:
         not isinstance(doc, dict)
         or set(doc) != {"version", "semantics", "entries"}
         or type(doc["version"]) is not int
-        or doc["version"] != 1
+        or doc["version"] not in {1, 2}
         or doc["semantics"] != "current"
         or not isinstance(doc["entries"], list)
     ):
@@ -84,6 +89,7 @@ def _load_entries(path: Path) -> list[UserEntry]:
             <= set(item)
             <= UserEntry.__dataclass_fields__.keys()
             or not isinstance(item["positions"], list)
+            or (doc["version"] == 1 and set(item) != {"term", "reading", "positions"})
         ):
             raise InvalidInput
         try:
@@ -104,11 +110,30 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
         "previous_semantics": stored.user_contours if stored else None,
     }
     if args.user_command == "export":
+        legacy = all(legacy_entry(item) for item in entries) and len(
+            {item.pair for item in entries}
+        ) == len(entries)
+        if legacy:
+            document = {
+                "version": 1,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": item.term,
+                        "reading": item.reading,
+                        "positions": list(item.positions),
+                    }
+                    for item in entries
+                ],
+            }
+        else:
+            document = {
+                "version": 2,
+                "semantics": "current",
+                "entries": [asdict(item) for item in entries],
+            }
         with open(local_path(args.output), "x", encoding="utf-8", opener=private_opener) as file:
-            json.dump(
-                {"version": 1, "semantics": "current", "entries": [asdict(e) for e in entries]},
-                file,
-            )
+            json.dump(document, file)
         return 0, result | {"count": len(entries)}
     drafts = _load_entries(args.input)
     existing = {e.key: e for e in entries}
@@ -152,6 +177,12 @@ def _transfer_plan(
                 continue
             replace.add(key)
         changes.append(entry)
+    result = {key: entry for key, entry in existing.items() if key not in replace}
+    result.update({entry.key: entry for entry in changes})
+    try:
+        check_accents(tuple(result.values()))
+    except ValueError as error:
+        raise InvalidInput from error
     return changes, conflicts, replace
 
 

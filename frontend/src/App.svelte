@@ -286,7 +286,7 @@
     }
   }
 
-  function sourceAction(action: SourceAction, id: string, replace = false) {
+  function sourceAction(action: SourceAction, id: string, replace = false, expected: string | null = null) {
     if (operation) return;
     if (action === 'update') {
       void runOperation(t('updating'), start('update', { id, replace }), true, (value) => {
@@ -307,7 +307,7 @@
       rebuild: [t('rebuilding'), t('rebuilt')],
       removeSource: [t('removing'), t('removed')],
     } as const;
-    void runOperation(labels[action][0], start(action, action === 'install' && replace ? { id, replace } : { id }), action !== 'removeSource', () => {
+    void runOperation(labels[action][0], start(action, action === 'install' && replace ? { id, replace, expected } : { id }), action !== 'removeSource', () => {
       if (action === 'removeSource' || action === 'install') delete updates[id];
       return labels[action][1];
     });

@@ -981,7 +981,8 @@ class DictionaryService:
     def _save_user_entries(
         self, current: storage.Stored | None, entries: tuple[user.UserEntry, ...]
     ) -> None:
-        with BytesIO(storage.json_text([asdict(item) for item in entries]).encode("utf-8")) as raw:
+        document = user.archive_document(entries)
+        with BytesIO(storage.json_text(document).encode("utf-8")) as raw:
             archive = user.UserArchive(raw, _DEFAULT_OPERATION, "current")
             self._publish(
                 raw,
@@ -1214,9 +1215,21 @@ class DictionaryService:
             ) from error
 
     def _install_corpus(
-        self, source_id: str, operation: Operation, replace_existing: bool
+        self,
+        source_id: str,
+        operation: Operation,
+        replace_existing: bool,
+        expected_sha256: str | None,
     ) -> ImportResult:
         current = self._snapshot(source_id, allow_missing=True)
+        if expected_sha256 is not None and (
+            current is None or current.installation.archive.sha256 != expected_sha256
+        ):
+            raise DictionaryError(
+                ErrorKind.CONFLICT,
+                "Установленный корпус изменился. Подтвердите замену заново.",
+                source_id,
+            )
         if (
             current
             and current.installation.source.format != frequency.CORPORA[source_id].source.format
@@ -1247,10 +1260,11 @@ class DictionaryService:
         *,
         operation: Operation = _DEFAULT_OPERATION,
         replace_existing: bool = False,
+        expected_sha256: str | None = None,
     ) -> ImportResult:
         _id(source_id)
         if source_id in frequency.CORPORA:
-            return self._install_corpus(source_id, operation, replace_existing)
+            return self._install_corpus(source_id, operation, replace_existing, expected_sha256)
         if (source := _CATALOG.get(source_id)) is None:
             raise DictionaryError(
                 ErrorKind.UNKNOWN_SOURCE, "Источник отсутствует в каталоге.", source_id

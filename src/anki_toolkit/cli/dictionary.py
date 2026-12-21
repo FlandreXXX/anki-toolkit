@@ -250,6 +250,7 @@ def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "User
     from anki_toolkit.dictionaries.user import validated
 
     term, reading, positions, frequency = _draft_values(args, previous)
+    clear_refinements = args.user_command == "edit" and frequency is None
     try:
         return validated(
             term,
@@ -257,8 +258,8 @@ def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "User
             positions,
             frequency,
             args.unit,
-            args.pos if frequency is not None else None,
-            args.sublemma if frequency is not None else None,
+            None if clear_refinements else args.pos,
+            None if clear_refinements else args.sublemma,
         )
     except ValueError as error:
         raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error

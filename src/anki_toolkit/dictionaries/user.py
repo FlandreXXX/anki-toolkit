@@ -1,7 +1,7 @@
 """Проверка и сохранение редактируемых записей в общем словарном хранилище."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import IO, Literal
 
 from anki_toolkit.core.errors import Message
@@ -147,6 +147,24 @@ def check_accents(entries: tuple[UserEntry, ...]) -> None:
         raise ValueError("Акцент для этой пары уже задан.")
 
 
+def legacy_entry(entry: UserEntry) -> bool:
+    return (
+        entry.frequency is None
+        and entry.unit == "word"
+        and entry.pos is None
+        and entry.sublemma is None
+    )
+
+
+def archive_document(entries: tuple[UserEntry, ...]) -> object:
+    if all(legacy_entry(item) for item in entries):
+        return [
+            {"term": item.term, "reading": item.reading, "positions": list(item.positions)}
+            for item in entries
+        ]
+    return {"version": 2, "entries": [asdict(item) for item in entries]}
+
+
 class UserArchive:
     def __init__(
         self, stream: IO[bytes], operation: Operation, semantics: ContourSemantics
@@ -160,6 +178,15 @@ class UserArchive:
         stream.seek(0)
         document = read_json(stream.read(), "пользовательский словарь")
         try:
+            if isinstance(document, dict):
+                if (
+                    set(document) != {"version", "entries"}
+                    or type(document["version"]) is not int
+                    or document["version"] != 2
+                    or not isinstance(document["entries"], list)
+                ):
+                    raise ValueError("Сохранённая запись имеет неверный формат.")
+                document = document["entries"]
             if not isinstance(document, list):
                 raise ValueError("Ожидался список записей.")
             if any(
@@ -194,6 +221,9 @@ class UserArchive:
             return self.entries
         entries = []
         for item in self.entries:
+            if not item.positions:
+                entries.append(item)
+                continue
             morae = segment_morae(parse_input(f"{item.reading}{{{item.term}}}").display_reading)
             positions = []
             for position in item.positions:

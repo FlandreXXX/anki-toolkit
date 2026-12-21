@@ -120,7 +120,16 @@ def _rule(raw: Any) -> FrequencyRule:
     invalid = ConfigValueError(
         "Проверьте тип заметки, поля и префикс тега.", parameter=FREQUENCY_RULES
     )
-    if not isinstance(raw, dict) or set(raw) != set(FrequencyRule.__dataclass_fields__):
+    if not isinstance(raw, dict):
+        raise invalid
+    names = set(FrequencyRule.__dataclass_fields__)
+    unknown = sorted(set(raw) - names, key=_safe_text)
+    if unknown:
+        raise ConfigUnknownKeyError(
+            "неизвестный ключ конфигурации",
+            parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}",
+        )
+    if set(raw) != names:
         raise invalid
     fields = raw["targets"]
     if not isinstance(fields, list) or any(not isinstance(v, str) or not v.strip() for v in fields):

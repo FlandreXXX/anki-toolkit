@@ -270,11 +270,19 @@ class UiModel:
                     )
                 ]
             case "install":
+                expected = args.get("expected")
+                if expected is not None and (
+                    not isinstance(expected, str)
+                    or len(expected) != 64
+                    or any(char not in "0123456789abcdef" for char in expected)
+                ):
+                    raise ValueError("Недопустимая версия установленного корпуса.")
                 return asdict(
                     self.service.install(
                         source_id(args.get("id")),
                         operation=operation,
                         replace_existing=args.get("replace") is True,
+                        expected_sha256=expected,
                     )
                 )
             case "verify":

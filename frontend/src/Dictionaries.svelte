@@ -18,7 +18,7 @@
     config: Config; data: Sources | null; updates: Record<string, Update>; busy: boolean;
     checking: string | null;
     checkBusy: boolean;
-    onAction: (action: Action, id: string, replace?: boolean) => void;
+    onAction: (action: Action, id: string, replace?: boolean, expected?: string | null) => void;
     onCheck: (id: string) => void; onOrder: (order: string[]) => void;
     onImport: (id?: string) => void; onWords: () => void;
   } = $props();
@@ -60,7 +60,7 @@
 
   function downloadCorpus(source: Source) {
     confirm = { title: source.title, description: [source.attribution, source.license, t(source.format === 'tatoeba' ? 'tatoebaTerms' : 'ninjalTerms'), source.revision ? t('replaceBody', {source: source.title}) : ''].filter(Boolean).join(' · '),
-      label: t('downloadCorpus'), run: () => onAction('install', source.id, Boolean(source.revision)) };
+      label: t('downloadCorpus'), run: () => onAction('install', source.id, Boolean(source.revision), source.archive?.sha256 ?? null) };
   }
 
   function remove(source: Source) {

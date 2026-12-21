@@ -97,7 +97,7 @@ type Contract = {
   analyze: [{ query: string }, Analysis];
   priority: [{ order: string[] }, string[]];
   check: [{ id?: string }, Update[]];
-  install: [{ id: string; replace?: boolean }, object];
+  install: [{ id: string; replace?: boolean; expected?: string | null }, object];
   verify: [{ id: string }, object];
   rebuild: [{ id: string }, object];
   removeSource: [{ id: string }, object];

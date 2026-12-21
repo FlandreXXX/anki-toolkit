@@ -2,6 +2,7 @@
 
 import bz2
 import json
+import sqlite3
 from contextlib import nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
@@ -16,10 +17,10 @@ import pytest
 from anki_toolkit.anki.ui_model import UiModel
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config
-from anki_toolkit.core.errors import ConfigValueError
+from anki_toolkit.core.errors import ConfigUnknownKeyError, ConfigValueError
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, Operation
 from anki_toolkit.dictionaries.frequency import unpack
-from anki_toolkit.dictionaries.user import UserArchive, UserEntry, validated
+from anki_toolkit.dictionaries.user import UserArchive, UserEntry, archive_document, validated
 from anki_toolkit.modules.frequency import Analyzer, Request
 
 from .test_frequency_analysis import install
@@ -111,6 +112,53 @@ def test_cli(tmp_path, capsys):
     assert run("frequency", "雪が降る")["score"] == 50
 
 
+def test_cli_refinements_require_frequency(tmp_path, capsys):
+    def run(*args):
+        return main([*args, "--data-dir", str(tmp_path), "--json"])
+
+    for action in ("add", "preview"):
+        assert (
+            run("dictionary", "user", action, "雨", "あめ", "--position", "1", "--pos", "名詞") == 5
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["error"]["kind"] == "invalid_input"
+    assert run("dictionary", "user", "list") == 0
+    assert json.loads(capsys.readouterr().out)["entries"] == []
+
+    assert (
+        run(
+            "dictionary",
+            "user",
+            "add",
+            "雨",
+            "あめ",
+            "--position",
+            "1",
+            "--frequency",
+            "42",
+            "--pos",
+            "名詞",
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["entry"]["pos"] == "名詞"
+    assert (
+        run(
+            "dictionary",
+            "user",
+            "edit",
+            "雨",
+            "あめ",
+            "--clear-frequency",
+            "--pos",
+            "名詞",
+        )
+        == 0
+    )
+    cleared = json.loads(capsys.readouterr().out)["entry"]
+    assert (cleared["frequency"], cleared["positions"], cleared["pos"]) == (None, [1], None)
+
+
 RULE = {
     "collection": "a",
     "model": "123",
@@ -150,6 +198,13 @@ def test_invalid_rule(change):
         Config.from_mapping({"frequency": {"rules": [RULE, RULE]}})
 
 
+def test_rule_unknown_key_is_typed():
+    with pytest.raises(ConfigUnknownKeyError) as captured:
+        Config.from_mapping({"frequency": {"rules": [RULE | {"typo": 1}]}})
+    assert captured.value.kind == "unknown_key"
+    assert captured.value.parameter == "frequency.rules.typo"
+
+
 def test_download(tmp_path: Path):
     class Transport:
         data = bz2.compress("1\tjpn\t雪が降る。\n".encode())
@@ -172,6 +227,54 @@ def test_download(tmp_path: Path):
     model.service.save_user_entry("雨", "あめ", (1,))
     assert model.run("priority", {"order": ["user"]}, Operation()) == ("user",)
     assert service.priority() == ("tatoeba-jpn", "user")
+
+
+def test_corpora_replacement_is_bound_to_confirmed_digest(tmp_path: Path):
+    class Transport:
+        data = bz2.compress("1\tjpn\t雪が降る。\n".encode())
+
+        def fetch(self, url, target, limit, operation):
+            operation.check()
+            target.write(self.data)
+
+    transport = Transport()
+    service = DictionaryService(tmp_path, _transport=transport)
+    first = service.install("tatoeba-jpn").installation
+    transport.data = bz2.compress("2\tjpn\t雨が降る。\n".encode())
+    other = DictionaryService(tmp_path, _transport=transport)
+    second = other.install("tatoeba-jpn", replace_existing=True).installation
+    with pytest.raises(DictionaryError) as stale:
+        service.install("tatoeba-jpn", replace_existing=True, expected_sha256=first.archive.sha256)
+    assert stale.value.kind == "conflict"
+    assert service.verify("tatoeba-jpn").archive == second.archive
+    transport.data = bz2.compress("3\tjpn\t風が吹く。\n".encode())
+    third = service.install(
+        "tatoeba-jpn", replace_existing=True, expected_sha256=second.archive.sha256
+    ).installation
+    assert service.verify("tatoeba-jpn").archive == third.archive
+
+
+def test_personal_archive_keeps_legacy_format_when_possible(tmp_path: Path):
+    store = tmp_path / "data"
+    service = DictionaryService(store)
+    legacy = validated("雨", "あめ", (1,))
+    service.save_user_entries([legacy])
+    with sqlite3.connect(store / "archives.sqlite3") as db:
+        raw = db.execute("SELECT data FROM archives").fetchone()[0]
+    assert json.loads(raw) == [{"term": "雨", "reading": "あめ", "positions": [1]}]
+
+    modern = validated("学校", "がっこう", (0,), 28)
+    service.save_user_entries([modern])
+    with sqlite3.connect(store / "archives.sqlite3") as db:
+        raw = db.execute("SELECT data FROM archives").fetchone()[0]
+    document = json.loads(raw)
+    assert document["version"] == 2
+    assert [item["term"] for item in document["entries"]] == ["雨", "学校"]
+    assert service.user_entries() == (legacy, modern)
+    assert isinstance(archive_document((legacy,)), list)
+    versioned = archive_document((modern,))
+    assert isinstance(versioned, dict)
+    assert versioned["version"] == 2
 
 
 def test_zip_member():
@@ -258,6 +361,39 @@ def test_personal_frequency_survives_restart_and_legacy_archive_loads(tmp_path):
     assert archive.entries[0].frequency is None
 
 
+def test_user_reference_loads_frequency_fixtures(tmp_path: Path):
+    from tests.e2e.user_reference import main as load_words
+
+    path = tmp_path / "entries.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"term": "学校", "frequency": 28, "source": "Частотная фикстура"},
+                {
+                    "term": "記憶",
+                    "reading": "きおく",
+                    "positions": [0],
+                    "frequency": 42,
+                    "source": "Комбинированная фикстура",
+                },
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    store = tmp_path / "data"
+    load_words(path, store)
+    service = DictionaryService(store)
+    assert service.user_entries() == (
+        validated("学校", "", (), 28),
+        validated("記憶", "きおく", (0,), 42),
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        assert analyzer.analyze(Request("学校")).score == 28
+        assert analyzer.analyze(Request("記憶", reading="きおく")).score == 42
+
+
 def test_user_transfer_replaces_refined_and_expression_entries(tmp_path, capsys):
     directory = tmp_path / "store"
     service = DictionaryService(directory)
@@ -285,6 +421,7 @@ def test_user_transfer_replaces_refined_and_expression_entries(tmp_path, capsys)
     )
     capsys.readouterr()
     document = json.loads(exported.read_text("utf8"))
+    assert document["version"] == 2
     document["entries"][0]["frequency"] = 75
     document["entries"][1]["frequency"] = 60
     incoming = tmp_path / "incoming.json"

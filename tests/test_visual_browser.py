@@ -1756,7 +1756,11 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     dialog.get_by_label("Расширенный режим").check()
     dialog.get_by_label("Записывать в поля заметки").uncheck()
     dialog.get_by_label("Добавлять тег").check()
+    dialog.get_by_label("Префикс тега").fill("Частота\u200b")
+    expect(dialog.get_by_role("button", name="Сохранить")).to_be_disabled()
+    expect(dialog).to_be_visible()
     dialog.get_by_label("Префикс тега").fill("Частотность")
+    expect(dialog.get_by_role("button", name="Сохранить")).to_be_enabled()
     expect(dialog.get_by_text("Частотность::78", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Сохранить").click()
 
