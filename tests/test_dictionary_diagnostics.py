@@ -95,31 +95,34 @@ def test_schema_diagnostic_follows_the_declared_kind_not_the_branch_number(
     monkeypatch.setattr(
         archive_module, "_validator", lambda key: reordered if key == name else original(key)
     )
-
-    cases = (
-        (
-            "pitch",
-            {"reading": "もんく", "pitches": [{"position": -1}]},
-            "2/pitches/0/position",
-            "oneOf",
-        ),
-        ("freq", {"reading": "もんく", "frequency": [LEAKING_URL]}, "2", "oneOf"),
-        (
-            "ipa",
-            {"reading": "もんく", "transcriptions": [{"ipa": 7}]},
-            "2/transcriptions/0/ipa",
-            "type",
-        ),
-    )
-    service = DictionaryService(tmp_path / "data")
-    for kind, data, path, rule in cases:
-        source = _zip(tmp_path / f"{kind}.zip", index("A"), [[LEAKING_URL, kind, data]])
-        with pytest.raises(DictionaryError) as failure:
-            service.verify_archive(source)
-        assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
-        assert failure.value.location == f"term_meta_bank_1.json/0/{path}"
-        assert failure.value.message == f"Нарушена схема Yomitan: {rule}."
-        assert MARKER not in str(failure.value)
+    archive_module._bank_row.cache_clear()
+    try:
+        cases = (
+            (
+                "pitch",
+                {"reading": "もんく", "pitches": [{"position": -1}]},
+                "2/pitches/0/position",
+                "oneOf",
+            ),
+            ("freq", {"reading": "もんく", "frequency": [LEAKING_URL]}, "2", "oneOf"),
+            (
+                "ipa",
+                {"reading": "もんく", "transcriptions": [{"ipa": 7}]},
+                "2/transcriptions/0/ipa",
+                "type",
+            ),
+        )
+        service = DictionaryService(tmp_path / "data")
+        for kind, data, path, rule in cases:
+            source = _zip(tmp_path / f"{kind}.zip", index("A"), [[LEAKING_URL, kind, data]])
+            with pytest.raises(DictionaryError) as failure:
+                service.verify_archive(source)
+            assert failure.value.kind == ErrorKind.INVALID_ARCHIVE
+            assert failure.value.location == f"term_meta_bank_1.json/0/{path}"
+            assert failure.value.message == f"Нарушена схема Yomitan: {rule}."
+            assert MARKER not in str(failure.value)
+    finally:
+        archive_module._bank_row.cache_clear()
 
 
 def test_cli_reports_safe_russian_diagnostics(
