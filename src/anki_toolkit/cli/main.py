@@ -8,7 +8,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from anki_toolkit._version import __version__
 from anki_toolkit.core.config import Config, default_config, load_config_file
@@ -16,6 +16,9 @@ from anki_toolkit.core.errors import ConfigError
 
 from . import dictionary, pitch
 from .arguments import InvalidInput, local_path
+
+if TYPE_CHECKING:
+    from anki_toolkit.modules.frequency import Result
 
 EXIT_OK = 0
 EXIT_CONFIG_ERROR = 1
@@ -194,6 +197,13 @@ def build_parser() -> argparse.ArgumentParser:
         commands.add_parser("dictionary", help="работа с локальными словарями"),
         _add_common_options,
     )
+    frequency = commands.add_parser("frequency", help="оценить частотность слова или выражения")
+    frequency.add_argument("text", help="японский текст")
+    frequency.add_argument("--unit", choices=("auto", "word", "expression"), default="auto")
+    frequency.add_argument("--reading", help="чтение леммы")
+    frequency.add_argument("--pos", help="часть речи UniDic")
+    frequency.add_argument("--sublemma", help="подтип леммы UniDic")
+    _add_common_options(frequency)
     pitch.add_commands(
         commands.add_parser("pitch", help="анализ японского тонального акцента"),
         _add_common_options,
@@ -314,6 +324,53 @@ def _run_dictionary(args: argparse.Namespace, config: Config, *, as_json: bool) 
     return code
 
 
+def _run_frequency(args: argparse.Namespace, config: Config, *, as_json: bool) -> int:
+    from dataclasses import asdict
+
+    from anki_toolkit.dictionaries import DictionaryError, DictionaryService
+
+    try:
+        from anki_toolkit.modules.frequency import Analyzer, Request
+
+        request = Request(args.text, args.unit, args.reading, args.pos, args.sublemma)
+        directory = config.dictionaries.data_dir
+        with DictionaryService(Path(directory) if directory else None).frequency_snapshot() as view:
+            report = Analyzer(view).analyze(request)
+    except ImportError:
+        message = "Для анализа установите anki-toolkit[frequency]."
+        if as_json:
+            _print_json({"error": {"kind": "morphology_unavailable", "message": message}})
+        else:
+            print(message, file=sys.stderr)
+        return 4
+    except DictionaryError as error:
+        if as_json:
+            _print_json({"error": error.to_json()})
+        else:
+            print(_printable(error.message), file=sys.stderr)
+        return dictionary.error_code(error.kind)
+    if as_json:
+        _print_json(asdict(report))
+    else:
+        _print_frequency(report)
+    return EXIT_OK
+
+
+def _print_frequency(report: Result) -> None:
+    if report.automatic and report.score is not None:
+        print(f"Оценка — {report.score}. {report.reason}")
+    elif report.preliminary is not None:
+        print(f"Предварительно — {report.preliminary}. {report.reason}")
+    else:
+        print(f"Нет числовой оценки ({report.status}). {report.reason}")
+    for candidate in (report.identity,) if report.identity else report.candidates:
+        subtype = f", {candidate.sublemma}" if candidate.sublemma else ""
+        print(_printable(f"{candidate.lemma} ({candidate.reading}, {candidate.pos}{subtype})"))
+    for e in report.evidence:
+        count = e.count if e.count is not None else "—"
+        print(f"{e.source} {e.status} {count}/{e.tokens or '—'} {e.unit}")
+
+
 def _run_pitch(args: argparse.Namespace, config: Config, *, as_json: bool) -> int:
     code, result = pitch.run(args.field, config.dictionaries)
     if as_json:
@@ -344,6 +401,9 @@ def _run(args: argparse.Namespace) -> int:
     config = result
     if args.command == "dictionary":
         return _run_dictionary(args, config, as_json=as_json)
+
+    if args.command == "frequency":
+        return _run_frequency(args, config, as_json=as_json)
 
     if args.command == "pitch":
         return _run_pitch(args, config, as_json=as_json)

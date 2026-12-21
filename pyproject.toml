@@ -20,6 +20,9 @@ classifiers = [
   "Topic :: Education",
 ]
 
+[project.optional-dependencies]
+frequency = ["sudachipy==0.7.0", "sudachidict-core==20261015"]
+
 [project.urls]
 Homepage = "https://github.com/FlandreXXX/anki-toolkit"
 Repository = "https://github.com/FlandreXXX/anki-toolkit"
@@ -32,6 +35,7 @@ anki-toolkit = "anki_toolkit.cli.main:main"
 [dependency-groups]
 build = ["hatchling==1.33.0", "editables==0.6"]
 dev = [
+  "anki-toolkit[frequency]",
   "pyright==1.1.414",
   "pytest==9.2.0",
   "pytest-benchmark==5.3.1",

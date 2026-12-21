@@ -3,7 +3,7 @@
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -398,6 +398,72 @@ def _usable_frequency(installation: Installation) -> bool:
     )
 
 
+@dataclass(slots=True)
+class FrequencySnapshot:
+    _db: sqlite3.Connection | None
+    sources: dict[str, Installation]
+    _stack: ExitStack | None = None
+
+    _closed: bool = False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._stack is not None:
+            self._stack.close()
+            self._stack = None
+
+    def check_active(self) -> None:
+        if self._closed:
+            raise DictionaryError(ErrorKind.CONFLICT, "Снимок словарей уже закрыт.")
+
+    def words(self, term: str) -> Iterator[frequency.FrequencyResult]:
+        self.check_active()
+        for name, corpus in frequency.CORPORA.items():
+            self.check_active()
+            if corpus.unit != "UniDic-SUW":
+                continue
+            if self._db is None:
+                yield frequency.FrequencyResult(corpus, "unavailable")
+            else:
+                yield _observations(self._db, corpus, self.sources.get(name), term_key(term), False)
+        self.check_active()
+
+    def lexical(self, term: str) -> Iterator[LexicalEntry]:
+        self.check_active()
+        if self._db is not None and any(i.source.format == "jmdict" for i in self.sources.values()):
+            matches = storage.lexical_matches(self._db, term_key(term))
+            while True:
+                self.check_active()
+                try:
+                    _, entry = next(matches)
+                except StopIteration:
+                    return
+                yield entry
+
+    def sentences(self) -> Iterator[str]:
+        self.check_active()
+        item = self.sources.get(_TATOEBA_ID)
+        if self._db is None or item is None or not _usable_frequency(item):
+            return
+        _consistent(item.source, item.archive.index)
+        count = 0
+        rows = storage.frequency_rows(self._db, _TATOEBA_ID)
+        while True:
+            self.check_active()
+            row = next(rows, None)
+            if row is None:
+                break
+            _ordinal, text = row
+            if not isinstance(text, str) or not usable_text(text):
+                raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Повреждено предложение.")
+            count += 1
+            yield text
+        if count != item.archive.statistics.records_imported:
+            raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Неполный индекс предложений.")
+
+
 class DictionaryService:
     """Локальный сервис, не открывающий хранилище и сеть при создании."""
 
@@ -502,6 +568,31 @@ class DictionaryService:
                 allow_change=replace_existing,
                 operation=operation,
             )
+
+    @contextmanager
+    def frequency_snapshot(self) -> Iterator[FrequencySnapshot]:
+        with ExitStack() as stack:
+            try:
+                view = stack.enter_context(self.pitch_snapshot())
+            except DictionaryError as error:
+                if error.kind != ErrorKind.STORAGE_MISSING:
+                    raise
+                empty = FrequencySnapshot(None, {})
+                try:
+                    yield empty
+                finally:
+                    empty.close()
+                return
+            items = {
+                i.installation.source.id: i.installation
+                for i in storage.installations(view._db)
+                if i.installation.source.format in ("jmdict", "ninjal", "tatoeba")
+            }
+            snapshot = FrequencySnapshot(view._db, items, stack.pop_all())
+            try:
+                yield snapshot
+            finally:
+                snapshot.close()
 
     def lookup_frequency(
         self, term: str, *, unit: Literal["word", "expression"] = "word"

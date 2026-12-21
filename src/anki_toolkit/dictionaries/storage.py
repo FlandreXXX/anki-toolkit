@@ -994,6 +994,88 @@ def lookup(db: sqlite3.Connection, term_key: str, reading_key: str) -> LookupRes
 def _lexical_readings(
     db: sqlite3.Connection, term_key: str, sources: dict[str, str]
 ) -> Iterator[ReadingFacts]:
+    for source_id, entry in lexical_matches(db, term_key):
+        yield from facts(term_key, entry, source_id, sources[source_id])
+
+
+def _strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _valid_spelling(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("text"), str)
+        and _strings(value.get("priorities"))
+        and _strings(value.get("info"))
+    )
+
+
+def _valid_reading(value: object) -> bool:
+    return (
+        _valid_spelling(value)
+        and isinstance(value, dict)
+        and isinstance(value.get("only_kana"), bool)
+        and _strings(value.get("spellings"))
+    )
+
+
+def _valid_gloss(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("text"), str)
+        and value.get("language") in {"eng", "jpn"}
+        and "type" in value
+        and (value.get("type") is None or isinstance(value.get("type"), str))
+    )
+
+
+def _valid_qualifiers(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and _strings(value.get("fields"))
+        and _strings(value.get("notes"))
+        and _strings(value.get("references"))
+        and _strings(value.get("antonyms"))
+    )
+
+
+def _valid_sense(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    glosses = value.get("glosses")
+    return (
+        _strings(value.get("spellings"))
+        and _strings(value.get("readings"))
+        and _strings(value.get("misc"))
+        and _strings(value.get("dialect"))
+        and _strings(value.get("pos"))
+        and isinstance(glosses, list)
+        and all(_valid_gloss(item) for item in glosses)
+        and ("qualifiers" not in value or _valid_qualifiers(value.get("qualifiers")))
+    )
+
+
+def _valid_lexical_entry(value: object) -> bool:
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+        return False
+    spellings = value.get("spellings")
+    readings = value.get("readings")
+    senses = value.get("senses")
+    if (
+        not isinstance(spellings, list)
+        or not isinstance(readings, list)
+        or not isinstance(senses, list)
+    ):
+        return False
+    return (
+        all(_valid_spelling(item) for item in spellings)
+        and all(_valid_reading(item) for item in readings)
+        and all(_valid_sense(item) for item in senses)
+    )
+
+
+def lexical_matches(db: sqlite3.Connection, term_key: str) -> Iterator[tuple[str, LexicalEntry]]:
     rows = _query(
         db,
         """SELECT e.source, e.document FROM indexed.lexical_keys k
@@ -1004,12 +1086,15 @@ def _lexical_readings(
         (term_key,),
     )
     for source_id, document in rows:
-        yield from facts(
-            term_key,
-            cast(LexicalEntry, json.loads(document)),
-            source_id,
-            sources[source_id],
-        )
+        try:
+            entry = json.loads(document)
+        except (ValueError, TypeError, RecursionError) as error:
+            raise DictionaryError(
+                ErrorKind.METADATA_MISMATCH, "Повреждены данные словаря."
+            ) from error
+        if not _valid_lexical_entry(entry):
+            raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные словаря.")
+        yield source_id, cast(LexicalEntry, entry)
 
 
 def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:
