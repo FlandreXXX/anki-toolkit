@@ -520,7 +520,8 @@ def test_morphology_analyze_waits_for_install_lock(tmp_path, monkeypatch):
     finally:
         morphology._LOCK.release()
     thread.join(2)
-    assert errors and errors[0].kind == ErrorKind.STORAGE_UNAVAILABLE
+    assert errors
+    assert errors[0].kind == ErrorKind.STORAGE_UNAVAILABLE
 
 
 def test_morphology_platform_and_root(tmp_path, monkeypatch):

@@ -737,23 +737,34 @@ class Analyzer:
             "Недостаточно данных для разбора.",
         )
         if unit == "word":
-            if not word:
-                return self._override(result, key)
-            if any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts):
-                return result
-            resolved = _word(self.view, self, result, parts[0])
-            return self._override(resolved, term_key(parts[0].dictionary_form()))
+            return self._word_result(result, parts, word)
+        return self._expression_result(result, key, parts, automatic)
+
+    def _word_result(self, result: Result, parts: list, word: bool) -> Result:
+        if not word:
+            return self._override(result, result.normalized)
+        if self._punctuated(parts):
+            return result
+        resolved = _word(self.view, self, result, parts[0])
+        return self._override(resolved, term_key(parts[0].dictionary_form()))
+
+    def _expression_result(self, result: Result, key: str, parts: list, automatic: bool) -> Result:
+        request = result.request
         if request.reading or request.pos or request.sublemma:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Чтение, часть речи и подтип применимы к словам."
             )
-        if personal := self._personal_records(unit, key, automatic=automatic):
+        if personal := self._personal_records(result.unit, key, automatic=automatic):
             return _personal(result, personal)
-        if not parts or any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts):
+        if not parts or self._punctuated(parts):
             return result
         if len(parts) < 2 or any(m.is_oov() for m in parts):
             return result
         return self._expression(replace(result, reference="tatoeba-sudachi-a"))
+
+    @staticmethod
+    def _punctuated(parts: list) -> bool:
+        return any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts)
 
     def _personal_records(
         self, unit: str, key: str, *, automatic: bool
