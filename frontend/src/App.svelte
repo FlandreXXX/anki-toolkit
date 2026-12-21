@@ -51,7 +51,8 @@
   let notice = $state('');
   let saving = $state(false);
   let confirmation = $state<'close' | 'discard-settings' | 'reset' | null>(null);
-  let importReplacement = $state<{ id: number; source: string } | null>(null);
+  type ImportPrompt = { id: number; source: string; origin: boolean };
+  let importPrompt = $state<ImportPrompt | null>(null);
   let content = $state<HTMLElement>();
   let sourceData = $state<Sources | null>(null);
   let updates = $state<Record<string, Update>>({});
@@ -112,9 +113,9 @@
       const item = (event as CustomEvent<Progress>).detail;
       if (item.id === operation?.id) progress = item;
     }
-    function onReplacement(event: Event) {
-      const replacement = (event as CustomEvent<{ id: number; source: string }>).detail;
-      if (replacement.id === operation?.id && !closing) importReplacement = replacement;
+    function onImportPrompt(event: Event) {
+      const prompt = (event as CustomEvent<ImportPrompt>).detail;
+      if (prompt.id === operation?.id && !closing) importPrompt = prompt;
     }
     function onKeydown(event: KeyboardEvent) {
       if (event.key === 'Escape' && (event.isComposing || event.keyCode === 229)) {
@@ -125,7 +126,7 @@
     window.addEventListener('keydown', onKeydown, true);
     window.addEventListener('anki-toolkit:closeRequested', requestClose);
     window.addEventListener('anki-toolkit:progress', onProgress);
-    window.addEventListener('anki-toolkit:confirmImport', onReplacement);
+    window.addEventListener('anki-toolkit:confirmImport', onImportPrompt);
     return () => {
       window.removeEventListener('anki-toolkit:theme', onTheme);
       analysis.clear();
@@ -133,7 +134,7 @@
       window.removeEventListener('keydown', onKeydown, true);
       window.removeEventListener('anki-toolkit:closeRequested', requestClose);
       window.removeEventListener('anki-toolkit:progress', onProgress);
-      window.removeEventListener('anki-toolkit:confirmImport', onReplacement);
+      window.removeEventListener('anki-toolkit:confirmImport', onImportPrompt);
     };
   });
 
@@ -242,7 +243,7 @@
   async function cancelOperation(id: number) {
     try {
       await call('cancel', { id });
-      if (importReplacement?.id === id) importReplacement = null;
+      if (importPrompt?.id === id) importPrompt = null;
     } catch (reason) {
       closing = false;
       error = message(reason);
@@ -251,7 +252,7 @@
 
   function finishOperation(id: number) {
     if (operation?.id !== id) return;
-    if (importReplacement?.id === id) importReplacement = null;
+    if (importPrompt?.id === id) importPrompt = null;
     operation = progress = null;
     if (closing) void call('close', {});
   }
@@ -560,19 +561,22 @@
   <Confirm title={t('resetTitle')} label={t('defaults')}
     description={t('resetBody')}
     onAnswer={handleConfirmation} />
-{:else if importReplacement}
-  <Confirm title={t('replaceTitle')} label={t('replace')}
-    description={t('replaceBody', { source: importReplacement.source })}
-    onAnswer={async (confirmed) => {
-      const id = importReplacement?.id;
-      if (id === undefined) return;
-      try {
-        await call('importDecision', { id, confirmed });
-        if (importReplacement?.id === id) importReplacement = null;
-      } catch (reason) {
-        if (importReplacement?.id === id) error = message(reason);
-      }
-    }} />
+{:else if importPrompt}
+  {#key importPrompt}
+    <Confirm title={importPrompt.origin ? 'Tatoeba' : t('replaceTitle')} label={t(importPrompt.origin ? 'confirmOrigin' : 'replace')}
+      description={t(importPrompt.origin ? 'tatoebaBody' : 'replaceBody', { source: importPrompt.source })}
+      onAnswer={async (confirmed) => {
+        const prompt = importPrompt;
+        if (!prompt) return;
+        const { id } = prompt;
+        try {
+          await call('importDecision', { id, confirmed, origin: prompt.origin });
+          if (importPrompt === prompt) importPrompt = null;
+        } catch (reason) {
+          if (importPrompt === prompt) error = message(reason);
+        }
+      }} />
+  {/key}
 {/if}
 
 <style>

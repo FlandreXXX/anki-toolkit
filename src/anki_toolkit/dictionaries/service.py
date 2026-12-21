@@ -14,6 +14,7 @@ from tempfile import TemporaryFile
 from typing import IO, Any, Literal, Protocol
 from uuid import uuid4
 
+from anki_toolkit.core.errors import Message
 from anki_toolkit.core.text import term_key
 
 from . import frequency, jmdict, storage, user
@@ -109,7 +110,7 @@ def _open_source(
     format: SourceFormat | None = None,
     *,
     user_contours: user.ContourSemantics | None = None,
-    confirm_tatoeba: bool = False,
+    confirm_tatoeba: bool | Callable[[], bool] = False,
 ) -> Iterator[_Archive]:
     stream.seek(0)
     header = b""
@@ -120,6 +121,10 @@ def _open_source(
     elif format == "ninjal" or header.startswith(b"rank\t"):
         yield frequency.FrequencyArchive(stream, operation, False)
     elif format == "tatoeba" or re.match(rb"\d+\tjpn\t", header):
+        if callable(confirm_tatoeba):
+            if not confirm_tatoeba():
+                raise DictionaryError(ErrorKind.CANCELLED, "Импорт словаря отменён.")
+            confirm_tatoeba = True
         yield frequency.FrequencyArchive(stream, operation, True, confirmed_tatoeba=confirm_tatoeba)
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
@@ -222,7 +227,14 @@ def _frequency_source(archive: frequency.FrequencyArchive, source_id: str | None
             "Подтвердите происхождение: укажите ID tatoeba-jpn для японской выгрузки Tatoeba.",
         )
     if source_id is not None and source_id != archive.source.id:
-        raise DictionaryError(ErrorKind.INVALID_INPUT, "ID корпуса определяется файлом.")
+        raise DictionaryError(
+            ErrorKind.INVALID_INPUT,
+            Message(
+                "Импорт отклонён. Выбран источник «{selected}», а файл содержит данные "
+                "«{actual}». Выберите файл нужного корпуса или смените источник.",
+                {"selected": source_id, "actual": archive.source.id},
+            ),
+        )
     return archive.source
 
 
@@ -546,6 +558,7 @@ class DictionaryService:
         source_id: str | None = None,
         replace_existing: bool = False,
         confirm_replace: Callable[[str], bool] | None = None,
+        confirm_origin: Callable[[], bool] | None = None,
         operation: Operation = _DEFAULT_OPERATION,
     ) -> ImportResult:
         # Токены снимаются до чтения ZIP: при автоматическом ID он станет известен только
@@ -553,7 +566,13 @@ class DictionaryService:
         expected = self._tokens()
         with (
             stage_file(path, operation) as stream,
-            _open_source(stream, operation, confirm_tatoeba=source_id == _TATOEBA_ID) as archive,
+            _open_source(
+                stream,
+                operation,
+                confirm_tatoeba=confirm_origin
+                if source_id is None and confirm_origin is not None
+                else source_id == _TATOEBA_ID,
+            ) as archive,
         ):
             source = _source(archive, source_id, allow_reserved=source_id in expected)
             if source.id in expected and confirm_replace is not None:

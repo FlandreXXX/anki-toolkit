@@ -10,7 +10,7 @@ export type Identity = { lemma: string; reading: string | null; pos: string | nu
 export type Frequency = {
   status: string; normalized: string; unit: string; score: number | null; preliminary: number | null;
   identity: Identity | null; candidates: Identity[]; profile: { version: string }; reference: string;
-  evidence: { source: string; count: number | null; tokens: number | null }[];
+  evidence: { source: string; status: string; count: number | null; tokens: number | null }[];
   revisions: Record<string, [string,string]>;
 };
 export type Config = {
@@ -85,7 +85,7 @@ type Contract = {
   close: [NoArgs, null];
   openDirectory: [NoArgs, null];
   cancel: [{ id: number }, null];
-  importDecision: [{ id: number; confirmed: boolean }, null];
+  importDecision: [{ id: number; confirmed: boolean; origin: boolean }, null];
   import: [{ id?: string }, object | null];
   sources: [NoArgs, Sources];
   entries: [{ query: string; page: number; refresh: boolean }, EntryPage];

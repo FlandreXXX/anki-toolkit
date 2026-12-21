@@ -63,11 +63,6 @@
       label: t('downloadCorpus'), run: () => onAction('install', source.id, Boolean(source.revision)) };
   }
 
-  function importCorpus(source: Source) {
-    if (source.format !== 'tatoeba') return onImport(source.id);
-    confirm = { title: source.title, description: t('tatoebaBody'), label: t('confirmOrigin'), run: () => onImport(source.id) };
-  }
-
   function remove(source: Source) {
     confirm = {
       title: t('removeTitle'),
@@ -93,7 +88,7 @@
       <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.02em]">{t('dictionaries')}</h1>
       <p class="text-meta mt-1">{t('dictionaryIntro')}</p>
     </div>
-    <Button variant="outline" size="sm" disabled={busy} onclick={() => onImport()}>
+    <Button data-import variant="outline" size="sm" disabled={busy} onclick={() => onImport()}>
       <FileUp size={15} /> {t('importFile')}
     </Button>
   </header>
@@ -110,6 +105,7 @@
         {@const update = updates[source.id]}
         {@const local = source.format === 'user'}
         {@const corpus = source.format === 'ninjal' || source.format === 'tatoeba'}
+        {@const revision = source.format === 'ninjal' && source.edition?.replace('.', '') === source.revision ? source.edition : source.revision}
         {@const state = states[source.state] ?? { label: t('needsCheck'), tone: 'wait' as const }}
         <li data-source={source.id} class="source-row border-border bg-card rounded-xl border px-3 py-2.5">
           <div class="source-heading flex flex-wrap items-start gap-2.5">
@@ -128,10 +124,10 @@
                     state.tone === 'ok' ? 'bg-success' : state.tone === 'bad' ? 'bg-destructive' : 'bg-input')}></span>
                   {state.label}
                 </span>
-                {#if source.revision && !local}
-                  <span class="text-meta break-all font-mono">{source.revision}</span>
+                {#if revision && !local && source.format !== 'tatoeba'}
+                  <span class="text-meta break-all font-mono">{revision}</span>
                 {/if}
-                {#if checking === source.id || checking === '*'}
+                {#if checking === source.id || checking === '*' && !corpus && !local}
                   <span class="text-muted-foreground">· {t('checkingUpdates')}</span>
                 {:else if update}
                   <span class="text-muted-foreground">· {updateLabels[update.status]}{update.status === 'available' && update.external_revision ? ` (${update.external_revision})` : ''}</span>
@@ -150,14 +146,13 @@
                 {/if}
               {:else if corpus && source.state === 'absent'}
                 <Button size="sm" data-install={source.id} disabled={busy} onclick={() => downloadCorpus(source)}><Download size={14} />{t('install')}</Button>
-                <Button size="icon-sm" variant="outline" data-corpus={source.id} disabled={busy} aria-label={t('chooseFile')} title={t('chooseFile')} onclick={() => importCorpus(source)}><FileUp size={14}/></Button>
               {:else if source.state === 'absent'}
                 <Button size="sm" data-install={source.id} disabled={busy} onclick={() => onAction('install', source.id)}>
                   <Download size={14} /> {t('install')}
                 </Button>
               {:else}
                 {#if corpus && source.state === 'archive_missing'}
-                  <Button size="sm" disabled={busy} onclick={() => importCorpus(source)}>{t('chooseFile')}</Button>
+                  <Button size="sm" disabled={busy} onclick={() => downloadCorpus(source)}>{t('downloadCorpus')}</Button>
                 {:else if update?.status === 'available'}
                   <Button size="sm" disabled={busy} onclick={() => onAction('update', source.id)}>
                     <RefreshCw size={14} /> {t('update')}
@@ -183,7 +178,6 @@
                   <DropdownMenu.Content align="end" class="w-56">
                     {#if corpus}
                       <DropdownMenu.Item disabled={busy} onSelect={() => downloadCorpus(source)}>{t('downloadCorpus')}</DropdownMenu.Item>
-                      <DropdownMenu.Item disabled={busy} onSelect={() => importCorpus(source)}>{t('chooseFile')}</DropdownMenu.Item>
                     {:else}
                     <DropdownMenu.Item disabled={busy || checkBusy}
                       onSelect={() => onCheck(source.id)}>{t('checkUpdates')}</DropdownMenu.Item>
@@ -216,6 +210,9 @@
                 {/if}
                 {#if source.attribution}<p class="text-muted-foreground">{source.attribution}</p>{/if}
                 <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                  {#if corpus && source.revision}
+                    <dt class="text-muted-foreground">{t('corpusRevision')}</dt><dd class="font-mono break-all">{source.revision}</dd>
+                  {/if}
                   <dt class="text-muted-foreground">{t('id')}</dt><dd class="font-mono break-all">{source.id}</dd>
                   {#if source.origin}<dt class="text-muted-foreground">{t('origin')}</dt><dd class="break-all">{source.origin}</dd>{/if}
                   {#if source.license}<dt class="text-muted-foreground">{t('license')}</dt><dd class="break-all">{source.license}</dd>{/if}

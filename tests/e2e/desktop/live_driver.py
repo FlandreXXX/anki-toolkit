@@ -516,7 +516,7 @@ def _frequency(dialog) -> dict:
     times = {}
     if PHASE in ("frequency", "network"):
         for key, path in json.loads(os.environ["TOOLKIT_CORPORA"]).items():
-            assert js(f"!!document.querySelector('[data-corpus={key}]')")
+            assert js(f"!!document.querySelector('[data-install={key}]')")
             start = time.monotonic()
             if PHASE == "network":
                 click(f"[data-install={key}]")
@@ -532,12 +532,20 @@ def _frequency(dialog) -> dict:
                 times[key] = time.monotonic() - start
                 continue
             with patch.object(qt.QFileDialog, "getOpenFileName", return_value=(path, "")):
-                click(f"[data-corpus={key}]")
+                click("[data-import]")
                 if key == "tatoeba-jpn":
+                    wait("!!document.querySelector('[role=alertdialog]')")
+                    frame("origin", "[role=alertdialog]")
                     click("[role=alertdialog] button:last-child")
+                frame("import-" + key)
                 wait(f"!!document.querySelector('[data-source={key}] [data-state=installed]')", 200)
             times[key] = time.monotonic() - start
         frame("installed", "[data-source=cejc-suw]")
+        for source in ("cejc-suw", "tatoeba-jpn"):
+            details = f"[data-source={source}] details"
+            click(details + " summary")
+            frame(source + "-details", details)
+            click(details + " summary")
     click("[data-section=tools]")
     wait("!!document.querySelector('main section button:not(:disabled)')")
     if PHASE == "restart":
@@ -549,6 +557,7 @@ def _frequency(dialog) -> dict:
     ):
         start = time.monotonic()
         click("main section:last-child button")
+        frame("sudachi")
         wait("!!document.querySelector('main form input')", 160)
         times["sudachi"] = time.monotonic() - start
     wait("!!document.querySelector('main form input')")
@@ -578,16 +587,27 @@ def _frequency(dialog) -> dict:
     assert check("記憶", "complete") == "記憶"
     assert js("document.querySelector('[data-frequency] strong + span')!==null")
     assert js("document.querySelector('[data-frequency]').innerText.includes('76')")
+    click("[data-frequency] summary")
+    frame("details", "[data-frequency]")
     assert check("食べた", "complete") == "食べる"
     assert js("document.querySelector('[data-frequency]').innerText.includes('94')")
     check("今日", "ambiguous")
     click("[data-frequency] button")
     wait("!!document.querySelector('[data-frequency=complete]')")
+    frame("chosen", "[data-frequency]")
+    frame("refine-word", "main form")
     click("[data-section=words]")
     wait("!!document.querySelector('[data-testid=word-count]')")
     click("[data-section=tools]")
     wait("!!document.querySelector('main form input')")
     check("雪が降る", "preliminary")
+    click("main form summary")
+    js("""(()=>{const e=document.querySelector('main form select');e.value='expression';
+        e.dispatchEvent(new Event('change',{bubbles:true}))})()""")
+    frame("refine-expression", "main form")
+    js("""(()=>{const e=document.querySelector('main form select');e.value='auto';
+        e.dispatchEvent(new Event('change',{bubbles:true}))})()""")
+    click("main form summary")
     check("。", "unresolved")
     click("[data-section=words]")
     wait("!!document.querySelector('[data-testid=word-count]')")
@@ -596,6 +616,7 @@ def _frequency(dialog) -> dict:
         wait("!!document.querySelector('form input[type=number]')")
         fill("form input[lang=ja]", "学校")
         fill("form input[type=number]", "0")
+        frame("edit-zero", "form")
         click("form button[type=submit]")
     wait("!!document.querySelector('tbody tr')")
     frame("personal-list", "tbody tr")
@@ -628,11 +649,14 @@ def _frequency(dialog) -> dict:
         wait("!document.querySelector('[role=alertdialog] fieldset')")
         fill("[role=alertdialog] input:not([type=checkbox])", "Неверный тег")
         wait("document.querySelector('[role=alertdialog] button:last-child').disabled")
+        frame("invalid", "[role=alertdialog]")
         fill("[role=alertdialog] input:not([type=checkbox])", "頻度")
+        frame("tag-preview", "[role=alertdialog]")
         click("[role=alertdialog] button:last-child")
         click(".footer-actions button:nth-child(3)")
         _wait_until(lambda: dialog.config.frequency.rules[0].prefix == "頻度")
         assert not dialog.config.frequency.rules[0].targets
+        frame("tag-only", "article")
         click("article button:last-child")
         click(".footer-actions button:nth-child(3)")
         _wait_until(lambda: not dialog.config.frequency.rules)
@@ -647,24 +671,40 @@ def _frequency(dialog) -> dict:
             wait("!!document.querySelector('main .notice:not(.operation)')", 120)
             assert not js("!!document.querySelector('main [role=alert]')")
 
+        menu(2)
+        done()
         menu(3)
         done()
-        menu(4)
-        done()
         menu(1)
+        frame("replace", "[role=alertdialog]")
         click("[role=alertdialog] button:last-child")
         click("main .operation button")
         done()
         wrong = json.loads(os.environ["TOOLKIT_CORPORA"])["bccwj-suw"]
         with patch.object(qt.QFileDialog, "getOpenFileName", return_value=(wrong, "")):
-            menu(2)
+            click(".advanced-import summary")
+            fill(".advanced-import input", "cejc-suw")
+            click(".advanced-import button")
             wait("!!document.querySelector('main [role=alert]')")
         frame("error", "main [role=alert]")
-        menu(3)
+        for key in ("bccwj-suw", "cejc-suw"):
+            assert js(f"document.querySelector('main [role=alert]').innerText.includes('{key}')")
+        paths = json.loads(os.environ["TOOLKIT_CORPORA"])
+        with patch.object(
+            qt.QFileDialog, "getOpenFileName", return_value=(paths["tatoeba-jpn"], "")
+        ):
+            click("[data-import]")
+            click("[role=alertdialog] button:last-child")
+            wait("document.querySelector('[role=alertdialog]')?.innerText.includes('tatoeba-jpn')")
+            frame("local-replace", "[role=alertdialog]")
+            click("[role=alertdialog] button:first-child")
+            done()
+        menu(2)
         done()
-        menu(6)
+        menu(5)
+        frame("remove", "[role=alertdialog]")
         click("[role=alertdialog] button:last-child")
-        wait("!!document.querySelector('[data-corpus=cejc-suw]')")
+        wait("!!document.querySelector('[data-install=cejc-suw]')")
         click("[data-section=tools]")
         wait("!!document.querySelector('main form input')")
         check("記憶", "incomplete")

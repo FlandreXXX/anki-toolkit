@@ -27,6 +27,13 @@
     insufficient: t('freqInsufficient')
   };
 
+  function explanation(row: Frequency['evidence'][number]) {
+    const source = row.source === 'bccwj-suw' ? 'BCCWJ' : row.source === 'cejc-suw' ? 'CEJC' : row.source;
+    if (row.status === 'unavailable') return t('freqUnavailableSource', { source });
+    if (row.status === 'not_listed') return t('freqAbsentLemma', { source });
+    return t('freqNoTotal', { source });
+  }
+
   onMount(() => {
     call('morphology', {}).then(value => ready = value).catch(reason => { componentError = true; error = message(reason); });
     return cancel;
@@ -118,15 +125,22 @@
   {/if}
   {#if error}<p role="alert" class="notice error">{error}</p>{/if}
   {#if pending}<progress class="w-full" aria-label={t('progress')}></progress>{/if}
+  {#if pending}<p role="status" class="text-meta">{t('checking')}</p>{/if}
   {#if result}
+    {@const gaps = result.evidence.filter(row => row.status !== 'match')}
     <article role="status" data-frequency={result.status} class="bg-background grid min-w-0 gap-2 rounded-lg p-4 wrap-anywhere">
+      {#if score != null}
+        <p class={['w-fit rounded-md px-2 py-1 text-[13px] font-semibold', result.status === 'preliminary' ? 'bg-primary text-primary-foreground' : 'bg-accent']}>{statuses[result.status]}</p>
+      {/if}
       <div class="flex items-start justify-between gap-3">
         <div>
           <strong lang="ja" class="text-[21px]">{result.identity?.lemma ?? result.normalized}</strong>
-          <p class="text-meta">{[result.identity?.reading, t(result.unit === 'expression' ? 'exprUnit' : 'wordUnit'), result.identity?.pos, result.identity?.sublemma].filter(Boolean).join(' · ')}</p>
+          {#if result.identity || result.unit === 'expression' && result.status !== 'unresolved'}
+            <p class="text-meta">{[result.identity?.reading, t(result.unit === 'expression' ? 'exprUnit' : 'wordUnit')].filter(Boolean).join(' · ')}</p>
+          {/if}
         </div>
         {#if score != null}
-          <div class="shrink-0 text-right">
+          <div data-score class="shrink-0 text-right">
             <strong class={['text-[30px] leading-none tabular-nums', result.status === 'complete' && 'text-success']}>{score}</strong>
             <span class="text-meta"> / 100</span>
           </div>
@@ -134,18 +148,29 @@
       </div>
       {#if score != null}
         <div class="bg-accent h-2 overflow-hidden rounded-full"><div class={['h-full rounded-full', result.status === 'complete' ? 'bg-success' : 'bg-primary']} style:width={score + '%'}></div></div>
-        <strong class="text-[13px]">{t(score < 35 ? 'freqRare' : score < 70 ? 'freqMedium' : 'freqCommon')}</strong>
+        <div class="text-meta flex flex-wrap justify-between gap-1">
+          <span class={[score < 35 && 'text-foreground font-bold']}>{t('freqRare')}</span>
+          {#if score >= 35 && score < 70}<strong class="text-foreground">{t('freqMedium')}</strong>{/if}
+          <span class={[score >= 70 && 'text-foreground font-bold']}>{t('freqCommon')}</span>
+        </div>
+      {:else if result.status === 'incomplete' && gaps.length}
+        {#each gaps as row (row.source)}<p>{explanation(row)}</p>{/each}
+      {:else}
+        <p>{statuses[result.status] ?? t('freqUnresolved')}</p>
       {/if}
-      <p class="text-meta">{statuses[result.status] ?? t('freqUnresolved')}</p>
       {#if result.status === 'ambiguous'}
         {#each result.candidates as candidate (JSON.stringify(candidate))}
-          <Button class="h-auto justify-start whitespace-normal" size="sm" variant="outline" onclick={() => choose(candidate)}>
-            {[candidate.lemma,candidate.reading,candidate.pos,candidate.sublemma].filter(Boolean).join(' · ')}
+          <Button class="h-auto min-h-11 flex-wrap justify-start gap-x-3 gap-y-1 py-2 text-left whitespace-normal" variant="outline" disabled={busy} onclick={() => choose(candidate)}>
+            <span lang="ja">{candidate.lemma} · <b class="text-[16px]">{candidate.reading}</b></span>
+            {#if candidate.pos || candidate.sublemma}<span class="text-meta" lang="ja">· {[candidate.pos, candidate.sublemma].filter(Boolean).join(' · ')}</span>{/if}
           </Button>
         {/each}
       {/if}
       <details class="text-meta">
         <summary class="cursor-pointer">{t('details')}</summary>
+        {#if result.identity?.pos || result.identity?.sublemma}
+          <p lang="ja">{[result.identity.pos, result.identity.sublemma].filter(Boolean).join(' · ')}</p>
+        {/if}
         <p>{result.normalized} · {result.reference === 'user' ? t('personal') : result.reference === 'bccwj-cejc' ? result.profile.version : 'Tatoeba · Sudachi A'}</p>
         {#each result.evidence as row (row.source)}
           <p>{row.source} · {row.count ?? '—'} / {row.tokens ?? '—'}</p>

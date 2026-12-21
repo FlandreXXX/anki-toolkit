@@ -318,7 +318,7 @@ class ConfigDialog(_qt.QDialog):
         self.last_id = 0
         self.alive = True
         self.ready = False
-        self.import_confirmation: tuple[int, Future[bool]] | None = None
+        self.import_confirmation: tuple[int, bool, Future[bool]] | None = None
 
         self.setWindowTitle("Anki Toolkit")
         self.setMinimumSize(430, 390)
@@ -507,7 +507,7 @@ class ConfigDialog(_qt.QDialog):
         pending = self.import_confirmation
         if type(rid) is not int or type(answer) is not bool:
             raise ValueError("Недопустимое подтверждение импорта.")
-        if pending is None or pending[0] != rid:
+        if pending is None or pending[0] != rid or pending[1] is not args.get("origin", False):
             raise ValueError("Нет ожидающего подтверждения импорта.")
         self._dismiss_import(answer)
 
@@ -619,21 +619,21 @@ class ConfigDialog(_qt.QDialog):
 
     def _dismiss_import(self, answer: bool = False) -> None:
         if self.import_confirmation is not None:
-            _, pending = self.import_confirmation
+            _, _, pending = self.import_confirmation
             self.import_confirmation = None
             pending.set_result(answer)
 
     def _import(self, rid: int, path: Path, identifier: str | None, operation: Operation) -> Any:
-        def confirm(replacement: str) -> bool:
+        def confirm(source: str, *, origin: bool = False) -> bool:
             pending: Future[bool] = Future()
 
             def ask() -> None:
                 if not self.alive or (operation.cancelled and operation.cancelled()):
                     pending.set_result(False)
                     return
-                self.import_confirmation = rid, pending
+                self.import_confirmation = rid, origin, pending
                 try:
-                    self._send("confirmImport", {"id": rid, "source": replacement})
+                    self._send("confirmImport", {"id": rid, "source": source, "origin": origin})
                 except Exception as error:
                     self.import_confirmation = None
                     pending.set_exception(error)
@@ -642,7 +642,11 @@ class ConfigDialog(_qt.QDialog):
             return _answer(pending, operation)
 
         result = self.model.service.import_archive(
-            path, source_id=identifier, confirm_replace=confirm, operation=operation
+            path,
+            source_id=identifier,
+            confirm_replace=confirm,
+            confirm_origin=lambda: confirm(path.name, origin=True),
+            operation=operation,
         )
         self.model.invalidate_entries()
         return asdict(result)

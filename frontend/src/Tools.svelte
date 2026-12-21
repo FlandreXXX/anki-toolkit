@@ -87,7 +87,14 @@
         <article class="bg-accent flex items-start justify-between gap-2 rounded-lg p-3 wrap-anywhere">
           <div class="grid min-w-0 gap-1">
             <strong>{rule.name}</strong>
-            <p class="text-meta">{rule.source} → {[...rule.targets, rule.prefix && '#' + rule.prefix + '::…'].filter(Boolean).join(', ')}</p>
+            <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+              <dt class="text-meta">{t('sourceField')}</dt><dd>{rule.source}</dd>
+              {#if rule.targets.length}
+                <dt class="text-meta">{t('targetFields')}</dt>
+                <dd>{#each rule.targets as field (field)}<div>{field}</div>{/each}</dd>
+              {/if}
+              {#if rule.prefix}<dt class="text-meta">{t('tag')}</dt><dd>{rule.prefix}::…</dd>{/if}
+            </dl>
             {#if stale(rule)}<p class="text-destructive">{t('staleRule')}</p>{/if}
           </div>
           <div class="flex">
@@ -96,7 +103,10 @@
           </div>
         </article>
       {/each}
-      <label><input type="checkbox" bind:checked={config.frequency.overwrite}/> {t('overwriteValues')}</label>
+      <div>
+        <label><input type="checkbox" aria-describedby="overwrite-help" bind:checked={config.frequency.overwrite}/> {t('overwriteValues')}</label>
+        <p id="overwrite-help" class="text-meta mt-1">{t('overwriteHelp')}</p>
+      </div>
       <div class="grid grid-cols-2 gap-2">
         <Button variant="outline" disabled>{t('scanNotes')}</Button><Button disabled>{t('fillNotes')}</Button>
       </div>
@@ -132,7 +142,7 @@
         <fieldset class="bg-accent grid min-w-0 gap-2 rounded-lg p-3">
           <legend class="text-meta">{t('targetFields')}</legend>
           {#each selected?.fields ?? [] as field (field)}
-            <label><input type="checkbox" disabled={source === field} value={field} bind:group={targets}/> {field}</label>
+            <label class="rounded-md px-2 py-1 has-disabled:bg-muted has-disabled:text-muted-foreground has-disabled:cursor-not-allowed"><input type="checkbox" disabled={source === field} value={field} bind:group={targets}/> {field}{#if source === field} · {t('sourceField')}{/if}</label>
           {/each}
         </fieldset>
       {/if}
@@ -144,7 +154,7 @@
         <div class="border-border grid gap-1 border-t pt-3">
           <p class="text-meta">{t('exampleScore')}</p>
           {#if fields}{#each targets as field (field)}<p class="flex justify-between gap-2">{field}<strong>78</strong></p>{/each}{/if}
-          {#if tag}<p class="bg-accent w-fit rounded-lg px-2 py-1">{prefix}::78</p>{/if}
+          {#if tag}<p class="flex justify-between gap-2">{t('tag')}<strong>{prefix}::78</strong></p>{/if}
         </div>
       {:else if source}<p class="text-meta">{t('saveRuleHint')}</p>{/if}
     </div>
