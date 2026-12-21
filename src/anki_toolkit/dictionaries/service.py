@@ -103,6 +103,14 @@ def _header(stream: IO[bytes]) -> bytes:
     return header
 
 
+def _confirmed_origin(decision: bool | Callable[[], bool]) -> bool:
+    if not callable(decision):
+        return decision
+    if not decision():
+        raise DictionaryError(ErrorKind.CANCELLED, "Импорт словаря отменён.")
+    return True
+
+
 @contextmanager
 def _open_source(
     stream: IO[bytes],
@@ -121,11 +129,9 @@ def _open_source(
     elif format == "ninjal" or header.startswith(b"rank\t"):
         yield frequency.FrequencyArchive(stream, operation, False)
     elif format == "tatoeba" or re.match(rb"\d+\tjpn\t", header):
-        if callable(confirm_tatoeba):
-            if not confirm_tatoeba():
-                raise DictionaryError(ErrorKind.CANCELLED, "Импорт словаря отменён.")
-            confirm_tatoeba = True
-        yield frequency.FrequencyArchive(stream, operation, True, confirmed_tatoeba=confirm_tatoeba)
+        yield frequency.FrequencyArchive(
+            stream, operation, True, confirmed_tatoeba=_confirmed_origin(confirm_tatoeba)
+        )
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
     else:
