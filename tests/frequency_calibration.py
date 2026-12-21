@@ -99,18 +99,35 @@ class LexicalGroup:
     anchors: frozenset[tuple[str, int]] = frozenset()
 
 
-def sample(path: Path):
-    counts = {}
+def sample(path: Path) -> tuple[dict[RowKey, int | None], int]:
+    counts: dict[RowKey, int | None] = {}
     total = 0
     with path.open(encoding="utf-8") as stream:
         next(stream)
         for line in stream:
             fields = line.split("\t", 8)
-            count = int(fields[6] or 0)
-            total += count
+            count = int(fields[6]) if fields[6] else None
+            if count is not None:
+                total += count
             if fields[2]:
-                counts[tuple(fields[1:5])] = count
+                counts[(fields[1], fields[2], fields[3], fields[4])] = count
     return counts, total
+
+
+def paired_counts(
+    written: Mapping[RowKey, int | None], spoken: Mapping[RowKey, int | None]
+) -> tuple[dict[RowKey, int], dict[RowKey, int], int]:
+    left: dict[RowKey, int] = {}
+    right: dict[RowKey, int] = {}
+    excluded = 0
+    for key in sorted(written.keys() & spoken.keys()):
+        first, second = written[key], spoken[key]
+        if first is None or second is None:
+            excluded += 1
+            continue
+        left[key] = first
+        right[key] = second
+    return left, right, excluded
 
 
 def digest(term: str):
@@ -180,8 +197,7 @@ def _grouped(
         anchors = anchors_by_key[key]
         category = bucket(key)
         for group_category, common, rows in groups:
-            if group_category == category and anchors and common & anchors:
-                common.intersection_update(anchors)
+            if group_category == category and anchors and common == anchors:
                 rows.append(key)
                 break
         else:
@@ -195,7 +211,7 @@ def lexical_groups(keys, view) -> tuple[LexicalGroup, ...]:
     for common, rows in _grouped(keys, anchors_by_key, lambda _: None):
         identifiers = sorted(f"jmdict:{entry}:{index}" for entry, index in common)
         identifier = (
-            identifiers[0]
+            "|".join(identifiers)
             if identifiers
             else "row:" + json.dumps(list(rows[0]), ensure_ascii=False)
         )
@@ -494,8 +510,10 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
         print(json.dumps(a.revisions, ensure_ascii=False, sort_keys=True))
         verify_inputs(a.revisions, written, spoken, japanese)
         phrases(a, japanese)
-        b, nb = sample(written)
-        c, nc = sample(spoken)
+        written_counts, nb = sample(written)
+        spoken_counts, nc = sample(spoken)
+        b, c, unknown = paired_counts(written_counts, spoken_counts)
+        print("Исключены строки с неизвестным счётчиком", unknown)
         keys = b.keys() & c.keys()
         all_groups = lexical_groups(keys, view)
         selected = select_groups(all_groups)

@@ -110,55 +110,78 @@ def _facts(term: str, entry: LexicalEntry) -> dict[str, set[tuple[str, int]]]:
     return result
 
 
+def _full_facts(
+    view: FrequencySnapshot, key: str, cache: dict[str, dict[str, set[tuple[str, int]]]]
+) -> dict[str, set[tuple[str, int]]]:
+    if key not in cache:
+        result: dict[str, set[tuple[str, int]]] = {}
+        for entry in view.lexical(key):
+            for reading, anchors in _facts(key, entry).items():
+                result.setdefault(reading, set()).update(anchors)
+        cache[key] = result
+    return cache[key]
+
+
 def _link(
     linked: dict[str, dict[str, set[tuple[str, int]]]],
     key: str,
     pairs: dict[str, set[tuple[str, int]]],
-    entry: LexicalEntry,
+    other: dict[str, set[tuple[str, int]]],
 ) -> bool:
-    other = _facts(key, entry)
     found = False
     for reading in pairs.keys() & other.keys():
-        anchors = pairs[reading] & other[reading]
-        if not anchors:
+        if not (pairs[reading] & other[reading]):
             continue
-        linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
+        linked.setdefault(key, {}).setdefault(reading, set()).update(other[reading])
         found = True
     return found
 
 
 def _entry_links(
+    view: FrequencySnapshot,
+    cache: dict[str, dict[str, set[tuple[str, int]]]],
     linked: dict[str, dict[str, set[tuple[str, int]]]],
     reading_keys: set[str],
     spelling_keys: set[str],
     lemma: str,
     pairs: dict[str, set[tuple[str, int]]],
+    confirmed: dict[str, set[tuple[str, int]]],
     entry: LexicalEntry,
 ) -> None:
     for form in entry["spellings"]:
         key = term_key(form["text"])
         if key != lemma:
             spelling_keys.add(key)
-            _link(linked, key, pairs, entry)
+            _link(linked, key, pairs, _full_facts(view, key, cache))
     for form in entry["readings"]:
         key = term_key(form["text"])
         if key == lemma:
             continue
-        if _link(linked, key, pairs, entry):
+        other = _full_facts(view, key, cache)
+        reading = reading_key(key)
+        if confirmed.get(reading) != other.get(reading):
+            continue
+        if _link(linked, key, pairs, other):
             reading_keys.add(key)
 
 
 def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, _Variant]:
     lemma = term_key(head.dictionary_form())
     linked: dict[str, dict[str, set[tuple[str, int]]]] = {}
+    cache: dict[str, dict[str, set[tuple[str, int]]]] = {}
     reading_keys: set[str] = set()
     spelling_keys: set[str] = set()
     confirmed: dict[str, set[tuple[str, int]]] = {}
-    for entry in view.lexical(lemma):
+    entries = list(view.lexical(lemma))
+    for entry in entries:
         pairs = _facts(lemma, entry)
         for reading, anchors in pairs.items():
             confirmed.setdefault(reading, set()).update(anchors)
-        _entry_links(linked, reading_keys, spelling_keys, lemma, pairs, entry)
+    for entry in entries:
+        pairs = _facts(lemma, entry)
+        _entry_links(
+            view, cache, linked, reading_keys, spelling_keys, lemma, pairs, confirmed, entry
+        )
     reading_keys.difference_update(spelling_keys)
     head_reading = reading_key(head.dictionary_form_morpheme().reading_form())
     if confirmed:
@@ -314,8 +337,10 @@ def _equivalent(one: _Candidate, other: _Candidate) -> bool:
     ):
         return False
     if one.anchors and other.anchors:
-        return bool(one.anchors & other.anchors)
-    return not one.anchors and not other.anchors and bool(one.keys & other.keys)
+        return one.anchors == other.anchors
+    if one.anchors or other.anchors:
+        return False
+    return bool(one.keys & other.keys)
 
 
 def _can_aggregate(one: _Candidate, other: _Candidate) -> bool:
@@ -344,7 +369,6 @@ def _merge_observed(candidates: list[_Candidate], base_key: str) -> list[_Candid
             merged.append(candidate)
             continue
         target.keys.update(candidate.keys)
-        target.anchors.intersection_update(candidate.anchors)
         for source, entries in candidate.rows.items():
             target.rows.setdefault(source, {}).update(entries)
         if (
@@ -402,10 +426,15 @@ def _observe_row(
     if reading is None:
         return None
     positions = _positions(forms, reading, row.pos)
+    built = _row_candidates(row, reading, positions, mapping)
+    if not built:
+        return None
+    observed = _unknown_row(row) if len(positions) > 1 else row
     duplicate = None
-    for identity, lexical_pos, anchors in _row_candidates(row, reading, positions, mapping):
+    for identity, lexical_pos, anchors in built:
         duplicate = (
-            _add_observed(candidates, identity, key, lexical_pos, anchors, source, row) or duplicate
+            _add_observed(candidates, identity, key, lexical_pos, anchors, source, observed)
+            or duplicate
         )
     return duplicate
 
@@ -460,7 +489,7 @@ def _covered(
     for candidate in candidates:
         if candidate.reading != reading or candidate.pos != parts:
             continue
-        if anchors and candidate.anchors and anchors & candidate.anchors:
+        if anchors and candidate.anchors and anchors == candidate.anchors:
             return True
         if not anchors and not candidate.anchors and key in candidate.keys:
             return True
@@ -505,6 +534,18 @@ def _total(entry: FrequencyEntry) -> Observation:
     if len(totals) != 1:
         raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Нарушена структура итогов.")
     return totals[0]
+
+
+def _unknown_row(row: FrequencyEntry) -> FrequencyEntry:
+    total = _total(row)
+    return FrequencyEntry(
+        row.term,
+        row.reading,
+        row.pos,
+        row.sublemma,
+        row.word_type,
+        (Observation("total", None, total.tokens, None, None),),
+    )
 
 
 def _combined_entry(

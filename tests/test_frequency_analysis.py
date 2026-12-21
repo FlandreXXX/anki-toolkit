@@ -549,10 +549,14 @@ def test_broad_corpus_pos_reaches_full_pos_candidates(
         assert a.analyze(Request("端", reading="たん")).status == "ambiguous"
         for pos in ("名詞-普通名詞-一般", "名詞-普通名詞-助数詞可能"):
             result = a.analyze(Request("端", reading="たん", pos=pos))
-            assert result.status == "complete"
-            assert result.score == 100
+            assert result.status == "incomplete"
+            assert result.score is None
+            assert result.preliminary is None
+            assert not result.automatic
             assert result.identity
             assert result.identity.pos == pos
+            assert {e.status for e in result.evidence} == {"unknown"}
+            assert all(e.count is None and e.tokens for e in result.evidence)
         missing = a.analyze(Request("端", reading="たん", pos="接尾辞-名詞的-一般"))
         assert missing.status == "not_listed"
 
@@ -585,7 +589,11 @@ def test_sense_overlap_does_not_merge_transitively(tmp_path: Path, monkeypatch: 
         assert result.status == "ambiguous"
         assert not result.automatic
         assert result.score is None
-        assert {c.lemma for c in result.candidates} == {"硬い", "堅い"}
+        assert {c.lemma for c in result.candidates} == {"硬い", "堅い", "固い"}
+        narrow = Analyzer(view).analyze(Request("堅い"))
+        assert narrow.status == "ambiguous"
+        assert narrow.score is None
+        assert {c.lemma for c in narrow.candidates} == {"硬い", "堅い"}
 
 
 def test_corpus_rows_under_reading_are_observed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -704,6 +712,34 @@ def test_snapshot_close_releases_resources_and_checks_generators(
         next(closed_words)
 
 
+def test_snapshot_close_mid_iteration_raises_dictionary_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>91</ent_seq><k_ele><keb>綺麗</keb></k_ele>"
+            "<r_ele><reb>きれい</reb></r_ele><sense><gloss>красивый</gloss></sense></entry>",
+        )
+    )
+    sentences = tmp_path / "j.tsv"
+    sentences.write_text("1\tjpn\t雪が降る。\n2\tjpn\t雨が降る。\n", encoding="utf8")
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        words = view.words("端")
+        lexical = view.lexical("綺麗")
+        sentence_stream = view.sentences()
+        assert next(words)
+        assert next(lexical)
+        assert next(sentence_stream)
+        view.close()
+        for stream in (words, lexical, sentence_stream):
+            with pytest.raises(DictionaryError, match="закрыт"):
+                next(stream)
+
+
 @pytest.mark.parametrize("document", ["{broken", "{}"])
 def test_corrupt_lexical_json_is_typed(
     tmp_path: Path,
@@ -730,6 +766,46 @@ def test_corrupt_lexical_json_is_typed(
         assert error.value.kind == "metadata_mismatch"
     assert main(["frequency", "綺麗", "--data-dir", str(data), "--json"]) == 5
     assert json.loads(capsys.readouterr().out)["error"]["kind"] == "metadata_mismatch"
+
+
+@pytest.mark.parametrize("case", ["misc", "dialect", "glosses", "qualifiers"])
+def test_corrupt_nested_lexical_entry_is_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>91</ent_seq><k_ele><keb>綺麗</keb></k_ele>"
+            "<r_ele><reb>きれい</reb></r_ele><sense><gloss>красивый</gloss></sense></entry>",
+        )
+    )
+    data = tmp_path / "data"
+    with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
+        document = db.execute("SELECT document FROM lexical_entries").fetchone()[0]
+        entry = json.loads(document)
+        sense = entry["senses"][0]
+        if case == "misc":
+            del sense["misc"]
+        elif case == "dialect":
+            del sense["dialect"]
+        elif case == "glosses":
+            sense["glosses"] = [{"text": "x", "language": "deu", "type": None}]
+        else:
+            sense["qualifiers"] = {"fields": ["ling"]}
+        db.execute(
+            "UPDATE lexical_entries SET document = ?",
+            (json.dumps(entry, ensure_ascii=False),),
+        )
+    with pytest.raises(DictionaryError) as error:
+        service.lookup_readings("綺麗")
+    assert error.value.kind == "metadata_mismatch"
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        request = Request("綺麗")
+        with pytest.raises(DictionaryError) as error:
+            analyzer.analyze(request)
+        assert error.value.kind == "metadata_mismatch"
 
 
 def test_morphology_init_error_is_typed(

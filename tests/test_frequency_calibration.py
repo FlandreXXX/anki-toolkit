@@ -160,11 +160,10 @@ def test_lexical_groups_and_aggregated_keys_do_not_merge_transitively(tmp_path: 
     with service.frequency_snapshot() as view:
         analyzer = Analyzer(view)
         groups = calibration.lexical_groups(keys, view)
-        assert len(groups) == 2
+        assert len(groups) == 3
         by_key = {row: group.id for group in groups for row in group.rows}
-        assert by_key[keys[0]] == by_key[keys[2]]
-        assert by_key[keys[0]] != by_key[keys[1]]
-        assert calibration.aggregated_keys(keys, view, analyzer) == {keys[0], keys[2]}
+        assert len(set(by_key.values())) == 3
+        assert calibration.aggregated_keys(keys, view, analyzer) == set()
         units = calibration._split_units(groups)
         assert len(units) == 1
         assert set(units[0]) == set(groups)
@@ -227,3 +226,31 @@ def test_linked_groups_balance_each_affected_stratum():
     assignment, _ = calibration.assign_splits(groups, groups, counts, counts, 1000, 1000)
     assert assignment[r1] == assignment[r2]
     assert assignment[r3] == assignment[r4] == 1 - assignment[r1]
+
+
+def test_sample_keeps_unknown_count_separate_from_zero(tmp_path: Path):
+    path = tmp_path / "freq.tsv"
+    path.write_text(
+        "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw\n"
+        "1\tア\t語1\t名詞\t\t和\t0\t\t1\t0\t\n"
+        "2\tイ\t語2\t名詞\t\t和\t\t\t2\t\t\n"
+        "3\tウ\t語3\t名詞\t\t和\t7\t\t3\t7\t\n",
+        encoding="utf8",
+    )
+    counts, total = calibration.sample(path)
+    assert counts[("ア", "語1", "名詞", "")] == 0
+    assert counts[("イ", "語2", "名詞", "")] is None
+    assert counts[("ウ", "語3", "名詞", "")] == 7
+    assert total == 7
+
+
+def test_paired_counts_excludes_rows_with_unknown_count():
+    left_key = ("ア", "語1", "名詞", "")
+    right_key = ("イ", "語2", "名詞", "")
+    mixed_key = ("ウ", "語3", "名詞", "")
+    written = {left_key: 0, right_key: None, mixed_key: 5}
+    spoken = {left_key: 3, right_key: 4, mixed_key: None}
+    written_known, spoken_known, excluded = calibration.paired_counts(written, spoken)
+    assert written_known == {left_key: 0}
+    assert spoken_known == {left_key: 3}
+    assert excluded == 2

@@ -1020,12 +1020,39 @@ def _valid_reading(value: object) -> bool:
     )
 
 
-def _valid_sense(value: object) -> bool:
+def _valid_gloss(value: object) -> bool:
     return (
         isinstance(value, dict)
-        and _strings(value.get("spellings"))
+        and isinstance(value.get("text"), str)
+        and value.get("language") in {"eng", "jpn"}
+        and "type" in value
+        and (value.get("type") is None or isinstance(value.get("type"), str))
+    )
+
+
+def _valid_qualifiers(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and _strings(value.get("fields"))
+        and _strings(value.get("notes"))
+        and _strings(value.get("references"))
+        and _strings(value.get("antonyms"))
+    )
+
+
+def _valid_sense(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    glosses = value.get("glosses")
+    return (
+        _strings(value.get("spellings"))
         and _strings(value.get("readings"))
+        and _strings(value.get("misc"))
+        and _strings(value.get("dialect"))
         and _strings(value.get("pos"))
+        and isinstance(glosses, list)
+        and all(_valid_gloss(item) for item in glosses)
+        and ("qualifiers" not in value or _valid_qualifiers(value.get("qualifiers")))
     )
 
 

@@ -421,17 +421,25 @@ class FrequencySnapshot:
     def words(self, term: str) -> Iterator[frequency.FrequencyResult]:
         self.check_active()
         for name, corpus in frequency.CORPORA.items():
+            self.check_active()
             if corpus.unit != "UniDic-SUW":
                 continue
             if self._db is None:
                 yield frequency.FrequencyResult(corpus, "unavailable")
             else:
                 yield _observations(self._db, corpus, self.sources.get(name), term_key(term), False)
+        self.check_active()
 
     def lexical(self, term: str) -> Iterator[LexicalEntry]:
         self.check_active()
         if self._db is not None and any(i.source.format == "jmdict" for i in self.sources.values()):
-            for _, entry in storage.lexical_matches(self._db, term_key(term)):
+            matches = storage.lexical_matches(self._db, term_key(term))
+            while True:
+                self.check_active()
+                try:
+                    _, entry = next(matches)
+                except StopIteration:
+                    return
                 yield entry
 
     def sentences(self) -> Iterator[str]:
@@ -441,7 +449,13 @@ class FrequencySnapshot:
             return
         _consistent(item.source, item.archive.index)
         count = 0
-        for _ordinal, text in storage.frequency_rows(self._db, _TATOEBA_ID):
+        rows = storage.frequency_rows(self._db, _TATOEBA_ID)
+        while True:
+            self.check_active()
+            row = next(rows, None)
+            if row is None:
+                break
+            _ordinal, text = row
             if not isinstance(text, str) or not usable_text(text):
                 raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Повреждено предложение.")
             count += 1
