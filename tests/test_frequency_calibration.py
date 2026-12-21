@@ -210,3 +210,20 @@ def test_sequence_confirms_selected_identity():
         ),
     )
     assert not calibration.sequence_confirms(multi)
+
+
+def test_linked_groups_balance_each_affected_stratum():
+    r1 = ("ア", "語1", "名詞", "")
+    r2 = ("イ", "語2", "名詞", "")
+    r3 = ("ウ", "語3", "名詞", "")
+    r4 = ("エ", "語4", "名詞", "")
+    groups = (
+        calibration.LexicalGroup("g1", (r1,), frozenset({("e", 1)})),
+        calibration.LexicalGroup("g2", (r2,), frozenset({("e", 1)})),
+        calibration.LexicalGroup("g3", (r3,), frozenset({("e", 2)})),
+        calibration.LexicalGroup("g4", (r4,), frozenset({("e", 3)})),
+    )
+    counts = {r1: 200, r3: 200, r2: 0, r4: 0}
+    assignment, _ = calibration.assign_splits(groups, groups, counts, counts, 1000, 1000)
+    assert assignment[r1] == assignment[r2]
+    assert assignment[r3] == assignment[r4] == 1 - assignment[r1]

@@ -354,6 +354,23 @@ def _assign_unit(unit, side, assignment, strata, composition) -> None:
         summary["варианты"][variant] += 1
 
 
+def _unit_side(counts: Mapping[tuple, int], sizes: Mapping[tuple, list[int]]) -> int:
+    def score(side: int) -> tuple[int, int]:
+        imbalance = 0
+        total = 0
+        for stratum, count in counts.items():
+            one, other = sizes[stratum]
+            if side == 0:
+                one += count
+            else:
+                other += count
+            imbalance += abs(one - other)
+            total += one if side == 0 else other
+        return imbalance, total
+
+    return 0 if score(0) <= score(1) else 1
+
+
 def assign_splits(
     all_groups: tuple[LexicalGroup, ...],
     selected: tuple[LexicalGroup, ...],
@@ -369,9 +386,11 @@ def assign_splits(
         )
         for group in selected
     }
-    by_stratum: dict[tuple, list[tuple[LexicalGroup, ...]]] = defaultdict(list)
-    for unit in _split_units(selected):
-        by_stratum[min(strata[group.id] for group in unit)].append(unit)
+    ordered = sorted(
+        _split_units(selected),
+        key=lambda unit: (digest(unit[0].id), unit[0].id),
+    )
+    sizes: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])
     assignment: dict[RowKey, int] = {}
     composition = (
         {
@@ -391,21 +410,14 @@ def assign_splits(
             "варианты": Counter(),
         },
     )
-    for stratum in sorted(by_stratum):
-        ordered = sorted(
-            by_stratum[stratum],
-            key=lambda unit: (digest(unit[0].id), unit[0].id),
-        )
-        sizes = [0, 0]
-        for index, unit in enumerate(ordered):
-            if sizes[0] < sizes[1]:
-                side = 0
-            elif sizes[1] < sizes[0]:
-                side = 1
-            else:
-                side = index % 2
-            sizes[side] += sum(len(group.rows) for group in unit)
-            _assign_unit(unit, side, assignment, strata, composition)
+    for unit in ordered:
+        counts: Counter[tuple] = Counter()
+        for group in unit:
+            counts[strata[group.id]] += len(group.rows)
+        side = _unit_side(counts, sizes)
+        for stratum, count in counts.items():
+            sizes[stratum][side] += count
+        _assign_unit(unit, side, assignment, strata, composition)
     return assignment, composition
 
 
