@@ -1009,7 +1009,15 @@ def lexical_matches(db: sqlite3.Connection, term_key: str) -> Iterator[tuple[str
         (term_key,),
     )
     for source_id, document in rows:
-        yield source_id, cast(LexicalEntry, json.loads(document))
+        try:
+            entry = json.loads(document)
+        except (ValueError, TypeError, RecursionError) as error:
+            raise DictionaryError(
+                ErrorKind.METADATA_MISMATCH, "Повреждены данные словаря."
+            ) from error
+        if not isinstance(entry, dict):
+            raise DictionaryError(ErrorKind.METADATA_MISMATCH, "Повреждены данные словаря.")
+        yield source_id, cast(LexicalEntry, entry)
 
 
 def lookup_readings(db: sqlite3.Connection, term_key: str) -> ReadingLookup:

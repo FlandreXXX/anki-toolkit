@@ -1,13 +1,14 @@
 """Синтетические проверки ручной калибровки и её группировки."""
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from sudachipy import Dictionary, SplitMode
 
 from anki_toolkit.dictionaries import DictionaryService
-from anki_toolkit.modules.frequency import Analyzer, Request
+from anki_toolkit.modules.frequency import Analyzer, Identity, Request, Result
 
 from . import frequency_calibration as calibration
 from .dictionary_fixtures import jmdict_file
@@ -139,3 +140,65 @@ def test_direct_tatoeba_counts_use_raw_snapshot(tmp_path: Path):
     counts, total = calibration.direct_counts(tokenizer, path, {sequence})
     assert counts[sequence] == 2
     assert total == 10
+
+
+def test_lexical_groups_and_aggregated_keys_do_not_merge_transitively(tmp_path: Path):
+    article = (
+        "<entry><ent_seq>93</ent_seq>"
+        "<k_ele><keb>硬い</keb></k_ele><k_ele><keb>堅い</keb></k_ele>"
+        "<k_ele><keb>固い</keb></k_ele><r_ele><reb>かたい</reb></r_ele>"
+        "<sense><stagk>硬い</stagk><stagk>堅い</stagk><gloss>твёрдый</gloss></sense>"
+        "<sense><stagk>硬い</stagk><stagk>固い</stagk><gloss>крепкий</gloss></sense></entry>"
+    )
+    service = DictionaryService(tmp_path / "data")
+    service.import_archive(jmdict_file(tmp_path / "dict.gz", article))
+    keys = [
+        ("カタイ", "硬い", "形容詞-一般", ""),
+        ("カタイ", "堅い", "形容詞-一般", ""),
+        ("カタイ", "固い", "形容詞-一般", ""),
+    ]
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        groups = calibration.lexical_groups(keys, view)
+        assert len(groups) == 2
+        by_key = {row: group.id for group in groups for row in group.rows}
+        assert by_key[keys[0]] == by_key[keys[2]]
+        assert by_key[keys[0]] != by_key[keys[1]]
+        assert calibration.aggregated_keys(keys, view, analyzer) == {keys[0], keys[2]}
+
+
+def test_word_requests_pass_sublemma_and_keep_empty_as_none():
+    requests = calibration.word_requests(
+        [
+            ("ハシ", "端", "名詞", "A"),
+            ("ハシ", "端", "名詞", ""),
+        ]
+    )
+    assert requests[0] == Request("端", "word", "ハシ", "名詞", "A")
+    assert requests[1] == Request("端", "word", "ハシ", "名詞", None)
+
+
+def test_sequence_confirms_selected_identity():
+    def result(reading: str = "はし", pos: str = "名詞-普通名詞-一般") -> Result:
+        return Result(
+            Request("端"),
+            "端",
+            "word",
+            (("端", "名詞", "普通名詞", "一般", "*", "ハシ"),),
+            {},
+            "complete",
+            "ok",
+            identity=Identity("端", reading, pos, None),
+        )
+
+    assert calibration.sequence_confirms(result())
+    assert not calibration.sequence_confirms(result(reading="はた"))
+    assert not calibration.sequence_confirms(result(pos="名詞-普通名詞-助数詞可能"))
+    multi = replace(
+        result(),
+        sequence=(
+            ("端", "名詞", "普通名詞", "一般", "*", "ハシ"),
+            ("は", "助詞", "*", "*", "*", "ハ"),
+        ),
+    )
+    assert not calibration.sequence_confirms(multi)

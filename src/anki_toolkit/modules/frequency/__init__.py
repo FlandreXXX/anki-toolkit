@@ -95,6 +95,12 @@ class _Candidate:
     rows: dict[str, dict[Identity, FrequencyEntry]]
 
 
+@dataclass(frozen=True, slots=True)
+class _Variant:
+    mapping: dict[str, set[tuple[str, int]]] | None
+    reading_only: str | None = None
+
+
 def _facts(term: str, entry: LexicalEntry) -> dict[str, set[tuple[str, int]]]:
     result: dict[str, set[tuple[str, int]]] = {}
     for fact in facts(term, entry, "", ""):
@@ -104,11 +110,11 @@ def _facts(term: str, entry: LexicalEntry) -> dict[str, set[tuple[str, int]]]:
     return result
 
 
-def _variants(
-    view: FrequencySnapshot, head: Morpheme
-) -> dict[str, dict[str, set[tuple[str, int]]] | None]:
+def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, _Variant]:
     lemma = term_key(head.dictionary_form())
     linked: dict[str, dict[str, set[tuple[str, int]]]] = {}
+    reading_keys: set[str] = set()
+    spelling_keys_linked: set[str] = set()
     confirmed: dict[str, set[tuple[str, int]]] = {}
     for entry in view.lexical(lemma):
         pairs = _facts(lemma, entry)
@@ -118,19 +124,31 @@ def _variants(
             key = term_key(spelling["text"])
             if key == lemma:
                 continue
+            spelling_keys_linked.add(key)
+            reading_keys.discard(key)
             other = _facts(key, entry)
             for reading in pairs.keys() & other.keys():
                 anchors = pairs[reading] & other[reading]
                 linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
+        for reading_form in entry["readings"]:
+            key = term_key(reading_form["text"])
+            if key == lemma:
+                continue
+            other = _facts(key, entry)
+            for reading in pairs.keys() & other.keys():
+                anchors = pairs[reading] & other[reading]
+                linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
+                if key not in spelling_keys_linked:
+                    reading_keys.add(key)
     head_reading = reading_key(head.dictionary_form_morpheme().reading_form())
-    forms: dict[str, dict[str, set[tuple[str, int]]] | None] = {}
+    forms: dict[str, _Variant] = {}
     if confirmed:
         confirmed.setdefault(head_reading, set())
-        forms[lemma] = confirmed
+        forms[lemma] = _Variant(confirmed)
     else:
-        forms[lemma] = None
+        forms[lemma] = _Variant(None)
     for key in sorted(linked):
-        forms[key] = linked[key]
+        forms[key] = _Variant(linked[key], reading_key(key) if key in reading_keys else None)
     return forms
 
 
@@ -309,7 +327,7 @@ def _merge_observed(candidates: list[_Candidate], base_key: str) -> list[_Candid
             merged.append(candidate)
             continue
         target.keys.update(candidate.keys)
-        target.anchors.update(candidate.anchors)
+        target.anchors.intersection_update(candidate.anchors)
         for source, entries in candidate.rows.items():
             target.rows.setdefault(source, {}).update(entries)
         if (
@@ -320,24 +338,24 @@ def _merge_observed(candidates: list[_Candidate], base_key: str) -> list[_Candid
     return merged
 
 
-def _row_candidate(
+def _row_candidates(
     row: FrequencyEntry,
     reading: str,
     positions: list[str],
     mapping: dict[str, set[tuple[str, int]]] | None,
-) -> tuple[Identity, tuple[str, ...], frozenset[tuple[str, int]]] | None:
+) -> list[tuple[Identity, tuple[str, ...], frozenset[tuple[str, int]]]]:
     anchors = frozenset(mapping.get(reading, ())) if mapping is not None else frozenset()
-    if len(positions) == 1:
-        pos = positions[0]
-        return Identity(row.term, reading, pos, row.sublemma), _pos_parts(pos), anchors
-    if positions or (mapping is not None and reading in mapping):
-        return Identity(row.term, reading, row.pos, row.sublemma), _pos_parts(row.pos), anchors
-    return None
+    if positions:
+        return [
+            (Identity(row.term, reading, pos, row.sublemma), _pos_parts(pos), anchors)
+            for pos in positions
+        ]
+    if mapping is not None and reading in mapping:
+        return [(Identity(row.term, reading, row.pos, row.sublemma), _pos_parts(row.pos), anchors)]
+    return []
 
 
-def _ordered_keys(
-    variants: dict[str, dict[str, set[tuple[str, int]]] | None], base_key: str
-) -> list[str]:
+def _ordered_keys(variants: dict[str, _Variant], base_key: str) -> list[str]:
     keys = sorted(variants)
     if base_key in variants:
         keys.remove(base_key)
@@ -365,24 +383,31 @@ def _observe_row(
     if reading is None:
         return None
     positions = _positions(forms, reading, row.pos)
-    built = _row_candidate(row, reading, positions, mapping)
-    if built is None:
-        return None
-    identity, lexical_pos, anchors = built
-    return _add_observed(candidates, identity, key, lexical_pos, anchors, source, row)
+    duplicate = None
+    for identity, lexical_pos, anchors in _row_candidates(row, reading, positions, mapping):
+        duplicate = (
+            _add_observed(candidates, identity, key, lexical_pos, anchors, source, row) or duplicate
+        )
+    return duplicate
 
 
 def _observations(
     view: FrequencySnapshot,
     analyzer: "Analyzer",
-    variants: dict[str, dict[str, set[tuple[str, int]]] | None],
+    variants: dict[str, _Variant],
     base_key: str,
 ) -> tuple[list[_Candidate], dict[str, str], Identity | None]:
     candidates: list[_Candidate] = []
     statuses: dict[str, str] = {}
+    base_forms = analyzer.lexicon(base_key)
     for key in _ordered_keys(variants, base_key):
-        mapping = variants[key]
-        forms = analyzer.lexicon(key)
+        variant = variants[key]
+        mapping = variant.mapping
+        forms = (
+            tuple(form for form in base_forms if form[0] == variant.reading_only)
+            if variant.reading_only is not None
+            else analyzer.lexicon(key)
+        )
         for response in view.words(key):
             source = response.corpus.source.id
             if statuses.get(source) != "match":
@@ -426,11 +451,19 @@ def _covered(
 def _add_lexical(
     candidates: list[_Candidate],
     analyzer: "Analyzer",
-    variants: dict[str, dict[str, set[tuple[str, int]]] | None],
+    variants: dict[str, _Variant],
+    base_key: str,
 ) -> None:
+    base_forms = analyzer.lexicon(base_key)
     for key in sorted(variants):
-        mapping = variants[key]
-        for reading, pos_text in analyzer.lexicon(key):
+        variant = variants[key]
+        mapping = variant.mapping
+        forms = (
+            tuple(form for form in base_forms if form[0] == variant.reading_only)
+            if variant.reading_only is not None
+            else analyzer.lexicon(key)
+        )
+        for reading, pos_text in forms:
             if mapping is not None and reading not in mapping:
                 continue
             anchors = frozenset(mapping.get(reading, ())) if mapping is not None else frozenset()
@@ -509,11 +542,12 @@ def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: M
         for name, weight in (("bccwj-suw", PROFILE.written), ("cejc-suw", 1 - PROFILE.written))
     )
     result = replace(result, evidence=evidence)
-    if not candidates:
-        result = replace(result, candidates=())
-        return _missing(result)
+    if not candidates and {e.status for e in evidence} != {"not_listed"}:
+        return _missing(replace(result, candidates=()))
     candidates = _merge_observed(candidates, base_key)
-    _add_lexical(candidates, analyzer, variants)
+    _add_lexical(candidates, analyzer, variants, base_key)
+    if not candidates:
+        return _missing(replace(result, candidates=()))
     options: dict[Identity, dict[str, FrequencyEntry]] = {}
     for candidate in candidates:
         options[candidate.identity] = {
@@ -531,8 +565,14 @@ class Analyzer:
     def __init__(self, view: FrequencySnapshot, operation: Operation | None = None):
         self.view = view
         self.operation = operation or Operation()
-        self._dictionary = Dictionary(dict="core")
-        self.tokenizer = self._dictionary.tokenizer(mode=SplitMode.A)
+        try:
+            self._dictionary = Dictionary(dict="core")
+            self.tokenizer = self._dictionary.tokenizer(mode=SplitMode.A)
+        except SudachiError as error:
+            raise DictionaryError(
+                ErrorKind.STORAGE_UNAVAILABLE,
+                "Не удалось загрузить словарь морфологического анализа.",
+            ) from error
         self._lexicon: dict[str, tuple[tuple[str, str], ...]] = {}
         self.positions: Positions | None = None
         self.revisions = {
@@ -589,9 +629,9 @@ class Analyzer:
             return result
         if unit == "word":
             return _word(self.view, self, result, parts[0]) if word else result
-        if request.reading or request.pos:
+        if request.reading or request.pos or request.sublemma:
             raise DictionaryError(
-                ErrorKind.INVALID_INPUT, "Чтение и часть речи применимы к словам."
+                ErrorKind.INVALID_INPUT, "Чтение, часть речи и подтип применимы к словам."
             )
         if len(parts) < 2 or any(m.is_oov() for m in parts):
             return result

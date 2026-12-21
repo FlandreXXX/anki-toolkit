@@ -402,17 +402,24 @@ def _usable_frequency(installation: Installation) -> bool:
 class FrequencySnapshot:
     _db: sqlite3.Connection | None
     sources: dict[str, Installation]
+    _stack: ExitStack | None = None
 
     _closed: bool = False
 
     def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
+        if self._stack is not None:
+            self._stack.close()
+            self._stack = None
 
     def check_active(self) -> None:
         if self._closed:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок словарей уже закрыт.")
 
     def words(self, term: str) -> Iterator[frequency.FrequencyResult]:
+        self.check_active()
         for name, corpus in frequency.CORPORA.items():
             if corpus.unit != "UniDic-SUW":
                 continue
@@ -422,11 +429,13 @@ class FrequencySnapshot:
                 yield _observations(self._db, corpus, self.sources.get(name), term_key(term), False)
 
     def lexical(self, term: str) -> Iterator[LexicalEntry]:
+        self.check_active()
         if self._db is not None and any(i.source.format == "jmdict" for i in self.sources.values()):
             for _, entry in storage.lexical_matches(self._db, term_key(term)):
                 yield entry
 
     def sentences(self) -> Iterator[str]:
+        self.check_active()
         item = self.sources.get(_TATOEBA_ID)
         if self._db is None or item is None or not _usable_frequency(item):
             return
@@ -555,17 +564,21 @@ class DictionaryService:
                 if error.kind != ErrorKind.STORAGE_MISSING:
                     raise
                 empty = FrequencySnapshot(None, {})
-                stack.callback(empty.close)
-                yield empty
+                try:
+                    yield empty
+                finally:
+                    empty.close()
                 return
             items = {
                 i.installation.source.id: i.installation
                 for i in storage.installations(view._db)
                 if i.installation.source.format in ("jmdict", "ninjal", "tatoeba")
             }
-            snapshot = FrequencySnapshot(view._db, items)
-            stack.callback(snapshot.close)
-            yield snapshot
+            snapshot = FrequencySnapshot(view._db, items, stack.pop_all())
+            try:
+                yield snapshot
+            finally:
+                snapshot.close()
 
     def lookup_frequency(
         self, term: str, *, unit: Literal["word", "expression"] = "word"

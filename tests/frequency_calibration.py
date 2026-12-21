@@ -4,7 +4,7 @@ import json
 import os
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from hashlib import file_digest, sha256
 from pathlib import Path
@@ -14,7 +14,7 @@ from time import perf_counter
 from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.dictionaries import DictionaryService
 from anki_toolkit.dictionaries.lexical import facts
-from anki_toolkit.modules.frequency import Analyzer, Request
+from anki_toolkit.modules.frequency import Analyzer, Request, Result, _pos_compatible
 from anki_toolkit.modules.frequency.expressions import Token, token
 from anki_toolkit.modules.frequency.model import PROFILE, Sample, calculate, points
 
@@ -151,24 +151,10 @@ def verify_inputs(
             )
 
 
-def lexical_groups(keys, view) -> tuple[LexicalGroup, ...]:
-    keys = sorted(set(keys))
-    parent = {key: key for key in keys}
-
-    def find(key: RowKey) -> RowKey:
-        while parent[key] != key:
-            parent[key] = parent[parent[key]]
-            key = parent[key]
-        return key
-
-    def union(left: RowKey, right: RowKey) -> None:
-        one, other = find(left), find(right)
-        if one != other:
-            parent[max(one, other)] = min(one, other)
-
+def _row_anchors(keys: Iterable[RowKey], view) -> dict[RowKey, set[tuple[str, int]]]:
     anchors_by_key: dict[RowKey, set[tuple[str, int]]] = {}
     lexical_cache: dict[str, list] = {}
-    for key in keys:
+    for key in sorted(set(keys)):
         reading, lemma, _, _ = key
         spelling = term_key(lemma)
         if spelling not in lexical_cache:
@@ -180,28 +166,81 @@ def lexical_groups(keys, view) -> tuple[LexicalGroup, ...]:
                 if reading_key(fact.reading) == wanted:
                     anchors.update((entry["id"], index) for index, _ in fact.senses)
         anchors_by_key[key] = anchors
+    return anchors_by_key
 
-    rows_by_anchor: dict[tuple[str, int], list[RowKey]] = defaultdict(list)
-    for key, anchors in anchors_by_key.items():
-        for anchor in anchors:
-            rows_by_anchor[anchor].append(key)
-    for rows in rows_by_anchor.values():
-        for row in rows[1:]:
-            union(rows[0], row)
 
-    grouped: dict[RowKey, list[RowKey]] = defaultdict(list)
-    for key in keys:
-        grouped[find(key)].append(key)
+def _grouped(
+    keys: Iterable[RowKey],
+    anchors_by_key: dict[RowKey, set[tuple[str, int]]],
+    bucket: Callable[[RowKey], object],
+) -> list[tuple[set[tuple[str, int]], list[RowKey]]]:
+    groups: list[tuple[object, set[tuple[str, int]], list[RowKey]]] = []
+    for key in sorted(set(keys)):
+        anchors = anchors_by_key[key]
+        category = bucket(key)
+        for group_category, common, rows in groups:
+            if group_category == category and anchors and common & anchors:
+                common.intersection_update(anchors)
+                rows.append(key)
+                break
+        else:
+            groups.append((category, set(anchors), [key]))
+    return [(common, rows) for _, common, rows in groups]
+
+
+def lexical_groups(keys, view) -> tuple[LexicalGroup, ...]:
+    anchors_by_key = _row_anchors(keys, view)
     result = []
-    for rows in grouped.values():
-        anchors = sorted(
-            (f"jmdict:{entry}:{index}" for row in rows for entry, index in anchors_by_key[row])
-        )
+    for common, rows in _grouped(keys, anchors_by_key, lambda _: None):
+        anchors = sorted(f"jmdict:{entry}:{index}" for entry, index in common)
         identifier = (
             anchors[0] if anchors else "row:" + json.dumps(list(rows[0]), ensure_ascii=False)
         )
         result.append(LexicalGroup(identifier, tuple(sorted(rows))))
     return tuple(sorted(result, key=lambda group: group.id))
+
+
+def _row_positions(key: RowKey, analyzer: Analyzer) -> tuple[str, ...]:
+    reading, lemma, pos, _ = key
+    wanted = reading_key(reading)
+    positions = tuple(
+        form_pos
+        for form_reading, form_pos in analyzer.lexicon(term_key(lemma))
+        if form_reading == wanted and _pos_compatible(pos, form_pos)
+    )
+    return positions or (pos,)
+
+
+def aggregated_keys(keys: Iterable[RowKey], view, analyzer: Analyzer) -> set[RowKey]:
+    anchors_by_key = _row_anchors(keys, view)
+    buckets: dict[tuple[str, str, str], list[RowKey]] = defaultdict(list)
+    for key in sorted(set(keys)):
+        for pos in _row_positions(key, analyzer):
+            buckets[(reading_key(key[0]), pos, key[3])].append(key)
+    aggregated: set[RowKey] = set()
+    for rows in buckets.values():
+        if len(rows) < 2:
+            continue
+        for _, group in _grouped(rows, anchors_by_key, lambda _: None):
+            if len(group) > 1:
+                aggregated.update(group)
+    return aggregated
+
+
+def word_requests(keys: Iterable[RowKey]) -> list[Request]:
+    return [Request(key[1], "word", key[0], key[2], key[3] or None) for key in keys]
+
+
+def sequence_confirms(result: Result) -> bool:
+    if result.identity is None or len(result.sequence) != 1:
+        return False
+    lemma, pos0, pos1, pos2, pos3, reading = result.sequence[0]
+    pos = "-".join(part for part in (pos0, pos1, pos2, pos3) if part != "*")
+    return (
+        term_key(lemma) == term_key(result.identity.lemma)
+        and reading_key(reading) == result.identity.reading
+        and pos == result.identity.pos
+    )
 
 
 def select_groups(groups: tuple[LexicalGroup, ...], limit: int = 4096) -> tuple[LexicalGroup, ...]:
@@ -412,9 +451,11 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
         selected = select_groups(all_groups)
         assignment, composition = assign_splits(all_groups, selected, b, c, nb, nc)
         pairs = [(key, group) for group in selected for key in group.rows]
-        queries = [Request(key[1], "word", key[0], key[2]) for key, _ in pairs]
+        aggregated = aggregated_keys((key for key, _ in pairs), view, a)
+        queries = word_requests(key for key, _ in pairs)
         results = benchmark(a, queries)
         print("Разные написания", len({q.text for q in queries}))
+        print("Исключены агрегированные строки", len(aggregated))
         for side in (0, 1):
             print(
                 f"Состав {'подбор' if side == 0 else 'проверка'}",
@@ -425,6 +466,7 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
         direct, direct_tokens = direct_counts(
             a.tokenizer, japanese, {result.sequence for result in results if result.sequence}
         )
+        unconfirmed = 0
         for split in (0, 1):
             rows = []
             for (key, _), x in zip(pairs, results, strict=True):
@@ -435,6 +477,11 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
                     reading_key(key[0]),
                     key[3],
                 ):
+                    continue
+                if key in aggregated:
+                    continue
+                if not sequence_confirms(x):
+                    unconfirmed += 1
                     continue
                 assert [(e.count, e.tokens) for e in x.evidence] == [(b[key], nb), (c[key], nc)]
                 ref = direct.get(x.sequence, 0)
@@ -473,6 +520,7 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
                     ),
                     round(mean(abs(s - t) for s, t in zip(scores, baseline, strict=True)), 3),
                 )
+        print("Не подтверждено токеном", unconfirmed)
         print("Прямой проход Tatoeba", direct_tokens)
 
 
