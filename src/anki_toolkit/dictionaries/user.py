@@ -219,39 +219,38 @@ class UserArchive:
     def editable_entries(self) -> tuple[UserEntry, ...]:
         if self.semantics == "current":
             return self.entries
-        entries = []
-        for item in self.entries:
-            if not item.positions:
-                entries.append(item)
-                continue
-            morae = segment_morae(parse_input(f"{item.reading}{{{item.term}}}").display_reading)
-            positions = []
-            for position in item.positions:
-                try:
-                    contour = interpret_stored(position, morae, self.semantics)
-                except ValueError as error:
-                    # Написание и чтение нужны пользователю для поиска записи, а причина
-                    # остаётся переводимой: оба уровня хранятся как Message.
-                    raise DictionaryError(
-                        ErrorKind.CONFLICT,
-                        Message(
-                            "{term} — {reading}. {reason}",
-                            {
-                                "term": item.term,
-                                "reading": item.reading,
-                                "reason": Message(str(error), {}),
-                            },
-                        ),
-                        SOURCE.id,
-                    ) from error
-                explicit = "".join(contour.tones) + (contour.following_tone or "")
-                try:
-                    same = interpret(position, len(morae)) == contour
-                except ValueError:
-                    same = False
-                positions.append(position if same else explicit)
-            entries.append(replace(item, positions=tuple(positions)))
-        return tuple(entries)
+        return tuple(self._editable(item) for item in self.entries)
+
+    def _editable(self, item: UserEntry) -> UserEntry:
+        if not item.positions:
+            return item
+        morae = segment_morae(parse_input(f"{item.reading}{{{item.term}}}").display_reading)
+        positions = []
+        for position in item.positions:
+            try:
+                contour = interpret_stored(position, morae, self.semantics)
+            except ValueError as error:
+                # Написание и чтение нужны пользователю для поиска записи, а причина
+                # остаётся переводимой: оба уровня хранятся как Message.
+                raise DictionaryError(
+                    ErrorKind.CONFLICT,
+                    Message(
+                        "{term} — {reading}. {reason}",
+                        {
+                            "term": item.term,
+                            "reading": item.reading,
+                            "reason": Message(str(error), {}),
+                        },
+                    ),
+                    SOURCE.id,
+                ) from error
+            explicit = "".join(contour.tones) + (contour.following_tone or "")
+            try:
+                same = interpret(position, len(morae)) == contour
+            except ValueError:
+                same = False
+            positions.append(position if same else explicit)
+        return replace(item, positions=tuple(positions))
 
     def scan(
         self,
