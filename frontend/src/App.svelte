@@ -148,7 +148,6 @@
   async function reloadSources(automatic = false, keepError = false) {
     const request = ++sourceRequest;
     const check = checkRequest;
-    if (!keepError) error = '';
     try {
       const data = await call('sources', {});
       if (request !== sourceRequest) return;
@@ -458,7 +457,7 @@
               }}
               onWords={() => navigate('words')} />
             {#if !sourceData && error}
-              <Button variant="outline" onclick={() => void reloadSources(true)}>{t('retry')}</Button>
+              <Button variant="outline" onclick={() => { error = ''; void reloadSources(true); }}>{t('retry')}</Button>
             {/if}
           {:else if current === 'words'}
             <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
