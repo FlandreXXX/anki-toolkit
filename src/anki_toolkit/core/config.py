@@ -25,6 +25,7 @@ from anki_toolkit.core.errors import (
 )
 
 SCHEMA_VERSION: int = 1
+FREQUENCY_RULES = "frequency.rules"
 
 # Предел размера файла конфигурации: защита от чтения гигантского файла целиком.
 MAX_CONFIG_BYTES: int = 1024 * 1024
@@ -117,7 +118,7 @@ class FrequencyConfig:
 
 def _rule(raw: Any) -> FrequencyRule:
     invalid = ConfigValueError(
-        "Проверьте тип заметки, поля и префикс тега.", parameter="frequency.rules"
+        "Проверьте тип заметки, поля и префикс тега.", parameter=FREQUENCY_RULES
     )
     if not isinstance(raw, dict) or set(raw) != set(FrequencyRule.__dataclass_fields__):
         raise invalid
@@ -128,10 +129,7 @@ def _rule(raw: Any) -> FrequencyRule:
         if not isinstance(raw[key], str) or not raw[key].strip():
             raise invalid
     prefix = raw["prefix"]
-    if prefix is not None and (
-        not isinstance(prefix, str)
-        or not re.fullmatch(r"[^\s:\x00-\x1f]+(?:::[^\s:\x00-\x1f]+)*", prefix)
-    ):
+    if prefix is not None and not _tag_prefix(prefix):
         raise invalid
     if (
         (not fields and prefix is None)
@@ -150,13 +148,25 @@ def _rule(raw: Any) -> FrequencyRule:
     )
 
 
+def _tag_prefix(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    return all(
+        segment
+        and ":" not in segment
+        and segment.isprintable()
+        and not any(char.isspace() for char in segment)
+        for segment in value.split("::")
+    )
+
+
 def _frequency(data: Mapping[str, Any]) -> FrequencyConfig:
     rows = data["rules"]
     if not isinstance(rows, (list, tuple)):
-        raise ConfigValueError("Ожидался список правил.", parameter="frequency.rules")
+        raise ConfigValueError("Ожидался список правил.", parameter=FREQUENCY_RULES)
     rules = tuple(map(_rule, rows))
     if len({(r.collection, r.model) for r in rules}) != len(rules):
-        raise ConfigValueError("Правило для типа заметки уже есть.", parameter="frequency.rules")
+        raise ConfigValueError("Правило для типа заметки уже есть.", parameter=FREQUENCY_RULES)
     return FrequencyConfig(rules, _bool(data["overwrite"], "frequency.overwrite"))
 
 

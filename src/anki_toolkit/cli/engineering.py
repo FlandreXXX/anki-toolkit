@@ -112,8 +112,29 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
         return 0, result | {"count": len(entries)}
     drafts = _load_entries(args.input)
     existing = {e.key: e for e in entries}
-    existing_pairs = {key[:2] for key in existing}
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
+    changes, conflicts, replace = _transfer_plan(drafts, existing, allowed)
+    result.update(
+        add=len(changes) - len(replace),
+        replace=len(replace),
+        conflicts=conflicts[:32],
+        conflict_count=len(conflicts),
+        unchanged=len(drafts) - len(changes) - len(conflicts),
+    )
+    if conflicts:
+        return 5, result
+    if args.apply and changes:
+        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(replace))
+        result["applied"] = True
+    return 0, result
+
+
+def _transfer_plan(
+    drafts: list[UserEntry],
+    existing: dict[tuple[str, ...], UserEntry],
+    allowed: set[tuple[str, str]],
+) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]]]:
+    existing_pairs = {key[:2] for key in existing}
     seen = {entry.key for entry in drafts}
     seen_pairs = {key[:2] for key in seen}
     if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
@@ -131,19 +152,7 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
                 continue
             replace.add(key)
         changes.append(entry)
-    result.update(
-        add=len(changes) - len(replace),
-        replace=len(replace),
-        conflicts=conflicts[:32],
-        conflict_count=len(conflicts),
-        unchanged=len(seen) - len(changes) - len(conflicts),
-    )
-    if conflicts:
-        return 5, result
-    if args.apply and changes:
-        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(replace))
-        result["applied"] = True
-    return 0, result
+    return changes, conflicts, replace
 
 
 def requests(path: Path):

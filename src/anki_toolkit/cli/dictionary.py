@@ -15,6 +15,7 @@ from .arguments import local_path
 
 if TYPE_CHECKING:
     from anki_toolkit.dictionaries import DictionaryService
+    from anki_toolkit.dictionaries.user import UserEntry
 
 EXIT_NOT_FOUND = 3
 EXIT_UNAVAILABLE = 4
@@ -222,18 +223,32 @@ def _user_command(
     if action == "identify-contours":
         service.set_user_contour_semantics(args.sha256, args.semantics)
         return 0, {"status": "identified", "sha256": args.sha256, "semantics": args.semantics}
-    from anki_toolkit.dictionaries import DictionaryError, ErrorKind
-    from anki_toolkit.dictionaries.user import UserEntry, validated
-
     previous = None
     if action in {"edit", "remove"}:
-        key = UserEntry(args.term, args.reading, (), None, args.unit, args.pos, args.sublemma).key
-        previous = next((item for item in service.user_entries() if item.key == key), None)
+        previous = _previous_entry(args, service)
         if previous is None:
             return EXIT_NOT_FOUND, {"status": "not_found"}
         if action == "remove":
             service.remove_user_entry(previous)
             return 0, {"status": "removed", "entry": asdict(previous)}
+    draft = _user_draft(args, previous)
+    if action == "preview":
+        return 0, _user_preview(draft)
+    entry = service.save_user_entries((draft,), previous=previous)[0]
+    return 0, {"status": "saved", "entry": asdict(entry)}
+
+
+def _previous_entry(args: argparse.Namespace, service: "DictionaryService") -> "UserEntry | None":
+    from anki_toolkit.dictionaries.user import UserEntry
+
+    key = UserEntry(args.term, args.reading, (), None, args.unit, args.pos, args.sublemma).key
+    return next((item for item in service.user_entries() if item.key == key), None)
+
+
+def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "UserEntry":
+    from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+    from anki_toolkit.dictionaries.user import validated
+
     positions = tuple(
         int(item) if re.fullmatch(r"\d{1,9}", item, re.ASCII) else item
         for item in (args.position or [])
@@ -245,7 +260,7 @@ def _user_command(
         if frequency is None and not args.clear_frequency:
             frequency = previous.frequency
     try:
-        draft = validated(
+        return validated(
             args.new_term if previous and args.new_term is not None else args.term,
             args.new_reading if previous and args.new_reading is not None else args.reading,
             positions,
@@ -256,17 +271,17 @@ def _user_command(
         )
     except ValueError as error:
         raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
-    if action == "preview":
-        from anki_toolkit.modules.pitch_accent import interpret, segment_morae
 
-        morae = segment_morae(normalize_kana_width(draft.reading)) if positions else ()
-        return 0, {
-            "entry": asdict(draft),
-            "morae": [asdict(mora) for mora in morae],
-            "contours": [asdict(interpret(item, len(morae))) for item in draft.positions],
-        }
-    entry = service.save_user_entries((draft,), previous=previous)[0]
-    return 0, {"status": "saved", "entry": asdict(entry)}
+
+def _user_preview(draft: "UserEntry") -> dict[str, Any]:
+    from anki_toolkit.modules.pitch_accent import interpret, segment_morae
+
+    morae = segment_morae(normalize_kana_width(draft.reading)) if draft.positions else ()
+    return {
+        "entry": asdict(draft),
+        "morae": [asdict(mora) for mora in morae],
+        "contours": [asdict(interpret(item, len(morae))) for item in draft.positions],
+    }
 
 
 def error_code(kind: str | None) -> int:

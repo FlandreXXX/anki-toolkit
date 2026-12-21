@@ -772,20 +772,29 @@ class Analyzer:
             )
         matches = []
         for identity, value in records:
-            if not _matches(identity, request):
-                continue
-            if options:
-                applicable = [
-                    i
-                    for i in options
-                    if (not identity.reading or i.reading == identity.reading)
-                    and (not identity.pos or i.pos == identity.pos)
-                    and (not identity.sublemma or i.sublemma == identity.sublemma)
-                ]
-                if applicable != selected or len(applicable) != 1:
-                    continue
-            matches.append((identity, value))
+            if self._record_applies(identity, request, options, selected):
+                matches.append((identity, value))
         return _personal(result, matches) if matches else result
+
+    def _record_applies(
+        self,
+        identity: Identity,
+        request: Request,
+        options: tuple[Identity, ...],
+        selected: list[Identity],
+    ) -> bool:
+        if not _matches(identity, request):
+            return False
+        if not options:
+            return True
+        applicable = [
+            i
+            for i in options
+            if (not identity.reading or i.reading == identity.reading)
+            and (not identity.pos or i.pos == identity.pos)
+            and (not identity.sublemma or i.sublemma == identity.sublemma)
+        ]
+        return applicable == selected and len(applicable) == 1
 
     def _expression(self, result: Result) -> Result:
         item = self.view.sources.get("tatoeba-jpn")

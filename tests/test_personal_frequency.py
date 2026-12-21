@@ -2,9 +2,13 @@
 
 import bz2
 import json
+from contextlib import nullcontext
+from dataclasses import dataclass
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from zipfile import ZipFile
 
 import pytest
@@ -19,6 +23,14 @@ from anki_toolkit.dictionaries.user import UserArchive, UserEntry, validated
 from anki_toolkit.modules.frequency import Analyzer, Request
 
 from .test_frequency_analysis import install
+
+
+def _wheel(files: dict[str, bytes]) -> bytes:
+    raw = BytesIO()
+    with ZipFile(raw, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return raw.getvalue()
 
 
 def test_personal_priority(tmp_path, monkeypatch):
@@ -181,8 +193,10 @@ def test_explicit_property_removal_keeps_the_other():
     accent_only = validated(combined.term, combined.reading, combined.positions)
     assert combined.key == frequency_only.key
     assert accent_only.key == combined.pair
-    assert frequency_only.frequency == 0 and not frequency_only.positions
-    assert accent_only.frequency is None and accent_only.positions == (0,)
+    assert frequency_only.frequency == 0
+    assert not frequency_only.positions
+    assert accent_only.frequency is None
+    assert accent_only.positions == (0,)
     with pytest.raises(ValueError):
         validated("記憶", "きおく", (), None)
     with pytest.raises(ValueError):
@@ -321,3 +335,121 @@ def test_morphology_errors_are_typed(tmp_path, monkeypatch):
         morphology._load(tmp_path / "target")
     assert conflict.value.kind == ErrorKind.CONFLICT
     assert conflict.value.location == "sudachi"
+
+
+def test_morphology_platform_and_root(tmp_path, monkeypatch):
+    from anki_toolkit.anki import morphology
+
+    for system, machine, expected in (
+        ("win32", "AMD64", "win32"),
+        ("darwin", "arm64", "darwin"),
+        ("linux", "aarch64", "aarch64"),
+        ("linux", "x86_64", "x86_64"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(morphology.sys, "platform", system)
+            patch.setattr(morphology.platform, "machine", lambda machine=machine: machine)
+            assert morphology._platform() == expected
+    monkeypatch.setattr(morphology, "_platform", lambda: "win32")
+    assert morphology._root().name.endswith("-win32")
+
+    root = tmp_path / "sudachi"
+    monkeypatch.setattr(morphology, "_root", lambda: root)
+    assert not morphology.installed()
+    (root / "sudachidict_core" / "resources").mkdir(parents=True)
+    (root / "sudachidict_core" / "resources" / "system.dic").write_bytes(b"dic")
+    assert morphology.installed()
+
+
+def test_morphology_install_and_integrity(tmp_path, monkeypatch):
+    from anki_toolkit.anki import morphology
+    from anki_toolkit.dictionaries import ErrorKind
+
+    raw = _wheel({"sudachidict_core/resources/system.dic": b"dic"})
+    wheels = {
+        "test": ("https://example.invalid/wheel.whl", sha256(raw).hexdigest(), len(raw)),
+        "core": ("https://example.invalid/wheel.whl", sha256(raw).hexdigest(), len(raw)),
+    }
+
+    class Transport:
+        def fetch(self, url, output, size, operation):
+            assert url == "https://example.invalid/wheel.whl"
+            assert size == len(raw)
+            operation.check()
+            output.write(raw)
+
+    target = tmp_path / "target"
+    monkeypatch.setattr(morphology, "_WHEELS", wheels)
+    monkeypatch.setattr(morphology, "_platform", lambda: "test")
+    monkeypatch.setattr(morphology, "_root", lambda: target)
+    monkeypatch.setattr(morphology, "PublicTransport", Transport)
+    morphology.install(Operation())
+    assert (target / "sudachidict_core" / "resources" / "system.dic").read_bytes() == b"dic"
+    morphology.install(Operation())
+    assert target.is_dir()
+
+    broken = dict(wheels)
+    broken["test"] = (wheels["test"][0], "0" * 64, len(raw))
+    monkeypatch.setattr(morphology, "_WHEELS", broken)
+    with pytest.raises(DictionaryError) as error:
+        morphology.install(Operation())
+    assert error.value.kind == ErrorKind.INTEGRITY
+
+
+def test_morphology_load_and_analyze(tmp_path, monkeypatch):
+    from anki_toolkit.anki import morphology
+    from anki_toolkit.dictionaries import ErrorKind
+    from anki_toolkit.modules import frequency
+
+    monkeypatch.delitem(morphology.sys.modules, "sudachipy", raising=False)
+    monkeypatch.delitem(morphology.sys.modules, "sudachidict_core", raising=False)
+    imported = []
+    monkeypatch.setattr(morphology, "import_module", imported.append)
+    root = tmp_path / "load"
+    root.mkdir()
+    path = list(morphology.sys.path)
+    morphology._load(root)
+    assert imported == ["sudachipy", "sudachidict_core"]
+    assert morphology.sys.path == path
+
+    with pytest.raises(ValueError):
+        morphology.analyze(cast(DictionaryService, None), {}, Operation())
+    monkeypatch.setattr(morphology, "_root", lambda: tmp_path / "missing")
+    with pytest.raises(DictionaryError) as missing:
+        morphology.analyze(
+            cast(DictionaryService, SimpleNamespace()), {"text": "記憶"}, Operation()
+        )
+    assert missing.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+
+    root = tmp_path / "installed"
+    root.mkdir()
+    monkeypatch.setattr(morphology, "_root", lambda: root)
+
+    def fail(_root):
+        raise ImportError
+
+    monkeypatch.setattr(morphology, "_load", fail)
+    with pytest.raises(DictionaryError) as broken:
+        morphology.analyze(
+            cast(DictionaryService, SimpleNamespace()), {"text": "記憶"}, Operation()
+        )
+    assert broken.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+
+    @dataclass
+    class Result:
+        status: str
+
+    class FakeAnalyzer:
+        def __init__(self, view, operation, versions):
+            assert versions == ("0.7.0", "20261015")
+
+        def analyze(self, request):
+            assert request.text == "記憶"
+            return Result("complete")
+
+    monkeypatch.setattr(morphology, "_load", lambda _root: None)
+    monkeypatch.setattr(frequency, "Analyzer", FakeAnalyzer)
+    service = SimpleNamespace(frequency_snapshot=lambda: nullcontext(object()))
+    assert morphology.analyze(cast(DictionaryService, service), {"text": "記憶"}, Operation()) == {
+        "status": "complete"
+    }

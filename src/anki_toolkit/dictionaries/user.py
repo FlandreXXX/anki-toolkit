@@ -85,6 +85,21 @@ def _validate(
 ) -> UserEntry:
     if not (isinstance(term, str) and isinstance(reading, str) and isinstance(positions, tuple)):
         raise ValueError("Запись имеет неверный формат.")
+    _validate_values(frequency, unit, reading, positions, pos, sublemma)
+    _validate_presence(term, reading, frequency, positions, pos, sublemma)
+    if reading or positions:
+        term, reading = _normalized(term, reading, positions, semantics)
+    return UserEntry(term.strip(), reading, positions, frequency, unit, pos, sublemma)
+
+
+def _validate_values(
+    frequency: int | None,
+    unit: str,
+    reading: str,
+    positions: tuple[int | str, ...],
+    pos: str | None,
+    sublemma: str | None,
+) -> None:
     if frequency is not None and (type(frequency) is not int or not 0 <= frequency <= 100):
         raise ValueError("Укажите целую частотность от 0 до 100.")
     if unit not in ("word", "expression") or (
@@ -97,17 +112,33 @@ def _validate(
         if v is not None
     ):
         raise ValueError("Проверьте часть речи и подтип леммы.")
+
+
+def _validate_presence(
+    term: str,
+    reading: str,
+    frequency: int | None,
+    positions: tuple[int | str, ...],
+    pos: str | None,
+    sublemma: str | None,
+) -> None:
     if frequency is None and (not positions or pos or sublemma):
         raise ValueError("Укажите хотя бы один тональный вариант.")
     if frequency is not None and (not usable_text(term) or len(term) > 512 or len(reading) > 512):
         raise ValueError("Проверьте написание и чтение.")
-    if reading or positions:
-        pair = parse_input(f"{reading}{{{term}}}")
-        moras = segment_morae(pair.display_reading)
-        if positions:
-            validate_positions(positions, moras, semantics)
-        term, reading = pair.term, pair.reading
-    return UserEntry(term.strip(), reading, positions, frequency, unit, pos, sublemma)
+
+
+def _normalized(
+    term: str,
+    reading: str,
+    positions: tuple[int | str, ...],
+    semantics: ContourSemantics,
+) -> tuple[str, str]:
+    pair = parse_input(f"{reading}{{{term}}}")
+    moras = segment_morae(pair.display_reading)
+    if positions:
+        validate_positions(positions, moras, semantics)
+    return pair.term, pair.reading
 
 
 def check_accents(entries: tuple[UserEntry, ...]) -> None:

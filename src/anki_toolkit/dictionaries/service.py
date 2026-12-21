@@ -943,24 +943,8 @@ class DictionaryService:
         current, entries = self.user_entries_snapshot()
         if expected is not None and (current, entries) != expected:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок изменился.")
-        indexed = {item.key: item for item in entries}
-        if replacements and (expected is None or previous is not None):
-            raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
-        if not replacements <= indexed.keys() & {item.key for item in additions}:
-            raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
-        for key in replacements:
-            del indexed[key]
-        if previous is not None and indexed.pop(previous.key, None) != previous:
-            raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
-        for entry in additions:
-            if entry.key in indexed:
-                raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
-            indexed[entry.key] = entry
-        try:
-            user.check_accents(tuple(indexed.values()))
-        except ValueError as error:
-            raise DictionaryError(ErrorKind.CONFLICT, str(error)) from error
-        self._save_user_entries(current, tuple(indexed.values()))
+        merged = _merge_user_entries(entries, additions, previous, replacements, expected)
+        self._save_user_entries(current, tuple(merged.values()))
         return additions
 
     def remove_user_entry(self, entry: user.UserEntry) -> None:
@@ -1596,3 +1580,30 @@ def _validated_drafts(drafts: Iterable[user.UserEntry]) -> tuple[user.UserEntry,
         return tuple(user.validated(**asdict(draft)) for draft in drafts)
     except ValueError as error:
         raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+
+
+def _merge_user_entries(
+    entries: tuple[user.UserEntry, ...],
+    additions: tuple[user.UserEntry, ...],
+    previous: user.UserEntry | None,
+    replacements: frozenset[tuple[str, ...]],
+    expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None,
+) -> dict[tuple[str, ...], user.UserEntry]:
+    indexed = {item.key: item for item in entries}
+    if replacements and (expected is None or previous is not None):
+        raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
+    if not replacements <= indexed.keys() & {item.key for item in additions}:
+        raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
+    for key in replacements:
+        del indexed[key]
+    if previous is not None and indexed.pop(previous.key, None) != previous:
+        raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
+    for entry in additions:
+        if entry.key in indexed:
+            raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
+        indexed[entry.key] = entry
+    try:
+        user.check_accents(tuple(indexed.values()))
+    except ValueError as error:
+        raise DictionaryError(ErrorKind.CONFLICT, str(error)) from error
+    return indexed

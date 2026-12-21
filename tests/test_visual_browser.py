@@ -1863,7 +1863,8 @@ def test_frequency_only_entry_create_edit_and_list(
     page.get_by_role("button", name="Сохранить запись").click()
     expect(page.locator("tbody tr").filter(has_text="学校").locator("td").nth(2)).to_have_text("28")
     entry = transport.model.service.user_entries()[0]
-    assert entry.frequency == 28 and entry.positions == ()
+    assert entry.frequency == 28
+    assert entry.positions == ()
 
     transport.model.service.save_user_entries(
         [validated("眉毛", "まゆげ", ("HLL",)), validated("客", "きゃく", (1,), 50)]

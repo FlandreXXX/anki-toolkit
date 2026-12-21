@@ -236,11 +236,7 @@ class UiModel:
             case "existing":
                 return self.existing(text(args.get("term")), text(args.get("reading")))
             case "saveEntry":
-                draft = entry(args.get("entry"))
-                previous = entry(args["previous"]) if args.get("previous") is not None else None
-                saved = self.service.save_user_entries((draft,), previous=previous)[0]
-                self.invalidate_entries()
-                return entry_view(saved)
+                return self._save_entry(args)
             case "removeEntry":
                 self.service.remove_user_entry(entry(args.get("entry")))
                 self.invalidate_entries()
@@ -263,23 +259,7 @@ class UiModel:
                     trace.event("pitch", "result", view["status"], source="anki")
                 return view
             case "priority":
-                order = args.get("order")
-                if not isinstance(order, list):
-                    raise ValueError("Передайте порядок установленных словарей.")
-                ids = tuple(source_id(item) for item in order)
-                installed = self.service.list()
-                visible = [
-                    i.source.id for i in installed if i.source.format not in ("ninjal", "tatoeba")
-                ]
-                if sorted(visible) != sorted(ids):
-                    raise ValueError("Проверьте порядок словарей.")
-                values = iter(ids)
-                self.service.priority(
-                    tuple(
-                        next(values) if i.source.id in visible else i.source.id for i in installed
-                    )
-                )
-                return ids
+                return self._priority(args.get("order"))
             case "check":
                 identifier = args.get("id")
                 return [
@@ -302,19 +282,43 @@ class UiModel:
             case "rebuild":
                 return asdict(self.service.rebuild(source_id(args.get("id")), operation=operation))
             case "update":
-                replace = args.get("replace", False)
-                if type(replace) is not bool:
-                    raise ValueError("Недопустимый режим обновления.")
-                return asdict(
-                    self.service.update(
-                        source_id(args.get("id")),
-                        operation=operation,
-                        replace_same_revision=replace,
-                    )
-                )
+                return self._update(args, operation)
             case "removeSource":
                 removed = self.service.remove(source_id(args.get("id")))
                 self.invalidate_entries()
                 return asdict(removed)
             case _:
                 raise ValueError("Неизвестная операция.")
+
+    def _save_entry(self, args: dict[str, Any]) -> dict[str, Any]:
+        draft = entry(args.get("entry"))
+        previous = entry(args["previous"]) if args.get("previous") is not None else None
+        saved = self.service.save_user_entries((draft,), previous=previous)[0]
+        self.invalidate_entries()
+        return entry_view(saved)
+
+    def _priority(self, order: object) -> tuple[str, ...]:
+        if not isinstance(order, list):
+            raise ValueError("Передайте порядок установленных словарей.")
+        ids = tuple(source_id(item) for item in order)
+        installed = self.service.list()
+        visible = [i.source.id for i in installed if i.source.format not in ("ninjal", "tatoeba")]
+        if sorted(visible) != sorted(ids):
+            raise ValueError("Проверьте порядок словарей.")
+        values = iter(ids)
+        self.service.priority(
+            tuple(next(values) if i.source.id in visible else i.source.id for i in installed)
+        )
+        return ids
+
+    def _update(self, args: dict[str, Any], operation: Operation) -> dict[str, Any]:
+        replace = args.get("replace", False)
+        if type(replace) is not bool:
+            raise ValueError("Недопустимый режим обновления.")
+        return asdict(
+            self.service.update(
+                source_id(args.get("id")),
+                operation=operation,
+                replace_same_revision=replace,
+            )
+        )
