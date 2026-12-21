@@ -270,6 +270,7 @@
     operation = { id: task.id, label, cancellable };
     progress = null;
     error = notice = '';
+    let failure: string | null = null;
     try {
       const result = success(await task.result);
       if (operation) operation.cancellable = false;
@@ -280,11 +281,13 @@
       if (!closing) await reloadSources();
     } catch (reason) {
       if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
-      else error = message(reason);
-      if (!closing) await reloadSources();
+      else failure = message(reason);
+      finishOperation(task.id);
+      if (!closing) await reloadSources(true);
     } finally {
       finishOperation(task.id);
     }
+    if (failure !== null) error = failure;
   }
 
   function sourceAction(action: SourceAction, id: string, replace = false, expected: string | null = null) {

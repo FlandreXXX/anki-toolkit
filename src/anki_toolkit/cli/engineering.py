@@ -139,9 +139,10 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     existing = {e.key: e for e in entries}
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
     changes, conflicts, replace, remove = _transfer_plan(drafts, existing, allowed)
+    removed = replace | remove
     result.update(
-        add=len(changes) - len(replace) - len(remove),
-        replace=len(replace) + len(remove),
+        add=len(changes) - len(removed),
+        replace=len(removed),
         conflicts=conflicts[:32],
         conflict_count=len(conflicts),
         unchanged=len(drafts) - len(changes) - len(conflicts),
@@ -149,9 +150,7 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     if conflicts:
         return 5, result
     if args.apply and changes:
-        service.save_user_entries(
-            changes, expected=snapshot, replacements=frozenset(replace | remove)
-        )
+        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(removed))
         result["applied"] = True
     return 0, result
 
@@ -179,12 +178,16 @@ def _transfer_plan(
                 conflicts.append(i)
                 continue
             replace.add(key)
-        elif entry.positions and entry.pair in allowed:
-            remove.update(
+        elif entry.positions:
+            collided = {
                 existing_key
                 for existing_key, current in existing.items()
                 if current.positions and current.pair == entry.pair
-            )
+            }
+            if collided and entry.pair not in allowed:
+                conflicts.append(i)
+                continue
+            remove.update(collided)
         changes.append(entry)
     result = {key: entry for key, entry in existing.items() if key not in replace | remove}
     result.update({entry.key: entry for entry in changes})

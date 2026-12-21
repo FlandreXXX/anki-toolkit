@@ -69,7 +69,9 @@ def test_transfer(tmp_path: Path) -> None:
     assert target.user_entries() == (first, other)
 
 
-def test_transfer_plan_limits_accent_conflicts_and_pair_replacement(tmp_path: Path) -> None:
+def test_transfer_plan_limits_accent_conflicts_and_pair_replacement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     db = tmp_path / "data"
     service = DictionaryService(db)
     service.save_user_entries([UserEntry("雨", "あめ", (1,), 10, pos="名詞")])
@@ -106,9 +108,60 @@ def test_transfer_plan_limits_accent_conflicts_and_pair_replacement(tmp_path: Pa
         "--json",
     ]
     assert main(args) == 5
+    report = json.loads(capsys.readouterr().out)
+    assert report["conflicts"] == [0]
+    assert report["conflict_count"] == 1
     assert service.user_entries() == before
     assert main([*args, "--apply", "--replace", "雨", "あめ"]) == 0
     assert service.user_entries() == (UserEntry("雨", "あめ", (1,), 20, pos="動詞"),)
+
+
+def test_transfer_plan_counts_pair_replacement_once(tmp_path: Path, capsys) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    service.save_user_entries([UserEntry("雨", "あめ", (1,))])
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {"term": "雨", "reading": "あめ", "positions": [], "frequency": 10},
+                    {
+                        "term": "雨",
+                        "reading": "あめ",
+                        "positions": [1],
+                        "frequency": 20,
+                        "pos": "名詞",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--replace",
+        "雨",
+        "あめ",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["add"] == 1
+    assert report["replace"] == 1
+    assert main([*args, "--apply"]) == 0
+    assert service.user_entries() == (
+        UserEntry("雨", "あめ", (), 10),
+        UserEntry("雨", "あめ", (1,), 20, pos="名詞"),
+    )
 
 
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

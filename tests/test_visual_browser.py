@@ -741,6 +741,36 @@ def test_failed_corpus_replacement_reloads_sources(
     expect(page.get_by_text("Истекло время загрузки.")).to_be_visible()
 
 
+def test_failed_install_keeps_primary_error_when_sources_fail(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    page, transport = visual_page
+    corpus = tmp_path / "jpn.tsv"
+    corpus.write_text("1\tjpn\t雪が降る。\n", encoding="utf8")
+    transport.model.service.import_archive(corpus, source_id="tatoeba-jpn")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      let failed = false;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'install') failed = true;
+        if (request.action === 'sources' && failed) {
+          receive({ok: false, error: {kind: 'unexpected', message: 'Источники недоступны'}});
+          return;
+        }
+        return send(request, receive);
+      };
+    }""")
+    row = page.locator(".source-row").filter(has_text="Tatoeba 日本語")
+    row.get_by_role("button", name="Действия: Tatoeba 日本語").click()
+    page.get_by_role("menuitem", name="Скачать и установить").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Скачать и установить").click()
+    expect(page.get_by_text("Истекло время загрузки.")).to_be_visible()
+    expect(page.get_by_text("Источники недоступны")).to_have_count(0)
+
+
 def test_late_automatic_claim_does_not_start_a_check(
     visual_page: tuple[Page, Transport], tmp_path: Path
 ) -> None:
