@@ -170,24 +170,14 @@ def _transfer_plan(
     replace = set()
     remove = set()
     for i, entry in enumerate(drafts):
-        key = entry.key
-        if existing.get(key) == entry:
+        if existing.get(entry.key) == entry:
             continue
-        if key in existing:
-            if key not in allowed and key[:2] not in allowed:
-                conflicts.append(i)
-                continue
-            replace.add(key)
-        elif entry.positions:
-            collided = {
-                existing_key
-                for existing_key, current in existing.items()
-                if current.positions and current.pair == entry.pair
-            }
-            if collided and entry.pair not in allowed:
-                conflicts.append(i)
-                continue
-            remove.update(collided)
+        added, removed, conflict = _entry_change(entry, existing, allowed)
+        if conflict:
+            conflicts.append(i)
+            continue
+        replace.update(added)
+        remove.update(removed)
         changes.append(entry)
     result = {key: entry for key, entry in existing.items() if key not in replace | remove}
     result.update({entry.key: entry for entry in changes})
@@ -196,6 +186,28 @@ def _transfer_plan(
     except ValueError as error:
         raise InvalidInput from error
     return changes, conflicts, replace, remove
+
+
+def _entry_change(
+    entry: UserEntry,
+    existing: dict[tuple[str, ...], UserEntry],
+    allowed: set[tuple[str, str]],
+) -> tuple[set[tuple[str, ...]], set[tuple[str, ...]], bool]:
+    key = entry.key
+    if key in existing:
+        if key not in allowed and entry.pair not in allowed:
+            return set(), set(), True
+        return {key}, set(), False
+    if not entry.positions:
+        return set(), set(), False
+    collided = {
+        existing_key
+        for existing_key, current in existing.items()
+        if current.positions and current.pair == entry.pair
+    }
+    if collided and entry.pair not in allowed:
+        return set(), set(), True
+    return set(), collided, False
 
 
 def requests(path: Path):
