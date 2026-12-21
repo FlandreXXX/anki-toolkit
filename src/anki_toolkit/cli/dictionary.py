@@ -249,6 +249,24 @@ def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "User
     from anki_toolkit.dictionaries import DictionaryError, ErrorKind
     from anki_toolkit.dictionaries.user import validated
 
+    term, reading, positions, frequency = _draft_values(args, previous)
+    try:
+        return validated(
+            term,
+            reading,
+            positions,
+            frequency,
+            args.unit,
+            args.pos if frequency is not None else None,
+            args.sublemma if frequency is not None else None,
+        )
+    except ValueError as error:
+        raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+
+
+def _draft_values(
+    args: argparse.Namespace, previous: "UserEntry | None"
+) -> tuple[str, str, tuple[int | str, ...], int | None]:
     positions = tuple(
         int(item) if re.fullmatch(r"\d{1,9}", item, re.ASCII) else item
         for item in (args.position or [])
@@ -259,18 +277,9 @@ def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "User
             positions = previous.positions
         if frequency is None and not args.clear_frequency:
             frequency = previous.frequency
-    try:
-        return validated(
-            args.new_term if previous and args.new_term is not None else args.term,
-            args.new_reading if previous and args.new_reading is not None else args.reading,
-            positions,
-            frequency,
-            args.unit,
-            args.pos if frequency is not None else None,
-            args.sublemma if frequency is not None else None,
-        )
-    except ValueError as error:
-        raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+    term = args.new_term if previous and args.new_term is not None else args.term
+    reading = args.new_reading if previous and args.new_reading is not None else args.reading
+    return term, reading, positions, frequency
 
 
 def _user_preview(draft: "UserEntry") -> dict[str, Any]:

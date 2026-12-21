@@ -1847,7 +1847,7 @@ def test_frequency_only_entry_create_edit_and_list(
 
     page, transport = visual_page
     page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
-    page.get_by_role("button", name="Добавить слово").click()
+    page.get_by_role("button", name="Добавить слово").first.click()
     page.locator("form input[lang=ja]").first.fill("学校")
     page.locator("form input[type=number]").fill("0")
     page.get_by_role("button", name="Сохранить запись").click()
