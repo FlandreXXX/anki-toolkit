@@ -470,8 +470,10 @@ def test_user_archive_rejects_unknown_entry_fields():
             ],
         },
     ):
+        raw = BytesIO(json.dumps(payload).encode("utf8"))
+        operation = Operation()
         with pytest.raises(DictionaryError) as error:
-            UserArchive(BytesIO(json.dumps(payload).encode("utf8")), Operation(), "current")
+            UserArchive(raw, operation, "current")
         assert error.value.kind == ErrorKind.INVALID_ARCHIVE
 
 
