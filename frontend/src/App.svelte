@@ -145,9 +145,10 @@
     if (focus) void tick().then(() => { if (content) { content.scrollTop = 0; content.focus(); } });
   }
 
-  async function reloadSources(automatic = false) {
+  async function reloadSources(automatic = false, keepError = false) {
     const request = ++sourceRequest;
     const check = checkRequest;
+    if (!keepError) error = '';
     try {
       const data = await call('sources', {});
       if (request !== sourceRequest) return;
@@ -158,7 +159,7 @@
         && data.sources.some((item) => item.revision && item.channel !== 'local')
         && await call('claimCheck', {}) && canCheck()) void checkUpdates();
     } catch (reason) {
-      if (request === sourceRequest && check === checkRequest && current === 'dictionaries' && !error) error = message(reason);
+      if (request === sourceRequest && check === checkRequest && current === 'dictionaries' && !keepError) error = message(reason);
     }
   }
 
@@ -282,7 +283,7 @@
       if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
       else error = message(reason);
       finishOperation(task.id);
-      if (!closing) await reloadSources(true);
+      if (!closing) await reloadSources(true, true);
     } finally {
       finishOperation(task.id);
     }
