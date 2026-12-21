@@ -158,7 +158,7 @@
         && data.sources.some((item) => item.revision && item.channel !== 'local')
         && await call('claimCheck', {}) && canCheck()) void checkUpdates();
     } catch (reason) {
-      if (request === sourceRequest && check === checkRequest && current === 'dictionaries') error = message(reason);
+      if (request === sourceRequest && check === checkRequest && current === 'dictionaries' && !error) error = message(reason);
     }
   }
 
@@ -270,7 +270,6 @@
     operation = { id: task.id, label, cancellable };
     progress = null;
     error = notice = '';
-    let failure: string | null = null;
     try {
       const result = success(await task.result);
       if (operation) operation.cancellable = false;
@@ -281,13 +280,12 @@
       if (!closing) await reloadSources();
     } catch (reason) {
       if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
-      else failure = message(reason);
+      else error = message(reason);
       finishOperation(task.id);
       if (!closing) await reloadSources(true);
     } finally {
       finishOperation(task.id);
     }
-    if (failure !== null) error = failure;
   }
 
   function sourceAction(action: SourceAction, id: string, replace = false, expected: string | null = null) {

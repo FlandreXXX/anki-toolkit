@@ -164,6 +164,53 @@ def test_transfer_plan_counts_pair_replacement_once(tmp_path: Path, capsys) -> N
     )
 
 
+def test_transfer_plan_does_not_remove_unchanged_accent_for_incoming_duplicate(
+    tmp_path: Path, capsys
+) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    saved = UserEntry("雨", "あめ", (1,))
+    service.save_user_entries([saved])
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {"term": "雨", "reading": "あめ", "positions": [1]},
+                    {
+                        "term": "雨",
+                        "reading": "あめ",
+                        "positions": [1],
+                        "frequency": 20,
+                        "pos": "名詞",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--apply",
+        "--replace",
+        "雨",
+        "あめ",
+    ]
+    assert main(args) == 5
+    report = json.loads(capsys.readouterr().out)
+    assert report["conflicts"] == [1]
+    assert service.user_entries() == (saved,)
+
+
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db = tmp_path / "data"
     DictionaryService(db).save_user_entries([UserEntry("雨", "あめ", (1,))])

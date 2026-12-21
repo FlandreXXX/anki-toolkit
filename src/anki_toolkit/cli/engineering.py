@@ -169,7 +169,13 @@ def _transfer_plan(
     conflicts = []
     replace = set()
     remove = set()
+    accents = set()
     for i, entry in enumerate(drafts):
+        if entry.positions:
+            if entry.pair in accents:
+                conflicts.append(i)
+                continue
+            accents.add(entry.pair)
         if existing.get(entry.key) == entry:
             continue
         added, removed, conflict = _entry_change(entry, existing, allowed)
