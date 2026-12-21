@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from threading import Thread
 from types import SimpleNamespace
 from typing import cast
 from zipfile import ZipFile
@@ -18,7 +19,7 @@ from anki_toolkit.anki.ui_model import UiModel
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.errors import ConfigUnknownKeyError, ConfigValueError
-from anki_toolkit.dictionaries import DictionaryError, DictionaryService, Operation
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind, Operation
 from anki_toolkit.dictionaries.frequency import unpack
 from anki_toolkit.dictionaries.user import UserArchive, UserEntry, archive_document, validated
 from anki_toolkit.modules.frequency import Analyzer, Request
@@ -338,6 +339,28 @@ def test_personal_identity_requires_a_single_applicable_record(tmp_path, monkeyp
         assert Analyzer(view).analyze(Request("端", reading="はし")).automatic
 
 
+def test_personal_records_cover_phrases_punctuation_and_lemmas(tmp_path: Path):
+    service = DictionaryService(tmp_path)
+    service.save_user_entries(
+        [
+            validated("電源を切る", "でんげんをきる", (0,), 42),
+            validated("雪が降る。", "", (), 35, unit="expression"),
+            validated("食べた", "たべた", (), 10, pos="名詞"),
+            validated("食べる", "たべる", (), 20),
+        ]
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for request in (
+            Request("電源を切る"),
+            Request("電源を切る", unit="word"),
+        ):
+            result = analyzer.analyze(request)
+            assert (result.status, result.score) == ("personal", 42)
+        assert analyzer.analyze(Request("雪が降る。")).score == 35
+        assert analyzer.analyze(Request("食べた")).score == 20
+
+
 def test_personal_frequency_survives_restart_and_legacy_archive_loads(tmp_path):
     service = DictionaryService(tmp_path)
     saved = service.save_user_entries(
@@ -474,6 +497,32 @@ def test_morphology_errors_are_typed(tmp_path, monkeypatch):
     assert conflict.value.location == "sudachi"
 
 
+def test_morphology_analyze_waits_for_install_lock(tmp_path, monkeypatch):
+    from anki_toolkit.anki import morphology
+
+    monkeypatch.setattr(morphology, "_root", lambda: tmp_path / "missing")
+    errors = []
+
+    def run():
+        try:
+            morphology.analyze(
+                cast(DictionaryService, SimpleNamespace()), {"text": "記憶"}, Operation()
+            )
+        except Exception as error:
+            errors.append(error)
+
+    assert morphology._LOCK.acquire(timeout=1)
+    thread = Thread(target=run)
+    thread.start()
+    try:
+        thread.join(0.1)
+        assert thread.is_alive()
+    finally:
+        morphology._LOCK.release()
+    thread.join(2)
+    assert errors and errors[0].kind == ErrorKind.STORAGE_UNAVAILABLE
+
+
 def test_morphology_platform_and_root(tmp_path, monkeypatch):
     from anki_toolkit.anki import morphology
 
@@ -531,6 +580,18 @@ def test_morphology_install_and_integrity(tmp_path, monkeypatch):
     with pytest.raises(DictionaryError) as error:
         morphology.install(Operation())
     assert error.value.kind == ErrorKind.INTEGRITY
+    monkeypatch.setattr(morphology, "_WHEELS", wheels)
+    original_rename = Path.rename
+
+    def fail_rename(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "rename", fail_rename)
+    with pytest.raises(DictionaryError) as locked:
+        morphology.install(Operation())
+    monkeypatch.setattr(Path, "rename", original_rename)
+    assert locked.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+    assert locked.value.location == "sudachi"
 
 
 def test_morphology_load_and_analyze(tmp_path, monkeypatch):

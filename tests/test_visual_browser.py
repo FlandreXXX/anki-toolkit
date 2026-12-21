@@ -715,6 +715,32 @@ def test_confirmed_replacement_wins_over_preflight_and_old_check(
     expect(row).not_to_contain_text("Проверяем обновления…")
 
 
+def test_failed_corpus_replacement_reloads_sources(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    page, transport = visual_page
+    corpus = tmp_path / "jpn.tsv"
+    corpus.write_text("1\tjpn\t雪が降る。\n", encoding="utf8")
+    transport.model.service.import_archive(corpus, source_id="tatoeba-jpn")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.sourceCalls = 0;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'sources') window.sourceCalls++;
+        return send(request, receive);
+      };
+    }""")
+    row = page.locator(".source-row").filter(has_text="Tatoeba 日本語")
+    row.get_by_role("button", name="Действия: Tatoeba 日本語").click()
+    page.get_by_role("menuitem", name="Скачать и установить").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Скачать и установить").click()
+    page.wait_for_function("window.sourceCalls >= 1")
+    expect(page.get_by_text("Истекло время загрузки.")).to_be_visible()
+
+
 def test_late_automatic_claim_does_not_start_a_check(
     visual_page: tuple[Page, Transport], tmp_path: Path
 ) -> None:
@@ -1757,6 +1783,9 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     dialog.get_by_label("Записывать в поля заметки").uncheck()
     dialog.get_by_label("Добавлять тег").check()
     dialog.get_by_label("Префикс тега").fill("Частота\u200b")
+    expect(dialog.get_by_role("button", name="Сохранить")).to_be_disabled()
+    expect(dialog).to_be_visible()
+    dialog.get_by_label("Префикс тега").fill("a:b")
     expect(dialog.get_by_role("button", name="Сохранить")).to_be_disabled()
     expect(dialog).to_be_visible()
     dialog.get_by_label("Префикс тега").fill("Частотность")

@@ -77,36 +77,43 @@ def installed() -> bool:
 
 def install(operation: Operation) -> None:
     root = _root()
-    root.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK, TemporaryDirectory(dir=root.parent) as temp:
-        stage = Path(temp) / "packages"
-        for key in (_platform(), "core"):
-            url, digest, size = _WHEELS[key]
-            with TemporaryFile("w+b") as output:
-                PublicTransport().fetch(url, output, size, operation)
-                output.seek(0)
-                checksum = sha256()
-                while chunk := output.read(1024 * 1024):
-                    operation.check()
-                    checksum.update(chunk)
-                if checksum.hexdigest() != digest:
-                    raise DictionaryError(
-                        ErrorKind.INTEGRITY, "SHA-256 компонента Sudachi не совпадает."
-                    )
-                with ZipFile(output) as wheel:
-                    for member in wheel.infolist():
+    try:
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with _LOCK, TemporaryDirectory(dir=root.parent) as temp:
+            stage = Path(temp) / "packages"
+            for key in (_platform(), "core"):
+                url, digest, size = _WHEELS[key]
+                with TemporaryFile("w+b") as output:
+                    PublicTransport().fetch(url, output, size, operation)
+                    output.seek(0)
+                    checksum = sha256()
+                    while chunk := output.read(1024 * 1024):
                         operation.check()
-                        wheel.extract(member, stage)
-        operation.check()
-        backup = Path(temp) / "old"
-        if root.exists():
-            root.rename(backup)
-        try:
-            stage.rename(root)
-        except OSError:
-            if backup.exists():
-                backup.rename(root)
-            raise
+                        checksum.update(chunk)
+                    if checksum.hexdigest() != digest:
+                        raise DictionaryError(
+                            ErrorKind.INTEGRITY, "SHA-256 компонента Sudachi не совпадает."
+                        )
+                    with ZipFile(output) as wheel:
+                        for member in wheel.infolist():
+                            operation.check()
+                            wheel.extract(member, stage)
+            operation.check()
+            backup = Path(temp) / "old"
+            if root.exists():
+                root.rename(backup)
+            try:
+                stage.rename(root)
+            except OSError:
+                if backup.exists():
+                    backup.rename(root)
+                raise
+    except OSError as error:
+        raise DictionaryError(
+            ErrorKind.STORAGE_UNAVAILABLE,
+            "Не удалось переустановить Sudachi. Перезапустите Anki и повторите.",
+            "sudachi",
+        ) from error
 
 
 def _load(root: Path) -> None:
@@ -129,13 +136,13 @@ def analyze(
 ) -> dict[str, Any]:
     if not {"text"} <= args.keys() <= {"text", "unit", "reading", "pos", "sublemma"}:
         raise ValueError("Проверьте параметры запроса.")
-    root = _root()
-    if not root.is_dir():
-        raise DictionaryError(
-            ErrorKind.STORAGE_UNAVAILABLE, "Установите компонент Sudachi.", "sudachi"
-        )
     with _LOCK:
         operation.check()
+        root = _root()
+        if not root.is_dir():
+            raise DictionaryError(
+                ErrorKind.STORAGE_UNAVAILABLE, "Установите компонент Sudachi.", "sudachi"
+            )
         try:
             _load(root)
             from anki_toolkit.modules.frequency import Analyzer, Request

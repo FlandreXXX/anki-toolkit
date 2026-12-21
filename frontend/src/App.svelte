@@ -281,6 +281,7 @@
     } catch (reason) {
       if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
       else error = message(reason);
+      if (!closing) await reloadSources();
     } finally {
       finishOperation(task.id);
     }

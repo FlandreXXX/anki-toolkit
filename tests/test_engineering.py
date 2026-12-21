@@ -69,7 +69,7 @@ def test_transfer(tmp_path: Path) -> None:
     assert target.user_entries() == (first, other)
 
 
-def test_transfer_plan_rejects_duplicate_accents_before_apply(tmp_path: Path) -> None:
+def test_transfer_plan_limits_accent_conflicts_and_pair_replacement(tmp_path: Path) -> None:
     db = tmp_path / "data"
     service = DictionaryService(db)
     service.save_user_entries([UserEntry("雨", "あめ", (1,), 10, pos="名詞")])
@@ -106,8 +106,9 @@ def test_transfer_plan_rejects_duplicate_accents_before_apply(tmp_path: Path) ->
         "--json",
     ]
     assert main(args) == 5
-    assert main([*args, "--apply", "--replace", "雨", "あめ"]) == 5
     assert service.user_entries() == before
+    assert main([*args, "--apply", "--replace", "雨", "あめ"]) == 0
+    assert service.user_entries() == (UserEntry("雨", "あめ", (1,), 20, pos="動詞"),)
 
 
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

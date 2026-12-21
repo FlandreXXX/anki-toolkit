@@ -26,7 +26,7 @@
   const rules = $derived(config.frequency.rules);
   const local = $derived(rules.filter(rule => rule.collection === context?.collection));
   const valid = $derived(selected && source && (fields || tag) && (!fields || targets.length)
-    && (!tag || /^[^\s\p{C}]+(?:::[^\s\p{C}]+)*$/u.test(prefix)));
+    && (!tag || /^[^\s\p{C}:]+(?:::[^\s\p{C}:]+)*$/u.test(prefix)));
   const stale = (rule: Rule) => !context?.types.some(item => item.model === rule.model
     && item.schema === rule.schema && item.name === rule.name);
   const available = (id: string) => (index >= 0 && rules[index]?.model === id)

@@ -138,10 +138,10 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     drafts = _load_entries(args.input)
     existing = {e.key: e for e in entries}
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
-    changes, conflicts, replace = _transfer_plan(drafts, existing, allowed)
+    changes, conflicts, replace, remove = _transfer_plan(drafts, existing, allowed)
     result.update(
-        add=len(changes) - len(replace),
-        replace=len(replace),
+        add=len(changes) - len(replace) - len(remove),
+        replace=len(replace) + len(remove),
         conflicts=conflicts[:32],
         conflict_count=len(conflicts),
         unchanged=len(drafts) - len(changes) - len(conflicts),
@@ -149,7 +149,9 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     if conflicts:
         return 5, result
     if args.apply and changes:
-        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(replace))
+        service.save_user_entries(
+            changes, expected=snapshot, replacements=frozenset(replace | remove)
+        )
         result["applied"] = True
     return 0, result
 
@@ -158,7 +160,7 @@ def _transfer_plan(
     drafts: list[UserEntry],
     existing: dict[tuple[str, ...], UserEntry],
     allowed: set[tuple[str, str]],
-) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]]]:
+) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]], set[tuple[str, ...]]]:
     existing_pairs = {key[:2] for key in existing}
     seen = {entry.key for entry in drafts}
     seen_pairs = {key[:2] for key in seen}
@@ -167,6 +169,7 @@ def _transfer_plan(
     changes: list[UserEntry] = []
     conflicts = []
     replace = set()
+    remove = set()
     for i, entry in enumerate(drafts):
         key = entry.key
         if existing.get(key) == entry:
@@ -176,14 +179,20 @@ def _transfer_plan(
                 conflicts.append(i)
                 continue
             replace.add(key)
+        elif entry.positions and entry.pair in allowed:
+            remove.update(
+                existing_key
+                for existing_key, current in existing.items()
+                if current.positions and current.pair == entry.pair
+            )
         changes.append(entry)
-    result = {key: entry for key, entry in existing.items() if key not in replace}
+    result = {key: entry for key, entry in existing.items() if key not in replace | remove}
     result.update({entry.key: entry for entry in changes})
     try:
         check_accents(tuple(result.values()))
     except ValueError as error:
         raise InvalidInput from error
-    return changes, conflicts, replace
+    return changes, conflicts, replace, remove
 
 
 def requests(path: Path):

@@ -724,6 +724,7 @@ class Analyzer:
             and all(m.part_of_speech()[0] == "助動詞" for m in parts[1:])
         )
         unit = request.unit
+        automatic = unit == "auto"
         if unit == "auto":
             unit = "word" if word else "expression"
         result = Result(
@@ -735,10 +736,10 @@ class Analyzer:
             "unresolved",
             "Недостаточно данных для разбора.",
         )
-        if not parts or any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts):
-            return result
         if unit == "word":
             if not word:
+                return self._override(result, key)
+            if any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts):
                 return result
             resolved = _word(self.view, self, result, parts[0])
             return self._override(resolved, term_key(parts[0].dictionary_form()))
@@ -746,16 +747,26 @@ class Analyzer:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Чтение, часть речи и подтип применимы к словам."
             )
-        if personal := self.personal.get((unit, key)):
+        if personal := self._personal_records(unit, key, automatic=automatic):
             return _personal(result, personal)
+        if not parts or any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts):
+            return result
         if len(parts) < 2 or any(m.is_oov() for m in parts):
             return result
         return self._expression(replace(result, reference="tatoeba-sudachi-a"))
 
+    def _personal_records(
+        self, unit: str, key: str, *, automatic: bool
+    ) -> list[tuple[Identity, int]]:
+        records = list(self.personal.get((unit, key), ()))
+        if automatic and unit == "expression":
+            records.extend(self.personal.get(("word", key), ()))
+        return records
+
     def _override(self, result: Result, lemma: str) -> Result:
-        records = self.personal.get(("word", result.normalized)) or self.personal.get(
-            ("word", lemma)
-        )
+        records = list(self.personal.get(("word", result.normalized), ()))
+        if lemma != result.normalized:
+            records.extend(self.personal.get(("word", lemma), ()))
         if not records or result.status == "ambiguous":
             return result
         options = result.candidates or tuple(

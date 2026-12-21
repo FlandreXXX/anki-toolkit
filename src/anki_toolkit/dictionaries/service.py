@@ -1631,7 +1631,7 @@ def _merge_user_entries(
     indexed = {item.key: item for item in entries}
     if replacements and (expected is None or previous is not None):
         raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
-    if not replacements <= indexed.keys() & {item.key for item in additions}:
+    if not replacements <= indexed.keys():
         raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
     for key in replacements:
         del indexed[key]
