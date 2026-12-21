@@ -165,6 +165,14 @@ def test_lexical_groups_and_aggregated_keys_do_not_merge_transitively(tmp_path: 
         assert by_key[keys[0]] == by_key[keys[2]]
         assert by_key[keys[0]] != by_key[keys[1]]
         assert calibration.aggregated_keys(keys, view, analyzer) == {keys[0], keys[2]}
+        units = calibration._split_units(groups)
+        assert len(units) == 1
+        assert set(units[0]) == set(groups)
+        written = dict(zip(keys, (100, 50, 25), strict=True))
+        spoken = dict(zip(keys, (101, 51, 26), strict=True))
+        selected = calibration.select_groups(groups, limit=len(keys))
+        assignment, _ = calibration.assign_splits(groups, selected, written, spoken, 1000, 1000)
+        assert len(set(assignment.values())) == 1
 
 
 def test_word_requests_pass_sublemma_and_keep_empty_as_none():

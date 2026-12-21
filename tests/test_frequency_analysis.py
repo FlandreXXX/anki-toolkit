@@ -610,6 +610,66 @@ def test_corpus_rows_under_reading_are_observed(tmp_path: Path, monkeypatch: pyt
             assert [e.count for e in result.evidence] == [100, 101]
 
 
+def test_linked_spelling_does_not_accept_unlinked_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    article = (
+        "<entry><ent_seq>94</ent_seq><k_ele><keb>後ろ</keb></k_ele>"
+        "<k_ele><keb>後</keb></k_ele><r_ele><reb>うしろ</reb></r_ele>"
+        "<r_ele><reb>あと</reb><re_restr>後</re_restr></r_ele>"
+        "<sense><gloss>зад</gloss></sense></entry>"
+    )
+    written = (
+        "1\tウシロ\t後ろ\t名詞-普通名詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tアト\t後\t名詞-普通名詞-副詞可能\t\t和\t50\t\t2\t50\t\n"
+        "3\t\t\t\t\t\t850\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tウシロ\t後ろ\t名詞-普通名詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\tアト\t後\t名詞-普通名詞-副詞可能\t\t和\t51\t\t2\t51\t\n"
+        "3\t\t\t\t\t\t848\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    service.import_archive(jmdict_file(tmp_path / "dict.gz", article))
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("後ろ"))
+        assert result.status == "complete"
+        assert result.identity
+        assert result.identity.lemma == "後ろ"
+        assert [e.count for e in result.evidence] == [100, 101]
+
+
+def test_disjoint_senses_do_not_link_variants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    article = (
+        "<entry><ent_seq>95</ent_seq><k_ele><keb>硬い</keb></k_ele>"
+        "<k_ele><keb>堅い</keb></k_ele><r_ele><reb>かたい</reb></r_ele>"
+        "<sense><stagk>硬い</stagk><gloss>твёрдый</gloss></sense>"
+        "<sense><stagk>堅い</stagk><gloss>надёжный</gloss></sense></entry>"
+    )
+    written = (
+        "1\tカタイ\t硬い\t形容詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tカタイ\t堅い\t形容詞-一般\t\t和\t50\t\t2\t50\t\n"
+        "3\t\t\t\t\t\t850\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tカタイ\t硬い\t形容詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\tカタイ\t堅い\t形容詞-一般\t\t和\t51\t\t2\t51\t\n"
+        "3\t\t\t\t\t\t848\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    service.import_archive(jmdict_file(tmp_path / "dict.gz", article))
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        hard = a.analyze(Request("硬い"))
+        assert hard.status == "complete"
+        assert [e.count for e in hard.evidence] == [100, 101]
+        solid = a.analyze(Request("堅い"))
+        assert solid.status == "complete"
+        assert [e.count for e in solid.evidence] == [50, 51]
+
+
 def test_word_without_rows_keeps_sudachi_ambiguity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     rows = "1\tハシ\t端\t名詞\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t900\t\t2\t0\t\n"
     spoken = "1\tハシ\t端\t名詞\t\t和\t101\t\t1\t101\t\n2\t\t\t\t\t\t899\t\t2\t0\t\n"
@@ -644,8 +704,12 @@ def test_snapshot_close_releases_resources_and_checks_generators(
         next(closed_words)
 
 
+@pytest.mark.parametrize("document", ["{broken", "{}"])
 def test_corrupt_lexical_json_is_typed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    document: str,
 ):
     service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
     service.import_archive(
@@ -657,7 +721,7 @@ def test_corrupt_lexical_json_is_typed(
     )
     data = tmp_path / "data"
     with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
-        db.execute("UPDATE lexical_entries SET document = '{broken'")
+        db.execute("UPDATE lexical_entries SET document = ?", (document,))
     with service.frequency_snapshot() as view:
         analyzer = Analyzer(view)
         request = Request("綺麗")

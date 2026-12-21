@@ -120,6 +120,8 @@ def _link(
     found = False
     for reading in pairs.keys() & other.keys():
         anchors = pairs[reading] & other[reading]
+        if not anchors:
+            continue
         linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
         found = True
     return found
@@ -359,6 +361,8 @@ def _row_candidates(
     positions: list[str],
     mapping: dict[str, set[tuple[str, int]]] | None,
 ) -> list[tuple[Identity, tuple[str, ...], frozenset[tuple[str, int]]]]:
+    if mapping is not None and reading not in mapping:
+        return []
     anchors = frozenset(mapping.get(reading, ())) if mapping is not None else frozenset()
     if positions:
         return [

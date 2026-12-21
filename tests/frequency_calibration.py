@@ -96,6 +96,7 @@ PROFILES = [
 class LexicalGroup:
     id: str
     rows: tuple[RowKey, ...]
+    anchors: frozenset[tuple[str, int]] = frozenset()
 
 
 def sample(path: Path):
@@ -192,11 +193,14 @@ def lexical_groups(keys, view) -> tuple[LexicalGroup, ...]:
     anchors_by_key = _row_anchors(keys, view)
     result = []
     for common, rows in _grouped(keys, anchors_by_key, lambda _: None):
-        anchors = sorted(f"jmdict:{entry}:{index}" for entry, index in common)
+        identifiers = sorted(f"jmdict:{entry}:{index}" for entry, index in common)
         identifier = (
-            anchors[0] if anchors else "row:" + json.dumps(list(rows[0]), ensure_ascii=False)
+            identifiers[0]
+            if identifiers
+            else "row:" + json.dumps(list(rows[0]), ensure_ascii=False)
         )
-        result.append(LexicalGroup(identifier, tuple(sorted(rows))))
+        anchors = frozenset(anchor for row in rows for anchor in anchors_by_key[row])
+        result.append(LexicalGroup(identifier, tuple(sorted(rows)), anchors))
     return tuple(sorted(result, key=lambda group: group.id))
 
 
@@ -310,6 +314,46 @@ def _stratum(
     return band, pos, homonyms[group.id], _variant_kind(group.rows)
 
 
+def _split_units(selected: tuple[LexicalGroup, ...]) -> list[tuple[LexicalGroup, ...]]:
+    groups = sorted(selected, key=lambda group: group.id)
+    parent = list(range(len(groups)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    by_anchor: dict[tuple[str, int], list[int]] = defaultdict(list)
+    for index, group in enumerate(groups):
+        for anchor in group.anchors:
+            by_anchor[anchor].append(index)
+    for indices in by_anchor.values():
+        root = find(indices[0])
+        for index in indices[1:]:
+            other = find(index)
+            if other != root:
+                parent[other] = root
+    units: dict[int, list[LexicalGroup]] = defaultdict(list)
+    for index, group in enumerate(groups):
+        units[find(index)].append(group)
+    return [tuple(unit) for unit in units.values()]
+
+
+def _assign_unit(unit, side, assignment, strata, composition) -> None:
+    for group in unit:
+        for row in group.rows:
+            assignment[row] = side
+        band, pos, homonym, variant = strata[group.id]
+        summary = composition[side]
+        summary["групп"] += 1
+        summary["строк"] += len(group.rows)
+        summary["частотный диапазон"][band] += 1
+        summary["POS"]["+".join(pos) or "—"] += 1
+        summary["омонимия"]["да" if homonym else "нет"] += 1
+        summary["варианты"][variant] += 1
+
+
 def assign_splits(
     all_groups: tuple[LexicalGroup, ...],
     selected: tuple[LexicalGroup, ...],
@@ -325,9 +369,9 @@ def assign_splits(
         )
         for group in selected
     }
-    by_stratum: dict[tuple, list[LexicalGroup]] = defaultdict(list)
-    for group in selected:
-        by_stratum[strata[group.id]].append(group)
+    by_stratum: dict[tuple, list[tuple[LexicalGroup, ...]]] = defaultdict(list)
+    for unit in _split_units(selected):
+        by_stratum[min(strata[group.id] for group in unit)].append(unit)
     assignment: dict[RowKey, int] = {}
     composition = (
         {
@@ -348,26 +392,20 @@ def assign_splits(
         },
     )
     for stratum in sorted(by_stratum):
-        ordered = sorted(by_stratum[stratum], key=lambda group: (digest(group.id), group.id))
+        ordered = sorted(
+            by_stratum[stratum],
+            key=lambda unit: (digest(unit[0].id), unit[0].id),
+        )
         sizes = [0, 0]
-        for index, group in enumerate(ordered):
+        for index, unit in enumerate(ordered):
             if sizes[0] < sizes[1]:
                 side = 0
             elif sizes[1] < sizes[0]:
                 side = 1
             else:
                 side = index % 2
-            sizes[side] += len(group.rows)
-            for row in group.rows:
-                assignment[row] = side
-            band, pos, homonym, variant = strata[group.id]
-            summary = composition[side]
-            summary["групп"] += 1
-            summary["строк"] += len(group.rows)
-            summary["частотный диапазон"][band] += 1
-            summary["POS"]["+".join(pos) or "—"] += 1
-            summary["омонимия"]["да" if homonym else "нет"] += 1
-            summary["варианты"][variant] += 1
+            sizes[side] += sum(len(group.rows) for group in unit)
+            _assign_unit(unit, side, assignment, strata, composition)
     return assignment, composition
 
 
