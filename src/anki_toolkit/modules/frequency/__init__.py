@@ -110,43 +110,58 @@ def _facts(term: str, entry: LexicalEntry) -> dict[str, set[tuple[str, int]]]:
     return result
 
 
+def _link(
+    linked: dict[str, dict[str, set[tuple[str, int]]]],
+    key: str,
+    pairs: dict[str, set[tuple[str, int]]],
+    entry: LexicalEntry,
+) -> bool:
+    other = _facts(key, entry)
+    found = False
+    for reading in pairs.keys() & other.keys():
+        anchors = pairs[reading] & other[reading]
+        linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
+        found = True
+    return found
+
+
+def _entry_links(
+    linked: dict[str, dict[str, set[tuple[str, int]]]],
+    reading_keys: set[str],
+    spelling_keys: set[str],
+    lemma: str,
+    pairs: dict[str, set[tuple[str, int]]],
+    entry: LexicalEntry,
+) -> None:
+    for form in entry["spellings"]:
+        key = term_key(form["text"])
+        if key != lemma:
+            spelling_keys.add(key)
+            _link(linked, key, pairs, entry)
+    for form in entry["readings"]:
+        key = term_key(form["text"])
+        if key == lemma:
+            continue
+        if _link(linked, key, pairs, entry):
+            reading_keys.add(key)
+
+
 def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, _Variant]:
     lemma = term_key(head.dictionary_form())
     linked: dict[str, dict[str, set[tuple[str, int]]]] = {}
     reading_keys: set[str] = set()
-    spelling_keys_linked: set[str] = set()
+    spelling_keys: set[str] = set()
     confirmed: dict[str, set[tuple[str, int]]] = {}
     for entry in view.lexical(lemma):
         pairs = _facts(lemma, entry)
         for reading, anchors in pairs.items():
             confirmed.setdefault(reading, set()).update(anchors)
-        for spelling in entry["spellings"]:
-            key = term_key(spelling["text"])
-            if key == lemma:
-                continue
-            spelling_keys_linked.add(key)
-            reading_keys.discard(key)
-            other = _facts(key, entry)
-            for reading in pairs.keys() & other.keys():
-                anchors = pairs[reading] & other[reading]
-                linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
-        for reading_form in entry["readings"]:
-            key = term_key(reading_form["text"])
-            if key == lemma:
-                continue
-            other = _facts(key, entry)
-            for reading in pairs.keys() & other.keys():
-                anchors = pairs[reading] & other[reading]
-                linked.setdefault(key, {}).setdefault(reading, set()).update(anchors)
-                if key not in spelling_keys_linked:
-                    reading_keys.add(key)
+        _entry_links(linked, reading_keys, spelling_keys, lemma, pairs, entry)
+    reading_keys.difference_update(spelling_keys)
     head_reading = reading_key(head.dictionary_form_morpheme().reading_form())
-    forms: dict[str, _Variant] = {}
     if confirmed:
         confirmed.setdefault(head_reading, set())
-        forms[lemma] = _Variant(confirmed)
-    else:
-        forms[lemma] = _Variant(None)
+    forms: dict[str, _Variant] = {lemma: _Variant(confirmed if confirmed else None)}
     for key in sorted(linked):
         forms[key] = _Variant(linked[key], reading_key(key) if key in reading_keys else None)
     return forms

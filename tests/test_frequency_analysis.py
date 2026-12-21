@@ -639,8 +639,9 @@ def test_snapshot_close_releases_resources_and_checks_generators(
             with pytest.raises(DictionaryError, match="закрыт"):
                 next(stream)
         install(tmp_path, monkeypatch, "cejc-suw", 101)
+    closed_words = view.words("食べる")
     with pytest.raises(DictionaryError, match="закрыт"):
-        next(view.words("食べる"))
+        next(closed_words)
 
 
 def test_corrupt_lexical_json_is_typed(
@@ -658,8 +659,10 @@ def test_corrupt_lexical_json_is_typed(
     with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
         db.execute("UPDATE lexical_entries SET document = '{broken'")
     with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        request = Request("綺麗")
         with pytest.raises(DictionaryError) as error:
-            Analyzer(view).analyze(Request("綺麗"))
+            analyzer.analyze(request)
         assert error.value.kind == "metadata_mismatch"
     assert main(["frequency", "綺麗", "--data-dir", str(data), "--json"]) == 5
     assert json.loads(capsys.readouterr().out)["error"]["kind"] == "metadata_mismatch"
