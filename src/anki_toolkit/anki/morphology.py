@@ -15,29 +15,37 @@ from zipfile import ZipFile
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind, Operation
 from anki_toolkit.dictionaries.network import PublicTransport
 
+SUDACHIPY_VERSION = "0.7.0"
+SUDACHIDICT_VERSION = "20261015"
+_VERSIONS = (SUDACHIPY_VERSION, SUDACHIDICT_VERSION)
 _WHEELS = {
     "core": (
-        "https://files.pythonhosted.org/packages/3d/6a/9dddc36e33ff7f86e394315a77b90d0f41bfd161e011d77a8397662d53e0/sudachidict_core-20261015-py3-none-any.whl",
+        "https://files.pythonhosted.org/packages/3d/6a/9dddc36e33ff7f86e394315a77b90d0f41bfd161e011d77a8397662d53e0/"
+        f"sudachidict_core-{SUDACHIDICT_VERSION}-py3-none-any.whl",
         "6d7774b518e64c88a0578975d569590b3dae3b3c834f166486aa611879ee9d98",
         76937301,
     ),
     "darwin": (
-        "https://files.pythonhosted.org/packages/44/aa/47edbec02618803ac8ef8f1561b233760bbd266fb040ba9d4d577a5f1773/sudachipy-0.7.0-cp310-abi3-macosx_10_12_universal2.whl",
+        "https://files.pythonhosted.org/packages/44/aa/47edbec02618803ac8ef8f1561b233760bbd266fb040ba9d4d577a5f1773/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-macosx_10_12_universal2.whl",
         "6be34e856c99498e990904f7155e1a102f675cf5edfdaf7a396f26d71ce4b333",
         3147103,
     ),
     "aarch64": (
-        "https://files.pythonhosted.org/packages/9f/12/5455c3e4afea272c1ef0995c489dc9c2a6ead2a6d980822a53ae879a2042/sudachipy-0.7.0-cp310-abi3-manylinux_2_28_aarch64.whl",
+        "https://files.pythonhosted.org/packages/9f/12/5455c3e4afea272c1ef0995c489dc9c2a6ead2a6d980822a53ae879a2042/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-manylinux_2_28_aarch64.whl",
         "68be139f5d7f053eba16fd3f792e4ef0c6bfed81a1b63e68b4544c7159296034",
         1720464,
     ),
     "x86_64": (
-        "https://files.pythonhosted.org/packages/1d/2d/b2c2511b3627032e81ef1626d6bce4506efacc7b698ca0e70cf6b4345e86/sudachipy-0.7.0-cp310-abi3-manylinux_2_28_x86_64.whl",
+        "https://files.pythonhosted.org/packages/1d/2d/b2c2511b3627032e81ef1626d6bce4506efacc7b698ca0e70cf6b4345e86/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-manylinux_2_28_x86_64.whl",
         "dfc90631aa2276d2165e1995bc94b56c9f5bc27b875f43fb7d67e4a3b7346d4f",
         1758941,
     ),
     "win32": (
-        "https://files.pythonhosted.org/packages/e9/a1/03e40b0eadbdd48ed47aef7aaf27d4703f5cc225750872af1a26de08ec2b/sudachipy-0.7.0-cp310-abi3-win_amd64.whl",
+        "https://files.pythonhosted.org/packages/e9/a1/03e40b0eadbdd48ed47aef7aaf27d4703f5cc225750872af1a26de08ec2b/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-win_amd64.whl",
         "8d0429db2d02d408daa7dccd062a6d8c2984a07f8e448b49a3ea694377617658",
         1515929,
     ),
@@ -67,7 +75,9 @@ def _platform() -> str:
 
 def _root() -> Path:
     return (
-        Path(__file__).resolve().parents[3] / "user_files" / f"sudachi-0.7.0-20261015-{_platform()}"
+        Path(__file__).resolve().parents[3]
+        / "user_files"
+        / f"sudachi-{SUDACHIPY_VERSION}-{SUDACHIDICT_VERSION}-{_platform()}"
     )
 
 
@@ -149,7 +159,7 @@ def analyze(
 
             request = Request(**args)
             with service.frequency_snapshot() as view:
-                result = Analyzer(view, operation, versions=("0.7.0", "20261015")).analyze(request)
+                result = Analyzer(view, operation, versions=_VERSIONS).analyze(request)
                 operation.check()
                 return asdict(result)
         except (ImportError, OSError) as error:

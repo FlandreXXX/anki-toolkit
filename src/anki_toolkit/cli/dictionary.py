@@ -121,8 +121,13 @@ def add_commands(
             command.add_argument("term", metavar="НАПИСАНИЕ")
             command.add_argument("reading", metavar="ЧТЕНИЕ", nargs="?", default="")
             command.add_argument("--unit", choices=("word", "expression"), default="word")
-            command.add_argument("--pos")
-            command.add_argument("--sublemma")
+            command.add_argument(
+                "--pos", help="часть речи; для edit/remove — часть речи исходной записи"
+            )
+            command.add_argument(
+                "--sublemma",
+                help="подтип леммы; для edit/remove — подтип исходной записи",
+            )
         if action in {"add", "edit", "preview"}:
             score = command.add_mutually_exclusive_group()
             score.add_argument("--frequency", type=int)
@@ -139,6 +144,14 @@ def add_commands(
         if action == "edit":
             command.add_argument("--term", dest="new_term", metavar="НАПИСАНИЕ")
             command.add_argument("--reading", dest="new_reading", metavar="ЧТЕНИЕ")
+            pos = command.add_mutually_exclusive_group()
+            pos.add_argument("--new-pos", dest="new_pos", metavar="ЧАСТЬ_РЕЧИ")
+            pos.add_argument("--clear-pos", action="store_true", help="удалить часть речи")
+            sublemma = command.add_mutually_exclusive_group()
+            sublemma.add_argument("--new-sublemma", dest="new_sublemma", metavar="ПОДТИП")
+            sublemma.add_argument(
+                "--clear-sublemma", action="store_true", help="удалить подтип леммы"
+            )
 
 
 def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict[str, Any]]:
@@ -251,6 +264,13 @@ def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "User
 
     term, reading, positions, frequency = _draft_values(args, previous)
     clear_refinements = args.user_command == "edit" and frequency is None
+    pos, sublemma = _draft_refinements(args, previous)
+    if clear_refinements:
+        if args.user_command == "edit" and (
+            args.new_pos is not None or args.new_sublemma is not None
+        ):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Уточнения требуют частотности.")
+        pos = sublemma = None
     try:
         return validated(
             term,
@@ -258,11 +278,25 @@ def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "User
             positions,
             frequency,
             args.unit,
-            None if clear_refinements else args.pos,
-            None if clear_refinements else args.sublemma,
+            pos,
+            sublemma,
         )
     except ValueError as error:
         raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+
+
+def _draft_refinements(
+    args: argparse.Namespace, previous: "UserEntry | None"
+) -> tuple[str | None, str | None]:
+    if previous is None:
+        return args.pos, args.sublemma
+    pos = previous.pos if args.new_pos is None else args.new_pos
+    sublemma = previous.sublemma if args.new_sublemma is None else args.new_sublemma
+    if args.clear_pos:
+        pos = None
+    if args.clear_sublemma:
+        sublemma = None
+    return pos, sublemma
 
 
 def _draft_values(

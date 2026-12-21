@@ -160,6 +160,73 @@ def test_cli_refinements_require_frequency(tmp_path, capsys):
     assert (cleared["frequency"], cleared["positions"], cleared["pos"]) == (None, [1], None)
 
 
+def test_cli_edit_refinements(tmp_path, capsys):
+    def run(*args):
+        assert main([*args, "--data-dir", str(tmp_path), "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    user = ("dictionary", "user")
+    run(*user, "add", "雨", "あめ", "--frequency", "42", "--pos", "名詞")
+    changed = run(
+        *user,
+        "edit",
+        "雨",
+        "あめ",
+        "--pos",
+        "名詞",
+        "--new-pos",
+        "動詞",
+        "--frequency",
+        "45",
+    )["entry"]
+    assert (changed["pos"], changed["frequency"]) == ("動詞", 45)
+    run(*user, "edit", "雨", "あめ", "--pos", "動詞", "--new-sublemma", "雨-1")
+    changed = run(
+        *user,
+        "edit",
+        "雨",
+        "あめ",
+        "--pos",
+        "動詞",
+        "--sublemma",
+        "雨-1",
+        "--new-pos",
+        "名詞",
+    )["entry"]
+    assert (changed["pos"], changed["sublemma"], changed["frequency"]) == ("名詞", "雨-1", 45)
+    cleared = run(
+        *user,
+        "edit",
+        "雨",
+        "あめ",
+        "--pos",
+        "名詞",
+        "--sublemma",
+        "雨-1",
+        "--clear-pos",
+        "--clear-sublemma",
+    )["entry"]
+    assert (cleared["pos"], cleared["sublemma"], cleared["frequency"]) == (None, None, 45)
+    assert (
+        main(
+            [
+                *user,
+                "edit",
+                "雨",
+                "あめ",
+                "--new-pos",
+                "動詞",
+                "--clear-frequency",
+                "--data-dir",
+                str(tmp_path),
+                "--json",
+            ]
+        )
+        == 5
+    )
+    assert json.loads(capsys.readouterr().out)["error"]["kind"] == "invalid_input"
+
+
 RULE = {
     "collection": "a",
     "model": "123",
@@ -384,6 +451,30 @@ def test_personal_frequency_survives_restart_and_legacy_archive_loads(tmp_path):
     assert archive.entries[0].frequency is None
 
 
+def test_user_archive_rejects_unknown_entry_fields():
+    base = {"term": "雨", "reading": "あめ", "positions": [1]}
+    for payload in (
+        [base | {"note": "лишнее"}],
+        {"version": 2, "entries": [base | {"note": "лишнее"}]},
+        {
+            "version": 2,
+            "entries": [
+                base
+                | {
+                    "frequency": 40,
+                    "unit": "word",
+                    "pos": None,
+                    "sublemma": None,
+                    "note": "лишнее",
+                }
+            ],
+        },
+    ):
+        with pytest.raises(DictionaryError) as error:
+            UserArchive(BytesIO(json.dumps(payload).encode("utf8")), Operation(), "current")
+        assert error.value.kind == ErrorKind.INVALID_ARCHIVE
+
+
 def test_user_reference_loads_frequency_fixtures(tmp_path: Path):
     from tests.e2e.user_reference import main as load_words
 
@@ -538,7 +629,9 @@ def test_morphology_platform_and_root(tmp_path, monkeypatch):
             patch.setattr(morphology.platform, "machine", lambda machine=machine: machine)
             assert morphology._platform() == expected
     monkeypatch.setattr(morphology, "_platform", lambda: "win32")
-    assert morphology._root().name.endswith("-win32")
+    assert morphology._root().name == (
+        f"sudachi-{morphology.SUDACHIPY_VERSION}-{morphology.SUDACHIDICT_VERSION}-win32"
+    )
 
     root = tmp_path / "sudachi"
     monkeypatch.setattr(morphology, "_root", lambda: root)
@@ -640,7 +733,7 @@ def test_morphology_load_and_analyze(tmp_path, monkeypatch):
 
     class FakeAnalyzer:
         def __init__(self, view, operation, versions):
-            assert versions == ("0.7.0", "20261015")
+            assert versions == (morphology.SUDACHIPY_VERSION, morphology.SUDACHIDICT_VERSION)
 
         def analyze(self, request):
             assert request.text == "記憶"
@@ -652,3 +745,12 @@ def test_morphology_load_and_analyze(tmp_path, monkeypatch):
     assert morphology.analyze(cast(DictionaryService, service), {"text": "記憶"}, Operation()) == {
         "status": "complete"
     }
+
+
+def test_morphology_versions_match_messages():
+    from anki_toolkit.anki import morphology
+    from anki_toolkit.anki.localization import MESSAGES
+
+    for text in MESSAGES["morphInfo"].values():
+        assert f"SudachiPy {morphology.SUDACHIPY_VERSION}" in text
+        assert f"SudachiDict-core {morphology.SUDACHIDICT_VERSION}" in text

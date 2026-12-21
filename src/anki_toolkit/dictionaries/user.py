@@ -61,6 +61,10 @@ class UserEntry:
         return (*self.pair, self.unit, self.pos or "", self.sublemma or "")
 
 
+_LEGACY_FIELDS = frozenset({"term", "reading", "positions"})
+_VERSIONED_FIELDS = frozenset(UserEntry.__dataclass_fields__)
+
+
 def validated(
     term: str,
     reading: str,
@@ -178,6 +182,7 @@ class UserArchive:
         stream.seek(0)
         document = read_json(stream.read(), "пользовательский словарь")
         try:
+            versioned = isinstance(document, dict)
             if isinstance(document, dict):
                 if (
                     set(document) != {"version", "entries"}
@@ -189,8 +194,11 @@ class UserArchive:
                 document = document["entries"]
             if not isinstance(document, list):
                 raise ValueError("Ожидался список записей.")
+            allowed = _VERSIONED_FIELDS if versioned else _LEGACY_FIELDS
             if any(
                 not isinstance(item, dict)
+                or not set(item) >= _LEGACY_FIELDS
+                or not set(item) <= allowed
                 or not isinstance(item.get("term"), str)
                 or not isinstance(item.get("reading"), str)
                 or not isinstance(item.get("positions"), list)
