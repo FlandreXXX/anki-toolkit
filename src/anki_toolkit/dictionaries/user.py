@@ -1,7 +1,7 @@
 """Проверка и сохранение редактируемых записей в общем словарном хранилище."""
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from typing import IO, Literal
 
 from anki_toolkit.core.errors import Message
@@ -250,7 +250,15 @@ class UserArchive:
             except ValueError:
                 same = False
             positions.append(position if same else explicit)
-        return replace(item, positions=tuple(positions))
+        return UserEntry(
+            item.term,
+            item.reading,
+            tuple(positions),
+            item.frequency,
+            item.unit,
+            item.pos,
+            item.sublemma,
+        )
 
     def scan(
         self,
