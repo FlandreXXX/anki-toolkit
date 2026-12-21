@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
 
       - name: Установка uv (Python из .python-version)
-        uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
+        uses: astral-sh/setup-uv@eb0c6b3896f14ea099ae7b18aab3482002f6dfec # eb0c6b38 (main), контрольные суммы uv до 0.14.0
         with:
           version-file: .github/requirements.txt
           require-checksums: true
@@ -241,7 +241,7 @@ jobs:
           persist-credentials: false
 
       - name: Установка uv (Python из .python-version)
-        uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
+        uses: astral-sh/setup-uv@eb0c6b3896f14ea099ae7b18aab3482002f6dfec # eb0c6b38 (main), контрольные суммы uv до 0.14.0
         with:
           version-file: .github/requirements.txt
           require-checksums: true
@@ -463,7 +463,7 @@ jobs:
         env:
           SUM: ${{ needs.checks.outputs.sum }}
         run: test -n "$SUM" && test "$(openssl dgst -sha256 -r candidate/SHA256SUMS | cut -d' ' -f1)" = "$SUM"
-      - uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
+      - uses: astral-sh/setup-uv@eb0c6b3896f14ea099ae7b18aab3482002f6dfec # eb0c6b38 (main), контрольные суммы uv до 0.14.0
         with:
           version-file: .github/requirements.txt
           require-checksums: true
