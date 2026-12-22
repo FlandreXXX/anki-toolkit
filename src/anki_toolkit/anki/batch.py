@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from hashlib import sha256
 from importlib import import_module
-from typing import Any
+from typing import Any, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
@@ -21,7 +21,86 @@ from anki_toolkit.dictionaries.model import Progress
 SIZE = 128
 STALE = "Данные изменились. Выполните сканирование заново."
 _EMPTY = re.compile(r"(?:\s|&nbsp;|<br\s*/?>|</?(?:div|p)>)*", re.I)
+_CONDITION = re.compile(r"\{\{[#^]\s*([^{}]+?)\s*\}\}")
+_CLOZE = re.compile(r"\{\{c([0-9,]+)::")
 _LOG = logging.getLogger(__name__)
+
+
+class BatchCounts(TypedDict, total=False):
+    total: int
+    ready: int
+    written: int
+    writtenAssignments: int
+    assignments: int
+    replacements: int
+    same: int
+    protected: int
+    ambiguous: int
+    preliminary: int
+    missing: int
+    empty: int
+    invalid: int
+    error: int
+    stale: int
+
+
+class BatchSummary(TypedDict):
+    id: str
+    state: str
+    valid: bool
+    counts: BatchCounts
+
+
+class BatchIdentity(TypedDict):
+    lemma: str
+    reading: str | None
+    pos: str | None
+    sublemma: str | None
+    unit: str
+    origin: str
+
+
+class BatchAnalysisResult(TypedDict):
+    status: str
+    reason: NotRequired[str | None]
+    normalized: NotRequired[str]
+    unit: NotRequired[str]
+    candidates: NotRequired[list[BatchIdentity]]
+    identity: NotRequired[BatchIdentity | None]
+    preliminary: NotRequired[int | None]
+    score: NotRequired[int | None]
+    request: NotRequired[str]
+
+
+class ProjectionData(TypedDict):
+    source_digest: str
+    fields: list[str]
+    tags: list[str]
+
+
+class BatchRule(TypedDict):
+    collection: str
+    model: str
+    name: str
+    schema: str
+    source: str
+    targets: list[str]
+    prefix: str | None
+
+
+class BatchNoteResult(TypedDict):
+    id: int
+    rule: BatchRule
+    current: ProjectionData
+    result: BatchAnalysisResult
+    outcome: str
+
+
+class BatchPage(BatchSummary):
+    revisions: dict[str, tuple[str, str]]
+    generations: dict[str, str]
+    overwrite: bool
+    rows: list[BatchNoteResult]
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +146,7 @@ def decide(
     return ("ready" if changes else "same"), changes, replacements
 
 
-def evaluate(analyzer: Any, text: str) -> dict[str, Any]:
+def evaluate(analyzer: Any, text: str) -> BatchAnalysisResult:
     from anki_toolkit.modules.frequency import Request
 
     if not text:
@@ -89,8 +168,10 @@ def evaluate(analyzer: Any, text: str) -> dict[str, Any]:
         "reason": result.reason,
         "normalized": result.normalized,
         "unit": result.unit,
-        "candidates": [asdict(i) for i in result.candidates],
-        "identity": asdict(result.identity) if result.identity else None,
+        "candidates": cast(list[BatchIdentity], [asdict(i) for i in result.candidates]),
+        "identity": cast(BatchIdentity | None, asdict(result.identity))
+        if result.identity
+        else None,
         "preliminary": result.preliminary,
         "score": score if eligible and type(score) is int and 0 <= score <= 100 else None,
     }
@@ -139,43 +220,56 @@ class Plan:
             ):
                 raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
 
-    def summary(self) -> dict[str, Any]:
+    def summary(self) -> BatchSummary:
         return {
             "id": self.id,
             "state": self.state,
             "valid": self.valid,
-            "counts": dict(self.counts),
+            "counts": cast(BatchCounts, dict(self.counts)),
         }
 
-    def page(self, after: int = 0, limit: int = 50) -> dict[str, Any]:
+    def page(self, after: int = 0, limit: int = 50) -> BatchPage:
         if type(after) is not int or type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError(STALE)
         rows = self.db.execute(
             "SELECT id,model,data,analysis,outcome FROM notes WHERE id>? ORDER BY id LIMIT ?",
             (after, limit),
         )
-        return dict(
+        return BatchPage(
             **self.summary(),
             revisions=self.revisions,
             generations=self.generations,
             overwrite=self.config.overwrite,
-            rows=[
-                {
-                    "id": nid,
-                    "rule": asdict(self.rules[model]),
-                    "current": json.loads(data),
-                    "result": json.loads(answer),
-                    "outcome": status,
-                }
-                for nid, model, data, answer, status in rows
-            ],
+            rows=cast(
+                list[BatchNoteResult],
+                [
+                    {
+                        "id": nid,
+                        "rule": asdict(self.rules[model]),
+                        "current": json.loads(data),
+                        "result": json.loads(answer),
+                        "outcome": status,
+                    }
+                    for nid, model, data, answer, status in rows
+                ],
+            ),
         )
 
     def risky_cards(self, rule: FrequencyRule, ids: list[int]) -> set[int]:
-        # update_notes создаёт недостающие карточки, если после записи шаблон рендерится непустым.
+        # update_notes создаёт недостающие карточки; проверяем это по публичным данным модели.
         model = self.col.models.get(int(rule.model))
-        if model["type"] != 0 or not ids:
+        if not ids:
             return set()
+        if model["type"] not in (0, 1):
+            return set(ids)
+        fields = self.models[rule.model]["fields"]
+        targets = {fields.index(name) for name in rule.targets}
+        present = self._present_cards(ids)
+        if model["type"] == 1:
+            return self._cloze_risky(ids, fields, targets, present)
+        return self._standard_risky(model, fields, targets, present)
+
+    def _present_cards(self, ids: list[int]) -> dict[int, set[int]]:
         placeholders = ",".join("?" for _ in ids)
         present = {nid: set() for nid in ids}
         for nid, ordinal in self.col.db.all(
@@ -183,94 +277,126 @@ class Plan:
             *ids,
         ):
             present[nid].add(ordinal)
-        templates = [
-            (int(template.get("ord", index)), template)
-            for index, template in enumerate(model.get("tmpls", []))
-        ]
-        if not templates:
-            templates = [(int(entry[0]), {}) for entry in model.get("req", [])]
+        return present
+
+    @staticmethod
+    def _template_requirements(
+        model: dict[str, Any], fields: list[str]
+    ) -> list[tuple[int, tuple[str, set[int]] | None]]:
+        names = {name.casefold() for name in fields}
+        requirements = {int(item[0]): item for item in model.get("req", [])}
+        result = []
+        for index, template in enumerate(model.get("tmpls", [])):
+            ordinal = int(template.get("ord", index))
+            conditions = _CONDITION.findall(template.get("qfmt", ""))
+            special = any(
+                raw.split(":", 1)[0].strip().casefold() not in names for raw in conditions
+            )
+            requirement = requirements.get(ordinal)
+            if (
+                special
+                or requirement is None
+                or requirement[1] not in ("any", "all")
+                or not requirement[2]
+            ):
+                result.append((ordinal, None))
+                continue
+            result.append((ordinal, (requirement[1], {int(index) for index in requirement[2]})))
+        return result
+
+    def _standard_risky(
+        self,
+        model: dict[str, Any],
+        fields: list[str],
+        targets: set[int],
+        present: dict[int, set[int]],
+    ) -> set[int]:
+        requirements = self._template_requirements(model, fields)
         missing = {
-            nid: [item for item in templates if item[0] not in ords]
+            nid: [req for ordinal, req in requirements if ordinal not in ords]
             for nid, ords in present.items()
         }
-        if not any(missing.values()):
-            return set()
-        fields = self.models[rule.model]["fields"]
-        targets = {fields.index(name) for name in rule.targets}
-        rows = self.col.db.all(
-            f"SELECT id,flds,tags FROM notes WHERE id IN ({placeholders})",
-            *ids,
-        )
-        render = self._card_renderer(model)
+        risky = {
+            nid
+            for nid, items in missing.items()
+            if not present[nid] or any(req is None for req in items)
+        }
+        candidates = {
+            nid
+            for nid, items in missing.items()
+            if nid not in risky and items and all(req is not None for req in items)
+        }
+        if not candidates:
+            return risky
+        needed_set: set[int] = set()
+        for nid in candidates:
+            for item in missing[nid]:
+                if item is None:
+                    continue
+                _, required = item
+                needed_set.update(
+                    index for index in required if index not in targets and index < len(fields)
+                )
+        needed = sorted(needed_set)
+        values = self._field_values(candidates, needed)
+        for nid in candidates:
+            row = values.get(nid)
+            if row is None:
+                continue
+            for item in missing[nid]:
+                if item is None:
+                    continue
+                kind, required = item
+                filled = [
+                    "0" if index in targets else row.get(index, "") for index in sorted(required)
+                ]
+                appears = (
+                    all(not _EMPTY.fullmatch(value) for value in filled)
+                    if kind == "all"
+                    else any(not _EMPTY.fullmatch(value) for value in filled)
+                )
+                if appears:
+                    risky.add(nid)
+                    break
+        return risky
+
+    def _cloze_risky(
+        self,
+        ids: list[int],
+        fields: list[str],
+        targets: set[int],
+        present: dict[int, set[int]],
+    ) -> set[int]:
+        indexes = [index for index in range(len(fields)) if index not in targets]
+        values = self._field_values(ids, indexes)
         risky = set()
-        for nid, raw, tags in rows:
-            values = raw.split("\x1f")
-            for index in targets:
-                if index < len(values):
-                    values[index] = "0"
-            tagged = bool(tags.strip()) or rule.prefix is not None
-            if not present[nid] or any(
-                self._missing_card_appears(model, nid, ordinal, template, values, tagged, render)
-                for ordinal, template in missing[nid]
-            ):
+        for nid, row in values.items():
+            ords = present[nid]
+            if not ords:
+                risky.add(nid)
+                continue
+            expected = {
+                int(number) - 1
+                for index in indexes
+                for raw in _CLOZE.findall(row.get(index, ""))
+                for number in raw.split(",")
+                if number.isdigit() and int(number) > 0
+            }
+            if expected - ords:
                 risky.add(nid)
         return risky
 
-    def _card_renderer(self, model: dict[str, Any]):
-        try:
-            notes_pb2 = import_module("anki.notes_pb2")
-            anki_collection = import_module("anki.collection")
-            anki_utils = import_module("anki.utils")
-        except ImportError:
-            return None
-        if not isinstance(self.col, anki_collection.Collection):
-            return None
-        backend = self.col._backend
-
-        def renders(
-            nid: int, ordinal: int, template: dict[str, Any], fields: list[str], tagged: bool
-        ):
-            note = notes_pb2.Note(
-                id=nid,
-                notetype_id=int(model["id"]),
-                tags=["0"] if tagged else [],
-                fields=fields,
-            )
-            result = backend.render_uncommitted_card_legacy(
-                note=note,
-                card_ord=ordinal,
-                template=anki_utils.to_json_bytes(template),
-                fill_empty=False,
-                partial_render=True,
-            )
-            return not result.is_empty
-
-        return renders
-
-    def _missing_card_appears(
-        self,
-        model: dict[str, Any],
-        nid: int,
-        ordinal: int,
-        template: dict[str, Any],
-        fields: list[str],
-        tagged: bool,
-        render: Any,
-    ) -> bool:
-        if render is not None:
-            return render(nid, ordinal, template, fields, tagged)
-        requirement = next(
-            (item for item in model.get("req", []) if int(item[0]) == ordinal),
-            None,
+    def _field_values(
+        self, ids: set[int] | list[int], indexes: list[int]
+    ) -> dict[int, dict[int, str]]:
+        placeholders = ",".join("?" for _ in ids)
+        columns = "".join(",field_at_index(flds,?)" for _ in indexes)
+        rows = self.col.db.all(
+            f"SELECT id{columns} FROM notes WHERE id IN ({placeholders})",
+            *indexes,
+            *ids,
         )
-        if requirement is None:
-            return True
-        _, kind, required = requirement
-        if kind == "all":
-            return all(not _EMPTY.fullmatch(fields[index]) for index in required)
-        if kind == "any":
-            return any(not _EMPTY.fullmatch(fields[index]) for index in required)
-        return True
+        return {row[0]: dict(zip(indexes, row[1:], strict=True)) for row in rows}
 
     def read(self, rule: FrequencyRule, after: int, upper: int):
         fields = self.models[rule.model]["fields"]

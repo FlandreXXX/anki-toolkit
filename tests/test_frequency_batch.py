@@ -82,7 +82,7 @@ def test_eligibility(status, automatic, score, expected):
     )
     analyzer = Mock()
     analyzer.analyze.return_value = result
-    assert evaluate(analyzer, "猫")["score"] == expected
+    assert evaluate(analyzer, "猫").get("score") == expected
     assert evaluate(analyzer, "")["status"] == "empty"
     assert evaluate(analyzer, "猫" * 513)["status"] == "invalid"
 
@@ -100,9 +100,16 @@ class Note(dict):
 def plan():
     col = Mock()
     col.undo_status.return_value.last_step = col.add_custom_undo_entry.return_value
-    col.models.get.return_value = {"type": 1}
+    col.models.get.return_value = {
+        "type": 0,
+        "req": [[0, "any", [0]]],
+        "tmpls": [{"ord": 0, "qfmt": "{{原文}}"}],
+    }
     col.get_note.side_effect = Note
     col.db.list.side_effect = lambda _, *ids: list(ids)
+    col.db.all.side_effect = lambda query, *args: (
+        [(nid, 0) for nid in args] if "FROM cards" in query else []
+    )
     p = Plan(col, FrequencyConfig((RULE,)), CONTEXT)
     try:
         for i in range(1, SIZE + 4):
@@ -191,9 +198,11 @@ def test_risky_cards_checks_requirement_fields_and_missing_cards():
     }
     col = Mock()
     col.models.get.return_value = model
-    rows = [(1, "猫\x1f\x1f", "")]
+    rows = [(1, "")]
+    queries = []
 
     def all_(query, *_args):
+        queries.append(query)
         if "FROM cards" in query:
             return [(1, 0)]
         if "FROM notes" in query:
@@ -204,10 +213,46 @@ def test_risky_cards_checks_requirement_fields_and_missing_cards():
     plan = Plan(col, FrequencyConfig((rule,)), CONTEXT)
     try:
         assert plan.risky_cards(rule, [1]) == set()
-        rows[:] = [(1, "猫\x1f\x1fx", "")]
+        assert any("field_at_index" in query for query in queries)
+        assert not any("flds,tags" in query for query in queries)
+        rows[:] = [(1, "x")]
         assert plan.risky_cards(rule, [1]) == {1}
         model["req"] = [[0, "any", [0]], [1, "none", []]]
         model["tmpls"][1]["qfmt"] = "{{#Tags}}{{原文}}{{/Tags}}"
         assert plan.risky_cards(rule, [1]) == {1}
+    finally:
+        plan.close()
+
+
+def test_risky_cards_checks_cloze_markers_without_full_fields():
+    rule = replace(RULE, targets=("A",), prefix=None)
+    model = {
+        "id": 1,
+        "type": 1,
+        "req": [[0, "any", [0]]],
+        "tmpls": [{"ord": 0, "qfmt": "{{cloze:Text}}"}],
+    }
+    col = Mock()
+    col.models.get.return_value = model
+    present = [(1, 0)]
+    rows = [(1, "A {{c1::x}} B {{c2::y}}", "")]
+
+    def all_(query, *args):
+        if "FROM cards" in query:
+            return present
+        if "FROM notes" in query:
+            assert "flds" not in query or "field_at_index" in query
+            return rows
+        raise AssertionError(query)
+
+    col.db.all.side_effect = all_
+    plan = Plan(col, FrequencyConfig((rule,)), CONTEXT)
+    try:
+        assert plan.risky_cards(rule, [1]) == {1}
+        present[:] = [(1, 0), (1, 1)]
+        assert plan.risky_cards(rule, [1]) == set()
+        present[:] = [(1, 0)]
+        rows[:] = [(1, "A {{c1::x}}", "")]
+        assert plan.risky_cards(rule, [1]) == set()
     finally:
         plan.close()

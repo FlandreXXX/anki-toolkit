@@ -73,14 +73,39 @@ export type Progress = {
 };
 
 type NoArgs = Record<string, never>;
+export type BatchCountKey =
+  | 'total' | 'ready' | 'written' | 'writtenAssignments' | 'assignments' | 'replacements'
+  | 'same' | 'protected' | 'ambiguous' | 'preliminary' | 'missing' | 'empty' | 'invalid'
+  | 'error' | 'stale';
+export type BatchCounts = Partial<Record<BatchCountKey, number>>;
+export type BatchState = 'scanning' | 'scanned' | 'filled' | 'failed' | 'cancelled';
 export type Batch = {
-  id: string; valid: boolean; state: 'scanned' | 'filled' | 'failed' | 'cancelled';
-  counts: Record<string, number>;
+  id: string; valid: boolean; state: BatchState; counts: BatchCounts;
+};
+export type ProjectionData = { source_digest: string; fields: string[]; tags: string[] };
+export type BatchRule = {
+  collection: string; model: string; name: string; schema: string; source: string;
+  targets: string[]; prefix: string | null;
+};
+export type BatchAnalysisResult = {
+  status: string; reason?: string | null; normalized?: string; unit?: string;
+  candidates?: Identity[]; identity?: Identity | null; preliminary?: number | null;
+  score?: number | null; request?: string;
+};
+export type BatchNoteResult = {
+  id: number; rule: BatchRule; current: ProjectionData; result: BatchAnalysisResult;
+  outcome: string;
+};
+export type BatchPage = Batch & {
+  revisions: Record<string, [string, string]>;
+  generations: Record<string, string>;
+  overwrite: boolean;
+  rows: BatchNoteResult[];
 };
 type Contract = {
   scan: [NoArgs, Batch];
   fill: [{ id: string; confirmed: true }, Batch];
-  batchPage: [{ id: string; after?: number; limit?: number }, Batch & { rows: unknown[] }];
+  batchPage: [{ id: string; after?: number; limit?: number }, BatchPage];
   initialize: [NoArgs, Initial];
   noteTypes: [NoArgs, Collection];
   morphology: [NoArgs, boolean];

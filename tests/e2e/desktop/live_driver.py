@@ -47,6 +47,48 @@ def _note(step: str) -> None:
     RESULT.with_suffix(".progress").write_text(step, "utf8")
 
 
+def _memory() -> dict[str, int]:
+    if sys.platform != "win32":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    counters = Counters()
+    counters.cb = ctypes.sizeof(counters)
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi = ctypes.windll.psapi
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(Counters),
+        wintypes.DWORD,
+    ]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    process = kernel32.GetCurrentProcess()
+    if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+        return {}
+    return {
+        "working_set": counters.WorkingSetSize,
+        "peak_working_set": counters.PeakWorkingSetSize,
+        "private": counters.PrivateUsage,
+    }
+
+
 def _click_install(web, source: str) -> str:
     script = (
         "(function(){"
@@ -554,6 +596,69 @@ def _batch_contract(dialog, snapshot):
     assert snapshot() != original_rows
     col.undo()
     assert snapshot() == original_rows
+
+    cloze = next(m for m in col.models.all() if m["type"] == 1)
+    custom_cloze = col.models.copy(cloze, add=False)
+    custom_cloze["name"] = "Cloze frequency"
+    col.models.add_field(custom_cloze, col.models.new_field("Word"))
+    col.models.add(custom_cloze)
+    context = dialog._local("noteTypes", {})
+    item = next(m for m in context["types"] if m["model"] == str(custom_cloze["id"]))
+    fields = item["fields"]
+    cloze_rule = dict(
+        collection=context["collection"],
+        model=item["model"],
+        schema=item["schema"],
+        name=item["name"],
+        source=fields[2],
+        targets=[fields[1]],
+        prefix="F",
+    )
+    cloze_config = dialog.config.to_mapping()
+    cloze_config["frequency"] = dict(rules=[cloze_rule], overwrite=True)
+    dialog._local("saveConfig", {"config": cloze_config})
+    cloze_notes = []
+    for text, word, extra, tags in (
+        ("A {{c1::x}} B {{c2::y}}", "学校", "старое", ["F::1"]),
+        ("C {{c1::z}} D {{c2::w}}", "学校", "старое", []),
+    ):
+        note = col.new_note(custom_cloze)
+        note[fields[0]] = text
+        note[fields[1]] = extra
+        note[fields[2]] = word
+        note.tags = tags
+        col.add_note(note, 1)
+        cloze_notes.append(note)
+    second = col.get_note(cloze_notes[1].id)
+    removed = next(card for card in second.cards() if card.ord == 1)
+    col.remove_cards_and_orphaned_notes([removed.id])
+    assert len(col.get_note(cloze_notes[1].id).cards()) == 1
+    before = snapshot()
+    dialog._batch(-5, "scan", {})
+    _wait_until(lambda: -5 not in dialog.jobs, 120)
+    plan = dialog.plan
+    assert plan.valid and plan.counts["ready"] == 1 and plan.counts["protected"] == 1
+    assert snapshot() == before
+    cards_before = (
+        col.db.all("select * from cards order by id"),
+        col.db.all("select * from revlog order by id"),
+    )
+    dialog._batch(-6, "fill", dict(id=plan.id, confirmed=True))
+    _wait_until(lambda: -6 not in dialog.jobs, 30)
+    assert plan.counts["written"] == 1
+    assert col.get_note(cloze_notes[0].id)[fields[1]] == "0"
+    assert set(col.get_note(cloze_notes[0].id).tags) == {"F::0"}
+    assert col.get_note(cloze_notes[1].id)[fields[1]] == "старое"
+    assert len(col.get_note(cloze_notes[1].id).cards()) == 1
+    assert (
+        col.db.all("select * from cards order by id"),
+        col.db.all("select * from revlog order by id"),
+    ) == cards_before
+    col.undo()
+    assert snapshot() == before
+    col.remove_notes([note.id for note in cloze_notes])
+    col.models.remove(custom_cloze["id"])
+
     dialog._local("saveConfig", {"config": original})
     service.remove_user_entry(zero)
     dialog.model.invalidate_entries()
@@ -596,7 +701,16 @@ def _batch_measure(dialog, rule, click, wait):
     for size in sizes:
         times.clear()
         queries = []
-        recurring = ("食べた", "今日", "記憶", "雪が降る", "学校")
+        recurring = (
+            "食べた",
+            "今日",
+            "記憶",
+            "学校",
+            "雪が降る",
+            "雨が降る",
+            "本を読む",
+            "東京に行く",
+        )
         for i in range(size):
             queries.append(words[i] if i % 3 else recurring[i % len(recurring)])
         for offset in range(0, size, 250):
@@ -609,6 +723,7 @@ def _batch_measure(dialog, rule, click, wait):
             qt.QApplication.processEvents()
         ids = col.db.list("select id from notes where mid=?", int(rule.model))
         assert len(ids) == size
+        memory = {"notes_created": _memory()}
         if size >= 5000:
             click("[data-scan]")
             wait("!!document.querySelector('main .operation button')")
@@ -633,8 +748,10 @@ def _batch_measure(dialog, rule, click, wait):
                     frequency.Analyzer, "analyze", timed(frequency.Analyzer.analyze, "analyze")
                 ),
             ):
+                memory["before_scan"] = _memory()
                 click("[data-scan]")
                 wait("!!document.querySelector('[data-batch=scanned]')", 1800)
+            memory["after_scan"] = _memory()
             times["scan"] = time.monotonic() - start
             plan = dialog.plan
             assert plan is not None and plan.counts["total"] == size
@@ -642,11 +759,13 @@ def _batch_measure(dialog, rule, click, wait):
             click("[data-fill]")
             click("[data-confirm-fill]")
             wait("!!document.querySelector('[data-batch=filled]')", 600)
+            memory["after_fill"] = _memory()
             times["fill"] = time.monotonic() - start
             pulse.stop()
             assert plan.counts["written"] > 0
             start = time.monotonic()
             col.undo()
+            memory["after_undo"] = _memory()
             times["undo"] = time.monotonic() - start
             assert not col.db.scalar(
                 "select count(*) from notes where mid=? and tags!=''", int(rule.model)
@@ -661,11 +780,17 @@ def _batch_measure(dialog, rule, click, wait):
                             counts=dict(plan.counts),
                             times=times,
                             revisions=plan.revisions,
+                            memory=dict(memory),
                         )
                     ),
                     file=output,
                 )
         col.remove_notes(ids)
+        with RESULT.with_suffix(".ndjson").open("a", encoding="utf8") as output:
+            print(
+                json.dumps(dict(size=size, iteration="cleanup", memory=_memory())),
+                file=output,
+            )
 
 
 def _frequency(dialog) -> dict:
@@ -782,7 +907,12 @@ def _frequency(dialog) -> dict:
             js(f"""(()=>{{const e=document.querySelectorAll('[role=alertdialog] select')[{index}];
             e.selectedIndex=1;e.dispatchEvent(new Event('change',{{bubbles:true}}))}})()""")
 
-        select(0)
+        basic = next(m for m in col.models.all() if m["type"] == 0 and len(m["tmpls"]) == 1)
+        js(
+            "(()=>{const e=document.querySelectorAll('[role=alertdialog] select')[0];"
+            f"e.value={json.dumps(str(basic['id']))};"
+            "e.dispatchEvent(new Event('change',{bubbles:true}))})()"
+        )
         wait("!document.querySelectorAll('[role=alertdialog] select')[1].disabled")
         select(1)
         click("fieldset input:not(:disabled)")

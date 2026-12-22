@@ -1,8 +1,8 @@
 {
   "saveFirst": {"ru":"Сохраните изменения перед сканированием.","en":"Save changes before scanning.","zh-Hans":"扫描前请保存更改。"},
-  "batchFailed": {"ru":"Заполнение прервано из-за ошибки. Уже записанные изменения можно отменить в Anki.","en":"Fill failed. You can undo the saved changes in Anki.","zh-Hans":"填充失败。可在 Anki 中撤销已保存的更改。"},
-  "batchTotals": {"ru":"Найдено {total} · Готово {ready} · Изменено {written}","en":"Found {total} · Ready {ready} · Changed {written}","zh-Hans":"找到 {total} · 就绪 {ready} · 已修改 {written}"},
-  "batchSkipped": {"ru":"Совпадают {same} · Защищены {protected} · Требуют решения {manual} · Без оценки {missing} · Устарели {stale} · Ошибки {errors}","en":"Matching {same} · Protected {protected} · Review {manual} · Unscored {missing} · Stale {stale} · Errors {errors}","zh-Hans":"相同 {same} · 受保护 {protected} · 待处理 {manual} · 无评分 {missing} · 已过期 {stale} · 错误 {errors}"},
+  "batchFailed": {"ru":"Заполнение прервано из-за ошибки. Уже записанные изменения можно отменить в Anki.","en":"Filling failed. You can undo the changes already applied in Anki.","zh-Hans":"填充失败。可在 Anki 中撤销已保存的更改。"},
+  "batchTotals": {"ru":"Найдено {total} · Готово {ready} · Изменено {written}","en":"Found {total} · Ready to write: {ready} · Changed {written}","zh-Hans":"找到 {total} · 就绪 {ready} · 已修改 {written}"},
+  "batchSkipped": {"ru":"Совпадают {same} · Защищены {protected} · Требуют решения {manual} · Без оценки {missing} · Устарели {stale} · Ошибки {errors}","en":"Already up to date: {same} · Protected {protected} · Needs review: {manual} · Unscored {missing} · Stale {stale} · Errors {errors}","zh-Hans":"相同 {same} · 受保护 {protected} · 待处理 {manual} · 无评分 {missing} · 已过期 {stale} · 错误 {errors}"},
   "batchConfirm": {"ru":"Будет изменено заметок — {ready}, пропущено — {skipped}. Замен существующих значений — {replacements}.","en":"Notes to change — {ready}. Skipped — {skipped}. Existing values to replace — {replacements}.","zh-Hans":"将修改 {ready} 条笔记，跳过 {skipped} 条，替换 {replacements} 个现有值。"},
   "downloadCorpus": {"ru":"Скачать и установить","en":"Download and install","zh-Hans":"下载并安装"},
   "tools": {"ru":"Инструменты","en":"Tools","zh-Hans":"工具"},

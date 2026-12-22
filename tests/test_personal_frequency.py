@@ -128,7 +128,7 @@ def test_expression_index_overflow_is_not_rebuilt(tmp_path, monkeypatch):
         for text in ("雨が降る", "雪が降る"):
             result = evaluate(analyzer, text)
             assert result["status"] == "error"
-            assert "лимит" in result["reason"]
+            assert "лимит" in (result.get("reason") or "")
         assert calls == 1
         assert analyzer._positions_error == (
             ErrorKind.INVALID_INPUT,
