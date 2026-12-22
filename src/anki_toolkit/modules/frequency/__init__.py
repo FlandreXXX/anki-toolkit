@@ -755,13 +755,10 @@ class Analyzer:
 
     def _candidate_records(self, result: Result, identity: Identity) -> list[tuple[Identity, int]]:
         matches: list[tuple[Identity, int]] = []
+        selected = [identity]
         for key in dict.fromkeys((term_key(result.normalized), identity.lemma)):
             for record, value in self.personal.get((identity.unit, key), ()):
-                if (
-                    (not record.reading or record.reading == identity.reading)
-                    and (not record.pos or _pos_matches(identity.pos, record.pos))
-                    and (not record.sublemma or record.sublemma == identity.sublemma)
-                ):
+                if self._record_applies(record, result.request, result.candidates, selected):
                     matches.append((record, value))
         return matches
 

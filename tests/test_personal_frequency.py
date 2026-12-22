@@ -73,6 +73,30 @@ def test_personal_priority(tmp_path, monkeypatch):
         assert chosen["identity"]["origin"] == "user"
 
 
+def test_broad_personal_record_does_not_duplicate_ambiguous_options(tmp_path, monkeypatch):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    service.save_user_entries([validated("端", "", (), 99)])
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        result = analyzer.analyze(Request("端"))
+        assert result.status == "ambiguous"
+        assert analyzer.candidate(result, result.candidates[0]).status != "personal"
+        from anki_toolkit.anki import resolution
+
+        answer = evaluate(analyzer, "端") | {"request": "端"}
+        choices = resolution.options(analyzer, answer, 7, "session")
+        ids = [item["id"] for item in choices]
+        assert len(ids) == len(set(ids))
+        by_reading = {
+            item["identity"]["reading"]: item
+            for item in choices
+            if item["identity"] and item["identity"]["origin"] != "user"
+        }
+        assert {"はし", "はた"} <= set(by_reading)
+        assert all(item["score"] != 99 for item in choices)
+
+
 def test_personal_units_are_distinct(tmp_path, capsys):
     service = DictionaryService(tmp_path)
     for unit, value in (("word", 0), ("expression", 91)):
