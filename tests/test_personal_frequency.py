@@ -78,6 +78,7 @@ def test_personal_units_are_distinct(tmp_path, capsys):
             assert candidate.origin == "user"
             assert candidate.unit in ("word", "expression")
             result = analyzer.analyze(Request(candidate.lemma, unit=candidate.unit))
+            assert analyzer.candidate(conflict, candidate).score == result.score
             assert result.identity == candidate
             assert result.score == (0 if candidate.unit == "word" else 91)
         assert analyzer.positions is None
@@ -772,6 +773,18 @@ def test_morphology_install_and_integrity(tmp_path, monkeypatch):
     monkeypatch.setattr(morphology, "_WHEELS", wheels)
     original_rename = Path.rename
 
+    def denied_directory(path, destination):
+        if path.name == "packages":
+            denied = PermissionError()
+            denied.winerror = 5
+            raise denied
+        return original_rename(path, destination)
+
+    monkeypatch.setattr(Path, "rename", denied_directory)
+    morphology.install(Operation())
+    assert morphology.installed()
+    assert (target / "sudachidict_core/resources/system.dic").read_bytes() == b"dic"
+
     def fail_rename(*args):
         raise PermissionError
 
@@ -809,7 +822,8 @@ def test_morphology_load_and_analyze(tmp_path, monkeypatch):
     assert missing.value.kind == ErrorKind.STORAGE_UNAVAILABLE
 
     root = tmp_path / "installed"
-    root.mkdir()
+    (root / "sudachidict_core/resources").mkdir(parents=True)
+    (root / "sudachidict_core/resources/system.dic").write_bytes(b"dic")
     monkeypatch.setattr(morphology, "_root", lambda: root)
 
     def fail(_root):

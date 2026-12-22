@@ -53,7 +53,7 @@ def test_bridge_actions_have_one_dispatch_path() -> None:
     local = _case_actions(dialog, "_local")
     assert _case_actions(model, "run") == background.keys()
     assert not local & background.keys()
-    assert batch == {"scan", "fill", "batchPage"}
+    assert batch == {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
     assert not batch & (local | background.keys())
     assert actions == local | background.keys() | batch | {"import"}
     assert {action for action, group in background.items() if group == "mutation"} == {

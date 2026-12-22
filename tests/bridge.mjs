@@ -18,7 +18,7 @@ console.log(JSON.stringify(actions));
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (['./bridge', './lib/i18n', './format'].includes(specifier)) return next(specifier + '.ts', context);
+    if (['./review.svelte', './bridge', './lib/i18n', './format'].includes(specifier)) return next(specifier + '.ts', context);
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -107,6 +107,30 @@ reply(b.id, success);
 reply(a.id, { ok: true, value: { morae: ['ご'] } });
 await assert.rejects(b.result, error => error instanceof BridgeError && error.diagnostic === failure.error);
 assert.deepEqual(await a.result, { morae: ['ご'] });
+const { frequencyQueue } = await import('../frontend/src/frequencyQueue.ts');
+const summary = {id:'plan',counts:{review:1}};
+const queue = frequencyQueue(summary, value => assert.equal(value.id,'plan'));
+const page = queue.load(0,'ambiguous');
+const row = {id:123, category:'ambiguous', source:'今日', context:'説明', detail:'現在',
+  fields:[{name:'順位',value:'19'}],prefix:'F',tags:['F::19'],overwrite:false,
+  choices:[{id:'one',score:0,meanings:['today']},{id:'two',preliminary:12,meanings:[]},
+    {id:'three',meanings:[],identity:{unit:'word',origin:'user',lemma:'今日'}}]};
+reply(queue.task,{ok:true,value:{cases:[row],next:null,stale:[],summary}});
+const [item] = (await page).cases;
+assert.equal(item.options[0].value,'0');
+assert.equal(item.choose('one','',false).decision,undefined);
+assert.deepEqual(item.choose('one','',true).decision,{option:'one',action:'select',id:123,replace:true});
+assert.equal(item.choose('two','',true).decision.action,'accept');
+for (const input of ['','-1','1.5','101','true']) assert.equal(item.choose('three',input,true).decision,undefined);
+const manual = item.choose('three','0',true);
+assert.equal(manual.replacements,2);
+assert.equal(manual.decision.value,0);
+const applying = queue.apply([manual.decision]);
+assert.deepEqual(JSON.parse(commands.at(-1).slice('anki-toolkit:'.length)).args,
+  {id:'plan',confirmed:true,actions:[manual.decision]});
+reply(queue.task,{ok:true,value:{summary,finished:{123:'written'},state:'done'}});
+assert.equal((await applying).finished[123],'written');
+
 const broken = new Error('Канал закрыт');
 window.pycmd = () => { throw broken; };
 await assert.rejects(call('close', {}), error => error === broken);

@@ -589,7 +589,13 @@ def _combined_entry(
     )
 
 
-def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: Morpheme) -> Result:
+def _word(
+    view: FrequencySnapshot,
+    analyzer: "Analyzer",
+    result: Result,
+    head: Morpheme,
+    exact: Identity | None = None,
+) -> Result:
     variants = _variants(view, head)
     base_key = term_key(head.dictionary_form())
     candidates, statuses, duplicate = _observations(view, analyzer, variants, base_key)
@@ -621,6 +627,10 @@ def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: M
         result,
         candidates=tuple(sorted(options, key=_identity_order)),
     )
+    if exact is not None:
+        if exact not in options:
+            return replace(result, status="unresolved")
+        options = {exact: options[exact]}
     chosen = _choose(result, options)
     aggregated = any(
         c.identity == chosen.identity and any(len(rows) > 1 for rows in c.rows.values())
@@ -723,6 +733,22 @@ class Analyzer:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Ошибка морфологического разбора."
             ) from error
+
+    def candidate(self, result: Result, identity: Identity) -> Result:
+        """Адресная оценка только для предложенного варианта исходного запроса."""
+        self.view.check_active()
+        self.operation.check()
+        if result.status != "ambiguous" or identity not in result.candidates:
+            raise ValueError("Вариант недоступен.")
+        if identity.origin == "user":
+            matches = [
+                item
+                for item in self.personal.get((identity.unit, identity.lemma), ())
+                if item[0] == identity
+            ]
+            return _personal(result, matches)
+        head = next(iter(self.tokenizer.tokenize(result.normalized)))
+        return _word(self.view, self, result, head, identity)
 
     def _resolve(self, request: Request) -> Result:
         key = term_key(strip_japanese_field(request.text))

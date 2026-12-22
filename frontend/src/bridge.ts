@@ -1,3 +1,4 @@
+import { review } from './review.svelte';
 import { t } from './lib/i18n';
 export type Theme = 'inherit' | 'light' | 'dark';
 export type Tone = 'H' | 'L';
@@ -5,7 +6,7 @@ export type Position = number | string;
 
 export type NoteType = { model: string; name: string; schema: string; fields: string[] };
 export type Collection = { collection: string; types: NoteType[] };
-export type Rule = Omit<NoteType, 'fields'> & { collection: string; source: string; targets: string[]; prefix: string | null };
+export type Rule = Omit<NoteType, 'fields'> & { collection: string; source: string; context?: string | null; targets: string[]; prefix: string | null };
 export type Identity = { unit: 'word' | 'expression'; origin: string; lemma: string; reading: string | null; pos: string | null; sublemma: string | null };
 export type Frequency = {
   status: string; normalized: string; unit: string; score: number | null; preliminary: number | null;
@@ -76,7 +77,7 @@ type NoArgs = Record<string, never>;
 export type BatchCountKey =
   | 'total' | 'ready' | 'written' | 'writtenAssignments' | 'assignments' | 'replacements'
   | 'same' | 'protected' | 'ambiguous' | 'preliminary' | 'missing' | 'empty' | 'invalid'
-  | 'error' | 'stale';
+  | 'error' | 'stale' | 'review' | 'kept' | 'skipped' | 'unsafe';
 export type BatchCounts = Partial<Record<BatchCountKey, number>>;
 export type BatchState = 'scanning' | 'scanned' | 'filled' | 'failed' | 'cancelled';
 export type Batch = {
@@ -96,6 +97,12 @@ export type BatchNoteResult = {
   id: number; rule: BatchRule; current: ProjectionData; result: BatchAnalysisResult;
   outcome: string;
 };
+export type Conflict = {
+  id: number; category: 'ambiguous' | 'missing' | 'protected' | 'preliminary'; status: string;
+  source: string; model: string; context: string | null; detail: string; overwrite: boolean;
+  fields: {name: string; value: string}[]; prefix: string | null; tags: string[];
+  choices: {id: string; identity: Identity | null; meanings: string[]; score: number | null; preliminary: number | null}[];
+};
 export type BatchPage = Batch & {
   revisions: Record<string, [string, string]>;
   generations: Record<string, string>;
@@ -103,6 +110,10 @@ export type BatchPage = Batch & {
   rows: BatchNoteResult[];
 };
 type Contract = {
+  reviewPage: [{id:string; after:number; category:string}, {summary:Batch; cases:Conflict[]; stale:number[]; next:number|null}];
+  reviewEdit: [{id:string; note:number}, null];
+  reviewApply: [{id:string; confirmed:true; actions:import('./resolution').Decision[]},
+    {summary:Batch; finished:Record<string,string>; state:string}];
   scan: [NoArgs, Batch];
   fill: [{ id: string; confirmed: true }, Batch];
   batchPage: [{ id: string; after?: number; limit?: number }, BatchPage];
@@ -173,6 +184,13 @@ export function start<K extends keyof Contract>(action: K, args: Contract[K][0])
       if (reply.ok) resolve(reply.value as Contract[K][1]);
       else reject(new BridgeError(reply.error));
     };
+    if (Object.keys(review.drafts).length && ['saveConfig','installMorphology','saveEntry','removeEntry','priority','install','verify','rebuild','removeSource','update','import'].includes(action)) {
+      if (!window.confirm(t('reviewDiscard'))) {
+        reject(new BridgeError({kind:'cancelled', message:t('cancelled')}));
+        return;
+      }
+      review.drafts={};
+    }
     pending.set(id, receive);
     const request = { id, action, args };
     try {

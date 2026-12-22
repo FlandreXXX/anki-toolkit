@@ -227,6 +227,10 @@ def test_pos_alternatives_and_subtypes(tmp_path: Path, monkeypatch: pytest.Monke
         assert not raw.automatic
         assert raw.score is None
         assert {c.pos for c in raw.candidates} >= {"名詞-普通名詞-形状詞可能", "接頭辞"}
+        exact = {c.pos: a.candidate(raw, c) for c in raw.candidates}
+        assert exact["名詞-普通名詞-形状詞可能"].score == 100
+        assert exact["接頭辞"].score is None
+        assert exact["接頭辞"].identity == next(i for i in raw.candidates if i.pos == "接頭辞")
         assert a.analyze(Request("生", pos="名詞")).score == 100
         assert a.analyze(Request("生", pos="名詞-普通名詞-形状詞可能")).score == 100
         prefix = a.analyze(Request("生", pos="接頭辞"))

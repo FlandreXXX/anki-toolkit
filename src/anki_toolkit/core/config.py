@@ -108,6 +108,14 @@ class FrequencyRule:
     source: str
     targets: tuple[str, ...]
     prefix: str | None
+    context: str | None = None
+
+    def to_mapping(self) -> dict[str, Any]:
+        data = asdict(self)
+        if self.context is None:
+            del data["context"]
+        data["targets"] = list(self.targets)
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,8 +137,9 @@ def _rule(raw: Any) -> FrequencyRule:
             "неизвестный ключ конфигурации",
             parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}",
         )
-    if set(raw) != names:
+    if set(raw) | {"context"} != names:
         raise invalid
+    context = raw.get("context")
     fields = raw["targets"]
     if not isinstance(fields, list) or any(not isinstance(v, str) or not v.strip() for v in fields):
         raise invalid
@@ -144,6 +153,10 @@ def _rule(raw: Any) -> FrequencyRule:
         (not fields and prefix is None)
         or len(set(fields)) != len(fields)
         or raw["source"] in fields
+        or (
+            context is not None
+            and (not isinstance(context, str) or not context.strip() or context in fields)
+        )
     ):
         raise invalid
     return FrequencyRule(
@@ -154,6 +167,7 @@ def _rule(raw: Any) -> FrequencyRule:
         raw["source"],
         tuple(fields),
         raw["prefix"],
+        context,
     )
 
 
@@ -269,7 +283,7 @@ class Config:
             },
             "appearance": {"theme": self.appearance.theme},
             "frequency": {
-                "rules": [asdict(r) | {"targets": list(r.targets)} for r in self.frequency.rules],
+                "rules": [r.to_mapping() for r in self.frequency.rules],
                 "overwrite": self.frequency.overwrite,
             },
         }

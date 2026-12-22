@@ -31,7 +31,7 @@ from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation, Progress
 
-from . import batch, card_pitch, dictionary_directory, morphology
+from . import batch, card_pitch, dictionary_directory, morphology, resolution
 from .lifetime import lifetime
 from .localization import host_locale, localize, translate
 from .ui_model import UiModel, segmentation, source_id
@@ -46,7 +46,7 @@ _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
-_BATCH = {"scan", "fill", "batchPage"}
+_BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
     "sources": "sources",
     "entries": "entries",
@@ -294,6 +294,7 @@ def _validate_rules(old: Config, new: Config) -> None:
             not model
             or rule.name != model["name"]
             or rule.schema != model["schema"]
+            or (rule.context and rule.context not in model["fields"])
             or not {rule.source, *rule.targets} <= set(model["fields"])
         ):
             raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
@@ -507,6 +508,64 @@ class ConfigDialog(_qt.QDialog):
                 raise ValueError(batch.STALE)
             return plan.fill(op, check, translate("Заполнение частотности", self.locale))
 
+    def _review(self, plan: batch.Plan, args: dict, op: Operation) -> dict:
+        def check():
+            self._check_plan(plan)
+            self._sources_current(plan)
+
+        check()
+        with morphology.series(self.model.service, op) as analyzer:
+            if (
+                analyzer.view.generations() != plan.generations
+                or analyzer.revisions != plan.revisions
+            ):
+                raise ValueError(batch.STALE)
+            if "actions" in args:
+                return resolution.apply(
+                    plan,
+                    analyzer,
+                    args["actions"],
+                    op,
+                    check,
+                    translate("Заполнение частотности", self.locale),
+                )
+            result = resolution.page(plan, analyzer, args["after"], args["category"], op)
+            check()
+            return result
+
+    def _edit_note(self, plan: batch.Plan, nid: int) -> None:
+        if not self.alive or self.plan is not plan:
+            return
+        try:
+            self._check_plan(plan)
+            resolution.row_for(plan, nid)
+            note = plan.col.get_note(nid)
+        except Exception:
+            _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
+            return
+        module = import_module("aqt.editor")
+
+        class NoteDialog(_qt.QDialog):
+            def reject(self):
+                editor.call_after_note_saved(self.accept)
+
+        window = NoteDialog(self)
+        window.setWindowTitle(f"{note.note_type()['name']} · {nid}")
+        window.resize(760, 560)
+        layout = _qt.QVBoxLayout(window)
+        area = _qt.QWidget(window)
+        layout.addWidget(area)
+        editor = module.Editor(_aqt.mw, area, window, editor_mode=module.EditorMode.BROWSER)
+        buttons = _qt.QDialogButtonBox(_qt.QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(window.reject)
+        layout.addWidget(buttons)
+        try:
+            editor.set_note(note)
+            window.exec()
+        finally:
+            editor.cleanup()
+            window.deleteLater()
+
     def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
         if any(self._busy(group) for group in ("mutation", "scan", "fill")):
             raise ValueError(_WAIT)
@@ -519,6 +578,23 @@ class ConfigDialog(_qt.QDialog):
         current = self.plan
         if not current or args.get("id") != current.id:
             raise ValueError(batch.STALE)
+        if action.startswith("review"):
+            if current.state == "scanning":
+                raise ValueError(batch.STALE)
+            if action == "reviewEdit" and set(args) == {"id", "note"}:
+                resolution.row_for(current, args["note"])
+                _qt.QTimer.singleShot(0, partial(self._edit_note, current, args["note"]))
+                return {"ok": True, "value": None}
+            page = action == "reviewPage" and set(args) == {"id", "after", "category"}
+            save = (
+                action == "reviewApply"
+                and set(args) == {"id", "actions", "confirmed"}
+                and args["confirmed"] is True
+            )
+            if not (page or save):
+                raise ValueError(batch.STALE)
+            self._start(rid, "fill", lambda op: self._review(current, args, op))
+            return None
         if action == "batchPage" and args.keys() <= {"id", "after", "limit"}:
             return {"ok": True, "value": current.page(args.get("after", 0), args.get("limit", 50))}
         if (
@@ -693,6 +769,7 @@ class ConfigDialog(_qt.QDialog):
             plan = self.plan
             if plan.changes is not None and _aqt.mw.col is plan.col:
                 import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
+                plan.changes = None
             if not self.alive or (job[0] == "scan" and task.exception()):
                 self._forget()
 

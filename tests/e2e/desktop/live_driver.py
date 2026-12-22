@@ -666,6 +666,115 @@ def _batch_contract(dialog, snapshot):
     col.models.remove(custom["id"])
 
 
+def _review_contract(dialog, snapshot, js, click, wait, frame):
+    col = aqt.mw.col
+    original = dialog.config.to_mapping()
+    basic = next(m for m in col.models.all() if not m["type"] and len(m["tmpls"]) == 1)
+    model = col.models.copy(basic, add=False)
+    col.models.add_field(model, col.models.new_field("頻度"))
+    col.models.add(model)
+    context = dialog._local("noteTypes", {})
+    item = next(m for m in context["types"] if m["model"] == str(model["id"]))
+    first, second, third = item["fields"]
+    config = dialog.config.to_mapping()
+    config["frequency"] = dict(
+        overwrite=False,
+        rules=[
+            dict(
+                collection=context["collection"],
+                model=item["model"],
+                schema=item["schema"],
+                name=item["name"],
+                source=first,
+                context=second,
+                targets=[third],
+                prefix="F",
+            )
+        ],
+    )
+    dialog._local("saveConfig", {"config": config})
+    notes = []
+    for term, detail, old in [
+        ("今日", "<b>Нынешние времена</b>", ""),
+        ("今日", "Сегодня", ""),
+        ("人気", "Следы присутствия", ""),
+        ("記憶", "Память", "42"),
+    ]:
+        note = col.new_note(model)
+        note.fields[:] = [term, detail, old]
+        note.tags = ["F::1::2", "контроль"]
+        col.add_note(note, 1)
+        notes.append(note)
+    before = snapshot()
+    click("[data-scan]")
+    wait("!!document.querySelector('[data-batch=scanned]')", 120)
+    assert not dialog.plan.valid and dialog.plan.counts["review"] == 4
+    click("[data-review]")
+    wait("document.querySelectorAll('[data-case]').length===4", 60)
+    assert snapshot() == before
+    frame("conflicts", "[data-resolution]")
+    initial = dialog.size()
+    dialog.resize(650, 520)
+    frame("compact-review", "[data-resolution]")
+    dialog.resize(initial)
+    opened = []
+
+    def dismiss_editor():
+        editor = qt.QApplication.activeModalWidget()
+        if editor and editor is not dialog and str(notes[0].id) in editor.windowTitle():
+            opened.append(editor.windowTitle())
+            editor.reject()
+
+    timer = QTimer()
+    timer.timeout.connect(dismiss_editor)
+    timer.start(800)
+    try:
+        click("[data-case] [data-edit]")
+        _wait_until(lambda: opened and qt.QApplication.activeModalWidget() is dialog, 15)
+    finally:
+        timer.stop()
+    selector = f'[data-case="{notes[0].id}"]'
+    radios = selector + " input[type=radio]"
+    assert js(f"document.querySelector('{selector}').innerText.includes('Нынешние времена')")
+    assert js(f"document.querySelectorAll('{radios}').length===2")
+    values = js(
+        f"Array.from(document.querySelectorAll('{radios}'),e=>Number(e.parentNode.lastElementChild.innerText))"
+    )
+    assert min(values) < max(values)
+    js(f"document.querySelectorAll('{radios}')[{values.index(min(values))}].click()")
+    frame("chosen-review", selector)
+    frame("preliminary-review", f'[data-case="{notes[2].id}"]')
+    protected = f'[data-case="{notes[3].id}"]'
+    click(protected + " input[type=radio]")
+    frame("protected-review", protected)
+    click(protected + " input[type=checkbox]")
+    click("[data-save-decisions]")
+    frame("confirm-review", "[data-resolution]")
+    assert snapshot() == before
+    click("[data-apply]")
+    wait("document.querySelectorAll('[data-case]').length===2", 60)
+    frame("applied-review", "[data-resolution]")
+    chosen = col.get_note(notes[0].id)
+    assert chosen[third] == str(min(values)) and f"F::{min(values)}" in chosen.tags
+    assert "F::1::2" in chosen.tags and chosen[second] == notes[0][second]
+    assert not col.get_note(notes[1].id)[third]
+    assert col.get_note(notes[3].id)[third] != "42"
+    js("document.querySelectorAll('[data-skip]').forEach(e=>e.click())")
+    click("[data-save-decisions]")
+    click("[data-apply]")
+    wait("!document.querySelector('[data-case]') && !!document.querySelector('[data-back]')")
+    assert dialog.plan.counts["review"] == 0
+    frame("empty-review", "[data-resolution]")
+    assert snapshot()[1:] == before[1:]
+    click("[data-back]")
+    wait("!document.querySelector('[data-resolution]')")
+    col.undo()
+    assert snapshot() == before
+    col.remove_notes([n.id for n in notes])
+    col.models.remove(model["id"])
+    dialog._local("saveConfig", {"config": original})
+
+
 def _batch_measure(dialog, rule, click, wait):
     sizes = json.loads(os.environ.get("TOOLKIT_BATCH_SIZES", "[]"))
     if not sizes:
@@ -755,6 +864,57 @@ def _batch_measure(dialog, rule, click, wait):
             times["scan"] = time.monotonic() - start
             plan = dialog.plan
             assert plan is not None and plan.counts["total"] == size
+            review = import_module("anki_toolkit.anki.resolution")
+            web = dialog.web
+            with (
+                patch.object(review, "page", timed(review.page, "page_backend")),
+                patch.object(review, "apply", timed(review.apply, "apply_backend")),
+            ):
+                for turn in range(3):
+                    start = time.monotonic()
+                    click("[data-review]")
+                    wait("document.querySelectorAll('[data-case]').length===8", 60)
+                    times[f"open_{turn}"] = time.monotonic() - start
+                    memory[f"open_{turn}"] = _memory()
+                    if not turn:
+                        start = time.monotonic()
+                        click("[data-next]")
+                        wait(
+                            "!!document.querySelector('[data-case]') "
+                            "&& !document.querySelector('[data-resolution] select').disabled",
+                            60,
+                        )
+                        times["page"] = time.monotonic() - start
+                        start = time.monotonic()
+                        _evaluate(
+                            web,
+                            """(()=>{const e=document.querySelector('[data-resolution] select');
+                        e.value='ambiguous';
+                        e.dispatchEvent(new Event('change',{bubbles:true}))})()""",
+                        )
+                        wait("!document.querySelector('[data-resolution] select').disabled", 60)
+                        times["filter"] = time.monotonic() - start
+                        _evaluate(
+                            web,
+                            """document.querySelectorAll('[data-case]').forEach(
+                            e=>e.querySelector('label:has(.text-success) input')?.click())""",
+                        )
+                        click("[data-save-decisions]")
+                        start = time.monotonic()
+                        click("[data-apply]")
+                        wait(
+                            "!!document.querySelector('[data-review-result]') "
+                            "&& !!document.querySelector('[data-back]')",
+                            90,
+                        )
+                        times["apply"] = time.monotonic() - start
+                        times["decisions"] = plan.counts["written"]
+                        assert times["decisions"] > 0
+                    start = time.monotonic()
+                    click("[data-back]")
+                    wait("!document.querySelector('[data-resolution]')")
+                    times[f"close_{turn}"] = time.monotonic() - start
+                    memory[f"close_{turn}"] = _memory()
             start = time.monotonic()
             click("[data-fill]")
             click("[data-confirm-fill]")
@@ -767,6 +927,7 @@ def _batch_measure(dialog, rule, click, wait):
             col.undo()
             memory["after_undo"] = _memory()
             times["undo"] = time.monotonic() - start
+            col.undo()
             assert not col.db.scalar(
                 "select count(*) from notes where mid=? and tags!=''", int(rule.model)
             )
@@ -896,7 +1057,8 @@ def _frequency(dialog) -> dict:
         start = time.monotonic()
         click("main section:last-child button")
         frame("sudachi")
-        wait("!!document.querySelector('main form input')", 160)
+        wait("!!document.querySelector('main form input, [role=alert]')", 160)
+        assert js("!!document.querySelector('main form input')"), js("document.body.innerText")
         times["sudachi"] = time.monotonic() - start
     wait("!!document.querySelector('main form input')")
     if PHASE in ("frequency", "network") and not dialog.config.frequency.rules:
@@ -956,6 +1118,7 @@ def _frequency(dialog) -> dict:
         assert snapshot() == original
         col.remove_notes([sample.id])
         _batch_contract(dialog, snapshot)
+        _review_contract(dialog, snapshot, js, click, wait, frame)
         _batch_measure(dialog, rule, click, wait)
         assert snapshot() == before
     assert check("記憶", "complete") == "記憶"

@@ -18,6 +18,7 @@
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
   import Editor from './Editor.svelte';
+  import { review } from './review.svelte';
   import Tools from './Tools.svelte';
   import Words from './Words.svelte';
   import {
@@ -202,7 +203,7 @@
   function requestClose() {
     if (saving || editorSaving || closing) return;
     if (document.querySelector('[role="alertdialog"]')) return;
-    if (dirty || editorDirty || operation) confirmation = 'close';
+    if (dirty || editorDirty || operation || Object.keys(review.drafts).length) confirmation = 'close';
     else void call('close', {});
   }
 
@@ -561,7 +562,7 @@
       ? operation.cancellable
         ? t('closePending')
         : t('closeBusy')
-      : editorDirty
+      : Object.keys(review.drafts).length ? t('reviewDiscard') : editorDirty
         ? t('loseEntry')
         : t('loseChanges')} onAnswer={handleConfirmation} />
 {:else if confirmation === 'discard-settings'}

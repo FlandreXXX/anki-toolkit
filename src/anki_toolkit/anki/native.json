@@ -2,6 +2,7 @@
   "batchStale": {"ru":"Данные изменились. Выполните сканирование заново.","en":"Data has changed. Scan again.","zh-Hans":"数据已更改。请重新扫描。"},
   "batchRules": {"ru":"Нет правил для текущей коллекции.","en":"No rules for this collection.","zh-Hans":"当前集合没有规则。"},
   "batchUndo": {"ru":"Заполнение частотности","en":"Apply frequency values","zh-Hans":"填充词频"},
+  "morphWrite": {"ru":"Не удалось переустановить Sudachi. Перезапустите Anki и повторите.","en":"Could not reinstall Sudachi. Restart Anki and try again.","zh-Hans":"无法重新安装 Sudachi。请重启 Anki 后重试。"},
   "morphMissing": {"ru":"Установите компонент Sudachi.","en":"Install Sudachi.","zh-Hans":"请安装 Sudachi。"},
   "morphBroken": {"ru":"Не удалось загрузить Sudachi. Переустановите компонент.","en":"Could not load Sudachi. Reinstall the component.","zh-Hans":"无法载入 Sudachi。请重新安装。"},
   "morphPlatform": {"ru":"Для этой сборки Anki нет совместимого компонента Sudachi.","en":"There is no compatible Sudachi component for this build of Anki.","zh-Hans":"此 Anki 版本没有兼容的 Sudachi 组件。"},

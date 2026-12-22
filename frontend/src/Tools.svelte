@@ -14,6 +14,9 @@
   import { Input } from '$lib/components/ui/input/index.js';
   import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogFooter, AlertDialogDescription } from '$lib/components/ui/alert-dialog/index.js';
   import { call, start, type Batch, message, type Config, type Collection, type Rule } from './bridge';
+  import Resolution from './Resolution.svelte';
+  import { frequencyQueue } from './frequencyQueue';
+  import { review } from './review.svelte';
   import Manual from './Manual.svelte';
 
   let { config = $bindable(), busy, onInstall, dictionaryRevision, frequencyRevision, dirty, runOperation }: {
@@ -24,9 +27,13 @@
     frequencyRevision: number;
   } = $props();
   let ready = $state<boolean>();
+  let reviewing = $state(false);
   let confirming = $state(false);
   const current = $derived(JSON.stringify([config.frequency, dictionaryRevision]));
   const plan = $derived(snapshot === current && reportGeneration === frequencyRevision ? report : undefined);
+  const queue = $derived(plan && frequencyQueue(plan, value => {
+    if (value.id===report?.id) report=value;
+  }));
   const counts = $derived((plan ?? report)?.counts ?? {});
 
   $effect(() => {
@@ -38,6 +45,10 @@
 
   function processNotes(fill: boolean) {
     if (blocked || (fill && !plan?.valid)) return;
+    if (!fill && Object.keys(review.drafts).length) {
+      if (!window.confirm(t('reviewDiscard'))) return;
+      review.drafts={};
+    }
     confirming = false;
     const task = fill && plan ? start('fill', { id: plan.id, confirmed: true }) : start('scan', {});
     report = undefined;
@@ -55,6 +66,7 @@
   let index = $state(-1);
   let model = $state('');
   let source = $state('');
+  let contextField = $state('');
   let targets = $state<string[]>([]);
   let advanced = $state(false);
   let fields = $state(true);
@@ -64,7 +76,7 @@
   const rules = $derived(config.frequency.rules);
   const local = $derived(rules.filter(rule => rule.collection === context?.collection));
   const valid = $derived(selected && source && (fields || tag) && (!fields || targets.length)
-    && (!tag || /^[^\s\p{C}:]+(?:::[^\s\p{C}:]+)*$/u.test(prefix)));
+    && (!fields || !targets.includes(contextField)) && (!tag || /^[^\s\p{C}:]+(?:::[^\s\p{C}:]+)*$/u.test(prefix)));
   const stale = (rule: Rule) => !context?.types.some(item => item.model === rule.model
     && item.schema === rule.schema && item.name === rule.name);
   const blocked = $derived(!ready || busy || dirty || !local.length || local.some(stale));
@@ -84,6 +96,7 @@
     index = rule ? rules.indexOf(rule) : -1;
     model = rule ? rule.model : '';
     source = rule && !stale(rule) ? rule.source : '';
+    contextField = rule && !stale(rule) ? rule.context ?? '' : '';
     targets = rule && !stale(rule) ? [...rule.targets] : [];
     fields = !rule || rule.targets.length > 0;
     tag = rule?.prefix != null;
@@ -95,7 +108,7 @@
   function apply() {
     if (!context || !selected || !valid) return;
     const rule = { collection: context.collection, model, name: selected.name, schema: selected.schema,
-      source, targets: fields ? [...targets] : [], prefix: tag ? prefix : null };
+      source, targets: fields ? [...targets] : [], prefix: tag ? prefix : null, ...(contextField ? {context:contextField} : {}) };
     if (index < 0) rules.push(rule);
     else rules[index] = rule;
     editing = false;
@@ -132,6 +145,7 @@
                 <dt class="text-meta">{t('targetFields')}</dt>
                 <dd>{#each rule.targets as field (field)}<div>{field}</div>{/each}</dd>
               {/if}
+              {#if rule.context}<dt class="text-meta">{t('reviewField')}</dt><dd>{rule.context}</dd>{/if}
               {#if rule.prefix}<dt class="text-meta">{t('tag')}</dt><dd>{rule.prefix}::…</dd>{/if}
             </dl>
             {#if stale(rule)}<p class="text-destructive">{t('staleRule')}</p>{/if}
@@ -159,12 +173,20 @@
           <p class="text-meta">{t('batchSkipped', {same: counts.same ?? 0, protected: counts.protected ?? 0,
             manual: (counts.ambiguous ?? 0) + (counts.preliminary ?? 0), missing: (counts.missing ?? 0) + (counts.empty ?? 0) + (counts.invalid ?? 0),
             stale: counts.stale ?? 0, errors: counts.error ?? 0})}</p>
+          {#if counts.unsafe}<p>{t('reviewRisk',{count:counts.unsafe})}</p>{/if}
         </div>
+        {#if plan}
+          <Button data-review variant="outline" disabled={blocked || !counts.review} onclick={()=>reviewing=true}>{t('reviewOpen',{count:counts.review ?? 0})}</Button>
+        {/if}
       {/if}
     </section>
     {#key dictionaryRevision}<Manual bind:ready {busy} {onInstall}/>{/key}
   </details>
 </div>
+
+{#if reviewing && queue}
+  <Resolution {queue} bind:drafts={review.drafts} close={()=>reviewing=false}/>
+{/if}
 
 <AlertDialog bind:open={confirming}>
   <AlertDialogContent class="bg-card gap-3 rounded-xl p-5">
@@ -184,7 +206,7 @@
     <AlertDialogDescription class="sr-only">{t('saveRuleHint')}</AlertDialogDescription>
     <div class="grid min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto pr-1 wrap-anywhere">
       <label class="grid gap-1 font-medium">{t('noteType')}
-        <select bind:value={model} onchange={() => {source = ''; targets = [];}}>
+        <select bind:value={model} onchange={() => {source = ''; contextField=''; targets = [];}}>
           <option value="">—</option>
           {#each context?.types ?? [] as item (item.model)}
             <option value={item.model} disabled={!available(item.model)}>{item.name}</option>
@@ -198,13 +220,21 @@
         </select>
         <small class="text-meta font-normal">{t('ruleHint')}</small>
       </label>
+      <label class="grid gap-1 font-medium">{t('reviewField')}
+        <select bind:value={contextField} disabled={!selected}>
+          <option value="">—</option>
+          {#each selected?.fields ?? [] as field (field)}
+            <option value={field} disabled={fields && targets.includes(field)}>{field}</option>
+          {/each}
+        </select>
+      </label>
       <label class="border-border border-t pt-3"><input type="checkbox" bind:checked={advanced} onchange={(e) => { if (!e.currentTarget.checked) { fields = true; tag = false; } }}/> {t('advancedRule')}</label>
       {#if advanced}<label><input type="checkbox" bind:checked={fields}/> {t('writeFields')}</label>{/if}
       {#if fields && selected}
         <fieldset class="bg-accent grid min-w-0 gap-2 rounded-lg p-3">
           <legend class="text-meta">{t('targetFields')}</legend>
           {#each selected?.fields ?? [] as field (field)}
-            <label class="rounded-md px-2 py-1 has-disabled:bg-muted has-disabled:text-muted-foreground has-disabled:cursor-not-allowed"><input type="checkbox" disabled={source === field} value={field} bind:group={targets}/> {field}{#if source === field} · {t('sourceField')}{/if}</label>
+            <label class="rounded-md px-2 py-1 has-disabled:bg-muted has-disabled:text-muted-foreground has-disabled:cursor-not-allowed"><input type="checkbox" disabled={source === field || contextField === field} value={field} bind:group={targets}/> {field}{#if source === field} · {t('sourceField')}{/if}</label>
           {/each}
         </fieldset>
       {/if}

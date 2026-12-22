@@ -1,11 +1,13 @@
 """Решения по назначениям и повторная проверка плана независимо от Qt."""
 
-from dataclasses import replace
+import sys
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from anki_toolkit.anki import resolution
 from anki_toolkit.anki.batch import SIZE, Plan, decide, evaluate, project
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
 from anki_toolkit.dictionaries import Operation
@@ -277,3 +279,135 @@ def test_risky_cards_protects_cloze_target_field(qfmt):
         assert plan.risky_cards(rule, [1]) == {1}
     finally:
         plan.close()
+
+
+@pytest.fixture
+def queue(plan, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "anki.utils",
+        SimpleNamespace(strip_html=lambda s: s.replace("<b>", "").replace("</b>", "")),
+    )
+    notes = {}
+    plan.col.get_note.side_effect = notes.get
+    rule = replace(RULE, context="Перевод")
+    plan.rules["1"] = rule
+    for nid in range(500, 520):
+        note = Note(nid)
+        note["Перевод"] = "<b>Кот</b>"
+        if nid == 501:
+            note["B"] = "прежнее"
+        notes[nid] = note
+        answer = (
+            {"status": "preliminary", "preliminary": 0} if nid == 502 else {"status": "not_listed"}
+        )
+        plan.record(
+            nid,
+            rule,
+            project(rule, "猫", ("", note["B"]), note.tags, note["Перевод"]),
+            answer,
+            risky=nid == 519,
+        )
+    return notes
+
+
+def save(plan, actions):
+    return resolution.apply(plan, Mock(), actions, Operation(), lambda: None, "Частотность")
+
+
+def manual(row, value):
+    return dict(
+        id=row["id"], option=row["choices"][0]["id"], action="manual", value=value, replace=False
+    )
+
+
+def test_partial_review(plan, queue):
+    plan.valid = False
+    plan.state = "filled"
+    page = resolution.page(plan, Mock(), 0, "", Operation())
+    assert page["next"] == 507
+    rows = page["cases"]
+    assert rows[0]["detail"] == "Кот"
+    assert plan.counts["review"] == 19 and plan.counts["unsafe"] == 1
+    assert resolution.page(plan, Mock(), 507, "missing", Operation())["cases"][0]["id"] == 508
+    queue[503]["Перевод"] = "Кошка"
+    accept = manual(rows[2], 0)
+    del accept["value"]
+    accept["action"] = "accept"
+    result = save(
+        plan,
+        [
+            manual(rows[0], 0),
+            dict(id=501, action="keep"),
+            accept,
+            manual(rows[3], 55),
+            dict(id=504, action="skip"),
+        ],
+    )
+    assert result["finished"] == {
+        500: "written",
+        501: "kept",
+        502: "written",
+        503: "stale",
+        504: "skipped",
+    }
+    assert queue[500]["A"] == queue[502]["B"] == "0"
+    assert queue[501]["B"] == "прежнее" and queue[503]["A"] == ""
+    assert queue[500].tags == ["другое", "Моя::Частота::0"]
+    assert plan.counts["review"] == 14
+    plan.col.add_custom_undo_entry.assert_called_once()
+    plan.col.merge_undo_entries.assert_called_once()
+    with pytest.raises(ValueError):
+        save(plan, [manual(rows[0], 0)])
+
+
+def test_review_rejects_bad_actions_before_writing(plan, queue):
+    rows = resolution.page(plan, Mock(), 0, "", Operation())["cases"]
+    good = manual(rows[0], 12)
+    protected = manual(rows[1], 0)
+    for bad in [
+        good,
+        protected,
+        dict(id=519, action="skip"),
+        dict(id=True, action="skip"),
+        good | {"id": 501},
+        good | {"id": 503, "option": "other"},
+        dict(id=503, action="keep"),
+        *(manual(rows[4], value) for value in (True, 1.5, "0", -1, 101, None)),
+        manual(rows[4], 2) | {"score": 42},
+    ]:
+        with pytest.raises(ValueError):
+            save(plan, [good, bad])
+    plan.col.update_notes.assert_not_called()
+    plan.col.add_custom_undo_entry.assert_not_called()
+    save(plan, [protected | {"replace": True}])
+    assert queue[501]["B"] == "0"
+
+
+def test_review_stale_page_and_no_empty_undo(plan, queue):
+    del queue[500]
+    queue[501]["B"] = "новое"
+    page = resolution.page(plan, Mock(), 0, "", Operation())
+    assert page["stale"] == [500, 501]
+    save(plan, [dict(id=503, action="skip")])
+    plan.col.add_custom_undo_entry.assert_not_called()
+    for after, category in [(-1, ""), (True, ""), (0, "ready")]:
+        with pytest.raises(ValueError):
+            resolution.page(plan, Mock(), after, category, Operation())
+
+
+def test_context_config_compatibility():
+    from anki_toolkit.core.config import Config, ConfigValueError
+
+    legacy = asdict(RULE)
+    legacy.pop("context")
+    legacy["targets"] = list(RULE.targets)
+
+    def parse(data):
+        return Config.from_mapping({"frequency": {"rules": [data]}}).frequency.rules[0]
+
+    assert parse(legacy) == RULE
+    assert parse(legacy | {"context": "例文"}).context == "例文"
+    for context in ("", "A", 42, False):
+        with pytest.raises(ConfigValueError):
+            parse(legacy | {"context": context})

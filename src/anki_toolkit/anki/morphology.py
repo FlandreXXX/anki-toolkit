@@ -1,6 +1,7 @@
 """Локальная установка проверенных колёс для Python внутри Anki."""
 
 import platform
+import shutil
 import sys
 import sysconfig
 from collections.abc import Iterator
@@ -84,7 +85,34 @@ def _root() -> Path:
 
 
 def installed() -> bool:
-    return (_root() / "sudachidict_core/resources/system.dic").is_file()
+    return (_root() / _DICTIONARY).is_file()
+
+
+_DICTIONARY = Path("sudachidict_core/resources/system.dic")
+
+
+def _publish(stage: Path, root: Path, operation: Operation) -> None:
+    try:
+        stage.rename(root)
+    except PermissionError as exc:
+        if getattr(exc, "winerror", None) != 5:
+            raise
+        # Windows может запрещать перенос каталога. Готовность публикуем последним файлом.
+        root.mkdir()
+        try:
+            for path in stage.rglob("*"):
+                operation.check()
+                relative = path.relative_to(stage)
+                if path.is_file() and relative != _DICTIONARY:
+                    target = root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    path.rename(target)
+            operation.check()
+            (root / _DICTIONARY).parent.mkdir(parents=True, exist_ok=True)
+            (stage / _DICTIONARY).rename(root / _DICTIONARY)
+        except BaseException:
+            shutil.rmtree(root)
+            raise
 
 
 def install(operation: Operation) -> None:
@@ -115,8 +143,8 @@ def install(operation: Operation) -> None:
             if root.exists():
                 root.rename(backup)
             try:
-                stage.rename(root)
-            except OSError:
+                _publish(stage, root, operation)
+            except BaseException:
                 if backup.exists():
                     backup.rename(root)
                 raise
@@ -161,7 +189,7 @@ def series(service: DictionaryService, operation: Operation) -> Iterator[Any]:
     with _LOCK:
         operation.check()
         root = _root()
-        if not root.is_dir():
+        if not (root / _DICTIONARY).is_file():
             raise DictionaryError(
                 ErrorKind.STORAGE_UNAVAILABLE, "Установите компонент Sudachi.", "sudachi"
             )
