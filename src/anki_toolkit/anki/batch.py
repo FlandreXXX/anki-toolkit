@@ -39,6 +39,27 @@ def _condition_names(template: str) -> list[str]:
     return names
 
 
+def _cloze_fields(model: dict[str, Any], fields: list[str]) -> set[int]:
+    names = {name.casefold(): index for index, name in enumerate(fields)}
+    found: set[int] = set()
+    for template in model.get("tmpls", []):
+        for key in ("qfmt", "afmt"):
+            text = template.get(key, "")
+            start = 0
+            while (position := text.find("{{", start)) != -1:
+                end = text.find("}}", position + 2)
+                if end == -1:
+                    break
+                content = text[position + 2 : end].strip()
+                if content.startswith(("cloze:", "cloze-only:")):
+                    raw = content.split(":", 1)[1].split("|", 1)[0].split(":", 1)[0].strip()
+                    index = names.get(raw.casefold())
+                    if index is not None:
+                        found.add(index)
+                start = end + 2
+    return found
+
+
 class BatchCounts(TypedDict, total=False):
     total: int
     ready: int
@@ -279,7 +300,7 @@ class Plan:
         targets = {fields.index(name) for name in rule.targets}
         present = self._present_cards(ids)
         if model["type"] == 1:
-            return self._cloze_risky(ids, fields, targets, present)
+            return self._cloze_risky(model, ids, fields, targets, present)
         return self._standard_risky(model, fields, targets, present)
 
     def _present_cards(self, ids: list[int]) -> dict[int, set[int]]:
@@ -399,11 +420,14 @@ class Plan:
 
     def _cloze_risky(
         self,
+        model: dict[str, Any],
         ids: list[int],
         fields: list[str],
         targets: set[int],
         present: dict[int, set[int]],
     ) -> set[int]:
+        if targets & _cloze_fields(model, fields):
+            return set(ids)
         indexes = [index for index in range(len(fields)) if index not in targets]
         values = self._field_values(ids, indexes)
         risky = set()

@@ -256,3 +256,21 @@ def test_risky_cards_checks_cloze_markers_without_full_fields():
         assert plan.risky_cards(rule, [1]) == set()
     finally:
         plan.close()
+
+
+def test_risky_cards_protects_cloze_target_field():
+    rule = replace(RULE, source="A", targets=("原文",), prefix=None)
+    model = {
+        "id": 1,
+        "type": 1,
+        "req": [[0, "any", [0]]],
+        "tmpls": [{"ord": 0, "qfmt": "{{cloze:原文}}"}],
+    }
+    col = Mock()
+    col.models.get.return_value = model
+    col.db.all.return_value = [(1, 0)]
+    plan = Plan(col, FrequencyConfig((rule,)), CONTEXT)
+    try:
+        assert plan.risky_cards(rule, [1]) == {1}
+    finally:
+        plan.close()
