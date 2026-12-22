@@ -41,30 +41,18 @@ def test_bridge_actions_have_one_dispatch_path() -> None:
     )
     dialog = ast.parse((ANKI / "config_dialog.py").read_text(encoding="utf-8"))
     model = ast.parse((ANKI / "ui_model.py").read_text(encoding="utf-8"))
-    background = ast.literal_eval(
-        next(
-            node.value
-            for node in dialog.body
-            if isinstance(node, ast.Assign)
-            and any(
-                isinstance(target, ast.Name) and target.id == "_BACKGROUND"
-                for target in node.targets
-            )
-        )
-    )
+    groups = {
+        target.id: ast.literal_eval(node.value)
+        for node in dialog.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id in {"_BACKGROUND", "_BATCH"}
+    }
+    background = groups["_BACKGROUND"]
+    batch = groups["_BATCH"]
     local = _case_actions(dialog, "_local")
     assert _case_actions(model, "run") == background.keys()
     assert not local & background.keys()
-    batch = next(
-        ast.literal_eval(node.comparators[0])
-        for node in ast.walk(dialog)
-        if isinstance(node, ast.Compare)
-        and isinstance(node.left, ast.Name)
-        and node.left.id == "action"
-        and isinstance(node.ops[0], ast.In)
-        and isinstance(node.comparators[0], ast.Set)
-        and "batchPage" in ast.literal_eval(node.comparators[0])
-    )
     assert batch == {"scan", "fill", "batchPage"}
     assert not batch & (local | background.keys())
     assert actions == local | background.keys() | batch | {"import"}

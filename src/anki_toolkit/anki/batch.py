@@ -39,7 +39,7 @@ def project(
             if (
                 sep
                 and prefix.lower() == rule.prefix.lower()
-                and re.fullmatch(r"[0-9]{1,3}", value)
+                and re.fullmatch(r"\d{1,3}", value, re.ASCII)
                 and int(value) <= 100
             ):
                 relevant.append(tag)
@@ -82,16 +82,16 @@ def evaluate(analyzer: Any, text: str) -> dict[str, Any]:
         return {"status": "error", "reason": str(exc)}
     score = result.score
     eligible = (result.status == "complete" and result.automatic) or result.status == "personal"
-    return dict(
-        status=result.status,
-        reason=result.reason,
-        normalized=result.normalized,
-        unit=result.unit,
-        candidates=[asdict(i) for i in result.candidates],
-        identity=asdict(result.identity) if result.identity else None,
-        preliminary=result.preliminary,
-        score=score if eligible and type(score) is int and 0 <= score <= 100 else None,
-    )
+    return {
+        "status": result.status,
+        "reason": result.reason,
+        "normalized": result.normalized,
+        "unit": result.unit,
+        "candidates": [asdict(i) for i in result.candidates],
+        "identity": asdict(result.identity) if result.identity else None,
+        "preliminary": result.preliminary,
+        "score": score if eligible and type(score) is int and 0 <= score <= 100 else None,
+    }
 
 
 class Plan:
@@ -138,7 +138,12 @@ class Plan:
                 raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
 
     def summary(self) -> dict[str, Any]:
-        return dict(id=self.id, state=self.state, valid=self.valid, counts=dict(self.counts))
+        return {
+            "id": self.id,
+            "state": self.state,
+            "valid": self.valid,
+            "counts": dict(self.counts),
+        }
 
     def page(self, after: int = 0, limit: int = 50) -> dict[str, Any]:
         if type(after) is not int or type(limit) is not int or not 1 <= limit <= 100:
@@ -153,13 +158,13 @@ class Plan:
             generations=self.generations,
             overwrite=self.config.overwrite,
             rows=[
-                dict(
-                    id=nid,
-                    rule=asdict(self.rules[model]),
-                    current=json.loads(data),
-                    result=json.loads(answer),
-                    outcome=status,
-                )
+                {
+                    "id": nid,
+                    "rule": asdict(self.rules[model]),
+                    "current": json.loads(data),
+                    "result": json.loads(answer),
+                    "outcome": status,
+                }
                 for nid, model, data, answer, status in rows
             ],
         )
@@ -264,8 +269,7 @@ class Plan:
         self.counts["assignments"] += changes
         self.counts["replacements"] += replacements
 
-    def prepare(self, rows: list, op: Operation):
-        notes = []
+    def writable_ids(self, rows: list[Any]) -> set[int]:
         existing = set(
             self.col.db.list(
                 "SELECT id FROM notes WHERE id IN (" + ",".join("?" for _ in rows) + ")",
@@ -277,6 +281,11 @@ class Plan:
             groups.setdefault(model, []).append(nid)
         for model, ids in groups.items():
             existing.difference_update(self.risky_cards(self.rules[model], ids))
+        return existing
+
+    def prepare(self, rows: list, op: Operation):
+        notes = []
+        existing = self.writable_ids(rows)
         for nid, model, data, answer, _ in rows:
             op.check()
             rule = self.rules[model]

@@ -45,6 +45,8 @@ _LOG = logging.getLogger(__name__)
 _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
+_WAIT = "Дождитесь завершения текущей операции."
+_BATCH = {"scan", "fill", "batchPage"}
 _BACKGROUND = {
     "sources": "sources",
     "entries": "entries",
@@ -385,37 +387,41 @@ class ConfigDialog(_qt.QDialog):
         self.done(0)
         return None
 
+    def _trace_request(self, rid: int, action: str) -> None:
+        if trace := active_trace.get():
+            trace.event(
+                "bridge",
+                "request",
+                source="anki",
+                window=self.window_id,
+                rid=rid,
+                action=action
+                if action in _BACKGROUND
+                or action in _BATCH
+                or action
+                in {
+                    "initialize",
+                    "noteTypes",
+                    "saveConfig",
+                    "segment",
+                    "claimCheck",
+                    "openDirectory",
+                    "importDecision",
+                    "cancel",
+                    "close",
+                    "import",
+                }
+                else "unknown",
+            )
+
     def _dispatch(self, command: str) -> dict[str, Any] | None:
         if not self.alive or not command.startswith(_PREFIX):
             return None
         try:
             rid, action, args = _request(command, self.last_id)
             self.last_id = rid
-            if trace := active_trace.get():
-                trace.event(
-                    "bridge",
-                    "request",
-                    source="anki",
-                    window=self.window_id,
-                    rid=rid,
-                    action=action
-                    if action in _BACKGROUND
-                    or action
-                    in {
-                        "initialize",
-                        "noteTypes",
-                        "saveConfig",
-                        "segment",
-                        "claimCheck",
-                        "openDirectory",
-                        "importDecision",
-                        "cancel",
-                        "close",
-                        "import",
-                    }
-                    else "unknown",
-                )
-            if action in {"scan", "fill", "batchPage"}:
+            self._trace_request(rid, action)
+            if action in _BATCH:
                 return self._batch(rid, action, args)
             if action in _BACKGROUND:
                 self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
@@ -503,7 +509,7 @@ class ConfigDialog(_qt.QDialog):
 
     def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
         if any(self._busy(group) for group in ("mutation", "scan", "fill")):
-            raise ValueError("Дождитесь завершения текущей операции.")
+            raise ValueError(_WAIT)
         if action == "scan" and not args:
             self._forget()
             plan = batch.Plan(_aqt.mw.col, self.config.frequency, _note_types())
@@ -572,7 +578,7 @@ class ConfigDialog(_qt.QDialog):
 
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._busy("scan") or self._busy("fill"):
-            raise ValueError("Дождитесь завершения текущей операции.")
+            raise ValueError(_WAIT)
         data = args.get("config")
         if not isinstance(data, dict):
             raise ValueError("Не переданы параметры конфигурации.")
@@ -583,7 +589,7 @@ class ConfigDialog(_qt.QDialog):
         manager = _aqt.mw.addonManager
         # DownloaderInstaller включает progress до фонового чтения meta.json.
         if _aqt.mw.progress.busy():
-            raise ValueError("Дождитесь завершения текущей операции.")
+            raise ValueError(_WAIT)
         manager.writeConfig(self.addon, config.to_mapping())
         confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
         if confirmed != config:
@@ -632,10 +638,10 @@ class ConfigDialog(_qt.QDialog):
     def _start(self, rid: int, group: str, execute: Callable[[Operation], Any]) -> None:
         # Частые запросы чтения применяются на странице только при совпадении их номера.
         if group in {"mutation", "updates"} and self._busy(group):
-            raise ValueError("Дождитесь завершения текущей операции.")
+            raise ValueError(_WAIT)
         if group == "mutation":
             if self._busy("scan") or self._busy("fill"):
-                raise ValueError("Дождитесь завершения текущей операции.")
+                raise ValueError(_WAIT)
             self._forget()
         cancelled = Event()
         self.jobs[rid] = (group, cancelled)
@@ -681,7 +687,7 @@ class ConfigDialog(_qt.QDialog):
             uses_collection=self.jobs[rid][0] == "fill",
         )
 
-    def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
+    def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
         if job and job[0] in {"scan", "fill"} and self.plan:
             plan = self.plan
@@ -689,6 +695,9 @@ class ConfigDialog(_qt.QDialog):
                 import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
             if not self.alive or (job[0] == "scan" and task.exception()):
                 self._forget()
+
+    def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
+        self._finish_job(rid, task)
         if lifetime.stopped.is_set():
             if trace:
                 trace.event(

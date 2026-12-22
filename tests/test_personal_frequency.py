@@ -82,7 +82,8 @@ def test_personal_units_are_distinct(tmp_path, capsys):
     args = ["frequency", "雪が降る", "--data-dir", str(tmp_path)]
     assert main(args) == 0
     human = capsys.readouterr().out
-    assert "слово, личная запись" in human and "выражение, личная запись" in human
+    assert "слово, личная запись" in human
+    assert "выражение, личная запись" in human
     assert main([*args, "--json"]) == 0
     assert {c["unit"] for c in json.loads(capsys.readouterr().out)["candidates"]} == {
         "word",

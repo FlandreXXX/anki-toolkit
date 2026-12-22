@@ -130,8 +130,10 @@ def test_page_and_races(plan):
     report = plan.fill(Operation(), lambda: None, "Частотность")
     assert report["counts"]["stale"] == 5
     assert report["counts"]["written"] == SIZE - 2
-    assert report["counts"]["ready"] == 0 and not report["valid"]
-    assert notes[3]["A"] == "" and notes[6]["A"] == notes[6]["B"] == "0"
+    assert report["counts"]["ready"] == 0
+    assert not report["valid"]
+    assert notes[3]["A"] == ""
+    assert notes[6]["A"] == notes[6]["B"] == "0"
     assert notes[6].tags == ["другое", "Моя::Частота::0"]
     assert plan.page()["rows"][0]["outcome"] == "stale"
 
