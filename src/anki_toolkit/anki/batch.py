@@ -432,17 +432,20 @@ class Plan:
                 finally:
                     self.changes = self.col.merge_undo_entries(target)
         except Exception as exc:
-            self.state = (
-                "cancelled"
-                if isinstance(exc, DictionaryError) and exc.kind == ErrorKind.CANCELLED
-                else "failed"
-            )
-            if not self.counts["written"]:
-                raise
-            if self.state == "failed":
-                _LOG.exception(
-                    "Заполнение частотности прервано после записи %d заметок; осталось %d.",
-                    self.counts["written"],
-                    self.counts["ready"],
-                )
+            self._interrupted(exc)
         return self.summary()
+
+    def _interrupted(self, error: Exception) -> None:
+        self.state = (
+            "cancelled"
+            if isinstance(error, DictionaryError) and error.kind == ErrorKind.CANCELLED
+            else "failed"
+        )
+        if not self.counts["written"]:
+            raise error
+        if self.state == "failed":
+            _LOG.exception(
+                "Заполнение частотности прервано после записи %d заметок; осталось %d.",
+                self.counts["written"],
+                self.counts["ready"],
+            )
