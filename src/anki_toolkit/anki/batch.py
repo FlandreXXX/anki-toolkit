@@ -40,9 +40,10 @@ def _condition_names(template: str) -> list[str]:
 
 
 def _cloze_reference(content: str) -> str | None:
-    if not content.startswith(("cloze:", "cloze-only:")):
+    parts = [part.strip() for part in content.split("|", 1)[0].split(":")]
+    if len(parts) < 2 or not any(part.casefold() in ("cloze", "cloze-only") for part in parts[:-1]):
         return None
-    return content.split(":", 1)[1].split("|", 1)[0].split(":", 1)[0].strip()
+    return parts[-1]
 
 
 def _cloze_fields(model: dict[str, Any], fields: list[str]) -> set[int]:

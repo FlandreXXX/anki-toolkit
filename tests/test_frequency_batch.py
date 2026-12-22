@@ -258,13 +258,16 @@ def test_risky_cards_checks_cloze_markers_without_full_fields():
         plan.close()
 
 
-def test_risky_cards_protects_cloze_target_field():
+@pytest.mark.parametrize(
+    "qfmt", ["{{cloze:原文}}", "{{type:cloze:原文}}", "{{type:cloze-only:原文}}"]
+)
+def test_risky_cards_protects_cloze_target_field(qfmt):
     rule = replace(RULE, source="A", targets=("原文",), prefix=None)
     model = {
         "id": 1,
         "type": 1,
         "req": [[0, "any", [0]]],
-        "tmpls": [{"ord": 0, "qfmt": "{{cloze:原文}}"}],
+        "tmpls": [{"ord": 0, "qfmt": qfmt}],
     }
     col = Mock()
     col.models.get.return_value = model
