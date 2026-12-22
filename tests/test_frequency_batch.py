@@ -12,7 +12,7 @@ import pytest
 from anki_toolkit.anki import resolution
 from anki_toolkit.anki.batch import SIZE, Plan, decide, evaluate, project
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
-from anki_toolkit.dictionaries import Operation
+from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 
 RULE = FrequencyRule("demo", "1", "Карточка", "schema", "原文", ("A", "B"), "Моя::Частота")
 CONTEXT = {
@@ -399,6 +399,58 @@ def test_review_stale_page_and_no_empty_undo(plan, queue):
     for after, category in [(-1, ""), (True, ""), (0, "ready")]:
         with pytest.raises(ValueError):
             resolution.page(plan, Mock(), after, category, Operation())
+
+
+def test_page_reports_original_fill_and_defers_stale(plan, queue):
+    rule = plan.rules["1"]
+    note = queue[500]
+    note["A"] = " " * 4097
+    data = json.dumps({"source_digest": "x", "fields": [" " * 4097, ""], "tags": []})
+    case = resolution._page_case(plan, rule, note, 500, "ambiguous", "ambiguous", data, [])
+    assert [item["filled"] for item in case["fields"]] == [False, False]
+    assert case["fields"][0]["value"] == " " * 4096 + "…"
+    note["A"] = "значение"
+    data = json.dumps({"source_digest": "x", "fields": ["значение", ""], "tags": []})
+    case = resolution._page_case(plan, rule, note, 500, "ambiguous", "ambiguous", data, [])
+    assert [item["filled"] for item in case["fields"]] == [True, False]
+
+    del queue[500]
+    calls = 0
+
+    def cancelled():
+        nonlocal calls
+        calls += 1
+        return calls >= 4
+
+    with pytest.raises(DictionaryError) as error:
+        resolution.page(plan, Mock(), 0, "", Operation(cancelled=cancelled))
+    assert error.value.kind == ErrorKind.CANCELLED
+    assert plan.counts["review"] == 19
+    assert resolution.row_for(plan, 500)[0] == 500
+    page = resolution.page(plan, Mock(), 0, "", Operation())
+    assert page["stale"] == [500]
+    assert plan.counts["review"] == 18
+    with pytest.raises(ValueError):
+        resolution.row_for(plan, 500)
+
+
+def test_review_apply_keeps_written_notes_on_undo_failure(plan, queue, caplog):
+    page = resolution.page(plan, Mock(), 0, "", Operation())
+    row = next(case for case in page["cases"] if case["id"] == 500)
+    action = {
+        "id": 500,
+        "option": row["choices"][0]["id"],
+        "action": "manual",
+        "value": 12,
+        "replace": False,
+    }
+    plan.col.merge_undo_entries.side_effect = RuntimeError("Undo failed")
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.resolution"):
+        result = resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+    assert result["state"] == "failed"
+    assert result["finished"] == {500: "written"}
+    assert plan.counts["written"] == 1
+    assert any(record.exc_info for record in caplog.records)
 
 
 def test_context_config_compatibility():

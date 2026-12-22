@@ -18,7 +18,7 @@
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
   import Editor from './Editor.svelte';
-  import { review } from './review.svelte';
+  import { closeDescription, review } from './review.svelte';
   import Tools from './Tools.svelte';
   import Words from './Words.svelte';
   import {
@@ -562,9 +562,7 @@
       ? operation.cancellable
         ? t('closePending')
         : t('closeBusy')
-      : Object.keys(review.drafts).length ? t('reviewDiscard') : editorDirty
-        ? t('loseEntry')
-        : t('loseChanges')} onAnswer={handleConfirmation} />
+      : closeDescription(Object.keys(review.drafts).length > 0, editorDirty, dirty)} onAnswer={handleConfirmation} />
 {:else if confirmation === 'discard-settings'}
   <Confirm title={t('discardTitle')} label={t('discard')}
     description={t('discardBody')}

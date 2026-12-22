@@ -1,4 +1,4 @@
-import { call, start, type Batch, type Conflict } from './bridge';
+import { call, requestFits, start, type Batch, type Conflict } from './bridge';
 import { t } from './lib/i18n';
 import type { Case, Draft, Option, Queue } from './resolution';
 
@@ -23,10 +23,6 @@ function categoryReason(row: Conflict): string {
     insufficient: t('freqInsufficient'),
   };
   return reasons[row.status] ?? t('freqUnresolved');
-}
-
-function hasValue(value: string): boolean {
-  return !/^(?:\s|&nbsp;|<br\s*\/?>|<\/?(?:div|p)>)*$/i.test(value);
 }
 
 function contextLabel(row: Conflict): string {
@@ -106,7 +102,7 @@ function fillDraft(
 }
 
 function conflict(row: Conflict): Case {
-  const values = row.fields.filter(f => hasValue(f.value));
+  const values = row.fields.filter(f => f.filled);
   return {
     id: row.id,
     title: row.source,
@@ -159,5 +155,6 @@ export function frequencyQueue(plan: Batch, update: (result: Batch) => void): Qu
     },
     async edit(note) { await call('reviewEdit', { id, note }); },
     cancel() { void call('cancel', { id: task }); },
+    fits(actions) { return requestFits('reviewApply', { id, actions, confirmed: true }); },
   };
 }

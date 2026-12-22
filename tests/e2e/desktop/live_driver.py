@@ -866,25 +866,40 @@ def _batch_measure(dialog, rule, click, wait):
             assert plan is not None and plan.counts["total"] == size
             review = import_module("anki_toolkit.anki.resolution")
             web = dialog.web
+            manual_written = False
             with (
                 patch.object(review, "page", timed(review.page, "page_backend")),
                 patch.object(review, "apply", timed(review.apply, "apply_backend")),
             ):
                 for turn in range(3):
+                    if not plan.counts.get("review"):
+                        break
+                    if not _evaluate(
+                        web,
+                        "Boolean(document.querySelector('[data-review]') "
+                        "&& !document.querySelector('[data-review]').disabled)",
+                    ):
+                        break
                     start = time.monotonic()
                     click("[data-review]")
-                    wait("document.querySelectorAll('[data-case]').length===8", 60)
+                    estimated = min(8, plan.counts["review"])
+                    wait(
+                        f"document.querySelectorAll('[data-case]').length==={estimated}",
+                        60,
+                    )
                     times[f"open_{turn}"] = time.monotonic() - start
                     memory[f"open_{turn}"] = _memory()
                     if not turn:
-                        start = time.monotonic()
-                        click("[data-next]")
-                        wait(
-                            "!!document.querySelector('[data-case]') "
-                            "&& !document.querySelector('[data-resolution] select').disabled",
-                            60,
-                        )
-                        times["page"] = time.monotonic() - start
+                        if plan.counts["review"] > 8:
+                            start = time.monotonic()
+                            click("[data-next]")
+                            next_count = min(8, plan.counts["review"] - 8)
+                            wait(
+                                f"document.querySelectorAll('[data-case]').length==={next_count} "
+                                "&& !document.querySelector('[data-resolution] select').disabled",
+                                60,
+                            )
+                            times["page"] = time.monotonic() - start
                         start = time.monotonic()
                         _evaluate(
                             web,
@@ -894,40 +909,54 @@ def _batch_measure(dialog, rule, click, wait):
                         )
                         wait("!document.querySelector('[data-resolution] select').disabled", 60)
                         times["filter"] = time.monotonic() - start
-                        _evaluate(
+                        picked = _evaluate(
                             web,
-                            """document.querySelectorAll('[data-case]').forEach(
-                            e=>e.querySelector('label:has(.text-success) input')?.click())""",
+                            """(()=>{let picked=0; document.querySelectorAll('[data-case]').forEach(
+                            e=>{const input=e.querySelector('label:has(.text-success) input');
+                            if(input){input.click(); picked++}}); return picked})()""",
                         )
-                        click("[data-save-decisions]")
-                        start = time.monotonic()
-                        click("[data-apply]")
-                        wait(
-                            "!!document.querySelector('[data-review-result]') "
-                            "&& !!document.querySelector('[data-back]')",
-                            90,
-                        )
-                        times["apply"] = time.monotonic() - start
-                        times["decisions"] = plan.counts["written"]
-                        assert times["decisions"] > 0
+                        if picked and _evaluate(
+                            web,
+                            "Boolean(document.querySelector('[data-save-decisions]') "
+                            "&& !document.querySelector('[data-save-decisions]').disabled)",
+                        ):
+                            click("[data-save-decisions]")
+                            start = time.monotonic()
+                            click("[data-apply]")
+                            wait(
+                                "!!document.querySelector('[data-review-result]') "
+                                "&& !!document.querySelector('[data-back]')",
+                                90,
+                            )
+                            times["apply"] = time.monotonic() - start
+                            times["decisions"] = plan.counts["written"]
+                            manual_written = bool(plan.counts["written"])
                     start = time.monotonic()
                     click("[data-back]")
                     wait("!document.querySelector('[data-resolution]')")
                     times[f"close_{turn}"] = time.monotonic() - start
                     memory[f"close_{turn}"] = _memory()
-            start = time.monotonic()
-            click("[data-fill]")
-            click("[data-confirm-fill]")
-            wait("!!document.querySelector('[data-batch=filled]')", 600)
-            memory["after_fill"] = _memory()
-            times["fill"] = time.monotonic() - start
+            filled = _evaluate(
+                web,
+                "Boolean(document.querySelector('[data-fill]') "
+                "&& !document.querySelector('[data-fill]').disabled)",
+            )
+            if filled:
+                start = time.monotonic()
+                click("[data-fill]")
+                click("[data-confirm-fill]")
+                wait("!!document.querySelector('[data-batch=filled]')", 600)
+                memory["after_fill"] = _memory()
+                times["fill"] = time.monotonic() - start
             pulse.stop()
             assert plan.counts["written"] > 0
-            start = time.monotonic()
-            col.undo()
-            memory["after_undo"] = _memory()
-            times["undo"] = time.monotonic() - start
-            col.undo()
+            if filled:
+                start = time.monotonic()
+                col.undo()
+                memory["after_undo"] = _memory()
+                times["undo"] = time.monotonic() - start
+            if manual_written:
+                col.undo()
             assert not col.db.scalar(
                 "select count(*) from notes where mid=? and tags!=''", int(rule.model)
             )

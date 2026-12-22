@@ -529,42 +529,43 @@ class ConfigDialog(_qt.QDialog):
                     check,
                     translate("Заполнение частотности", self.locale),
                 )
-            result = resolution.page(plan, analyzer, args["after"], args["category"], op)
-            check()
-            return result
+            return resolution.page(plan, analyzer, args["after"], args["category"], op, check=check)
 
     def _edit_note(self, plan: batch.Plan, nid: int) -> None:
         if not self.alive or self.plan is not plan:
             return
         try:
-            self._check_plan(plan)
-            resolution.row_for(plan, nid)
-            note = plan.col.get_note(nid)
-        except Exception:
-            _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
-            return
-        module = import_module("aqt.editor")
+            try:
+                self._check_plan(plan)
+                resolution.row_for(plan, nid)
+                note = plan.col.get_note(nid)
+            except Exception:
+                _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
+                return
+            module = import_module("aqt.editor")
 
-        class NoteDialog(_qt.QDialog):
-            def reject(self):
-                editor.call_after_note_saved(self.accept)
+            class NoteDialog(_qt.QDialog):
+                def reject(self):
+                    editor.call_after_note_saved(self.accept)
 
-        window = NoteDialog(self)
-        window.setWindowTitle(f"{note.note_type()['name']} · {nid}")
-        window.resize(760, 560)
-        layout = _qt.QVBoxLayout(window)
-        area = _qt.QWidget(window)
-        layout.addWidget(area)
-        editor = module.Editor(_aqt.mw, area, window, editor_mode=module.EditorMode.BROWSER)
-        buttons = _qt.QDialogButtonBox(_qt.QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(window.reject)
-        layout.addWidget(buttons)
-        try:
-            editor.set_note(note)
-            window.exec()
+            window = NoteDialog(self)
+            window.setWindowTitle(f"{note.note_type()['name']} · {nid}")
+            window.resize(760, 560)
+            layout = _qt.QVBoxLayout(window)
+            area = _qt.QWidget(window)
+            layout.addWidget(area)
+            editor = module.Editor(_aqt.mw, area, window, editor_mode=module.EditorMode.BROWSER)
+            buttons = _qt.QDialogButtonBox(_qt.QDialogButtonBox.StandardButton.Close)
+            buttons.rejected.connect(window.reject)
+            layout.addWidget(buttons)
+            try:
+                editor.set_note(note)
+                window.exec()
+            finally:
+                editor.cleanup()
+                window.deleteLater()
         finally:
-            editor.cleanup()
-            window.deleteLater()
+            self._send("reviewChanged", {"id": plan.id})
 
     def _review_mode(self, current: batch.Plan, action: str, args: dict[str, Any]) -> str:
         if current.state == "scanning":

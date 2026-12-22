@@ -100,7 +100,7 @@ export type BatchNoteResult = {
 export type Conflict = {
   id: number; category: 'ambiguous' | 'missing' | 'protected' | 'preliminary'; status: string;
   source: string; model: string; context: string | null; detail: string; overwrite: boolean;
-  fields: {name: string; value: string}[]; prefix: string | null; tags: string[];
+  fields: {name: string; value: string; filled: boolean}[]; prefix: string | null; tags: string[];
   choices: {id: string; identity: Identity | null; meanings: string[]; score: number | null; preliminary: number | null}[];
 };
 export type BatchPage = Batch & {
@@ -160,6 +160,8 @@ export class BridgeError extends Error {
 }
 
 let sequence = 0;
+let savedFrequency: string | null = null;
+const MAX_COMMAND = 256_000;
 const pending = new Map<number, (reply: Reply) => void>();
 window.addEventListener('anki-toolkit:reply', (event) => {
   const reply = (event as CustomEvent<Reply & { id: number }>).detail;
@@ -176,15 +178,29 @@ export async function connect() {
   if (!native || !host.pycmd) throw new BridgeError({ kind: 'host_missing', message: t('connectFailed') });
 }
 
+export function requestFits(action: string, args: object): boolean {
+  const request = { id: Number.MAX_SAFE_INTEGER, action, args };
+  return ('anki-toolkit:' + JSON.stringify(request)).length <= MAX_COMMAND;
+}
+
 export function start<K extends keyof Contract>(action: K, args: Contract[K][0]) {
   const id = ++sequence;
   const result = new Promise<Contract[K][1]>((resolve, reject) => {
     const receive = (reply: Reply | null) => {
       if (!reply || !pending.delete(id)) return;
-      if (reply.ok) resolve(reply.value as Contract[K][1]);
-      else reject(new BridgeError(reply.error));
+      if (reply.ok) {
+        if (action === 'initialize') {
+          savedFrequency = JSON.stringify((reply.value as Initial).config.frequency);
+        } else if (action === 'saveConfig') {
+          savedFrequency = JSON.stringify((reply.value as Config).frequency);
+        }
+        resolve(reply.value as Contract[K][1]);
+      } else reject(new BridgeError(reply.error));
     };
-    if (['saveConfig','installMorphology','saveEntry','removeEntry','priority','install','verify','rebuild','removeSource','update','import'].includes(action) && !discardReviewDrafts(() => window.confirm(t('reviewDiscard')))) {
+    const mutation = ['installMorphology','saveEntry','removeEntry','priority','install','verify','rebuild','removeSource','update','import'].includes(action);
+    const frequencyChanged = action === 'saveConfig'
+      && (savedFrequency === null || JSON.stringify((args as {config: Config}).config.frequency) !== savedFrequency);
+    if ((mutation || frequencyChanged) && !discardReviewDrafts(() => window.confirm(t('reviewDiscard')))) {
       reject(new BridgeError({kind:'cancelled', message:t('cancelled')}));
       return;
     }

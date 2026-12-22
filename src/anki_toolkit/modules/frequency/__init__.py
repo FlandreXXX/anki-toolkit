@@ -747,8 +747,23 @@ class Analyzer:
                 if item[0] == identity
             ]
             return _personal(result, matches)
+        records = self._candidate_records(result, identity)
+        if records:
+            return _personal(result, records)
         head = next(iter(self.tokenizer.tokenize(result.normalized)))
         return _word(self.view, self, result, head, identity)
+
+    def _candidate_records(self, result: Result, identity: Identity) -> list[tuple[Identity, int]]:
+        matches: list[tuple[Identity, int]] = []
+        for key in dict.fromkeys((term_key(result.normalized), identity.lemma)):
+            for record, value in self.personal.get((identity.unit, key), ()):
+                if (
+                    (not record.reading or record.reading == identity.reading)
+                    and (not record.pos or _pos_matches(identity.pos, record.pos))
+                    and (not record.sublemma or record.sublemma == identity.sublemma)
+                ):
+                    matches.append((record, value))
+        return matches
 
     def _resolve(self, request: Request) -> Result:
         key = term_key(strip_japanese_field(request.text))

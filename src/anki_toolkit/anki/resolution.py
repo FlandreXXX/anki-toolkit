@@ -1,6 +1,7 @@
 """Очередь решений одного плана частотности."""
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import asdict
 from hashlib import sha256
@@ -13,9 +14,10 @@ from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.dictionaries.lexical import facts
 from anki_toolkit.dictionaries.model import Progress
 
-from .batch import SIZE, STALE, Plan, Projection, decide
+from .batch import SIZE, STALE, Plan, Projection, decide, has_value
 
 CATEGORIES = ("ambiguous", "preliminary", "missing", "protected")
+_LOG = logging.getLogger(__name__)
 _POS = {
     "名詞": ("noun", "n"),
     "動詞": ("verb", "v"),
@@ -82,9 +84,16 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
             raise ValueError(STALE)
         for candidate in dict.fromkeys(result.candidates):
             chosen = analyzer.candidate(result, candidate)
-            score = chosen.score if chosen.identity == candidate else None
-            preliminary = chosen.preliminary if chosen.identity == candidate else None
-            items.append((asdict(candidate), score, preliminary, chosen.status))
+            if chosen.status == "personal" and chosen.identity is not None:
+                identity = asdict(chosen.identity)
+                score = chosen.score
+                preliminary = None
+            else:
+                identity = asdict(candidate)
+                matched = chosen.identity == candidate
+                score = chosen.score if matched else None
+                preliminary = chosen.preliminary if matched else None
+            items.append((identity, score, preliminary, chosen.status))
     else:
         items.append(
             (
@@ -150,7 +159,11 @@ def _page_case(
         "context": rule.context,
         "detail": text(note[rule.context]) if rule.context else "",
         "fields": [
-            {"name": k, "value": v[:4096] + ("…" if len(v) > 4096 else "")}
+            {
+                "name": k,
+                "value": v[:4096] + ("…" if len(v) > 4096 else ""),
+                "filled": has_value(v),
+            }
             for k, v in zip(rule.targets, projection["fields"], strict=True)
         ],
         "prefix": rule.prefix,
@@ -161,7 +174,14 @@ def _page_case(
     }
 
 
-def page(plan: Plan, analyzer: Any, after: int, category: str, op: Operation) -> dict:
+def page(
+    plan: Plan,
+    analyzer: Any,
+    after: int,
+    category: str,
+    op: Operation,
+    check: Callable[[], None] | None = None,
+) -> dict:
     _check_page_args(after, category)
     condition = "review=?" if category else "review IS NOT NULL"
     rows = plan.db.execute(
@@ -172,6 +192,7 @@ def page(plan: Plan, analyzer: Any, after: int, category: str, op: Operation) ->
     ).fetchall()
     cases = []
     stale = []
+    stale_rows: list[tuple[int, str]] = []
     existing = plan.writable_ids(rows) if rows else set()
     for index, row in enumerate(rows[:8]):
         op.report(Progress("scan", index, min(len(rows), 8), "notes"))
@@ -179,7 +200,7 @@ def page(plan: Plan, analyzer: Any, after: int, category: str, op: Operation) ->
         nid, model, data, raw, kind = row
         note = current(plan, row, existing)
         if note is None:
-            plan.transition(nid, "stale", kind)
+            stale_rows.append((nid, kind))
             stale.append(nid)
             continue
         rule = plan.rules[model]
@@ -188,6 +209,11 @@ def page(plan: Plan, analyzer: Any, after: int, category: str, op: Operation) ->
         for choice in choices:
             choice["meanings"] = meanings(analyzer.view, choice["identity"] or {})
         cases.append(_page_case(plan, rule, note, nid, kind, answer["status"], data, choices))
+    op.check()
+    if check is not None:
+        check()
+    for nid, kind in stale_rows:
+        plan.transition(nid, "stale", kind)
     return {
         "summary": plan.summary(),
         "cases": cases,
@@ -280,13 +306,22 @@ def _write_batch(
     op.check()
     check()
     if notes:
-        target = plan.write(
-            notes,
-            label,
-            target,
-            {n.id: validated[n.id][1] for n in notes},
-            {r[0]: r[-1] for r in rows},
-        )
+        try:
+            target = plan.write(
+                notes,
+                label,
+                target,
+                {n.id: validated[n.id][1] for n in notes},
+                {r[0]: r[-1] for r in rows},
+            )
+        except Exception:
+            placeholders = ",".join("?" for _ in notes)
+            written = plan.db.execute(
+                f"SELECT id FROM notes WHERE id IN ({placeholders}) AND outcome='written'",
+                [n.id for n in notes],
+            ).fetchall()
+            finished.update({nid: "written" for (nid,) in written})
+            raise
         finished.update({n.id: "written" for n in notes})
     for nid, outcome in outcomes.items():
         plan.transition(nid, outcome, row_for(plan, nid)[-1])
@@ -315,4 +350,11 @@ def apply(
             if isinstance(exc, DictionaryError) and exc.kind == ErrorKind.CANCELLED
             else "failed"
         )
+        if state == "failed":
+            _LOG.exception(
+                "Ручное применение частотности прервано: обработано %d из %d, записано %d.",
+                len(finished),
+                total,
+                sum(value == "written" for value in finished.values()),
+            )
     return {"summary": plan.summary(), "finished": finished, "state": state}

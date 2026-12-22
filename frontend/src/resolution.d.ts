@@ -20,6 +20,7 @@ export type Queue = {
   session: string; task?:number; title: string; total: number; filters: Record<string,string>;
   load: (after: number, filter: string) => Promise<{cases: Case[]; next: number | null; stale: number[]}>;
   apply: (actions: Decision[]) => Promise<{finished: Record<string,string>; state:string}>;
+  fits: (actions: Decision[]) => boolean;
   edit?: (id: number) => Promise<void>;
   cancel: () => void;
 };

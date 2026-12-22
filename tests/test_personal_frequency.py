@@ -62,6 +62,15 @@ def test_personal_priority(tmp_path, monkeypatch):
     service.save_user_entries([UserEntry("食べる", "たべる", (1,))], previous=changed)
     with service.frequency_snapshot() as view:
         assert Analyzer(view).analyze(Request("食べた")).score == 80
+        from anki_toolkit.anki import batch, resolution
+
+        answer = batch.evaluate(Analyzer(view), "端") | {"request": "端"}
+        choices = resolution.options(Analyzer(view), answer, 1, "test")
+        chosen = next(
+            item for item in choices if item["identity"] and item["identity"]["reading"] == "はし"
+        )
+        assert (chosen["score"], chosen["preliminary"]) == (90, None)
+        assert chosen["identity"]["origin"] == "user"
 
 
 def test_personal_units_are_distinct(tmp_path, capsys):
@@ -484,6 +493,14 @@ def test_personal_identity_requires_a_single_applicable_record(tmp_path, monkeyp
         assert analyzer.analyze(Request("端", reading="はし")).status == "ambiguous"
         assert analyzer.analyze(Request("端", reading="はし")).score is None
         assert analyzer.analyze(Request("端", reading="ハタ")).preliminary is not None
+        from anki_toolkit.anki import batch, resolution
+
+        answer = batch.evaluate(analyzer, "端") | {"request": "端"}
+        choices = resolution.options(analyzer, answer, 1, "test")
+        chosen = next(
+            item for item in choices if item["identity"] and item["identity"]["reading"] == "はし"
+        )
+        assert (chosen["score"], chosen["preliminary"]) == (None, None)
     service.remove_user_entry(broad)
     with service.frequency_snapshot() as view:
         analyzer = Analyzer(view)
@@ -824,6 +841,106 @@ def test_morphology_install_and_integrity(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "rename", original_rename)
     assert locked.value.kind == ErrorKind.STORAGE_UNAVAILABLE
     assert locked.value.location == "sudachi"
+
+
+def test_morphology_publish_errors_restore_backup(tmp_path, monkeypatch):
+    from anki_toolkit.anki import morphology
+    from anki_toolkit.dictionaries import ErrorKind
+
+    raw = _wheel(
+        {
+            "sudachidict_core/resources/system.dic": b"new",
+            "sudachidict_core/extra.py": b"new-extra",
+            "sudachipy/__init__.py": b"new-sudachi",
+        }
+    )
+    wheels = {
+        key: ("https://example.invalid/wheel.whl", sha256(raw).hexdigest(), len(raw))
+        for key in ("test", "core")
+    }
+
+    class Transport:
+        def fetch(self, url, output, size, operation):
+            assert url == "https://example.invalid/wheel.whl"
+            assert size == len(raw)
+            operation.check()
+            output.write(raw)
+
+    target = tmp_path / "target"
+    (target / "sudachidict_core/resources").mkdir(parents=True)
+    marker = target / "sudachidict_core/resources/system.dic"
+    marker.write_bytes(b"old")
+    monkeypatch.setattr(morphology, "_WHEELS", wheels)
+    monkeypatch.setattr(morphology, "_platform", lambda: "test")
+    monkeypatch.setattr(morphology, "_root", lambda: target)
+    monkeypatch.setattr(morphology, "PublicTransport", Transport)
+    original_rename = Path.rename
+    original_walk = morphology.os.walk
+
+    class Denied(PermissionError):
+        winerror = 5
+
+    def denied_packages(path, destination):
+        if path.name == "packages":
+            raise Denied()
+        return original_rename(path, destination)
+
+    def broken_walk(path, topdown=True, onerror=None, followlinks=False):
+        if Path(path).name == "packages":
+            assert onerror is not None
+            onerror(PermissionError(13, "Отказано"))
+            return
+        yield from original_walk(path, topdown=topdown, onerror=onerror, followlinks=followlinks)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", denied_packages)
+        patch.setattr(morphology.os, "walk", broken_walk)
+        with pytest.raises(DictionaryError) as error:
+            morphology.install(Operation())
+        assert error.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+        assert marker.read_bytes() == b"old"
+
+    rm = morphology.shutil.rmtree
+    calls = 0
+
+    def denied_extra(path, destination):
+        if path.name == "packages":
+            raise Denied()
+        if path.name == "extra.py" or destination.name == "failed":
+            raise PermissionError(13, "Занято")
+        return original_rename(path, destination)
+
+    def fail_cleanup(path, *args, **kwargs):
+        nonlocal calls
+        if Path(path) == target:
+            calls += 1
+            raise PermissionError(13, "Занято")
+        return rm(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", denied_extra)
+        patch.setattr(morphology.shutil, "rmtree", fail_cleanup)
+        with pytest.raises(DictionaryError) as error:
+            morphology.install(Operation())
+        assert error.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+        backup = next(tmp_path.glob(".target-backup-*"))
+        assert (backup / "old/sudachidict_core/resources/system.dic").read_bytes() == b"old"
+
+    assert morphology._restore(tmp_path / "missing", tmp_path / "none", tmp_path) is False
+    holder = tmp_path / "restore"
+    backup = holder / "old"
+    backup.mkdir(parents=True)
+    (backup / "marker").write_bytes(b"old")
+
+    def fail_backup(path, destination):
+        if path == backup:
+            raise PermissionError(13, "Занято")
+        return original_rename(path, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_backup)
+        assert morphology._restore(tmp_path / "restored", backup, holder) is True
+        assert (backup / "marker").read_bytes() == b"old"
 
 
 def test_morphology_load_and_analyze(tmp_path, monkeypatch):

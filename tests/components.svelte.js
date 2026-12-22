@@ -18,9 +18,11 @@ const contourStyle = {
 export function show(name) {
   if (name==='resolution') {
     const drafts=$state({});
+    window.loadCount=0;
     const queue={
-      session:'text',title:'Spelling',total:2,filters:{},cancel:()=>{},
+      session:'text',title:'Spelling',total:5,filters:{},cancel:()=>{},fits:()=>!window.blockFits,
       async load() {
+        window.loadCount++;
         return {next:null,stale:[],cases:[1,2].map(id=>({
           id,title:'Title '+id,reason:'Spelling',context:'English',detail:'',current:'',keep:false,
           options:['color','colour'].map(title=>({id:title,title})),

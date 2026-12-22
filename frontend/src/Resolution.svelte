@@ -32,11 +32,17 @@
       const {id,completed,total}=(event as CustomEvent).detail;
       if (id===queue.task && total) work=completed+' / '+total;
     }
+    function changed(event:Event) {
+      const { id } = (event as CustomEvent<{id?:string}>).detail ?? {};
+      if (alive && id===queue.session) void load();
+    }
     window.addEventListener('anki-toolkit:progress',progress);
+    window.addEventListener('anki-toolkit:reviewChanged',changed);
     void load();
     return () => {
       alive=false;
       window.removeEventListener('anki-toolkit:progress',progress);
+      window.removeEventListener('anki-toolkit:reviewChanged',changed);
       if (busy) queue.cancel();
     };
   });
@@ -69,20 +75,47 @@
     finally { busy=false; }
   }
 
+  function remember(id:number,draft?:Draft): boolean {
+    if (draft) {
+      const next={...drafts,[id]:draft};
+      const actions=Object.values(next).flatMap(item=>item?.decision ? [item.decision] : []);
+      if (!queue.fits(actions)) {
+        error=t('reviewTooLarge');
+        return false;
+      }
+    }
+    if (draft) drafts[id]=draft;
+    else delete drafts[id];
+    if (error===t('reviewTooLarge')) error='';
+    return true;
+  }
+
+  function restoreRadios(target:HTMLInputElement,item:Case,option?:string) {
+    target.closest('fieldset')?.querySelectorAll<HTMLInputElement>('input[type="radio"]').forEach((input,index)=>{
+      input.checked=item.options[index]?.id===option;
+    });
+  }
+
   function omit(id:number,action:'skip'|'keep') {
-    drafts[id]={option:'',input:'',replace:false,preview:'',replacements:0,
-      protected:false,change:false,decision:{id,action}};
+    remember(id,{option:'',input:'',replace:false,preview:'',replacements:0,
+      protected:false,change:false,decision:{id,action}});
   }
 
   async function save() {
     if (busy || !ready.length) return;
+    const actions=ready.map(d=>d.decision as Decision);
+    if (!queue.fits(actions)) {
+      confirming=false;
+      error=t('reviewTooLarge');
+      return;
+    }
     confirming=false;
     work='';
     busy=true;
     error=notice='';
     const session=queue.session;
     try {
-      const result=await queue.apply(ready.map(d=>d.decision as Decision));
+      const result=await queue.apply(actions);
       if (!alive || session!==queue.session) return;
       for (const id of Object.keys(result.finished)) delete drafts[Number(id)];
       const count=(name:string)=>Object.values(result.finished).filter(v=>v===name).length;
@@ -131,7 +164,7 @@
               {@const selected=draft?.option===option.id}
               <label class="bg-background has-checked:border-primary has-checked:bg-accent has-disabled:opacity-50 flex cursor-pointer items-center gap-3 rounded-lg border p-3">
                 <input type="radio" name={'case-'+item.id} class="accent-primary" disabled={option.disabled} checked={selected}
-                  onchange={()=>drafts[item.id]=item.choose(option.id,'',false)}/>
+                  onchange={(e)=>{if(!remember(item.id,item.choose(option.id,'',false))) restoreRadios(e.currentTarget,item,draft?.option)}}/>
                 <span class="grid min-w-0 grow gap-0.5">
                   <strong class="text-base">{option.title}</strong>
                   {#if option.description}<span>{option.description}</span>{/if}
@@ -142,19 +175,19 @@
               {#if selected && option.input}
                 <label>{option.input}
                   <Input inputmode="numeric" value={draft.input} aria-invalid={!draft.preview}
-                    oninput={e=>drafts[item.id]=item.choose(option.id,e.currentTarget.value,false)}/>
+                    oninput={(e)=>{if(!remember(item.id,item.choose(option.id,e.currentTarget.value,false))) e.currentTarget.value=draft.input}}/>
                 </label>
               {/if}
             {/each}
           </fieldset>
           {#if draft?.preview}<p class="font-medium">{draft.preview}</p>{/if}
           {#if draft?.protected}
-            <label><input type="checkbox" checked={draft.replace} onchange={e=>drafts[item.id]=item.choose(draft.option,draft.input,e.currentTarget.checked)}/> {t('reviewReplace')}</label>
+            <label><input type="checkbox" checked={draft.replace} onchange={(e)=>{if(!remember(item.id,item.choose(draft.option,draft.input,e.currentTarget.checked))) e.currentTarget.checked=draft.replace}}/> {t('reviewReplace')}</label>
           {/if}
           <div class="flex flex-wrap gap-2">
             {#if item.keep}<Button size="sm" variant={draft?.decision?.action==='keep'?'default':'outline'} onclick={()=>omit(item.id,'keep')}>{t('reviewKeep')}</Button>{/if}
             <Button size="sm" data-skip variant={draft?.decision?.action==='skip'?'default':'outline'} onclick={()=>omit(item.id,'skip')}>{t('reviewSkip')}</Button>
-            {#if draft}<Button size="sm" variant="ghost" onclick={()=>delete drafts[item.id]}>{t('clear')}</Button>{/if}
+            {#if draft}<Button size="sm" variant="ghost" onclick={()=>remember(item.id)}>{t('clear')}</Button>{/if}
           </div>
         </article>
       {:else}
@@ -166,7 +199,7 @@
         <p role="status" class="mr-auto">{t('reviewWait')} {work}</p>
         <Button variant="outline" onclick={queue.cancel}>{t('cancel')}</Button>
       {:else if confirming}
-        <p class="mr-auto">{t('reviewConfirm',{changes,replaced:ready.reduce((a,d)=>a+d.replacements,0),same:total-changes})}</p>
+        <p class="mr-auto">{t('reviewConfirm',{changes,replaced:ready.reduce((a,d)=>a+d.replacements,0),same:ready.length-changes})}</p>
         <Button variant="outline" onclick={()=>confirming=false}>{t('cancel')}</Button>
         <Button data-apply onclick={save}>{t('confirm')}</Button>
       {:else}

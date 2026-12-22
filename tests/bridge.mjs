@@ -58,21 +58,40 @@ assert.equal(reviewState.discardReviewDrafts(() => false), false);
 assert.deepEqual(Object.keys(reviewState.review.drafts), ['1']);
 assert.equal(reviewState.discardReviewDrafts(() => true), true);
 assert.deepEqual(reviewState.review.drafts, {});
+assert.equal(reviewState.closeDescription(true, false, false), 'Unsaved decisions will be lost.');
+assert.equal(
+  reviewState.closeDescription(true, true, true),
+  'Unsaved changes will be lost. The unsaved entry will be lost. Unsaved decisions will be lost.',
+);
 reviewState.review.drafts = {1: {}};
 let prompts = 0;
 window.confirm = () => { prompts++; return false; };
-const blocked = start('saveConfig', {config: {}});
+const initialize = start('initialize', {});
+assert.equal(prompts, 0);
+assert.equal(requests.length, 1);
+requests[0].receive({ok: true, value: {config: {frequency: {rules: [], overwrite: false}}}});
+await initialize.result;
+requests.length = 0;
+const appearanceOnly = start('saveConfig', {config: {frequency: {rules: [], overwrite: false}}});
+assert.equal(prompts, 0);
+assert.equal(requests.length, 1);
+assert.equal(requests[0].action, 'saveConfig');
+assert.deepEqual(Object.keys(reviewState.review.drafts), ['1']);
+requests[0].receive({ok: true, value: {frequency: {rules: [], overwrite: false}}});
+await appearanceOnly.result;
+requests.length = 0;
+const blocked = start('saveConfig', {config: {frequency: {rules: [], overwrite: true}}});
 await assert.rejects(blocked.result, error => error instanceof BridgeError && error.diagnostic.kind === 'cancelled');
 assert.equal(prompts, 1);
 assert.equal(requests.length, 0);
 assert.deepEqual(Object.keys(reviewState.review.drafts), ['1']);
 window.confirm = () => { prompts++; return true; };
-const allowed = start('saveConfig', {config: {}});
+const allowed = start('saveConfig', {config: {frequency: {rules: [], overwrite: true}}});
 assert.equal(prompts, 2);
 assert.equal(requests.length, 1);
 assert.equal(requests[0].action, 'saveConfig');
 assert.deepEqual(reviewState.review.drafts, {});
-requests[0].receive({ok: true, value: {}});
+requests[0].receive({ok: true, value: {frequency: {rules: [], overwrite: true}}});
 await allowed.result;
 requests.length = 0;
 const { AnalysisQuery } = await import('../frontend/src/analysis-query.svelte.ts');
@@ -136,7 +155,7 @@ const summary = {id:'plan',counts:{review:1}};
 const queue = frequencyQueue(summary, value => assert.equal(value.id,'plan'));
 const page = queue.load(0,'ambiguous');
 const row = {id:123, category:'ambiguous', source:'今日', context:'説明', detail:'現在',
-  fields:[{name:'順位',value:'19'}],prefix:'F',tags:['F::19'],overwrite:false,
+  fields:[{name:'順位',value:'19',filled:true}],prefix:'F',tags:['F::19'],overwrite:false,
   choices:[{id:'one',score:0,meanings:['today']},{id:'two',preliminary:12,meanings:[]},
     {id:'three',meanings:[],identity:{unit:'word',origin:'user',lemma:'今日'}}]};
 reply(queue.task,{ok:true,value:{cases:[row],next:null,stale:[],summary}});
@@ -162,13 +181,17 @@ const missingRows = statuses.map((status, index) => ({
 }));
 const protectedRow = {
   id: 201, category: 'protected', status: 'complete', source: '鳥', context: '', detail: '',
-  fields: [{name: 'A', value: '0'}, {name: 'B', value: '5'}, {name: 'C', value: ' '}],
+  fields: [
+    {name: 'A', value: '0', filled: true},
+    {name: 'B', value: '5', filled: true},
+    {name: 'C', value: ' '.repeat(4096) + '…', filled: false},
+  ],
   prefix: null, tags: ['старый'], overwrite: false,
   choices: [{id: 's', identity: null, meanings: [], score: 0, preliminary: null}]
 };
 const expressionRow = {
   id: 202, category: 'preliminary', status: 'preliminary', source: '犬', context: '例', detail: '',
-  fields: [{name: 'A', value: '0'}], prefix: 'F', tags: ['F::0'], overwrite: true,
+  fields: [{name: 'A', value: '0', filled: true}], prefix: 'F', tags: ['F::0'], overwrite: true,
   choices: [{
     id: 'p', identity: {unit: 'expression', origin: 'user', lemma: '犬', reading: 'いぬ', pos: null, sublemma: null},
     meanings: ['dog'], score: null, preliminary: 12
@@ -176,7 +199,7 @@ const expressionRow = {
 };
 const sameRow = {
   id: 203, category: 'ambiguous', status: 'ambiguous', source: '鳥', context: '', detail: 'd',
-  fields: [{name: 'A', value: '12'}], prefix: 'F', tags: ['F::12'], overwrite: false,
+  fields: [{name: 'A', value: '12', filled: true}], prefix: 'F', tags: ['F::12'], overwrite: false,
   choices: [{id: 'same', identity: null, meanings: [], score: 12, preliminary: null}]
 };
 const secondLoad = queue.load(0, '');
@@ -231,6 +254,11 @@ assert.notEqual(unchanged.preview, 'A → 12 · F::12');
 assert.equal(unchanged.change, false);
 assert.equal(unchanged.replacements, 0);
 assert.equal(unchanged.decision.action, 'select');
+const manyDecisions = Array.from({length: 2000}, (_, index) => ({
+  id: 10 ** 12 + index, action: 'manual', option: 'x'.repeat(64), replace: false, value: 50,
+}));
+assert.equal(queue.fits(manyDecisions.slice(0, 10)), true);
+assert.equal(queue.fits(manyDecisions), false);
 
 const broken = new Error('Канал закрыт');
 window.pycmd = () => { throw broken; };

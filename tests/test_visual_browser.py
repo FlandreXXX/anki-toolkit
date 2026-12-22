@@ -1717,9 +1717,19 @@ def test_text_resolution(component_page: Page) -> None:
     save = page.locator("[data-save-decisions]")
     expect(save).to_be_disabled()
     page.get_by_role("radio", name="colour").first.check()
+    page.evaluate("window.blockFits = true")
+    page.get_by_role("radio", name="color").first.click()
+    expect(page.get_by_role("radio", name="color").first).not_to_be_checked()
+    expect(page.get_by_role("radio", name="colour").first).to_be_checked()
     page.get_by_role("button", name="Skip", exact=True).last.click()
+    expect(page.get_by_role("alert")).to_contain_text("Too many decisions")
+    expect(page.locator("progress")).to_have_attribute("value", "1")
+    page.evaluate("window.blockFits = false")
+    page.get_by_role("button", name="Skip", exact=True).last.click()
+    expect(page.get_by_role("alert")).to_have_count(0)
     expect(page.locator("progress")).to_have_attribute("value", "2")
     save.click()
+    expect(page.locator("[data-resolution]")).to_contain_text("Unchanged 1")
     page.locator("[data-apply]").click()
     expect(page.get_by_role("alert")).to_be_visible()
     save.click()
@@ -1729,6 +1739,22 @@ def test_text_resolution(component_page: Page) -> None:
         dict(id=1, action="select", option="colour", replace=False),
         dict(id=2, action="skip"),
     ]
+
+
+def test_text_resolution_reloads_after_editor(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution')")
+    page.wait_for_function("window.loadCount === 1")
+    page.evaluate(
+        "window.dispatchEvent(new CustomEvent("
+        "'anki-toolkit:reviewChanged', {detail: {id: 'other'}}))"
+    )
+    assert page.evaluate("window.loadCount") == 1
+    page.evaluate(
+        "window.dispatchEvent(new CustomEvent("
+        "'anki-toolkit:reviewChanged', {detail: {id: 'text'}}))"
+    )
+    page.wait_for_function("window.loadCount === 2")
 
 
 def test_analysis_clear_discards_pending_error(component_page: Page) -> None:

@@ -769,8 +769,9 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     op = Operation()
     calls = []
 
-    def page(*args):
+    def page(*args, **kwargs):
         calls.append(("page", args))
+        kwargs["check"]()
         return {"cases": []}
 
     def apply(*args):
@@ -832,18 +833,23 @@ def test_edit_note_failures_and_dialog_lifetime(dialog_module, monkeypatch):
     dialog.alive = True
     dialog.locale = "ru"
     dialog._check_plan = Mock()
+    send = Mock()
+    dialog._send = send
     row_for = Mock()
     monkeypatch.setattr(module.resolution, "row_for", row_for)
     warning = Mock()
     monkeypatch.setattr(module._utils, "showWarning", warning, raising=False)
     dialog.alive = False
     dialog._edit_note(plan, 1)
+    send.assert_not_called()
     dialog.alive = True
     dialog._edit_note(Mock(), 1)
+    send.assert_not_called()
     dialog._check_plan.assert_not_called()
     dialog._check_plan.side_effect = ValueError("stale")
     dialog._edit_note(plan, 1)
     warning.assert_called_once()
+    send.assert_called_once_with("reviewChanged", {"id": plan.id})
     dialog._check_plan.side_effect = None
     events = []
 
@@ -918,6 +924,7 @@ def test_edit_note_failures_and_dialog_lifetime(dialog_module, monkeypatch):
     assert editor.window.deleted
     assert editor.window.accepted
     assert events[-3:] == ["saved", "accept", "cleanup"]
+    assert send.call_args_list[-1].args == ("reviewChanged", {"id": plan.id})
 
 
 def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):

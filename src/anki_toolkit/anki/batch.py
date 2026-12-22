@@ -25,6 +25,10 @@ _CLOZE = re.compile(r"\{\{c([0-9,]+)::")
 _LOG = logging.getLogger(__name__)
 
 
+def has_value(value: str) -> bool:
+    return _EMPTY.fullmatch(value) is None
+
+
 def _condition_names(template: str) -> list[str]:
     names = []
     for marker in ("{{#", "{{^"):
@@ -186,7 +190,7 @@ def decide(
     for field in row.fields:
         if field != expected:
             changes += 1
-            replacements += int(not _EMPTY.fullmatch(field))
+            replacements += int(has_value(field))
     if rule.prefix:
         values = [int(t.rsplit("::", 1)[1]) for t in row.tags]
         if values != [score]:
