@@ -691,7 +691,7 @@ class Analyzer:
                     )
                 )
         self.positions: Positions | None = None
-        self._positions_error: DictionaryError | None = None
+        self._positions_error: tuple[ErrorKind, str, str | None] | None = None
         self.revisions = {
             name: (i.archive.index.revision, i.archive.sha256)
             for name, i in sorted(view.sources.items())
@@ -835,11 +835,7 @@ class Analyzer:
 
     def _expression(self, result: Result) -> Result:
         if self._positions_error is not None:
-            raise DictionaryError(
-                self._positions_error.kind,
-                self._positions_error.message,
-                self._positions_error.location,
-            )
+            raise DictionaryError(*self._positions_error)
         item = self.view.sources.get("tatoeba-jpn")
         if item is None or not item.origin_confirmed:
             return replace(
@@ -852,7 +848,7 @@ class Analyzer:
                 self.positions = Positions(self.view.sentences(), self.tokenizer, self.operation)
             except DictionaryError as error:
                 if error.kind == ErrorKind.INVALID_INPUT:
-                    self._positions_error = error
+                    self._positions_error = (error.kind, error.message, error.location)
                 raise
         hits = self.positions.lookup(result.sequence, self.operation)
         item_data = Evidence(

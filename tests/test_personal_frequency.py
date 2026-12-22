@@ -130,6 +130,11 @@ def test_expression_index_overflow_is_not_rebuilt(tmp_path, monkeypatch):
             assert result["status"] == "error"
             assert "лимит" in result["reason"]
         assert calls == 1
+        assert analyzer._positions_error == (
+            ErrorKind.INVALID_INPUT,
+            "Превышен лимит индекса выражений.",
+            None,
+        )
 
 
 def test_frequency_generations_follow_custom_jmdict_id(tmp_path):

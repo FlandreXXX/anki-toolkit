@@ -158,6 +158,15 @@ def test_stopped_fill(plan, cancel, caplog):
     assert plan.page()["rows"][0]["outcome"] == "written"
 
 
+def test_failed_first_batch_rolls_back_empty_undo_entry(plan):
+    plan.col.update_notes.side_effect = RuntimeError("Сбой")
+    with pytest.raises(RuntimeError, match="Сбой"):
+        plan.fill(Operation(), lambda: None, "Частотность")
+    plan.col.undo.assert_called_once()
+    assert plan.counts["written"] == 0
+    assert plan.state == "failed"
+
+
 def test_invalid_rules():
     for rule in (
         replace(RULE, schema="old"),

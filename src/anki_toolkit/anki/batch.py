@@ -432,16 +432,21 @@ class Plan:
                 finally:
                     self.changes = self.col.merge_undo_entries(target)
         except Exception as exc:
-            self._interrupted(exc)
+            self._interrupted(exc, target)
         return self.summary()
 
-    def _interrupted(self, error: Exception) -> None:
+    def _interrupted(self, error: Exception, target: int | None) -> None:
         self.state = (
             "cancelled"
             if isinstance(error, DictionaryError) and error.kind == ErrorKind.CANCELLED
             else "failed"
         )
         if not self.counts["written"]:
+            if target is not None and self.col.undo_status().last_step == target:
+                try:
+                    self.col.undo()
+                except Exception:
+                    _LOG.exception("Не удалось откатить пустую запись отмены.")
             raise error
         if self.state == "failed":
             _LOG.exception(
