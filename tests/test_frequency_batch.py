@@ -163,6 +163,7 @@ def test_failed_first_batch_rolls_back_empty_undo_entry(plan):
     with pytest.raises(RuntimeError, match="Сбой"):
         plan.fill(Operation(), lambda: None, "Частотность")
     plan.col.undo.assert_called_once()
+    assert plan.changes is plan.col.undo.return_value
     assert plan.counts["written"] == 0
     assert plan.state == "failed"
 

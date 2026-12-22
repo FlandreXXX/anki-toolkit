@@ -444,7 +444,7 @@ class Plan:
         if not self.counts["written"]:
             if target is not None and self.col.undo_status().last_step == target:
                 try:
-                    self.col.undo()
+                    self.changes = self.col.undo()
                 except Exception:
                     _LOG.exception("Не удалось откатить пустую запись отмены.")
             raise error
