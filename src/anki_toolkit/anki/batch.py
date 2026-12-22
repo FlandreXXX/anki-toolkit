@@ -1,6 +1,7 @@
 """План одного окна. Коллекцию читает и изменяет только очередь Anki."""
 
 import json
+import logging
 import re
 import sqlite3
 from collections import Counter
@@ -20,6 +21,7 @@ from anki_toolkit.dictionaries.model import Progress
 SIZE = 128
 STALE = "Данные изменились. Выполните сканирование заново."
 _EMPTY = re.compile(r"(?:\s|&nbsp;|<br\s*/?>|</?(?:div|p)>)*", re.I)
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,21 +172,105 @@ class Plan:
         )
 
     def risky_cards(self, rule: FrequencyRule, ids: list[int]) -> set[int]:
-        # update_notes создаёт недостающие карточки, если назначение открывает шаблон.
+        # update_notes создаёт недостающие карточки, если после записи шаблон рендерится непустым.
         model = self.col.models.get(int(rule.model))
-        if model["type"] != 0:
+        if model["type"] != 0 or not ids:
             return set()
-        targets = {self.models[rule.model]["fields"].index(f) for f in rule.targets}
-        affected = {ord_ for ord_, _, fields in model["req"] if targets.intersection(fields)}
-        if not affected:
-            return set()
+        placeholders = ",".join("?" for _ in ids)
         present = {nid: set() for nid in ids}
         for nid, ordinal in self.col.db.all(
-            "SELECT nid,ord FROM cards WHERE nid IN (" + ",".join("?" for _ in ids) + ")",
+            f"SELECT nid,ord FROM cards WHERE nid IN ({placeholders})",
             *ids,
         ):
             present[nid].add(ordinal)
-        return {nid for nid, ords in present.items() if not affected <= ords}
+        templates = [
+            (int(template.get("ord", index)), template)
+            for index, template in enumerate(model.get("tmpls", []))
+        ]
+        if not templates:
+            templates = [(int(entry[0]), {}) for entry in model.get("req", [])]
+        missing = {
+            nid: [item for item in templates if item[0] not in ords]
+            for nid, ords in present.items()
+        }
+        if not any(missing.values()):
+            return set()
+        fields = self.models[rule.model]["fields"]
+        targets = {fields.index(name) for name in rule.targets}
+        rows = self.col.db.all(
+            f"SELECT id,flds,tags FROM notes WHERE id IN ({placeholders})",
+            *ids,
+        )
+        render = self._card_renderer(model)
+        risky = set()
+        for nid, raw, tags in rows:
+            values = raw.split("\x1f")
+            for index in targets:
+                if index < len(values):
+                    values[index] = "0"
+            tagged = bool(tags.strip()) or rule.prefix is not None
+            if not present[nid] or any(
+                self._missing_card_appears(model, nid, ordinal, template, values, tagged, render)
+                for ordinal, template in missing[nid]
+            ):
+                risky.add(nid)
+        return risky
+
+    def _card_renderer(self, model: dict[str, Any]):
+        try:
+            notes_pb2 = import_module("anki.notes_pb2")
+            anki_collection = import_module("anki.collection")
+            anki_utils = import_module("anki.utils")
+        except ImportError:
+            return None
+        if not isinstance(self.col, anki_collection.Collection):
+            return None
+        backend = self.col._backend
+
+        def renders(
+            nid: int, ordinal: int, template: dict[str, Any], fields: list[str], tagged: bool
+        ):
+            note = notes_pb2.Note(
+                id=nid,
+                notetype_id=int(model["id"]),
+                tags=["0"] if tagged else [],
+                fields=fields,
+            )
+            result = backend.render_uncommitted_card_legacy(
+                note=note,
+                card_ord=ordinal,
+                template=anki_utils.to_json_bytes(template),
+                fill_empty=False,
+                partial_render=True,
+            )
+            return not result.is_empty
+
+        return renders
+
+    def _missing_card_appears(
+        self,
+        model: dict[str, Any],
+        nid: int,
+        ordinal: int,
+        template: dict[str, Any],
+        fields: list[str],
+        tagged: bool,
+        render: Any,
+    ) -> bool:
+        if render is not None:
+            return render(nid, ordinal, template, fields, tagged)
+        requirement = next(
+            (item for item in model.get("req", []) if int(item[0]) == ordinal),
+            None,
+        )
+        if requirement is None:
+            return True
+        _, kind, required = requirement
+        if kind == "all":
+            return all(not _EMPTY.fullmatch(fields[index]) for index in required)
+        if kind == "any":
+            return any(not _EMPTY.fullmatch(fields[index]) for index in required)
+        return True
 
     def read(self, rule: FrequencyRule, after: int, upper: int):
         fields = self.models[rule.model]["fields"]
@@ -353,4 +439,10 @@ class Plan:
             )
             if not self.counts["written"]:
                 raise
+            if self.state == "failed":
+                _LOG.exception(
+                    "Заполнение частотности прервано после записи %d заметок; осталось %d.",
+                    self.counts["written"],
+                    self.counts["ready"],
+                )
         return self.summary()

@@ -669,8 +669,21 @@ class DictionaryService:
             )
 
     def frequency_generations(self) -> dict[str, str]:
-        names = {*frequency.CORPORA, "jmdict", user.SOURCE.id}
-        return {key: value for key, value in self._tokens().items() if key in names}
+        try:
+            with self._storage.connect() as db:
+                installed = {
+                    item.installation.source.id: item.token
+                    for item in storage.installations(db)
+                    if item.installation.source.format in ("jmdict", "ninjal", "tatoeba")
+                }
+                current = storage.find(db, user.SOURCE.id)
+                if current is not None:
+                    installed[user.SOURCE.id] = current.token
+                return installed
+        except DictionaryError as error:
+            if error.kind == ErrorKind.STORAGE_MISSING:
+                return {}
+            raise
 
     def _tokens(self) -> dict[str, str]:
         try:

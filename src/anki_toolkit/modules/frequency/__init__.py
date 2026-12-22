@@ -691,6 +691,7 @@ class Analyzer:
                     )
                 )
         self.positions: Positions | None = None
+        self._positions_error: DictionaryError | None = None
         self.revisions = {
             name: (i.archive.index.revision, i.archive.sha256)
             for name, i in sorted(view.sources.items())
@@ -833,6 +834,12 @@ class Analyzer:
         return applicable == selected and len(applicable) == 1
 
     def _expression(self, result: Result) -> Result:
+        if self._positions_error is not None:
+            raise DictionaryError(
+                self._positions_error.kind,
+                self._positions_error.message,
+                self._positions_error.location,
+            )
         item = self.view.sources.get("tatoeba-jpn")
         if item is None or not item.origin_confirmed:
             return replace(
@@ -841,7 +848,12 @@ class Analyzer:
                 reason="Нет подтверждённого снимка Tatoeba.",
             )
         if self.positions is None:
-            self.positions = Positions(self.view.sentences(), self.tokenizer, self.operation)
+            try:
+                self.positions = Positions(self.view.sentences(), self.tokenizer, self.operation)
+            except DictionaryError as error:
+                if error.kind == ErrorKind.INVALID_INPUT:
+                    self._positions_error = error
+                raise
         hits = self.positions.lookup(result.sequence, self.operation)
         item_data = Evidence(
             "tatoeba-jpn",

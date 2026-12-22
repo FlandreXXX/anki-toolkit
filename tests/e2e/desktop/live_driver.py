@@ -681,7 +681,8 @@ def _frequency(dialog) -> dict:
         )
 
     if not col.note_count():
-        model = next(m for m in col.models.all() if m["type"] == 0)
+        # Контрольная заметка не должна попадать в тип, по которому идёт замер.
+        model = next(m for m in col.models.all() if m["type"] == 1)
         note = col.new_note(model)
         note.fields[0] = "今日"
         note.tags = ["контроль"]

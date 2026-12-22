@@ -139,11 +139,17 @@ def test_page_and_races(plan):
 
 
 @pytest.mark.parametrize("cancel", [True, False])
-def test_stopped_fill(plan, cancel):
+def test_stopped_fill(plan, cancel, caplog):
     if not cancel:
         plan.col.update_notes.side_effect = [Mock(), RuntimeError("Сбой")]
     op = Operation(cancelled=lambda: cancel and bool(plan.counts["written"]))
-    result = plan.fill(op, lambda: None, "Частотность")
+    if cancel:
+        result = plan.fill(op, lambda: None, "Частотность")
+    else:
+        with caplog.at_level("ERROR", logger="anki_toolkit.anki.batch"):
+            result = plan.fill(op, lambda: None, "Частотность")
+        assert "Заполнение частотности прервано" in caplog.text
+        assert any(record.exc_info for record in caplog.records)
     assert result["state"] == ("cancelled" if cancel else "failed")
     assert result["counts"]["written"] == SIZE
     assert result["counts"]["writtenAssignments"] == 3 * SIZE
@@ -160,3 +166,38 @@ def test_invalid_rules():
     ):
         with pytest.raises(ValueError):
             Plan(Mock(), FrequencyConfig((rule,)), CONTEXT)
+
+
+def test_risky_cards_checks_requirement_fields_and_missing_cards():
+    rule = replace(RULE, targets=("A",), prefix=None)
+    model = {
+        "id": 1,
+        "type": 0,
+        "req": [[0, "any", [0]], [1, "all", [1, 2]]],
+        "tmpls": [
+            {"ord": 0, "qfmt": "{{原文}}"},
+            {"ord": 1, "qfmt": "{{#A}}{{#B}}{{A}}{{/B}}{{/A}}"},
+        ],
+    }
+    col = Mock()
+    col.models.get.return_value = model
+    rows = [(1, "猫\x1f\x1f", "")]
+
+    def all_(query, *_args):
+        if "FROM cards" in query:
+            return [(1, 0)]
+        if "FROM notes" in query:
+            return rows
+        raise AssertionError(query)
+
+    col.db.all.side_effect = all_
+    plan = Plan(col, FrequencyConfig((rule,)), CONTEXT)
+    try:
+        assert plan.risky_cards(rule, [1]) == set()
+        rows[:] = [(1, "猫\x1f\x1fx", "")]
+        assert plan.risky_cards(rule, [1]) == {1}
+        model["req"] = [[0, "any", [0]], [1, "none", []]]
+        model["tmpls"][1]["qfmt"] = "{{#Tags}}{{原文}}{{/Tags}}"
+        assert plan.risky_cards(rule, [1]) == {1}
+    finally:
+        plan.close()

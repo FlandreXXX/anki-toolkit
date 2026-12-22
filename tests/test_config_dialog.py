@@ -652,7 +652,16 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     dialog.config = module.Config.from_mapping({"frequency": {"rules": [rule]}})
     mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
     mw.col.db.first.return_value = (2, 2)
-    mw.col.db.all.return_value = [(1, "", "学校", ""), (2, "", "学校", "0")]
+    rows = [(1, "", "学校", ""), (2, "", "学校", "0")]
+
+    def db_all(query, *_args):
+        if "FROM cards" in query:
+            return [(1, 0), (2, 0)]
+        if "FROM notes WHERE id IN" in query:
+            return [(1, "学校\x1f", ""), (2, "学校\x1f0", "")]
+        return rows
+
+    mw.col.db.all.side_effect = db_all
     mw.taskman.run_on_main.side_effect = lambda fn: fn()
 
     def schedule(fn, callback, *, uses_collection):

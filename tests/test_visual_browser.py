@@ -1874,6 +1874,84 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     expect(page.locator("[data-fill]")).to_be_disabled()
 
 
+def _batch_rule_config() -> Config:
+    return Config.from_mapping(
+        {
+            "frequency": {
+                "rules": [
+                    {
+                        "collection": "test",
+                        "model": "1",
+                        "name": "基本",
+                        "schema": "test",
+                        "source": "表",
+                        "targets": ["裏"],
+                        "prefix": None,
+                    }
+                ],
+                "overwrite": False,
+            }
+        }
+    )
+
+
+def test_batch_report_survives_navigation_and_draft_changes(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    nav = page.get_by_role("navigation")
+    nav.get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    nav.get_by_role("button", name="О дополнении").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:1,total:3,replacements:0}}})""")
+    expect(page.locator(".operation")).to_have_count(0)
+    nav.get_by_role("button", name="Инструменты").click()
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    delay_bridge(page, "fill")
+    page.locator("[data-fill]").click()
+    page.locator("[data-confirm-fill]").click()
+    page.get_by_label("Переопределять существующие значения").check()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:false,
+        state:"cancelled",counts:{ready:0,total:3,written:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Изменено 1")
+    expect(page.locator("[data-fill]")).to_be_disabled()
+
+
+def test_confirmed_frequency_save_invalidates_batch_plan(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:1,total:3,replacements:0}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-fill]")).to_be_enabled()
+    overwrite = page.get_by_label("Переопределять существующие значения")
+    save = page.locator(".footer-actions").get_by_role("button", name="Сохранить")
+    overwrite.check()
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-fill]")).to_be_disabled()
+    save.click()
+    expect(save).to_have_count(0)
+    expect(page.locator("[data-batch]")).to_have_count(0)
+    overwrite.uncheck()
+    save.click()
+    expect(save).to_have_count(0)
+    expect(page.locator("[data-batch]")).to_have_count(0)
+    expect(page.locator("[data-fill]")).to_be_disabled()
+    assert transport.config.frequency.overwrite is False
+
+
 def test_manual_frequency_uses_real_analysis_and_personal_override(
     visual_page: tuple[Page, Transport], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

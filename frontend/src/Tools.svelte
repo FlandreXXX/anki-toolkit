@@ -1,3 +1,11 @@
+<script module lang="ts">
+  import type { Batch as BatchResult } from './bridge';
+
+  let report = $state<BatchResult>();
+  let snapshot = $state('');
+  let reportGeneration = $state(0);
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ChartNoAxesColumnIncreasing, ChevronDown, Plus, Pencil, Trash2 } from '@lucide/svelte';
@@ -8,26 +16,33 @@
   import { call, start, type Batch, message, type Config, type Collection, type Rule } from './bridge';
   import Manual from './Manual.svelte';
 
-  let { config = $bindable(), busy, onInstall, dictionaryRevision, dirty, runOperation }: {
+  let { config = $bindable(), busy, onInstall, dictionaryRevision, frequencyRevision, dirty, runOperation }: {
     dirty: boolean;
     runOperation: (label: string, task: { id: number; result: Promise<Batch> }, cancellable: boolean,
       success: (value: Batch) => null) => Promise<void>;
     config: Config; busy: boolean; onInstall: () => Promise<void>; dictionaryRevision: number;
+    frequencyRevision: number;
   } = $props();
   let ready = $state<boolean>();
-  let report = $state<Batch>();
   let confirming = $state(false);
-  let snapshot = $state('');
   const current = $derived(JSON.stringify([config.frequency, dictionaryRevision]));
-  const summary = $derived(snapshot === current ? report : undefined);
-  const counts = $derived(summary?.counts ?? {});
+  const plan = $derived(snapshot === current && reportGeneration === frequencyRevision ? report : undefined);
+  const counts = $derived((plan ?? report)?.counts ?? {});
+
+  $effect(() => {
+    if (report && reportGeneration !== frequencyRevision) {
+      report = undefined;
+      snapshot = '';
+    }
+  });
 
   function processNotes(fill: boolean) {
-    if (blocked || (fill && !summary?.valid)) return;
+    if (blocked || (fill && !plan?.valid)) return;
     confirming = false;
-    const task = fill && summary ? start('fill', { id: summary.id, confirmed: true }) : start('scan', {});
+    const task = fill && plan ? start('fill', { id: plan.id, confirmed: true }) : start('scan', {});
     report = undefined;
     snapshot = current;
+    reportGeneration = frequencyRevision;
     void runOperation(fill ? t('fillNotes') : t('scanNotes'), task, true, value => {
       report = value;
       return null;
@@ -133,13 +148,13 @@
       </div>
       <div class="grid grid-cols-2 gap-2">
         <Button data-scan variant="outline" disabled={blocked} onclick={() => processNotes(false)}>{t('scanNotes')}</Button>
-        <Button data-fill disabled={blocked || !summary?.valid} onclick={() => confirming = true}>{t('fillNotes')}</Button>
+        <Button data-fill disabled={blocked || !plan?.valid} onclick={() => confirming = true}>{t('fillNotes')}</Button>
       </div>
       {#if dirty}<p class="text-meta">{t('saveFirst')}</p>{/if}
-      {#if summary}
-        <div role="status" data-batch={summary.state} class="grid gap-1">
-          {#if summary.state === 'failed'}<strong>{t('batchFailed')}</strong>
-          {:else if summary.state === 'cancelled'}<strong>{t('cancelled')}</strong>{/if}
+      {#if report}
+        <div role="status" data-batch={report.state} class="grid gap-1">
+          {#if report.state === 'failed'}<strong>{t('batchFailed')}</strong>
+          {:else if report.state === 'cancelled'}<strong>{t('cancelled')}</strong>{/if}
           <p>{t('batchTotals', {total: counts.total ?? 0, ready: counts.ready ?? 0, written: counts.written ?? 0})}</p>
           <p class="text-meta">{t('batchSkipped', {same: counts.same ?? 0, protected: counts.protected ?? 0,
             manual: (counts.ambiguous ?? 0) + (counts.preliminary ?? 0), missing: (counts.missing ?? 0) + (counts.empty ?? 0) + (counts.invalid ?? 0),
@@ -158,7 +173,7 @@
       skipped: (counts.total ?? 0) - (counts.ready ?? 0), replacements: counts.replacements ?? 0})}</AlertDialogDescription>
     <AlertDialogFooter>
       <Button variant="outline" onclick={() => confirming = false}>{t('cancel')}</Button>
-      <Button data-confirm-fill disabled={blocked || !summary?.valid} onclick={() => processNotes(true)}>{t('confirm')}</Button>
+      <Button data-confirm-fill disabled={blocked || !plan?.valid} onclick={() => processNotes(true)}>{t('confirm')}</Button>
     </AlertDialogFooter>
   </AlertDialogContent>
 </AlertDialog>
