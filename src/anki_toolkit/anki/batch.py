@@ -46,22 +46,26 @@ def _cloze_reference(content: str) -> str | None:
     return parts[-1]
 
 
+def _cloze_fields_in_text(text: str, names: dict[str, int]) -> set[int]:
+    found: set[int] = set()
+    start = 0
+    while (position := text.find("{{", start)) != -1:
+        end = text.find("}}", position + 2)
+        if end == -1:
+            break
+        raw = _cloze_reference(text[position + 2 : end].strip())
+        if raw is not None and (index := names.get(raw.casefold())) is not None:
+            found.add(index)
+        start = end + 2
+    return found
+
+
 def _cloze_fields(model: dict[str, Any], fields: list[str]) -> set[int]:
     names = {name.casefold(): index for index, name in enumerate(fields)}
     found: set[int] = set()
     for template in model.get("tmpls", []):
         for key in ("qfmt", "afmt"):
-            text = template.get(key, "")
-            start = 0
-            while (position := text.find("{{", start)) != -1:
-                end = text.find("}}", position + 2)
-                if end == -1:
-                    break
-                raw = _cloze_reference(text[position + 2 : end].strip())
-                index = names.get(raw.casefold()) if raw is not None else None
-                if index is not None:
-                    found.add(index)
-                start = end + 2
+            found |= _cloze_fields_in_text(template.get(key, ""), names)
     return found
 
 
