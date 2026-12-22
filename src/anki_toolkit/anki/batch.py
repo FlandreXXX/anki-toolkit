@@ -39,6 +39,12 @@ def _condition_names(template: str) -> list[str]:
     return names
 
 
+def _cloze_reference(content: str) -> str | None:
+    if not content.startswith(("cloze:", "cloze-only:")):
+        return None
+    return content.split(":", 1)[1].split("|", 1)[0].split(":", 1)[0].strip()
+
+
 def _cloze_fields(model: dict[str, Any], fields: list[str]) -> set[int]:
     names = {name.casefold(): index for index, name in enumerate(fields)}
     found: set[int] = set()
@@ -50,12 +56,10 @@ def _cloze_fields(model: dict[str, Any], fields: list[str]) -> set[int]:
                 end = text.find("}}", position + 2)
                 if end == -1:
                     break
-                content = text[position + 2 : end].strip()
-                if content.startswith(("cloze:", "cloze-only:")):
-                    raw = content.split(":", 1)[1].split("|", 1)[0].split(":", 1)[0].strip()
-                    index = names.get(raw.casefold())
-                    if index is not None:
-                        found.add(index)
+                raw = _cloze_reference(text[position + 2 : end].strip())
+                index = names.get(raw.casefold()) if raw is not None else None
+                if index is not None:
+                    found.add(index)
                 start = end + 2
     return found
 
