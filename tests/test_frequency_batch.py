@@ -501,8 +501,9 @@ def test_assign_read_context_and_undo_continuation(plan):
     assert plain["A"] == plain["B"] == "5"
     assert plain.tags == ["другое"]
     plan.col.undo_status.return_value.last_step = 1
+    stale_note = Note(1)
     with pytest.raises(ValueError):
-        plan.write([Note(1)], "Частотность", 2, {1: 1}, {1: "ready"})
+        plan.write([stale_note], "Частотность", 2, {1: 1}, {1: "ready"})
 
 
 def test_resolution_compatibility_and_text_limit(queue):

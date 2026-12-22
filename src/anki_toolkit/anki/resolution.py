@@ -271,7 +271,6 @@ def _write_batch(
     op: Operation,
     check: Callable[[], None],
     label: str,
-    total: int,
     target: int | None,
     finished: dict[int, str],
 ) -> int | None:
@@ -307,7 +306,7 @@ def apply(
         for ids in batched(validated, SIZE, strict=False):
             op.report(Progress("fill", total + len(finished), 2 * total, "notes"))
             check()
-            target = _write_batch(plan, validated, ids, op, check, label, total, target, finished)
+            target = _write_batch(plan, validated, ids, op, check, label, target, finished)
     except Exception as exc:
         if not finished:
             raise

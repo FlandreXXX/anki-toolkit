@@ -889,12 +889,14 @@ def test_resolution_options_and_meanings(tmp_path: Path, monkeypatch: pytest.Mon
         )
         assert resolution.meanings(view, {"lemma": "端", "reading": "はし", "pos": "形容詞"}) == []
         assert resolution.meanings(view, {"lemma": "端", "reading": None}) == []
+        stale_request = dict(answer, request="猫")
         with pytest.raises(ValueError, match="Данные изменились"):
-            resolution.options(analyzer, dict(answer, request="猫"), 501, "session")
+            resolution.options(analyzer, stale_request, 501, "session")
+        candidates = list(cast(list[Any], answer["candidates"]))
+        candidates.reverse()
+        stale_candidates = dict(answer, candidates=candidates)
         with pytest.raises(ValueError, match="Данные изменились"):
-            candidates = list(cast(list[Any], answer["candidates"]))
-            candidates.reverse()
-            resolution.options(analyzer, dict(answer, candidates=candidates), 501, "session")
+            resolution.options(analyzer, stale_candidates, 501, "session")
         plain_answer = batch.evaluate(analyzer, "猫") | {"request": "猫"}
         plain = resolution.options(analyzer, plain_answer, 501, "session")
         assert plain[0]["identity"] == plain_answer["identity"]
@@ -903,8 +905,9 @@ def test_resolution_options_and_meanings(tmp_path: Path, monkeypatch: pytest.Mon
         bogus = Identity("端", "ねこ", "名詞-普通名詞-一般", None)
         with pytest.raises(ValueError, match="Вариант недоступен"):
             analyzer.candidate(result, bogus)
+        resolved = analyzer.analyze(Request("端", reading="はし"))
+        first = result.candidates[0]
         with pytest.raises(ValueError, match="Вариант недоступен"):
-            resolved = analyzer.analyze(Request("端", reading="はし"))
-            analyzer.candidate(resolved, result.candidates[0])
+            analyzer.candidate(resolved, first)
         missing = replace(result, candidates=(result.candidates[0], bogus))
         assert analyzer.candidate(missing, bogus).status == "unresolved"
