@@ -62,6 +62,34 @@ def test_personal_priority(tmp_path, monkeypatch):
         assert Analyzer(view).analyze(Request("食べた")).score == 80
 
 
+def test_personal_units_are_distinct(tmp_path, capsys):
+    service = DictionaryService(tmp_path)
+    for unit, value in (("word", 0), ("expression", 91)):
+        service.save_user_entries([validated("雪が降る", "", (), value, unit)])
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        conflict = analyzer.analyze(Request("雪が降る"))
+        assert conflict.status == "ambiguous"
+        assert conflict.identity is conflict.preliminary is conflict.score is None
+        assert {c.unit for c in conflict.candidates} == {"word", "expression"}
+        for candidate in conflict.candidates:
+            assert candidate.origin == "user"
+            assert candidate.unit in ("word", "expression")
+            result = analyzer.analyze(Request(candidate.lemma, unit=candidate.unit))
+            assert result.identity == candidate
+            assert result.score == (0 if candidate.unit == "word" else 91)
+        assert analyzer.positions is None
+    args = ["frequency", "雪が降る", "--data-dir", str(tmp_path)]
+    assert main(args) == 0
+    human = capsys.readouterr().out
+    assert "слово, личная запись" in human and "выражение, личная запись" in human
+    assert main([*args, "--json"]) == 0
+    assert {c["unit"] for c in json.loads(capsys.readouterr().out)["candidates"]} == {
+        "word",
+        "expression",
+    }
+
+
 def test_offline_entry(tmp_path):
     model = UiModel(tmp_path)
     for term, unit in (("記憶", "word"), ("雪が降る", "expression")):

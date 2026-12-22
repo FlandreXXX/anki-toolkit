@@ -5,12 +5,35 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogFooter, AlertDialogDescription } from '$lib/components/ui/alert-dialog/index.js';
-  import { call, message, type Config, type Collection, type Rule } from './bridge';
+  import { call, start, type Batch, message, type Config, type Collection, type Rule } from './bridge';
   import Manual from './Manual.svelte';
 
-  let { config = $bindable(), busy, onInstall, dictionaryRevision }: {
+  let { config = $bindable(), busy, onInstall, dictionaryRevision, dirty, runOperation }: {
+    dirty: boolean;
+    runOperation: (label: string, task: { id: number; result: Promise<Batch> }, cancellable: boolean,
+      success: (value: Batch) => null) => Promise<void>;
     config: Config; busy: boolean; onInstall: () => Promise<void>; dictionaryRevision: number;
   } = $props();
+  let ready = $state<boolean>();
+  let report = $state<Batch>();
+  let confirming = $state(false);
+  let snapshot = $state('');
+  const current = $derived(JSON.stringify([config.frequency, dictionaryRevision]));
+  const summary = $derived(snapshot === current ? report : undefined);
+  const counts = $derived(summary?.counts ?? {});
+
+  function processNotes(fill: boolean) {
+    if (blocked || (fill && !summary?.valid)) return;
+    confirming = false;
+    const task = fill && summary ? start('fill', { id: summary.id, confirmed: true }) : start('scan', {});
+    report = undefined;
+    snapshot = current;
+    void runOperation(fill ? t('fillNotes') : t('scanNotes'), task, true, value => {
+      report = value;
+      return null;
+    });
+  }
+
   let context = $state<Collection>();
   let error = $state('');
   let editing = $state(false);
@@ -29,6 +52,7 @@
     && (!tag || /^[^\s\p{C}:]+(?:::[^\s\p{C}:]+)*$/u.test(prefix)));
   const stale = (rule: Rule) => !context?.types.some(item => item.model === rule.model
     && item.schema === rule.schema && item.name === rule.name);
+  const blocked = $derived(!ready || busy || dirty || !local.length || local.some(stale));
   const available = (id: string) => (index >= 0 && rules[index]?.model === id)
     || !local.some(rule => rule.model === id);
 
@@ -108,13 +132,36 @@
         <p id="overwrite-help" class="text-meta mt-1">{t('overwriteHelp')}</p>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <Button variant="outline" disabled>{t('scanNotes')}</Button><Button disabled>{t('fillNotes')}</Button>
+        <Button data-scan variant="outline" disabled={blocked} onclick={() => processNotes(false)}>{t('scanNotes')}</Button>
+        <Button data-fill disabled={blocked || !summary?.valid} onclick={() => confirming = true}>{t('fillNotes')}</Button>
       </div>
-      <p class="text-meta">{t('futureNotes')}</p>
+      {#if dirty}<p class="text-meta">{t('saveFirst')}</p>{/if}
+      {#if summary}
+        <div role="status" data-batch={summary.state} class="grid gap-1">
+          {#if summary.state === 'failed'}<strong>{t('batchFailed')}</strong>
+          {:else if summary.state === 'cancelled'}<strong>{t('cancelled')}</strong>{/if}
+          <p>{t('batchTotals', {total: counts.total ?? 0, ready: counts.ready ?? 0, written: counts.written ?? 0})}</p>
+          <p class="text-meta">{t('batchSkipped', {same: counts.same ?? 0, protected: counts.protected ?? 0,
+            manual: (counts.ambiguous ?? 0) + (counts.preliminary ?? 0), missing: (counts.missing ?? 0) + (counts.empty ?? 0) + (counts.invalid ?? 0),
+            stale: counts.stale ?? 0, errors: counts.error ?? 0})}</p>
+        </div>
+      {/if}
     </section>
-    {#key dictionaryRevision}<Manual {busy} {onInstall}/>{/key}
+    {#key dictionaryRevision}<Manual bind:ready {busy} {onInstall}/>{/key}
   </details>
 </div>
+
+<AlertDialog bind:open={confirming}>
+  <AlertDialogContent class="bg-card gap-3 rounded-xl p-5">
+    <AlertDialogTitle>{t('fillNotes')}</AlertDialogTitle>
+    <AlertDialogDescription>{t('batchConfirm', {ready: counts.ready ?? 0,
+      skipped: (counts.total ?? 0) - (counts.ready ?? 0), replacements: counts.replacements ?? 0})}</AlertDialogDescription>
+    <AlertDialogFooter>
+      <Button variant="outline" onclick={() => confirming = false}>{t('cancel')}</Button>
+      <Button data-confirm-fill disabled={blocked || !summary?.valid} onclick={() => processNotes(true)}>{t('confirm')}</Button>
+    </AlertDialogFooter>
+  </AlertDialogContent>
+</AlertDialog>
 
 <AlertDialog bind:open={editing}>
   <AlertDialogContent class="bg-card gap-3 rounded-xl p-5">

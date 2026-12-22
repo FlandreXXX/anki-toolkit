@@ -437,6 +437,16 @@ class FrequencySnapshot:
         if self._closed:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок словарей уже закрыт.")
 
+    def generations(self) -> dict[str, str]:
+        self.check_active()
+        if self._db is None:
+            return {}
+        return {
+            s.installation.source.id: s.token
+            for s in storage.installations(self._db)
+            if s.installation.source.id in self.sources
+        }
+
     def words(self, term: str) -> Iterator[frequency.FrequencyResult]:
         self.check_active()
         for name, corpus in frequency.CORPORA.items():
@@ -657,6 +667,10 @@ class DictionaryService:
             return tuple(
                 frequency.FrequencyResult(c, "unavailable") for c in frequency.CORPORA.values()
             )
+
+    def frequency_generations(self) -> dict[str, str]:
+        names = {*frequency.CORPORA, "jmdict", user.SOURCE.id}
+        return {key: value for key, value in self._tokens().items() if key in names}
 
     def _tokens(self) -> dict[str, str]:
         try:

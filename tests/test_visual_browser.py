@@ -1855,6 +1855,23 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
     expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
     assert [rule.model for rule in transport.config.frequency.rules] == ["2"]
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:2,total:5,replacements:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 5")
+    page.locator("[data-fill]").click()
+    expect(dialog).to_contain_text("пропущено — 3")
+    expect(dialog).to_contain_text("значений — 1")
+    dialog.get_by_role("button", name="Отмена").click()
+    delay_bridge(page, "fill")
+    page.locator("[data-fill]").click()
+    page.locator("[data-confirm-fill]").click()
+    assert page.evaluate("heldRequests[0].request.args") == {"id": "plan", "confirmed": True}
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:false,
+        state:"cancelled",counts:{ready:1,total:5,written:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Изменено 1")
+    expect(page.locator("[data-fill]")).to_be_disabled()
 
 
 def test_manual_frequency_uses_real_analysis_and_personal_override(
@@ -1891,7 +1908,22 @@ def test_manual_frequency_uses_real_analysis_and_personal_override(
     article.get_by_role("button", name=re.compile(r"^端 · はし ·")).click()
     expect(article).to_have_attribute("data-frequency", "complete")
 
+    field.fill("雪が降る")
+    expect(page.locator("main form select")).to_have_value("auto")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "unavailable")
+    for mode, value in (("word", 0), ("expression", 91)):
+        transport.model.service.save_user_entries([validated("雪が降る", "", (), value, mode)])
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "ambiguous")
+    expect(candidates).to_have_count(2)
+    article.get_by_role("button", name=re.compile("Выражение")).click()
+    expect(article.locator("[data-score] strong")).to_have_text("91")
+    field.dispatch_event("compositionstart")
     field.fill("学校")
+    expect(submit).to_be_disabled()
+    field.dispatch_event("compositionend")
+    expect(page.locator("main form select")).to_have_value("auto")
     submit.click()
     expect(article).to_have_attribute("data-frequency", "personal")
     expect(article.locator("[data-score] strong")).to_have_text("0")

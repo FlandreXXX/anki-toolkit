@@ -3,6 +3,8 @@
 import platform
 import sys
 import sysconfig
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from hashlib import sha256
 from importlib import import_module
@@ -146,6 +148,16 @@ def analyze(
 ) -> dict[str, Any]:
     if not {"text"} <= args.keys() <= {"text", "unit", "reading", "pos", "sublemma"}:
         raise ValueError("Проверьте параметры запроса.")
+    with series(service, operation) as analyzer:
+        from anki_toolkit.modules.frequency import Request
+
+        result = analyzer.analyze(Request(**args))
+        operation.check()
+        return asdict(result)
+
+
+@contextmanager
+def series(service: DictionaryService, operation: Operation) -> Iterator[Any]:
     with _LOCK:
         operation.check()
         root = _root()
@@ -155,13 +167,10 @@ def analyze(
             )
         try:
             _load(root)
-            from anki_toolkit.modules.frequency import Analyzer, Request
+            from anki_toolkit.modules.frequency import Analyzer
 
-            request = Request(**args)
             with service.frequency_snapshot() as view:
-                result = Analyzer(view, operation, versions=_VERSIONS).analyze(request)
-                operation.check()
-                return asdict(result)
+                yield Analyzer(view, operation, versions=_VERSIONS)
         except (ImportError, OSError) as error:
             raise DictionaryError(
                 ErrorKind.STORAGE_UNAVAILABLE,

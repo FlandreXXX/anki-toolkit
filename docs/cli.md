@@ -8,7 +8,7 @@
 
 ## Оценка частотности
 
-Установите дополнительную зависимость `frequency` флагом `--extra frequency` по [инструкции анализа](frequency-analysis.md). Команда принимает японский текст, `--unit auto|word|expression` и, для слов, `--reading`, `--pos` и `--sublemma`. Доступны общие параметры ниже.
+Установите дополнительную зависимость `frequency` флагом `--extra frequency` по [инструкции анализа](frequency-analysis.md). В JSON у каждого кандидата есть тип `unit` и происхождение `origin` (`user` для личной записи, `lexical` для лексического варианта). Команда принимает японский текст, `--unit auto|word|expression` и, для слов, `--reading`, `--pos` и `--sublemma`. Доступны общие параметры ниже.
 
 ```console
 anki-toolkit frequency 食べた --json

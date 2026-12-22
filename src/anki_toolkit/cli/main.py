@@ -364,8 +364,12 @@ def _print_frequency(report: Result) -> None:
     else:
         print(f"Нет числовой оценки ({report.status}). {report.reason}")
     for candidate in (report.identity,) if report.identity else report.candidates:
-        subtype = f", {candidate.sublemma}" if candidate.sublemma else ""
-        print(_printable(f"{candidate.lemma} ({candidate.reading}, {candidate.pos}{subtype})"))
+        unit = "выражение" if candidate.unit == "expression" else "слово"
+        details = [unit, candidate.reading, candidate.pos, candidate.sublemma]
+        if candidate.origin == "user":
+            details.append("личная запись")
+        text = ", ".join(item for item in details if item)
+        print(_printable(f"{candidate.lemma} ({text})"))
     for e in report.evidence:
         count = e.count if e.count is not None else "—"
         print(f"{e.source} {e.status} {count}/{e.tokens or '—'} {e.unit}")

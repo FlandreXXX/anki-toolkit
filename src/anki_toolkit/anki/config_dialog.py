@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from collections.abc import Callable
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from contextlib import suppress
 from contextvars import copy_context
 from copy import deepcopy
@@ -31,7 +31,7 @@ from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation, Progress
 
-from . import card_pitch, dictionary_directory
+from . import batch, card_pitch, dictionary_directory, morphology
 from .lifetime import lifetime
 from .localization import host_locale, localize, translate
 from .ui_model import UiModel, segmentation, source_id
@@ -313,6 +313,7 @@ class ConfigDialog(_qt.QDialog):
         self.claim_check = claim_check
         self.locale = host_locale()
         self.model = UiModel(path)
+        self.plan: batch.Plan | None = None
         self.window_id = uuid4().hex
         self.jobs: dict[int, tuple[str, Event]] = {}
         self.last_id = 0
@@ -364,6 +365,8 @@ class ConfigDialog(_qt.QDialog):
             )
         for _, cancelled in self.jobs.values():
             cancelled.set()
+        if not self._busy("scan") and not self._busy("fill"):
+            self._forget()
         self._dismiss_import()
         self.web.cleanup()
         super().done(result)
@@ -412,6 +415,8 @@ class ConfigDialog(_qt.QDialog):
                     }
                     else "unknown",
                 )
+            if action in {"scan", "fill", "batchPage"}:
+                return self._batch(rid, action, args)
             if action in _BACKGROUND:
                 self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
                 return None
@@ -438,6 +443,88 @@ class ConfigDialog(_qt.QDialog):
             return {"ok": True, "value": self._local(action, args)}
         except Exception as error:
             return self._localized(_failure(error))
+
+    def _forget(self) -> None:
+        if self.plan:
+            self.plan.close()
+            self.plan = None
+
+    def _check_plan(self, plan: batch.Plan) -> None:
+        mw = _aqt.mw
+        if not self.alive or mw.col is not plan.col:
+            raise ValueError(batch.STALE)
+        stored = Config.from_mapping(mw.addonManager.getConfig(self.addon) or {})
+        if stored.frequency != plan.config or stored.dictionaries != self.config.dictionaries:
+            raise ValueError(batch.STALE)
+        plan.validate(_note_types())
+
+    def _scan(self, plan: batch.Plan, op: Operation) -> Any:
+        taskman = _aqt.mw.taskman
+
+        def run(fn: Callable, *args: Any) -> Any:
+            done: Future[Any] = Future()
+
+            def read() -> Any:
+                op.check()
+                self._check_plan(plan)
+                return fn(*args)
+
+            def submit() -> None:
+                try:
+                    taskman.run_in_background(read, done.set_result, uses_collection=True)
+                except Exception as exc:
+                    done.set_exception(exc)
+
+            taskman.run_on_main(submit)
+            while not done.done():
+                op.check()
+                wait([done], timeout=0.1)
+            return done.result().result()
+
+        with morphology.series(self.model.service, op) as analyzer:
+            summary = plan.scan(analyzer, op, run)
+        run(op.check)
+        self._sources_current(plan)
+        return summary
+
+    def _sources_current(self, plan: batch.Plan) -> None:
+        if self.model.service.frequency_generations() != plan.generations:
+            raise ValueError(batch.STALE)
+
+    def _fill(self, plan: batch.Plan, op: Operation) -> Any:
+        def check() -> None:
+            self._check_plan(plan)
+            self._sources_current(plan)
+
+        with self.model.service.frequency_snapshot() as view:
+            if view.generations() != plan.generations or not morphology.installed():
+                raise ValueError(batch.STALE)
+            return plan.fill(op, check, translate("Заполнение частотности", self.locale))
+
+    def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
+        if any(self._busy(group) for group in ("mutation", "scan", "fill")):
+            raise ValueError("Дождитесь завершения текущей операции.")
+        if action == "scan" and not args:
+            self._forget()
+            plan = batch.Plan(_aqt.mw.col, self.config.frequency, _note_types())
+            self.plan = plan
+            self._start(rid, "scan", lambda op: self._scan(plan, op))
+            return None
+        current = self.plan
+        if not current or args.get("id") != current.id:
+            raise ValueError(batch.STALE)
+        if action == "batchPage" and args.keys() <= {"id", "after", "limit"}:
+            return {"ok": True, "value": current.page(args.get("after", 0), args.get("limit", 50))}
+        if (
+            action != "fill"
+            or set(args) != {"id", "confirmed"}
+            or args["confirmed"] is not True
+            or not current.valid
+        ):
+            raise ValueError(batch.STALE)
+        current.valid = False
+        self._start(rid, "fill", lambda op: self._fill(current, op))
+        return None
 
     def _localized(self, reply: dict[str, Any]) -> dict[str, Any]:
         """Перевести копию ответа: исходный остаётся резервом при сбое проекции."""
@@ -484,6 +571,8 @@ class ConfigDialog(_qt.QDialog):
                 raise ValueError("Неизвестная операция.")
 
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._busy("scan") or self._busy("fill"):
+            raise ValueError("Дождитесь завершения текущей операции.")
         data = args.get("config")
         if not isinstance(data, dict):
             raise ValueError("Не переданы параметры конфигурации.")
@@ -499,6 +588,8 @@ class ConfigDialog(_qt.QDialog):
         confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
         if confirmed != config:
             raise ValueError("Anki не подтвердила сохранение параметров.")
+        if self.config.frequency != confirmed.frequency:
+            self._forget()
         self.config = confirmed
         return confirmed.to_mapping()
 
@@ -542,6 +633,10 @@ class ConfigDialog(_qt.QDialog):
         # Частые запросы чтения применяются на странице только при совпадении их номера.
         if group in {"mutation", "updates"} and self._busy(group):
             raise ValueError("Дождитесь завершения текущей операции.")
+        if group == "mutation":
+            if self._busy("scan") or self._busy("fill"):
+                raise ValueError("Дождитесь завершения текущей операции.")
+            self._forget()
         cancelled = Event()
         self.jobs[rid] = (group, cancelled)
         trace = active_trace.get()
@@ -583,11 +678,17 @@ class ConfigDialog(_qt.QDialog):
         taskman.run_in_background(
             partial(copy_context().run, work),
             partial(self._finish, rid, cancelled, trace),
-            uses_collection=False,
+            uses_collection=self.jobs[rid][0] == "fill",
         )
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
-        self.jobs.pop(rid, None)
+        job = self.jobs.pop(rid, None)
+        if job and job[0] in {"scan", "fill"} and self.plan:
+            plan = self.plan
+            if plan.changes is not None and _aqt.mw.col is plan.col:
+                import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
+            if not self.alive or (job[0] == "scan" and task.exception()):
+                self._forget()
         if lifetime.stopped.is_set():
             if trace:
                 trace.event(
