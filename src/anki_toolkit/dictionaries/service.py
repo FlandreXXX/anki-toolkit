@@ -437,6 +437,16 @@ class FrequencySnapshot:
         if self._closed:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок словарей уже закрыт.")
 
+    def generations(self) -> dict[str, str]:
+        self.check_active()
+        if self._db is None:
+            return {}
+        return {
+            s.installation.source.id: s.token
+            for s in storage.installations(self._db)
+            if s.installation.source.id in self.sources
+        }
+
     def words(self, term: str) -> Iterator[frequency.FrequencyResult]:
         self.check_active()
         for name, corpus in frequency.CORPORA.items():
@@ -657,6 +667,23 @@ class DictionaryService:
             return tuple(
                 frequency.FrequencyResult(c, "unavailable") for c in frequency.CORPORA.values()
             )
+
+    def frequency_generations(self) -> dict[str, str]:
+        try:
+            with self._storage.connect() as db:
+                installed = {
+                    item.installation.source.id: item.token
+                    for item in storage.installations(db)
+                    if item.installation.source.format in ("jmdict", "ninjal", "tatoeba")
+                }
+                current = storage.find(db, user.SOURCE.id)
+                if current is not None:
+                    installed[user.SOURCE.id] = current.token
+                return installed
+        except DictionaryError as error:
+            if error.kind == ErrorKind.STORAGE_MISSING:
+                return {}
+            raise
 
     def _tokens(self) -> dict[str, str]:
         try:

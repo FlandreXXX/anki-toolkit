@@ -6,12 +6,13 @@
   import { t } from '$lib/i18n';
   import { BridgeError, call, start, message, type Frequency, type Identity } from './bridge';
 
-  let { busy, onInstall }: { busy: boolean; onInstall: () => Promise<void> } = $props();
-  let ready = $state<boolean>();
+  let { busy, onInstall, ready = $bindable() }: { ready?: boolean; busy: boolean; onInstall: () => Promise<void> } = $props();
+
   let componentError = $state(false);
   let error = $state('');
   let text = $state('');
   let unit = $state('auto');
+  let explicitUnit = 'auto';
   let reading = $state('');
   let pos = $state('');
   let sublemma = $state('');
@@ -75,12 +76,13 @@
     reading = candidate.reading ?? '';
     pos = candidate.pos ?? '';
     sublemma = candidate.sublemma ?? '';
-    unit = 'word';
+    unit = candidate.unit;
     refine = true;
     void check();
   }
 
   function change() {
+    unit = explicitUnit;
     if (reading || pos || sublemma) {
       reading = '';
       pos = '';
@@ -110,7 +112,7 @@
         <summary class="text-meta cursor-pointer">{t('refine')}</summary>
         <div class="mt-2 grid min-w-0 gap-2 sm:grid-cols-2">
           <label class="grid gap-1">{t('unitType')}
-            <select class="border-input bg-muted h-9 min-w-0 rounded-md border px-2" bind:value={unit}>
+            <select class="border-input bg-muted h-9 min-w-0 rounded-md border px-2" bind:value={unit} onchange={(event) => explicitUnit = event.currentTarget.value}>
               <option value="auto">{t('auto')}</option><option value="word">{t('wordUnit')}</option><option value="expression">{t('exprUnit')}</option>
             </select>
           </label>
@@ -163,6 +165,7 @@
           <Button class="h-auto min-h-11 flex-wrap justify-start gap-x-3 gap-y-1 py-2 text-left whitespace-normal" variant="outline" disabled={busy} onclick={() => choose(candidate)}>
             <span lang="ja">{candidate.lemma} · <b class="text-[16px]">{candidate.reading}</b></span>
             {#if candidate.pos || candidate.sublemma}<span class="text-meta" lang="ja">· {[candidate.pos, candidate.sublemma].filter(Boolean).join(' · ')}</span>{/if}
+            <span class="text-meta">· {t(candidate.unit === 'expression' ? 'exprUnit' : 'wordUnit')}</span>
           </Button>
         {/each}
       {/if}

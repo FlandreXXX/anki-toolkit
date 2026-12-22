@@ -41,21 +41,21 @@ def test_bridge_actions_have_one_dispatch_path() -> None:
     )
     dialog = ast.parse((ANKI / "config_dialog.py").read_text(encoding="utf-8"))
     model = ast.parse((ANKI / "ui_model.py").read_text(encoding="utf-8"))
-    background = ast.literal_eval(
-        next(
-            node.value
-            for node in dialog.body
-            if isinstance(node, ast.Assign)
-            and any(
-                isinstance(target, ast.Name) and target.id == "_BACKGROUND"
-                for target in node.targets
-            )
-        )
-    )
+    groups = {
+        target.id: ast.literal_eval(node.value)
+        for node in dialog.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id in {"_BACKGROUND", "_BATCH"}
+    }
+    background = groups["_BACKGROUND"]
+    batch = groups["_BATCH"]
     local = _case_actions(dialog, "_local")
     assert _case_actions(model, "run") == background.keys()
     assert not local & background.keys()
-    assert actions == local | background.keys() | {"import"}
+    assert batch == {"scan", "fill", "batchPage"}
+    assert not batch & (local | background.keys())
+    assert actions == local | background.keys() | batch | {"import"}
     assert {action for action, group in background.items() if group == "mutation"} == {
         "priority",
         "saveEntry",

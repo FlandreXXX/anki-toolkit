@@ -237,6 +237,7 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
     replies: list[tuple[str, dict]] = []
     dialog._send = lambda event, data: replies.append((event, data))
     dialog.model = model
+    dialog.plan = None
     dialog.alive = True
     dialog.locale = "ru"
     dialog.jobs = {}
@@ -498,6 +499,7 @@ def test_retired_window_closes_without_dispatch(dialog_module, monkeypatch, even
 def test_save_waits_for_background_install(dialog_module, monkeypatch):
     dialog = object.__new__(dialog_module.ConfigDialog)
     dialog.addon = "123"
+    dialog.jobs = {}
     dialog.config = default_config()
     data = dialog.config.to_mapping()
     data["display"]["padding"] = 13.0
@@ -611,3 +613,91 @@ def test_note_types_and_rule_validation_use_the_active_collection(
     with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
         module._validate_rules(old, saved)
     module._validate_rules(saved, old)
+
+
+def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    from anki_toolkit.dictionaries.user import validated
+    from anki_toolkit.modules.frequency import Analyzer
+
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.locale = "ru"
+    dialog.addon = "demo"
+    dialog.alive = True
+    dialog.model = UiModel(tmp_path)
+    service = dialog.model.service
+    service.save_user_entries([validated("学校", "", (), 0)])
+    mw = Mock()
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    mw.col.crt = 1
+    model = dict(
+        id=1, name="Тест", type=0, req=[[0, "any", [0]]], flds=[dict(name="表"), dict(name="裏")]
+    )
+    mw.col.models.all.return_value = [model]
+    mw.col.models.get.return_value = model
+    context = module._note_types()
+    rule = dict(
+        collection=context["collection"],
+        model="1",
+        name="Тест",
+        schema=context["types"][0]["schema"],
+        source="表",
+        targets=["裏"],
+        prefix=None,
+    )
+    dialog.config = module.Config.from_mapping({"frequency": {"rules": [rule]}})
+    mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
+    mw.col.db.first.return_value = (2, 2)
+    rows = [(1, "", "学校", ""), (2, "", "学校", "0")]
+
+    def db_all(query, *_args):
+        if "FROM cards" in query:
+            return [(1, 0), (2, 0)]
+        if "FROM notes WHERE id IN" in query:
+            return [(1, "学校\x1f", ""), (2, "学校\x1f0", "")]
+        return rows
+
+    mw.col.db.all.side_effect = db_all
+    mw.taskman.run_on_main.side_effect = lambda fn: fn()
+
+    def schedule(fn, callback, *, uses_collection):
+        assert uses_collection
+        future = Future()
+        future.set_result(fn())
+        callback(future)
+
+    mw.taskman.run_in_background.side_effect = schedule
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=str))
+    monkeypatch.setattr(module.morphology, "installed", lambda: True)
+    dialog._start = lambda rid, group, fn: fn(Operation())
+    with service.frequency_snapshot() as view:
+        monkeypatch.setattr(module.morphology, "series", lambda *_: nullcontext(Analyzer(view)))
+        dialog._batch(1, "scan", {})
+    plan = dialog.plan
+    assert plan is not None
+    page = dialog._batch(2, "batchPage", {"id": plan.id})["value"]
+    assert page["counts"]["ready"] == page["counts"]["same"] == 1
+    assert page["rows"][0]["result"]["score"] == 0
+    mw.col.update_notes.assert_not_called()
+    args = {"id": plan.id, "confirmed": True}
+    for bad in (args | {"id": "other"}, args | {"score": 90}, args | {"confirmed": 1}):
+        with pytest.raises(ValueError):
+            dialog._batch(3, "fill", bad)
+    dialog.jobs[5] = ("mutation", Event())
+    with pytest.raises(ValueError):
+        dialog._batch(6, "scan", {})
+    dialog.jobs.clear()
+    mw.addonManager.getConfig.return_value = default_config().to_mapping()
+    with pytest.raises(ValueError):
+        dialog._check_plan(plan)
+    mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
+    service.save_user_entries([validated("記憶", "", (), 12)])
+    with pytest.raises(ValueError):
+        dialog._batch(7, "fill", args)
+    assert not plan.valid
+    mw.col.update_notes.assert_not_called()
+    dialog._forget()

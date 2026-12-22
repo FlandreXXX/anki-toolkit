@@ -455,6 +455,21 @@ def direct_counts(tokenizer, path: Path, queries: set[tuple[Token, ...]]):
     return counts, total
 
 
+def series_digest(a: Analyzer, requests: Iterable[Request]) -> str:
+    """Сверка публичных результатов без публикации запросов и наблюдений."""
+    from dataclasses import asdict
+
+    checksum = sha256()
+    for request in requests:
+        data = asdict(a.analyze(request))
+        for candidate in [data["identity"], *data["candidates"]]:
+            if candidate and candidate.get("origin", "lexical") == "lexical":
+                assert candidate.pop("unit", "word") == "word"
+                candidate.pop("origin", None)
+        checksum.update(json.dumps(data, sort_keys=True, allow_nan=False).encode())
+    return checksum.hexdigest()
+
+
 def benchmark(a: Analyzer, requests: list[Request]):
     rounds = []
     start = perf_counter()

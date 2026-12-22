@@ -332,6 +332,7 @@ def frequency_session(
     inputs: dict[str, Path],
     locale: str = "ru_RU",
     theme: str = "dark",
+    batch_sizes: tuple[int, ...] = (),
 ) -> dict:
     """Изолированная локальная приёмка с подтверждёнными пользователем TSV."""
     if phase not in ("install", "frequency", "restart", "network"):
@@ -363,6 +364,7 @@ def frequency_session(
         TOOLKIT_ARCHIVE=str(candidate),
         TOOLKIT_RESULT=str(report),
         TOOLKIT_PHASE=phase,
+        TOOLKIT_BATCH_SIZES=json.dumps(batch_sizes),
         TOOLKIT_CORPORA=json.dumps({k: str(v) for k, v in inputs.items()}),
         TEMP=str(temp),
         TMP=str(temp),
@@ -374,7 +376,7 @@ def frequency_session(
         accept.NAME,
         env,
         report,
-        600,
+        7200 if batch_sizes else 600,
         output / f"capture-{phase}",
     )
     result = launch["result"]
@@ -744,6 +746,13 @@ def main(argv: list[str] | None = None) -> int:
         default="dark",
         help="тема Anki для частотной приёмки",
     )
+    parser.add_argument(
+        "--batch-sizes",
+        nargs="+",
+        type=int,
+        default=[],
+        help="Объёмы замеров в изолированной частотной приёмке",
+    )
     args = parser.parse_args(argv)
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("argument --timeout:")
@@ -800,6 +809,7 @@ def main(argv: list[str] | None = None) -> int:
                     {} if phase == "install" else inputs,
                     args.locale,
                     args.theme,
+                    tuple(args.batch_sizes) if phase == "frequency" else (),
                 )
                 print(
                     json.dumps(

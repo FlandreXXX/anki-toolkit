@@ -53,10 +53,10 @@ def usable_text(value: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Progress:
-    phase: Literal["download", "validate", "import", "verify", "rebuild"]
+    phase: Literal["download", "validate", "import", "verify", "rebuild", "scan", "fill"]
     completed: int
     total: int | None = None
-    unit: Literal["bytes", "banks", "records"] = "banks"
+    unit: Literal["bytes", "banks", "records", "notes"] = "banks"
 
 
 @dataclass(frozen=True, slots=True)

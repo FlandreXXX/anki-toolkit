@@ -81,6 +81,31 @@ def _working_set() -> tuple[int, int] | None:
     return None
 
 
+def test_frequency_words(benchmark: BenchmarkFixture, pytestconfig: pytest.Config):
+    store = pytestconfig.getoption("--frequency-store")
+    paths = pytestconfig.getoption("--frequency-corpora")
+    if not store or not paths:
+        pytest.skip("Не заданы полные таблицы и тестовое хранилище.")
+    from anki_toolkit.modules.frequency import Analyzer, Request
+    from tests.frequency_calibration import series_digest
+
+    with DictionaryService(store).frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        with paths[0].open(encoding="utf8") as stream:
+            next(stream)
+            words: dict[str, Request] = {}
+            for line in stream:
+                word = line.split("\t", 3)[2]
+                if word and word not in words and len(analyzer.tokenizer.tokenize(word)) == 1:
+                    words[word] = Request(word)
+                if len(words) == 5000:
+                    break
+        assert len(words) == 5000
+        checksum = benchmark.pedantic(series_digest, args=(analyzer, words.values()), rounds=3)
+        assert analyzer.positions is None
+        benchmark.extra_info.update(count=len(words), digest=checksum, revisions=analyzer.revisions)
+
+
 def test_frequency_series(benchmark: BenchmarkFixture, pytestconfig: pytest.Config):
     store = pytestconfig.getoption("--frequency-store")
     if not store:

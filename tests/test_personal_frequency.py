@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from anki_toolkit.anki.batch import evaluate
 from anki_toolkit.anki.ui_model import UiModel
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config
@@ -24,6 +25,7 @@ from anki_toolkit.dictionaries.frequency import unpack
 from anki_toolkit.dictionaries.user import UserArchive, UserEntry, archive_document, validated
 from anki_toolkit.modules.frequency import Analyzer, Request
 
+from .dictionary_fixtures import jmdict_file
 from .test_frequency_analysis import install
 
 
@@ -60,6 +62,97 @@ def test_personal_priority(tmp_path, monkeypatch):
     service.save_user_entries([UserEntry("食べる", "たべる", (1,))], previous=changed)
     with service.frequency_snapshot() as view:
         assert Analyzer(view).analyze(Request("食べた")).score == 80
+
+
+def test_personal_units_are_distinct(tmp_path, capsys):
+    service = DictionaryService(tmp_path)
+    for unit, value in (("word", 0), ("expression", 91)):
+        service.save_user_entries([validated("雪が降る", "", (), value, unit)])
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        conflict = analyzer.analyze(Request("雪が降る"))
+        assert conflict.status == "ambiguous"
+        assert conflict.identity is conflict.preliminary is conflict.score is None
+        assert {c.unit for c in conflict.candidates} == {"word", "expression"}
+        for candidate in conflict.candidates:
+            assert candidate.origin == "user"
+            assert candidate.unit in ("word", "expression")
+            result = analyzer.analyze(Request(candidate.lemma, unit=candidate.unit))
+            assert result.identity == candidate
+            assert result.score == (0 if candidate.unit == "word" else 91)
+        assert analyzer.positions is None
+    args = ["frequency", "雪が降る", "--data-dir", str(tmp_path)]
+    assert main(args) == 0
+    human = capsys.readouterr().out
+    assert "слово, личная запись" in human
+    assert "выражение, личная запись" in human
+    assert main([*args, "--json"]) == 0
+    assert {c["unit"] for c in json.loads(capsys.readouterr().out)["candidates"]} == {
+        "word",
+        "expression",
+    }
+
+
+def test_cancelled_expression_index_releases_dictionary_lock(tmp_path, monkeypatch):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text("1\tjpn\t雨が降る。\n2\tjpn\t雪が降る。\n", encoding="utf8")
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        checks = iter((False, True))
+        analyzer = Analyzer(view, Operation(cancelled=lambda: next(checks)))
+        with pytest.raises(DictionaryError, match="отменена") as caught:
+            analyzer.analyze(Request("雨が降る"))
+        assert analyzer.positions is None
+    # Anki хранит исключение фоновой задачи, поэтому traceback удерживает генератор.
+    saved = service.save_user_entries([validated("猫", "ねこ", (), 12)])
+    assert [item.term for item in saved] == ["猫"]
+    assert caught.value.kind == ErrorKind.CANCELLED
+
+
+def test_expression_index_overflow_is_not_rebuilt(tmp_path, monkeypatch):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text("1\tjpn\t雨が降る。\n2\tjpn\t雪が降る。\n", encoding="utf8")
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    calls = 0
+
+    def overflow(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise DictionaryError(ErrorKind.INVALID_INPUT, "Превышен лимит индекса выражений.")
+
+    monkeypatch.setattr("anki_toolkit.modules.frequency.Positions", overflow)
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for text in ("雨が降る", "雪が降る"):
+            result = evaluate(analyzer, text)
+            assert result["status"] == "error"
+            assert "лимит" in (result.get("reason") or "")
+        assert calls == 1
+        assert analyzer._positions_error == (
+            ErrorKind.INVALID_INPUT,
+            "Превышен лимит индекса выражений.",
+            None,
+        )
+
+
+def test_frequency_generations_follow_custom_jmdict_id(tmp_path):
+    service = DictionaryService(tmp_path)
+    first = jmdict_file(tmp_path / "first.xml", date="2026-01-01")
+    second = jmdict_file(tmp_path / "second.xml", date="2026-01-02")
+    service.import_archive(first, source_id="local-lex")
+    with service.frequency_snapshot() as view:
+        assert "local-lex" in view.generations()
+        assert service.frequency_generations() == view.generations()
+    token = service.frequency_generations()["local-lex"]
+    service.import_archive(second, source_id="local-lex", replace_existing=True)
+    with service.frequency_snapshot() as view:
+        assert service.frequency_generations() == view.generations()
+        assert service.frequency_generations()["local-lex"] != token
+    service.remove("local-lex")
+    with service.frequency_snapshot() as view:
+        assert service.frequency_generations() == view.generations() == {}
 
 
 def test_offline_entry(tmp_path):

@@ -39,6 +39,7 @@
     { id: 'tools', title: t('tools'), icon: Wrench },
   ] as const;
   const stages: Record<Phase, string> = {
+    scan: t('scanNotes'), fill: t('fillNotes'),
     download: t('download'), validate: t('validate'), import: t('index'),
     verify: t('verify'), rebuild: t('reindex'),
   };
@@ -68,6 +69,8 @@
   let editorDirty = $state(false);
   let editorSaving = $state(false);
   let dictionaryRevision = $state(0);
+  let frequencyRevision = $state(0);
+  let savedFrequency = '';
   let sourceRequest = $state(0);
   let checkRequest = 0;
   let closing = $state(false);
@@ -99,6 +102,7 @@
         initial = value;
         config = structuredClone(value.config);
         saved = JSON.stringify(value.config);
+        savedFrequency = JSON.stringify(value.config.frequency);
         await tick();
       } catch (reason) {
         error = message(reason);
@@ -169,6 +173,11 @@
     try {
       const requested = $state.snapshot(config);
       const stored = await call('saveConfig', { config: requested });
+      const storedFrequency = JSON.stringify(stored.frequency);
+      if (storedFrequency !== savedFrequency) {
+        savedFrequency = storedFrequency;
+        frequencyRevision++;
+      }
       saved = JSON.stringify(stored);
       if (JSON.stringify(config) === JSON.stringify(requested)) config = stored;
       notice = t('saved');
@@ -463,7 +472,7 @@
             <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
               {dictionaryRevision} busy={Boolean(operation)} onEdit={openEditor} onRemove={removeEntry} />
           {:else if current === 'tools'}
-            <Tools bind:config {dictionaryRevision} busy={Boolean(operation)} onInstall={() => runOperation(t('morphInstall'), start('installMorphology', {}), true)} />
+            <Tools bind:config {dictionaryRevision} {frequencyRevision} {dirty} {runOperation} busy={Boolean(operation)} onInstall={() => runOperation(t('morphInstall'), start('installMorphology', {}), true)} />
           {:else if current === 'analysis'}
             <AnalysisPanel bind:form={analysisForm} {contourStyle} {analysis} onEdit={openEditor} />
           {:else}

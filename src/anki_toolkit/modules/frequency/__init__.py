@@ -50,6 +50,8 @@ class Identity:
     reading: str | None
     pos: str | None
     sublemma: str | None
+    unit: str = "word"
+    origin: str = "lexical"
 
 
 @dataclass(frozen=True, slots=True)
@@ -644,7 +646,8 @@ def _personal(result: Result, matches: list[tuple[Identity, int]]) -> Result:
     identity, score = matches[0]
     return replace(
         result,
-        identity=result.identity or identity,
+        identity=identity,
+        unit=identity.unit,
         score=score,
         reference="user",
         status="personal",
@@ -682,9 +685,13 @@ class Analyzer:
             if e.frequency is not None:
                 lemma, reading = e.pair
                 self.personal.setdefault((e.unit, lemma), []).append(
-                    (Identity(lemma, reading or None, e.pos, e.sublemma), e.frequency)
+                    (
+                        Identity(lemma, reading or None, e.pos, e.sublemma, e.unit, "user"),
+                        e.frequency,
+                    )
                 )
         self.positions: Positions | None = None
+        self._positions_error: tuple[ErrorKind, str, str | None] | None = None
         self.revisions = {
             name: (i.archive.index.revision, i.archive.sha256)
             for name, i in sorted(view.sources.items())
@@ -702,6 +709,8 @@ class Analyzer:
                 pos = _sudachi_pos(morpheme.part_of_speech()[:4])
                 if reading and pos:
                     items.add((reading, pos))
+            if len(self._lexicon) >= 8192:
+                self._lexicon.clear()
             self._lexicon[key] = tuple(sorted(items))
         return self._lexicon[key]
 
@@ -790,6 +799,12 @@ class Analyzer:
                 result,
                 status="ambiguous",
                 candidates=tuple(selected),
+                identity=None,
+                score=None,
+                preliminary=None,
+                automatic=False,
+                calculation=None,
+                removal_floor=None,
                 reason="Уточните вариант слова.",
             )
         matches = []
@@ -819,6 +834,8 @@ class Analyzer:
         return applicable == selected and len(applicable) == 1
 
     def _expression(self, result: Result) -> Result:
+        if self._positions_error is not None:
+            raise DictionaryError(*self._positions_error)
         item = self.view.sources.get("tatoeba-jpn")
         if item is None or not item.origin_confirmed:
             return replace(
@@ -827,7 +844,12 @@ class Analyzer:
                 reason="Нет подтверждённого снимка Tatoeba.",
             )
         if self.positions is None:
-            self.positions = Positions(self.view.sentences(), self.tokenizer, self.operation)
+            try:
+                self.positions = Positions(self.view.sentences(), self.tokenizer, self.operation)
+            except DictionaryError as error:
+                if error.kind == ErrorKind.INVALID_INPUT:
+                    self._positions_error = (error.kind, error.message, error.location)
+                raise
         hits = self.positions.lookup(result.sequence, self.operation)
         item_data = Evidence(
             "tatoeba-jpn",
