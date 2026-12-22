@@ -39,23 +39,32 @@ class Positions:
         self.starts = array("I")
         self.contexts = array("Q")
         self.totals = [0, 0]
-        for i, sentence in enumerate(sentences):
-            if i % 256 == 0:
-                operation.check()
-            self.starts.append(len(self.sequence))
-            self.contexts.append(int.from_bytes(blake2b(sentence.encode(), digest_size=8).digest()))
-            for item in tokenizer.tokenize(sentence):
-                key = token(item)
-                if key[1] in {"空白", "補助記号", "記号"}:
-                    self.sequence.append(0)
-                    continue
-                code = self.ids.setdefault(key, len(self.ids) + 1)
-                self.postings[code].append(len(self.sequence))
-                self.sequence.append(code)
-                self.totals[i % 2] += 1
-            self.sequence.append(0)
-            if len(self.ids) > 300_000 or len(self.sequence) > 16_000_000:
-                raise DictionaryError(ErrorKind.INVALID_INPUT, "Превышен лимит индекса выражений.")
+        try:
+            for i, sentence in enumerate(sentences):
+                if i % 256 == 0:
+                    operation.check()
+                self.starts.append(len(self.sequence))
+                self.contexts.append(
+                    int.from_bytes(blake2b(sentence.encode(), digest_size=8).digest())
+                )
+                for item in tokenizer.tokenize(sentence):
+                    key = token(item)
+                    if key[1] in {"空白", "補助記号", "記号"}:
+                        self.sequence.append(0)
+                        continue
+                    code = self.ids.setdefault(key, len(self.ids) + 1)
+                    self.postings[code].append(len(self.sequence))
+                    self.sequence.append(code)
+                    self.totals[i % 2] += 1
+                self.sequence.append(0)
+                if len(self.ids) > 300_000 or len(self.sequence) > 16_000_000:
+                    raise DictionaryError(
+                        ErrorKind.INVALID_INPUT, "Превышен лимит индекса выражений."
+                    )
+        finally:
+            close = getattr(sentences, "close", None)
+            if callable(close):
+                close()
 
     def lookup(self, query: tuple[Token, ...], operation: Operation) -> Occurrences:
         codes = array("I", (self.ids.get(key, 0) for key in query))

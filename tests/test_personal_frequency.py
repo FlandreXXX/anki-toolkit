@@ -91,6 +91,23 @@ def test_personal_units_are_distinct(tmp_path, capsys):
     }
 
 
+def test_cancelled_expression_index_releases_dictionary_lock(tmp_path, monkeypatch):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text("1\tjpn\t雨が降る。\n2\tjpn\t雪が降る。\n", encoding="utf8")
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        checks = iter((False, True))
+        analyzer = Analyzer(view, Operation(cancelled=lambda: next(checks)))
+        with pytest.raises(DictionaryError, match="отменена") as caught:
+            analyzer.analyze(Request("雨が降る"))
+        assert analyzer.positions is None
+    # Anki хранит исключение фоновой задачи, поэтому traceback удерживает генератор.
+    saved = service.save_user_entries([validated("猫", "ねこ", (), 12)])
+    assert [item.term for item in saved] == ["猫"]
+    assert caught.value.kind == ErrorKind.CANCELLED
+
+
 def test_offline_entry(tmp_path):
     model = UiModel(tmp_path)
     for term, unit in (("記憶", "word"), ("雪が降る", "expression")):
