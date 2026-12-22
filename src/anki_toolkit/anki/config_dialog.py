@@ -566,6 +566,33 @@ class ConfigDialog(_qt.QDialog):
             editor.cleanup()
             window.deleteLater()
 
+    def _review_mode(self, current: batch.Plan, action: str, args: dict[str, Any]) -> str:
+        if current.state == "scanning":
+            raise ValueError(batch.STALE)
+        expected = {
+            "reviewEdit": ({"id", "note"}, False),
+            "reviewPage": ({"id", "after", "category"}, False),
+            "reviewApply": ({"id", "actions", "confirmed"}, True),
+        }
+        entry = expected.get(action)
+        if entry is None:
+            raise ValueError(batch.STALE)
+        keys, confirmed = entry
+        if set(args) != keys or (confirmed and args.get("confirmed") is not True):
+            raise ValueError(batch.STALE)
+        if action == "reviewEdit":
+            resolution.row_for(current, args["note"])
+        return action
+
+    @staticmethod
+    def _fill_allowed(current: batch.Plan, action: str, args: dict[str, Any]) -> bool:
+        return (
+            action == "fill"
+            and set(args) == {"id", "confirmed"}
+            and args["confirmed"] is True
+            and current.valid
+        )
+
     def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
         if any(self._busy(group) for group in ("mutation", "scan", "fill")):
             raise ValueError(_WAIT)
@@ -579,30 +606,15 @@ class ConfigDialog(_qt.QDialog):
         if not current or args.get("id") != current.id:
             raise ValueError(batch.STALE)
         if action.startswith("review"):
-            if current.state == "scanning":
-                raise ValueError(batch.STALE)
-            if action == "reviewEdit" and set(args) == {"id", "note"}:
-                resolution.row_for(current, args["note"])
+            mode = self._review_mode(current, action, args)
+            if mode == "reviewEdit":
                 _qt.QTimer.singleShot(0, partial(self._edit_note, current, args["note"]))
                 return {"ok": True, "value": None}
-            page = action == "reviewPage" and set(args) == {"id", "after", "category"}
-            save = (
-                action == "reviewApply"
-                and set(args) == {"id", "actions", "confirmed"}
-                and args["confirmed"] is True
-            )
-            if not (page or save):
-                raise ValueError(batch.STALE)
             self._start(rid, "fill", lambda op: self._review(current, args, op))
             return None
         if action == "batchPage" and args.keys() <= {"id", "after", "limit"}:
             return {"ok": True, "value": current.page(args.get("after", 0), args.get("limit", 50))}
-        if (
-            action != "fill"
-            or set(args) != {"id", "confirmed"}
-            or args["confirmed"] is not True
-            or not current.valid
-        ):
+        if not self._fill_allowed(current, action, args):
             raise ValueError(batch.STALE)
         current.valid = False
         self._start(rid, "fill", lambda op: self._fill(current, op))

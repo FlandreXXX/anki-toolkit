@@ -741,7 +741,12 @@ def test_morphology_install_and_integrity(tmp_path, monkeypatch):
     from anki_toolkit.anki import morphology
     from anki_toolkit.dictionaries import ErrorKind
 
-    raw = _wheel({"sudachidict_core/resources/system.dic": b"dic"})
+    raw = _wheel(
+        {
+            "sudachidict_core/resources/system.dic": b"dic",
+            "sudachidict_core/extra.py": b"extra",
+        }
+    )
     wheels = {
         "test": ("https://example.invalid/wheel.whl", sha256(raw).hexdigest(), len(raw)),
         "core": ("https://example.invalid/wheel.whl", sha256(raw).hexdigest(), len(raw)),
@@ -784,6 +789,30 @@ def test_morphology_install_and_integrity(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "rename", denied_directory)
     morphology.install(Operation())
     assert morphology.installed()
+    assert (target / "sudachidict_core/resources/system.dic").read_bytes() == b"dic"
+
+    def denied_other(path, destination):
+        if path.name == "packages":
+            raise PermissionError(13, "Отказано")
+        return original_rename(path, destination)
+
+    monkeypatch.setattr(Path, "rename", denied_other)
+    with pytest.raises(DictionaryError) as other:
+        morphology.install(Operation())
+    assert other.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+    assert (target / "sudachidict_core/resources/system.dic").read_bytes() == b"dic"
+
+    def denied_file(path, destination):
+        if path.name == "packages":
+            raise Denied()
+        if path.name == "extra.py":
+            raise PermissionError(13, "Отказано")
+        return original_rename(path, destination)
+
+    monkeypatch.setattr(Path, "rename", denied_file)
+    with pytest.raises(DictionaryError) as partial:
+        morphology.install(Operation())
+    assert partial.value.kind == ErrorKind.STORAGE_UNAVAILABLE
     assert (target / "sudachidict_core/resources/system.dic").read_bytes() == b"dic"
 
     def fail_rename(*args):

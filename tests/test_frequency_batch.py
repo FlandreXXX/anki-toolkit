@@ -1,8 +1,10 @@
 """Решения по назначениям и повторная проверка плана независимо от Qt."""
 
+import json
 import sys
 from dataclasses import asdict, replace
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
@@ -328,7 +330,8 @@ def test_partial_review(plan, queue):
     assert page["next"] == 507
     rows = page["cases"]
     assert rows[0]["detail"] == "Кот"
-    assert plan.counts["review"] == 19 and plan.counts["unsafe"] == 1
+    assert plan.counts["review"] == 19
+    assert plan.counts["unsafe"] == 1
     assert resolution.page(plan, Mock(), 507, "missing", Operation())["cases"][0]["id"] == 508
     queue[503]["Перевод"] = "Кошка"
     accept = manual(rows[2], 0)
@@ -352,13 +355,15 @@ def test_partial_review(plan, queue):
         504: "skipped",
     }
     assert queue[500]["A"] == queue[502]["B"] == "0"
-    assert queue[501]["B"] == "прежнее" and queue[503]["A"] == ""
+    assert queue[501]["B"] == "прежнее"
+    assert queue[503]["A"] == ""
     assert queue[500].tags == ["другое", "Моя::Частота::0"]
     assert plan.counts["review"] == 14
     plan.col.add_custom_undo_entry.assert_called_once()
     plan.col.merge_undo_entries.assert_called_once()
+    bad = manual(rows[0], 0)
     with pytest.raises(ValueError):
-        save(plan, [manual(rows[0], 0)])
+        save(plan, [bad])
 
 
 def test_review_rejects_bad_actions_before_writing(plan, queue):
@@ -408,6 +413,106 @@ def test_context_config_compatibility():
 
     assert parse(legacy) == RULE
     assert parse(legacy | {"context": "例文"}).context == "例文"
+    assert "context" not in parse(legacy).to_mapping()
+    assert parse(legacy | {"context": "例文"}).to_mapping()["context"] == "例文"
+    missing_source = {key: value for key, value in legacy.items() if key != "source"}
+    with pytest.raises(ConfigValueError):
+        parse(missing_source)
     for context in ("", "A", 42, False):
         with pytest.raises(ConfigValueError):
             parse(legacy | {"context": context})
+
+
+def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=str))
+    plan.db.execute(
+        "UPDATE notes SET analysis=?, review='ambiguous' WHERE id=1",
+        (json.dumps({"status": "not_listed"}),),
+    )
+    plan.counts["review"] = 1
+    cases = resolution.page(plan, Mock(), 0, "", Operation())["cases"]
+    good = manual(cases[0], 0)
+    for actions in (cast(list, "bad"), [], [good] * (plan.counts["review"] + 1)):
+        with pytest.raises(ValueError):
+            resolution.apply(plan, Mock(), actions, Operation(), lambda: None, "Частотность")
+    with pytest.raises(ValueError):
+        save(plan, ["bad"])
+    with pytest.raises(ValueError):
+        save(plan, [good, good])
+    with pytest.raises(RuntimeError, match="stop"):
+        resolution.apply(
+            plan,
+            Mock(),
+            [good],
+            Operation(),
+            lambda: (_ for _ in ()).throw(RuntimeError("stop")),
+            "Частотность",
+        )
+    count = SIZE + 1
+    plan.db.execute(
+        "UPDATE notes SET analysis=?, outcome='ambiguous', review='ambiguous' WHERE id<=?",
+        (json.dumps({"status": "not_listed"}), count),
+    )
+    plan.counts["review"] = plan.counts["ambiguous"] = count
+    analyzer = Mock()
+    actions = []
+    for nid in range(1, count + 1):
+        answer = json.loads(resolution.row_for(plan, nid)[3])
+        item = resolution.options(analyzer, answer, nid, plan.id)[0]
+        actions.append(dict(id=nid, option=item["id"], action="manual", replace=False, value=0))
+    result = resolution.apply(
+        plan,
+        analyzer,
+        actions,
+        Operation(cancelled=lambda: bool(plan.counts["written"])),
+        lambda: None,
+        "Частотность",
+    )
+    assert result["state"] == "cancelled"
+    assert len(result["finished"]) == SIZE
+    assert set(result["finished"].values()) == {"written"}
+    assert plan.counts["written"] == SIZE
+
+
+def test_assign_read_context_and_undo_continuation(plan):
+    rule = replace(RULE, context="Перевод")
+    plan.models["1"] = {**plan.models["1"], "fields": ["原文", "A", "B", "Перевод"]}
+
+    def all_(query, *_args):
+        if "FROM cards" in query:
+            return [(1, 0)]
+        if "WHERE mid=?" in query:
+            return [(1, "", "猫", "", "", "Кот")]
+        return []
+
+    plan.col.db.all.side_effect = all_
+    rows, risky = plan.read(rule, -1, 100)
+    assert rows == [(1, "", "猫", "", "", "Кот")]
+    assert risky == set()
+    note = Note(1)
+    note.tags = ["другое", "Моя::Частота::0"]
+    current = json.dumps(asdict(project(RULE, "猫", ("", ""), ["Моя::Частота::0"], "")))
+    plan.assign(note, RULE, current, 0)
+    assert note["A"] == note["B"] == "0"
+    assert note.tags == ["другое", "Моя::Частота::0"]
+    plain = Note(2)
+    plain.tags = ["другое"]
+    plan.assign(plain, replace(RULE, prefix=None), "", 5)
+    assert plain["A"] == plain["B"] == "5"
+    assert plain.tags == ["другое"]
+    plan.col.undo_status.return_value.last_step = 1
+    with pytest.raises(ValueError):
+        plan.write([Note(1)], "Частотность", 2, {1: 1}, {1: "ready"})
+
+
+def test_resolution_compatibility_and_text_limit(queue):
+    assert resolution.compatible(None, ["n"]) is True
+    assert resolution.compatible("名詞", []) is True
+    assert resolution.compatible("名詞-固有名詞-組織", ["n-pr"]) is True
+    assert resolution.compatible("名詞-固有名詞-組織", ["v"]) is False
+    assert resolution.compatible("名詞-普通名詞-一般", ["n"]) is True
+    assert resolution.compatible("動詞", ["v"]) is True
+    assert resolution.compatible("動詞", ["unknown"]) is False
+    assert resolution.compatible("未知", ["n"]) is False
+    assert resolution.meanings(Mock(), {}) == []
+    assert resolution.text("<b>" + "x" * 5000) == "x" * 4096 + "…"

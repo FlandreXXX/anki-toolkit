@@ -701,3 +701,241 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     assert not plan.valid
     mw.col.update_notes.assert_not_called()
     dialog._forget()
+
+
+def test_batch_review_modes_and_dispatch(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.id = "plan"
+    plan.state = "scanning"
+    dialog.plan = plan
+    dialog.jobs = {}
+    dialog._start = Mock()
+    row_for = Mock()
+    monkeypatch.setattr(module.resolution, "row_for", row_for)
+    with pytest.raises(ValueError):
+        dialog._batch(1, "reviewPage", {"id": "plan", "after": 0, "category": ""})
+    plan.state = "scanned"
+    for action, args in (
+        ("reviewUnknown", {}),
+        ("reviewEdit", {"id": "plan"}),
+        ("reviewPage", {"id": "plan", "after": 0, "category": "", "extra": 1}),
+        ("reviewApply", {"id": "plan", "actions": [], "confirmed": False}),
+    ):
+        with pytest.raises(ValueError):
+            dialog._batch(1, action, args)
+    dialog._batch(2, "reviewPage", {"id": "plan", "after": 0, "category": "ambiguous"})
+    assert dialog._start.call_args.args[:2] == (2, "fill")
+    dialog._start.reset_mock()
+    scheduled = []
+    monkeypatch.setattr(
+        module._qt,
+        "QTimer",
+        SimpleNamespace(singleShot=lambda _ms, fn: scheduled.append(fn)),
+        raising=False,
+    )
+    dialog._edit_note = Mock()
+    assert dialog._batch(3, "reviewEdit", {"id": "plan", "note": 9}) == {
+        "ok": True,
+        "value": None,
+    }
+    assert row_for.call_args.args == (plan, 9)
+    assert len(scheduled) == 1
+    scheduled[0]()
+    dialog._edit_note.assert_called_once_with(plan, 9)
+    dialog._batch(4, "reviewApply", {"id": "plan", "actions": [{"a": 1}], "confirmed": True})
+    assert dialog._start.call_args.args[:2] == (4, "fill")
+
+
+def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
+    from contextlib import nullcontext
+
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.generations = {"dict": "1"}
+    plan.revisions = {"bccwj": ("1", "2")}
+    dialog.plan = plan
+    dialog.model = SimpleNamespace(service=Mock())
+    dialog.locale = "ru"
+    dialog.alive = True
+    check = Mock()
+    sources = Mock()
+    dialog._check_plan = check
+    dialog._sources_current = sources
+    view = SimpleNamespace(generations=lambda: {"dict": "1"})
+    analyzer = SimpleNamespace(view=view, revisions={"bccwj": ("1", "2")})
+    op = Operation()
+    calls = []
+
+    def page(*args):
+        calls.append(("page", args))
+        return {"cases": []}
+
+    def apply(*args):
+        calls.append(("apply", args))
+        return {"finished": {}, "state": "done"}
+
+    monkeypatch.setattr(module.resolution, "page", page)
+    monkeypatch.setattr(
+        module.resolution,
+        "apply",
+        apply,
+    )
+    monkeypatch.setattr(module.morphology, "series", lambda *_: nullcontext(analyzer))
+    assert dialog._review(plan, {"id": "plan", "after": 0, "category": "ambiguous"}, op) == {
+        "cases": []
+    }
+    assert check.call_count == 2
+    assert sources.call_count == 2
+    name, args = calls[0]
+    assert name == "page"
+    assert args[0] is plan
+    assert args[1] is analyzer
+    assert args[2:] == (0, "ambiguous", op)
+    check.reset_mock()
+    sources.reset_mock()
+    assert dialog._review(plan, {"id": "plan", "actions": []}, op) == {
+        "finished": {},
+        "state": "done",
+    }
+    assert check.call_count == 1
+    assert sources.call_count == 1
+    name, args = calls[1]
+    assert name == "apply"
+    assert args[0] is plan
+    assert args[1] is analyzer
+    assert args[2] == []
+    assert callable(args[4])
+    for broken in (
+        SimpleNamespace(
+            view=SimpleNamespace(generations=lambda: {"dict": "other"}),
+            revisions=analyzer.revisions,
+        ),
+        SimpleNamespace(view=view, revisions={"bccwj": ("1", "other")}),
+    ):
+        monkeypatch.setattr(
+            module.morphology, "series", lambda *_args, value=broken: nullcontext(value)
+        )
+        with pytest.raises(ValueError, match="Данные изменились"):
+            dialog._review(plan, {"id": "plan", "after": 0, "category": ""}, op)
+
+
+def test_edit_note_failures_and_dialog_lifetime(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    note = SimpleNamespace(note_type=lambda: {"name": "Простая"})
+    plan.col.get_note.return_value = note
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.locale = "ru"
+    dialog._check_plan = Mock()
+    row_for = Mock()
+    monkeypatch.setattr(module.resolution, "row_for", row_for)
+    warning = Mock()
+    monkeypatch.setattr(module._utils, "showWarning", warning, raising=False)
+    dialog.alive = False
+    dialog._edit_note(plan, 1)
+    dialog.alive = True
+    dialog._edit_note(Mock(), 1)
+    dialog._check_plan.assert_not_called()
+    dialog._check_plan.side_effect = ValueError("stale")
+    dialog._edit_note(plan, 1)
+    warning.assert_called_once()
+    dialog._check_plan.side_effect = None
+    events = []
+
+    class Dialog:
+        def __init__(self, parent):
+            self.parent = parent
+            self.deleted = False
+
+        def setWindowTitle(self, title):
+            self.title = title
+
+        def resize(self, width, height):
+            self.size = (width, height)
+
+        def exec(self):
+            events.append("exec")
+            self.reject()
+
+        def accept(self):
+            self.accepted = True
+            events.append("accept")
+
+        def reject(self):
+            events.append("reject")
+
+        def deleteLater(self):
+            self.deleted = True
+
+    class Buttons:
+        class StandardButton:
+            Close = 0
+
+        def __init__(self, *_args):
+            self.rejected = SimpleNamespace(connect=lambda callback: events.append("connected"))
+
+    editors = []
+
+    class Editor:
+        def __init__(self, mw, area, window, editor_mode):
+            self.window = window
+            self.mode = editor_mode
+            self.note = None
+            self.cleaned = False
+            editors.append(self)
+
+        def set_note(self, value):
+            self.note = value
+            events.append("set")
+
+        def call_after_note_saved(self, callback):
+            events.append("saved")
+            callback()
+
+        def cleanup(self):
+            self.cleaned = True
+            events.append("cleanup")
+
+    editor_module = ModuleType("aqt.editor")
+    vars(editor_module).update({"Editor": Editor, "EditorMode": SimpleNamespace(BROWSER="browser")})
+    monkeypatch.setitem(sys.modules, "aqt.editor", editor_module)
+    monkeypatch.setattr(module._aqt, "mw", Mock(), raising=False)
+    monkeypatch.setattr(module._qt, "QDialog", Dialog, raising=False)
+    monkeypatch.setattr(module._qt, "QVBoxLayout", Mock(), raising=False)
+    monkeypatch.setattr(module._qt, "QWidget", lambda *_args: Mock(), raising=False)
+    monkeypatch.setattr(module._qt, "QDialogButtonBox", Buttons, raising=False)
+    dialog._edit_note(plan, 5)
+    row_for.assert_called_with(plan, 5)
+    plan.col.get_note.assert_called_with(5)
+    editor = editors[0]
+    assert editor.note is note
+    assert editor.cleaned
+    assert editor.window.deleted
+    assert editor.window.accepted
+    assert events[-3:] == ["saved", "accept", "cleanup"]
+
+
+def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {5: ("fill", Event())}
+    mw = SimpleNamespace(col=plan.col)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    operations = SimpleNamespace(on_op_finished=Mock())
+    monkeypatch.setitem(sys.modules, "aqt.operations", operations)
+    done: Future = Future()
+    done.set_result("ok")
+    change = plan.changes
+    dialog._finish_job(5, done)
+    assert plan.changes is None
+    operations.on_op_finished.assert_called_once_with(mw, change, None)

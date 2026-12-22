@@ -500,17 +500,39 @@ class Plan:
         )
         return rows, self.risky_cards(rule, [r[0] for r in rows]) if rows else set()
 
-    def scan(self, analyzer: Any, op: Operation, run: Callable[..., Any]):
-        self.revisions = analyzer.revisions.copy()
-        self.generations = analyzer.view.generations()
-        analyze = lru_cache(maxsize=1024)(lambda text: evaluate(analyzer, text))
-        strip = import_module("anki.utils").strip_html
-        bounds = run(
+    def _scan_bounds(self, run: Callable[..., Any]):
+        return run(
             lambda: {
                 m: self.col.db.first("SELECT count(*),max(id) FROM notes WHERE mid=?", int(m))
                 for m in self.rules
             }
         )
+
+    def _scan_rows(
+        self,
+        rule: FrequencyRule,
+        rows: list[Any],
+        risky: set[int],
+        analyze: Callable[[str], BatchAnalysisResult],
+        strip: Callable[[str], str],
+        op: Operation,
+    ) -> None:
+        for nid, tags, source, *fields in rows:
+            op.check()
+            context = fields.pop() if rule.context else ""
+            row = project(rule, source, tuple(fields), tags.split(), context)
+            text = strip_japanese_field(strip(source)).strip()
+            answer: BatchAnalysisResult = (
+                analyze(text) if len(text) <= 512 else {"status": "invalid"}
+            )
+            self.record(nid, rule, row, {**answer, "request": text[:512]}, nid in risky)
+
+    def scan(self, analyzer: Any, op: Operation, run: Callable[..., Any]):
+        self.revisions = analyzer.revisions.copy()
+        self.generations = analyzer.view.generations()
+        analyze = lru_cache(maxsize=1024)(lambda text: evaluate(analyzer, text))
+        strip = import_module("anki.utils").strip_html
+        bounds = self._scan_bounds(run)
         total = sum(v[0] for v in bounds.values())
         for model, rule in self.rules.items():
             after = -1
@@ -520,14 +542,8 @@ class Plan:
                 rows, risky = run(self.read, rule, after, upper)
                 if not rows:
                     break
-                for nid, tags, source, *fields in rows:
-                    op.check()
-                    after = nid
-                    context = fields.pop() if rule.context else ""
-                    row = project(rule, source, tuple(fields), tags.split(), context)
-                    text = strip_japanese_field(strip(source)).strip()
-                    answer = analyze(text) if len(text) <= 512 else {"status": "invalid"}
-                    self.record(nid, rule, row, {**answer, "request": text[:512]}, nid in risky)
+                self._scan_rows(rule, rows, risky, analyze, strip, op)
+                after = rows[-1][0]
         op.check()
         self.db.commit()
         self.valid = bool(self.counts["ready"])

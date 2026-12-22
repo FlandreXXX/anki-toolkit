@@ -124,6 +124,14 @@ class FrequencyConfig:
     overwrite: bool = False
 
 
+def _valid_rule_targets(fields: list[Any], prefix: Any, context: Any, source: Any) -> bool:
+    if (not fields and prefix is None) or len(set(fields)) != len(fields) or source in fields:
+        return False
+    if context is None:
+        return True
+    return isinstance(context, str) and bool(context.strip()) and context not in fields
+
+
 def _rule(raw: Any) -> FrequencyRule:
     invalid = ConfigValueError(
         "Проверьте тип заметки, поля и префикс тега.", parameter=FREQUENCY_RULES
@@ -149,15 +157,7 @@ def _rule(raw: Any) -> FrequencyRule:
     prefix = raw["prefix"]
     if prefix is not None and not _tag_prefix(prefix):
         raise invalid
-    if (
-        (not fields and prefix is None)
-        or len(set(fields)) != len(fields)
-        or raw["source"] in fields
-        or (
-            context is not None
-            and (not isinstance(context, str) or not context.strip() or context in fields)
-        )
-    ):
+    if not _valid_rule_targets(fields, prefix, context, raw["source"]):
         raise invalid
     return FrequencyRule(
         raw["collection"],

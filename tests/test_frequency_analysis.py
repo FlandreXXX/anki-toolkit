@@ -847,3 +847,64 @@ def test_corrupt_and_unconfirmed(tmp_path: Path, capsys: pytest.CaptureFixture[s
         db.execute("UPDATE sources SET manifest=json_remove(manifest,'$.origin_confirmed')")
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "unconfirmed"
+
+
+def test_resolution_options_and_meanings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from dataclasses import replace
+    from typing import Any, cast
+
+    from anki_toolkit.anki import batch, resolution
+    from anki_toolkit.modules.frequency import Identity
+
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    glosses = "".join(f"<gloss>g{index}</gloss>" for index in range(20))
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>端</keb></k_ele>"
+            "<r_ele><reb>はし</reb></r_ele><r_ele><reb>はた</reb></r_ele>"
+            f"<sense><stagr>はし</stagr><pos>n</pos>{glosses}</sense>"
+            "<sense><stagr>はし</stagr><pos>v</pos><gloss>wrong</gloss></sense>"
+            "<sense><stagr>はた</stagr><pos>n</pos><gloss>side</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        result = analyzer.analyze(Request("端"))
+        assert result.status == "ambiguous"
+        answer = batch.evaluate(analyzer, "端") | {"request": "端"}
+        choices = resolution.options(analyzer, answer, 501, "session")
+        by_reading = {item["identity"]["reading"]: item for item in choices if item["identity"]}
+        assert {"はし", "はた"} <= set(by_reading)
+        meanings = resolution.meanings(view, by_reading["はし"]["identity"])
+        assert meanings == [f"g{index}" for index in range(16)]
+        assert "wrong" not in meanings
+        assert "side" in resolution.meanings(view, by_reading["はた"]["identity"])
+        assert (
+            resolution.meanings(
+                view, {"lemma": "端", "reading": "はし", "pos": "名詞-普通名詞-一般"}
+            )
+            == meanings
+        )
+        assert resolution.meanings(view, {"lemma": "端", "reading": "はし", "pos": "形容詞"}) == []
+        assert resolution.meanings(view, {"lemma": "端", "reading": None}) == []
+        with pytest.raises(ValueError, match="Данные изменились"):
+            resolution.options(analyzer, dict(answer, request="猫"), 501, "session")
+        with pytest.raises(ValueError, match="Данные изменились"):
+            candidates = list(cast(list[Any], answer["candidates"]))
+            candidates.reverse()
+            resolution.options(analyzer, dict(answer, candidates=candidates), 501, "session")
+        plain_answer = batch.evaluate(analyzer, "猫") | {"request": "猫"}
+        plain = resolution.options(analyzer, plain_answer, 501, "session")
+        assert plain[0]["identity"] == plain_answer["identity"]
+        assert plain[0]["score"] is None
+        assert plain[0]["preliminary"] is None
+        bogus = Identity("端", "ねこ", "名詞-普通名詞-一般", None)
+        with pytest.raises(ValueError, match="Вариант недоступен"):
+            analyzer.candidate(result, bogus)
+        with pytest.raises(ValueError, match="Вариант недоступен"):
+            resolved = analyzer.analyze(Request("端", reading="はし"))
+            analyzer.candidate(resolved, result.candidates[0])
+        missing = replace(result, candidates=(result.candidates[0], bogus))
+        assert analyzer.candidate(missing, bogus).status == "unresolved"

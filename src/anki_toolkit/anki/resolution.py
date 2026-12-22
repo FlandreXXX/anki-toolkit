@@ -40,21 +40,32 @@ def compatible(pos: str | None, tags: list[str]) -> bool:
     )
 
 
-def meanings(view: Any, identity: dict[str, Any]) -> list[str]:
-    if not identity.get("reading"):
-        return []
-    key = identity["lemma"]
-    values: dict[str, None] = {}
+def _fact_glosses(fact: Any, wanted: str, pos: Any):
+    if reading_key(fact.reading) != wanted:
+        return
+    for _, sense in fact.senses:
+        if compatible(pos, sense["pos"]):
+            for gloss in sense["glosses"]:
+                yield gloss["text"][:256]
+
+
+def _dictionary_glosses(view: Any, key: str, wanted: str, pos: Any):
     for entry in view.lexical(key):
         for fact in facts(key, entry, "", ""):
-            if reading_key(fact.reading) != reading_key(identity["reading"]):
-                continue
-            for _, sense in fact.senses:
-                if compatible(identity.get("pos"), sense["pos"]):
-                    for gloss in sense["glosses"]:
-                        values[gloss["text"][:256]] = None
-                        if len(values) >= 16:
-                            return list(values)
+            yield from _fact_glosses(fact, wanted, pos)
+
+
+def meanings(view: Any, identity: dict[str, Any]) -> list[str]:
+    reading = identity.get("reading")
+    if not reading:
+        return []
+    values: dict[str, None] = {}
+    for gloss in _dictionary_glosses(
+        view, identity["lemma"], reading_key(reading), identity.get("pos")
+    ):
+        values[gloss] = None
+        if len(values) >= 16:
+            return list(values)
     return list(values)
 
 
@@ -87,12 +98,12 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
     for identity, score, preliminary, status in items:
         token = json.dumps([session, nid, identity, score, preliminary, status], sort_keys=True)
         result_items.append(
-            dict(
-                id=sha256(token.encode()).hexdigest(),
-                identity=identity,
-                score=score,
-                preliminary=preliminary,
-            )
+            {
+                "id": sha256(token.encode()).hexdigest(),
+                "identity": identity,
+                "score": score,
+                "preliminary": preliminary,
+            }
         )
     return result_items
 
@@ -122,9 +133,36 @@ def current(plan: Plan, row: tuple, existing: set[int]):
     return note
 
 
-def page(plan: Plan, analyzer: Any, after: int, category: str, op: Operation) -> dict:
+def _check_page_args(after: object, category: object) -> None:
     if type(after) is not int or not 0 <= after < 2**53 or category not in ("", *CATEGORIES):
         raise ValueError(STALE)
+
+
+def _page_case(
+    plan: Plan, rule: Any, note: Any, nid: int, kind: str, status: str, data: str, choices: list
+) -> dict:
+    projection = json.loads(data)
+    return {
+        "id": nid,
+        "category": kind,
+        "source": text(note[rule.source]),
+        "model": rule.name,
+        "context": rule.context,
+        "detail": text(note[rule.context]) if rule.context else "",
+        "fields": [
+            {"name": k, "value": v[:4096] + ("…" if len(v) > 4096 else "")}
+            for k, v in zip(rule.targets, projection["fields"], strict=True)
+        ],
+        "prefix": rule.prefix,
+        "tags": projection["tags"],
+        "choices": choices,
+        "overwrite": plan.config.overwrite,
+        "status": status,
+    }
+
+
+def page(plan: Plan, analyzer: Any, after: int, category: str, op: Operation) -> dict:
+    _check_page_args(after, category)
     condition = "review=?" if category else "review IS NOT NULL"
     rows = plan.db.execute(
         "SELECT id,model,data,analysis,review FROM notes WHERE id>? AND "
@@ -149,29 +187,13 @@ def page(plan: Plan, analyzer: Any, after: int, category: str, op: Operation) ->
         choices = options(analyzer, answer, nid, plan.id)
         for choice in choices:
             choice["meanings"] = meanings(analyzer.view, choice["identity"] or {})
-        projection = json.loads(data)
-        cases.append(
-            dict(
-                id=nid,
-                category=kind,
-                source=text(note[rule.source]),
-                model=rule.name,
-                context=rule.context,
-                detail=text(note[rule.context]) if rule.context else "",
-                fields=[
-                    dict(name=k, value=v[:4096] + ("…" if len(v) > 4096 else ""))
-                    for k, v in zip(rule.targets, projection["fields"], strict=True)
-                ],
-                prefix=rule.prefix,
-                tags=projection["tags"],
-                choices=choices,
-                overwrite=plan.config.overwrite,
-                status=answer["status"],
-            )
-        )
-    return dict(
-        summary=plan.summary(), cases=cases, stale=stale, next=rows[7][0] if len(rows) > 8 else None
-    )
+        cases.append(_page_case(plan, rule, note, nid, kind, answer["status"], data, choices))
+    return {
+        "summary": plan.summary(),
+        "cases": cases,
+        "stale": stale,
+        "next": rows[7][0] if len(rows) > 8 else None,
+    }
 
 
 def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | None, int]:
@@ -206,9 +228,7 @@ def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | 
     return score, changes
 
 
-def apply(
-    plan: Plan, analyzer: Any, actions: list, op: Operation, check: Callable[[], None], label: str
-) -> dict:
+def _validated_actions(plan: Plan, analyzer: Any, actions: list, op: Operation) -> dict:
     if not isinstance(actions, list) or not actions or len(actions) > plan.counts["review"]:
         raise ValueError(STALE)
     validated: dict[int, tuple[int | None, int, str]] = {}
@@ -221,43 +241,73 @@ def apply(
         if row[0] in validated:
             raise ValueError(STALE)
         validated[row[0]] = (*resolve(plan, analyzer, row, action), action["action"])
+    return validated
+
+
+def _batch_outcomes(
+    plan: Plan, validated: dict, rows: list[tuple], existing: set[int], op: Operation
+) -> tuple[list, dict[int, str]]:
+    notes: list[Any] = []
+    outcomes: dict[int, str] = {}
+    for row in rows:
+        op.check()
+        nid, model, data, _, _ = row
+        note = current(plan, row, existing)
+        score, amount, mode = validated[nid]
+        if note is None:
+            outcomes[nid] = "stale"
+        elif score is None or not amount:
+            outcomes[nid] = "skipped" if mode == "skip" else "kept"
+        else:
+            plan.assign(note, plan.rules[model], data, score)
+            notes.append(note)
+    return notes, outcomes
+
+
+def _write_batch(
+    plan: Plan,
+    validated: dict,
+    ids: tuple[int, ...],
+    op: Operation,
+    check: Callable[[], None],
+    label: str,
+    total: int,
+    target: int | None,
+    finished: dict[int, str],
+) -> int | None:
+    rows = [row_for(plan, nid) for nid in ids]
+    existing = plan.writable_ids(rows)
+    notes, outcomes = _batch_outcomes(plan, validated, rows, existing, op)
+    op.check()
+    check()
+    if notes:
+        target = plan.write(
+            notes,
+            label,
+            target,
+            {n.id: validated[n.id][1] for n in notes},
+            {r[0]: r[-1] for r in rows},
+        )
+        finished.update({n.id: "written" for n in notes})
+    for nid, outcome in outcomes.items():
+        plan.transition(nid, outcome, row_for(plan, nid)[-1])
+        finished[nid] = outcome
+    return target
+
+
+def apply(
+    plan: Plan, analyzer: Any, actions: list, op: Operation, check: Callable[[], None], label: str
+) -> dict:
+    validated = _validated_actions(plan, analyzer, actions, op)
     target = None
     finished: dict[int, str] = {}
     state = "done"
+    total = len(actions)
     try:
         for ids in batched(validated, SIZE, strict=False):
-            op.report(Progress("fill", len(actions) + len(finished), 2 * len(actions), "notes"))
+            op.report(Progress("fill", total + len(finished), 2 * total, "notes"))
             check()
-            rows = [row_for(plan, nid) for nid in ids]
-            existing = plan.writable_ids(rows)
-            notes = []
-            outcomes = {}
-            for row in rows:
-                op.check()
-                nid, model, data, _, _ = row
-                note = current(plan, row, existing)
-                score, amount, mode = validated[nid]
-                if note is None:
-                    outcomes[nid] = "stale"
-                elif score is None or not amount:
-                    outcomes[nid] = "skipped" if mode == "skip" else "kept"
-                else:
-                    plan.assign(note, plan.rules[model], data, score)
-                    notes.append(note)
-            op.check()
-            check()
-            if notes:
-                target = plan.write(
-                    notes,
-                    label,
-                    target,
-                    {n.id: validated[n.id][1] for n in notes},
-                    {r[0]: r[-1] for r in rows},
-                )
-                finished.update({n.id: "written" for n in notes})
-            for nid, outcome in outcomes.items():
-                plan.transition(nid, outcome, row_for(plan, nid)[-1])
-                finished[nid] = outcome
+            target = _write_batch(plan, validated, ids, op, check, label, total, target, finished)
     except Exception as exc:
         if not finished:
             raise
@@ -266,4 +316,4 @@ def apply(
             if isinstance(exc, DictionaryError) and exc.kind == ErrorKind.CANCELLED
             else "failed"
         )
-    return dict(summary=plan.summary(), finished=finished, state=state)
+    return {"summary": plan.summary(), "finished": finished, "state": state}

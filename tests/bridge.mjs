@@ -58,6 +58,23 @@ assert.equal(reviewState.discardReviewDrafts(() => false), false);
 assert.deepEqual(Object.keys(reviewState.review.drafts), ['1']);
 assert.equal(reviewState.discardReviewDrafts(() => true), true);
 assert.deepEqual(reviewState.review.drafts, {});
+reviewState.review.drafts = {1: {}};
+let prompts = 0;
+window.confirm = () => { prompts++; return false; };
+const blocked = start('saveConfig', {config: {}});
+await assert.rejects(blocked.result, error => error instanceof BridgeError && error.diagnostic.kind === 'cancelled');
+assert.equal(prompts, 1);
+assert.equal(requests.length, 0);
+assert.deepEqual(Object.keys(reviewState.review.drafts), ['1']);
+window.confirm = () => { prompts++; return true; };
+const allowed = start('saveConfig', {config: {}});
+assert.equal(prompts, 2);
+assert.equal(requests.length, 1);
+assert.equal(requests[0].action, 'saveConfig');
+assert.deepEqual(reviewState.review.drafts, {});
+requests[0].receive({ok: true, value: {}});
+await allowed.result;
+requests.length = 0;
 const { AnalysisQuery } = await import('../frontend/src/analysis-query.svelte.ts');
 let revision = 0;
 const analysis = new AnalysisQuery(() => revision);
@@ -137,6 +154,83 @@ assert.deepEqual(JSON.parse(commands.at(-1).slice('anki-toolkit:'.length)).args,
   {id:'plan',confirmed:true,actions:[manual.decision]});
 reply(queue.task,{ok:true,value:{summary,finished:{123:'written'},state:'done'}});
 assert.equal((await applying).finished[123],'written');
+const statuses = ['unavailable', 'incomplete', 'unconfirmed', 'not_listed', 'insufficient', 'other'];
+const missingRows = statuses.map((status, index) => ({
+  id: 300 + index, category: 'missing', status, source: '猫', context: null, detail: '',
+  fields: [], prefix: null, tags: [], overwrite: false,
+  choices: [{id: 'missing', identity: null, meanings: [], score: null, preliminary: null}]
+}));
+const protectedRow = {
+  id: 201, category: 'protected', status: 'complete', source: '鳥', context: '', detail: '',
+  fields: [{name: 'A', value: '0'}, {name: 'B', value: '5'}, {name: 'C', value: ' '}],
+  prefix: null, tags: ['старый'], overwrite: false,
+  choices: [{id: 's', identity: null, meanings: [], score: 0, preliminary: null}]
+};
+const expressionRow = {
+  id: 202, category: 'preliminary', status: 'preliminary', source: '犬', context: '例', detail: '',
+  fields: [{name: 'A', value: '0'}], prefix: 'F', tags: ['F::0'], overwrite: true,
+  choices: [{
+    id: 'p', identity: {unit: 'expression', origin: 'user', lemma: '犬', reading: 'いぬ', pos: null, sublemma: null},
+    meanings: ['dog'], score: null, preliminary: 12
+  }]
+};
+const sameRow = {
+  id: 203, category: 'ambiguous', status: 'ambiguous', source: '鳥', context: '', detail: 'd',
+  fields: [{name: 'A', value: '12'}], prefix: 'F', tags: ['F::12'], overwrite: false,
+  choices: [{id: 'same', identity: null, meanings: [], score: 12, preliminary: null}]
+};
+const secondLoad = queue.load(0, '');
+reply(queue.task, {ok: true, value: {
+  cases: [...missingRows, protectedRow, expressionRow, sameRow], next: null, stale: [9], summary
+}});
+const more = await secondLoad;
+assert.deepEqual(more.stale, [9]);
+assert.equal(more.cases.length, 9);
+for (const missingCase of more.cases.slice(0, statuses.length)) {
+  assert.ok(missingCase.reason);
+  assert.equal(missingCase.title, '猫');
+  assert.ok(missingCase.context);
+  assert.equal(missingCase.options[0].title, '猫');
+  assert.equal(missingCase.options[0].input !== undefined, true);
+  assert.equal(missingCase.options[0].info, '');
+}
+assert.equal(new Set(more.cases.slice(0, statuses.length).map(c => c.reason)).size, 6);
+const missingCase = more.cases[0];
+assert.equal(missingCase.keep, false);
+assert.equal(missingCase.choose('none', '0', false).decision, undefined);
+assert.equal(missingCase.choose('missing', '101', true).decision, undefined);
+assert.equal(missingCase.choose('missing', '100', true).decision.value, 100);
+assert.equal(missingCase.choose('missing', '00', true).decision.value, 0);
+const protectedCase = more.cases[6];
+assert.ok(protectedCase.current.includes('A · 0'));
+assert.ok(protectedCase.current.includes('старый'));
+const kept = protectedCase.choose('s', '', false);
+assert.equal(kept.decision, undefined);
+assert.equal(kept.preview, 'B → 0 · C → 0');
+assert.equal(kept.replacements, 1);
+assert.equal(kept.change, true);
+assert.deepEqual(protectedCase.choose('s', '', true).decision, {
+  id: 201, option: 's', replace: true, action: 'confirm'
+});
+const expressionCase = more.cases[7];
+assert.equal(expressionCase.options[0].title, 'いぬ · 犬');
+assert.equal(expressionCase.options[0].description, 'dog');
+assert.equal(expressionCase.options[0].input, undefined);
+assert.ok(expressionCase.options[0].info.includes(' · '));
+assert.ok(expressionCase.context.includes(' · '));
+const accepted = expressionCase.choose('p', '', true);
+assert.equal(accepted.decision.action, 'accept');
+assert.equal(accepted.preview, 'A → 12 · F::12');
+assert.equal(accepted.replacements, 2);
+assert.equal(accepted.protected, false);
+const sameCase = more.cases[8];
+assert.equal(sameCase.keep, true);
+const unchanged = sameCase.choose('same', '', false);
+assert.ok(unchanged.preview.length > 0);
+assert.notEqual(unchanged.preview, 'A → 12 · F::12');
+assert.equal(unchanged.change, false);
+assert.equal(unchanged.replacements, 0);
+assert.equal(unchanged.decision.action, 'select');
 
 const broken = new Error('Канал закрыт');
 window.pycmd = () => { throw broken; };
