@@ -16,7 +16,7 @@
   import { call, start, type Batch, message, type Config, type Collection, type Rule } from './bridge';
   import Resolution from './Resolution.svelte';
   import { frequencyQueue } from './frequencyQueue';
-  import { review } from './review.svelte';
+  import { review, discardReviewDrafts } from './review.svelte';
   import Manual from './Manual.svelte';
 
   let { config = $bindable(), busy, onInstall, dictionaryRevision, frequencyRevision, dirty, runOperation }: {
@@ -45,10 +45,7 @@
 
   function processNotes(fill: boolean) {
     if (blocked || (fill && !plan?.valid)) return;
-    if (!fill && Object.keys(review.drafts).length) {
-      if (!window.confirm(t('reviewDiscard'))) return;
-      review.drafts={};
-    }
+    if (!fill && !discardReviewDrafts(() => window.confirm(t('reviewDiscard')))) return;
     confirming = false;
     const task = fill && plan ? start('fill', { id: plan.id, confirmed: true }) : start('scan', {});
     report = undefined;

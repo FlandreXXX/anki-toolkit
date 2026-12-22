@@ -773,11 +773,12 @@ def test_morphology_install_and_integrity(tmp_path, monkeypatch):
     monkeypatch.setattr(morphology, "_WHEELS", wheels)
     original_rename = Path.rename
 
+    class Denied(PermissionError):
+        winerror = 5
+
     def denied_directory(path, destination):
         if path.name == "packages":
-            denied = PermissionError()
-            denied.winerror = 5
-            raise denied
+            raise Denied()
         return original_rename(path, destination)
 
     monkeypatch.setattr(Path, "rename", denied_directory)

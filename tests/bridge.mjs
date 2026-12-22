@@ -51,6 +51,13 @@ await assert.rejects(call('close', {}), error => error instanceof BridgeError &&
 const requests = [];
 window.ankiToolkitTransport = (request, receive) => requests.push({ ...request, receive });
 await connect();
+const reviewState = await import('../frontend/src/review.svelte.ts');
+assert.equal(reviewState.discardReviewDrafts(() => { throw new Error('empty draft prompt'); }), true);
+reviewState.review.drafts = {1: {}};
+assert.equal(reviewState.discardReviewDrafts(() => false), false);
+assert.deepEqual(Object.keys(reviewState.review.drafts), ['1']);
+assert.equal(reviewState.discardReviewDrafts(() => true), true);
+assert.deepEqual(reviewState.review.drafts, {});
 const { AnalysisQuery } = await import('../frontend/src/analysis-query.svelte.ts');
 let revision = 0;
 const analysis = new AnalysisQuery(() => revision);

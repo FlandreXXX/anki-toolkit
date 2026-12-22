@@ -1,4 +1,4 @@
-import { review } from './review.svelte';
+import { discardReviewDrafts } from './review.svelte';
 import { t } from './lib/i18n';
 export type Theme = 'inherit' | 'light' | 'dark';
 export type Tone = 'H' | 'L';
@@ -184,12 +184,9 @@ export function start<K extends keyof Contract>(action: K, args: Contract[K][0])
       if (reply.ok) resolve(reply.value as Contract[K][1]);
       else reject(new BridgeError(reply.error));
     };
-    if (Object.keys(review.drafts).length && ['saveConfig','installMorphology','saveEntry','removeEntry','priority','install','verify','rebuild','removeSource','update','import'].includes(action)) {
-      if (!window.confirm(t('reviewDiscard'))) {
-        reject(new BridgeError({kind:'cancelled', message:t('cancelled')}));
-        return;
-      }
-      review.drafts={};
+    if (['saveConfig','installMorphology','saveEntry','removeEntry','priority','install','verify','rebuild','removeSource','update','import'].includes(action) && !discardReviewDrafts(() => window.confirm(t('reviewDiscard')))) {
+      reject(new BridgeError({kind:'cancelled', message:t('cancelled')}));
+      return;
     }
     pending.set(id, receive);
     const request = { id, action, args };
