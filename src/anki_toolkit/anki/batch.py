@@ -21,9 +21,22 @@ from anki_toolkit.dictionaries.model import Progress
 SIZE = 128
 STALE = "Данные изменились. Выполните сканирование заново."
 _EMPTY = re.compile(r"(?:\s|&nbsp;|<br\s*/?>|</?(?:div|p)>)*", re.I)
-_CONDITION = re.compile(r"\{\{[#^]\s*([^{}]+?)\s*\}\}")
 _CLOZE = re.compile(r"\{\{c([0-9,]+)::")
 _LOG = logging.getLogger(__name__)
+
+
+def _condition_names(template: str) -> list[str]:
+    names = []
+    for marker in ("{{#", "{{^"):
+        start = 0
+        while (position := template.find(marker, start)) != -1:
+            end = template.find("}}", position + len(marker))
+            if end == -1:
+                break
+            raw = template[position + len(marker) : end]
+            names.append(raw.split(":", 1)[0].strip())
+            start = end + 2
+    return names
 
 
 class BatchCounts(TypedDict, total=False):
@@ -288,10 +301,8 @@ class Plan:
         result = []
         for index, template in enumerate(model.get("tmpls", [])):
             ordinal = int(template.get("ord", index))
-            conditions = _CONDITION.findall(template.get("qfmt", ""))
-            special = any(
-                raw.split(":", 1)[0].strip().casefold() not in names for raw in conditions
-            )
+            conditions = _condition_names(template.get("qfmt", ""))
+            special = any(raw.casefold() not in names for raw in conditions)
             requirement = requirements.get(ordinal)
             if (
                 special
@@ -304,6 +315,65 @@ class Plan:
             result.append((ordinal, (requirement[1], {int(index) for index in requirement[2]})))
         return result
 
+    @staticmethod
+    def _missing_requirements(
+        requirements: list[tuple[int, tuple[str, set[int]] | None]],
+        present: dict[int, set[int]],
+    ) -> dict[int, list[tuple[str, set[int]] | None]]:
+        return {
+            nid: [req for ordinal, req in requirements if ordinal not in ords]
+            for nid, ords in present.items()
+        }
+
+    @staticmethod
+    def _uncertain(
+        missing: dict[int, list[tuple[str, set[int]] | None]],
+        present: dict[int, set[int]],
+    ) -> set[int]:
+        return {
+            nid
+            for nid, items in missing.items()
+            if not present[nid] or any(req is None for req in items)
+        }
+
+    @staticmethod
+    def _certain(
+        missing: dict[int, list[tuple[str, set[int]] | None]],
+        risky: set[int],
+    ) -> set[int]:
+        return {
+            nid
+            for nid, items in missing.items()
+            if nid not in risky and items and all(req is not None for req in items)
+        }
+
+    @staticmethod
+    def _required_indexes(
+        candidates: set[int],
+        missing: dict[int, list[tuple[str, set[int]] | None]],
+        targets: set[int],
+        fields: list[str],
+    ) -> list[int]:
+        needed: set[int] = set()
+        for nid in candidates:
+            for item in missing[nid]:
+                if item is None:
+                    continue
+                _, required = item
+                needed.update(
+                    index for index in required if index not in targets and index < len(fields)
+                )
+        return sorted(needed)
+
+    @staticmethod
+    def _renders(item: tuple[str, set[int]], row: dict[int, str], targets: set[int]) -> bool:
+        kind, required = item
+        checks = [
+            not _EMPTY.fullmatch("0" if index in targets else row.get(index, ""))
+            for index in required
+        ]
+        return all(checks) if kind == "all" else any(checks)
+
     def _standard_risky(
         self,
         model: dict[str, Any],
@@ -312,52 +382,19 @@ class Plan:
         present: dict[int, set[int]],
     ) -> set[int]:
         requirements = self._template_requirements(model, fields)
-        missing = {
-            nid: [req for ordinal, req in requirements if ordinal not in ords]
-            for nid, ords in present.items()
-        }
-        risky = {
-            nid
-            for nid, items in missing.items()
-            if not present[nid] or any(req is None for req in items)
-        }
-        candidates = {
-            nid
-            for nid, items in missing.items()
-            if nid not in risky and items and all(req is not None for req in items)
-        }
+        missing = self._missing_requirements(requirements, present)
+        risky = self._uncertain(missing, present)
+        candidates = self._certain(missing, risky)
         if not candidates:
             return risky
-        needed_set: set[int] = set()
-        for nid in candidates:
-            for item in missing[nid]:
-                if item is None:
-                    continue
-                _, required = item
-                needed_set.update(
-                    index for index in required if index not in targets and index < len(fields)
-                )
-        needed = sorted(needed_set)
+        needed = self._required_indexes(candidates, missing, targets, fields)
         values = self._field_values(candidates, needed)
         for nid in candidates:
             row = values.get(nid)
-            if row is None:
-                continue
-            for item in missing[nid]:
-                if item is None:
-                    continue
-                kind, required = item
-                filled = [
-                    "0" if index in targets else row.get(index, "") for index in sorted(required)
-                ]
-                appears = (
-                    all(not _EMPTY.fullmatch(value) for value in filled)
-                    if kind == "all"
-                    else any(not _EMPTY.fullmatch(value) for value in filled)
-                )
-                if appears:
-                    risky.add(nid)
-                    break
+            if row is not None and any(
+                item is not None and self._renders(item, row, targets) for item in missing[nid]
+            ):
+                risky.add(nid)
         return risky
 
     def _cloze_risky(
