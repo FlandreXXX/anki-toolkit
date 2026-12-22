@@ -13,6 +13,7 @@ from anki_toolkit import SCHEMA_VERSION
 DEFAULT_JSON: dict[str, Any] = {
     "schema_version": 1,
     "pitch_accent": {"enabled": True},
+    "frequency": {"rules": [], "overwrite": False},
     "dictionaries": {"data_dir": None, "check_for_updates": True},
     "display": {
         "high_tone_color": "#d66796",

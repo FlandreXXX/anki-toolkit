@@ -70,7 +70,7 @@
     <td width="50%" valign="top">
       <img src="../../docs/assets/readme/features/dictionaries.svg" width="320" alt=""><br>
       <strong>管理词典</strong>
-      <p>Kanjium 提供音高重音数据，JMdict 提供读音和释义。支持安装、校验和更新词典。</p>
+      <p>Kanjium 提供音高重音数据，JMdict 提供读音和释义。支持安装、校验和更新词典。词典安装后，分析、查询和编辑词条均可离线完成。</p>
     </td>
   </tr>
   <tr>
@@ -100,7 +100,7 @@
 </picture>
 </p>
 
-<p align="center"><sub>浅色和深色主题下的同一组设置。保存后的外观设置也会用于卡片显示，但不会修改 Anki 卡片模板。两张截图均来自 Anki 桌面版；GitHub 会显示与当前主题对应的图片。</sub></p>
+<p align="center"><sub>浅色和深色主题下的同一组设置。保存后的外观设置也会用于卡片显示。两张截图均来自 Anki 桌面版；GitHub 会显示与当前主题对应的图片。</sub></p>
 
 ### 词典与自定义词条
 
@@ -147,7 +147,7 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 
 ## 文档
 
-俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本见[英文用户指南](en/README.md)，语言政策见 [AGENTS.md](../../AGENTS.md#language-and-style)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
+俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/b9ce18136e2a19bcc56002f29a593d19a9711edb/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本见[英文用户指南](en/README.md)，语言政策见 [AGENTS.md](../../AGENTS.md#language-and-style)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
 
 | 用户指南 | 开发者指南 |
 | --- | --- |

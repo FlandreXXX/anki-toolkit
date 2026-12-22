@@ -477,15 +477,35 @@ def _source(value: Any) -> Source:
     """Проверить сохранённые сведения об источнике: типы, допустимые значения и канал."""
     if not isinstance(value, dict):
         raise ValueError("сведения об источнике не являются объектом")
+    source = Source(**_source_fields(value))
+    _validate_source(source, value)
+    return source
+
+
+def _source_fields(value: dict[str, Any]) -> dict[str, Any]:
     fields = {key: item for key, item in value.items() if key != "capability"}
     if "capabilities" in value:
         if not isinstance(value["capabilities"], list):
             raise ValueError("возможности источника должны быть списком")
         fields["capabilities"] = tuple(value["capabilities"])
-    source = Source(**fields)
+    if fields.get("format") == "user" and fields.get("capabilities") == ("pitch", "readings"):
+        fields["capabilities"] = USER_SOURCE.capabilities
+    return fields
+
+
+def _validate_source(source: Source, value: dict[str, Any]) -> None:
     if not _supported_format(source.format):
         raise ValueError("недопустимый формат источника")
     _check_capabilities(source, value)
+    _check_source_strings(source)
+    # Локальный источник не имеет канала обновления, остальные не могут без него работать.
+    if (source.channel == "local") != (source.index_url is None):
+        raise ValueError("канал источника и адрес индекса расходятся")
+    if (source.channel == "github_release") != (source.asset is not None):
+        raise ValueError("канал источника и файл публикации расходятся")
+
+
+def _check_source_strings(source: Source) -> None:
     if not isinstance(source.id, str) or not SOURCE_ID.fullmatch(source.id):
         raise ValueError("некорректный ID источника")
     if not isinstance(source.title, str) or not source.title.strip():
@@ -493,12 +513,6 @@ def _source(value: Any) -> Source:
     for name in ("origin", "license", "index_url", "asset", "attribution"):
         if (item := getattr(source, name)) is not None and not isinstance(item, str):
             raise ValueError(f"некорректное поле {name}")
-    # Локальный источник не имеет канала обновления, остальные не могут без него работать.
-    if (source.channel == "local") != (source.index_url is None):
-        raise ValueError("канал источника и адрес индекса расходятся")
-    if (source.channel == "github_release") != (source.asset is not None):
-        raise ValueError("канал источника и файл публикации расходятся")
-    return source
 
 
 def _check_capabilities(source: Source, value: dict[str, Any]) -> None:
@@ -514,7 +528,7 @@ def _check_capabilities(source: Source, value: dict[str, Any]) -> None:
         "jmdict": ("readings", "meanings"),
         "ninjal": ("frequency",),
         "tatoeba": ("frequency",),
-        "user": ("pitch", "readings"),
+        "user": USER_SOURCE.capabilities,
     }
     if (
         source.channel not in expected_channels[source.format]

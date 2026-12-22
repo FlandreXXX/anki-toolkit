@@ -17,7 +17,12 @@ from anki_toolkit.core.diagnostics import operation, private_opener
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.core.text import reading_key, term_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
-from anki_toolkit.dictionaries.user import UserEntry, validated
+from anki_toolkit.dictionaries.user import (
+    UserEntry,
+    check_accents,
+    legacy_entry,
+    validated,
+)
 
 from . import pitch
 from .arguments import InvalidInput, local_path
@@ -71,7 +76,7 @@ def _load_entries(path: Path) -> list[UserEntry]:
         not isinstance(doc, dict)
         or set(doc) != {"version", "semantics", "entries"}
         or type(doc["version"]) is not int
-        or doc["version"] != 1
+        or doc["version"] not in {1, 2}
         or doc["semantics"] != "current"
         or not isinstance(doc["entries"], list)
     ):
@@ -80,12 +85,17 @@ def _load_entries(path: Path) -> list[UserEntry]:
     for item in doc["entries"]:
         if (
             not isinstance(item, dict)
-            or set(item) != {"term", "reading", "positions"}
+            or not {"term", "reading", "positions"}
+            <= set(item)
+            <= UserEntry.__dataclass_fields__.keys()
             or not isinstance(item["positions"], list)
+            or (doc["version"] == 1 and set(item) != {"term", "reading", "positions"})
         ):
             raise InvalidInput
         try:
-            result.append(validated(item["term"], item["reading"], tuple(item["positions"])))
+            fields: dict[str, Any] = item.copy()
+            fields["positions"] = tuple(item["positions"])
+            result.append(validated(**fields))
         except (ValueError, OverflowError) as error:
             raise InvalidInput from error
     return result
@@ -100,44 +110,110 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
         "previous_semantics": stored.user_contours if stored else None,
     }
     if args.user_command == "export":
+        legacy = all(legacy_entry(item) for item in entries) and len(
+            {item.pair for item in entries}
+        ) == len(entries)
+        if legacy:
+            document = {
+                "version": 1,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": item.term,
+                        "reading": item.reading,
+                        "positions": list(item.positions),
+                    }
+                    for item in entries
+                ],
+            }
+        else:
+            document = {
+                "version": 2,
+                "semantics": "current",
+                "entries": [asdict(item) for item in entries],
+            }
         with open(local_path(args.output), "x", encoding="utf-8", opener=private_opener) as file:
-            json.dump(
-                {"version": 1, "semantics": "current", "entries": [asdict(e) for e in entries]},
-                file,
-            )
+            json.dump(document, file)
         return 0, result | {"count": len(entries)}
     drafts = _load_entries(args.input)
     existing = {e.key: e for e in entries}
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
-    seen = {entry.key for entry in drafts}
-    if len(seen) != len(drafts) or not allowed <= seen & existing.keys():
-        raise InvalidInput
-    changes: list[UserEntry] = []
-    conflicts = []
-    replace = set()
-    for i, entry in enumerate(drafts):
-        key = entry.key
-        if existing.get(key) == entry:
-            continue
-        if key in existing:
-            if key not in allowed:
-                conflicts.append(i)
-                continue
-            replace.add(key)
-        changes.append(entry)
+    changes, conflicts, replace, remove = _transfer_plan(drafts, existing, allowed)
+    removed = replace | remove
     result.update(
-        add=len(changes) - len(replace),
-        replace=len(replace),
+        add=len(changes) - len(removed),
+        replace=len(removed),
         conflicts=conflicts[:32],
         conflict_count=len(conflicts),
-        unchanged=len(seen) - len(changes) - len(conflicts),
+        unchanged=len(drafts) - len(changes) - len(conflicts),
     )
     if conflicts:
         return 5, result
     if args.apply and changes:
-        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(replace))
+        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(removed))
         result["applied"] = True
     return 0, result
+
+
+def _transfer_plan(
+    drafts: list[UserEntry],
+    existing: dict[tuple[str, ...], UserEntry],
+    allowed: set[tuple[str, str]],
+) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]], set[tuple[str, ...]]]:
+    existing_pairs = {key[:2] for key in existing}
+    seen = {entry.key for entry in drafts}
+    seen_pairs = {key[:2] for key in seen}
+    if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
+        raise InvalidInput
+    changes: list[UserEntry] = []
+    conflicts = []
+    replace = set()
+    remove = set()
+    accents = set()
+    for i, entry in enumerate(drafts):
+        if entry.positions:
+            if entry.pair in accents:
+                conflicts.append(i)
+                continue
+            accents.add(entry.pair)
+        if existing.get(entry.key) == entry:
+            continue
+        added, removed, conflict = _entry_change(entry, existing, allowed)
+        if conflict:
+            conflicts.append(i)
+            continue
+        replace.update(added)
+        remove.update(removed)
+        changes.append(entry)
+    result = {key: entry for key, entry in existing.items() if key not in replace | remove}
+    result.update({entry.key: entry for entry in changes})
+    try:
+        check_accents(tuple(result.values()))
+    except ValueError as error:
+        raise InvalidInput from error
+    return changes, conflicts, replace, remove
+
+
+def _entry_change(
+    entry: UserEntry,
+    existing: dict[tuple[str, ...], UserEntry],
+    allowed: set[tuple[str, str]],
+) -> tuple[set[tuple[str, ...]], set[tuple[str, ...]], bool]:
+    key = entry.key
+    if key in existing:
+        if key not in allowed and entry.pair not in allowed:
+            return set(), set(), True
+        return {key}, set(), False
+    if not entry.positions:
+        return set(), set(), False
+    collided = {
+        existing_key
+        for existing_key, current in existing.items()
+        if current.positions and current.pair == entry.pair
+    }
+    if collided and entry.pair not in allowed:
+        return set(), set(), True
+    return set(), collided, False
 
 
 def requests(path: Path):

@@ -237,7 +237,7 @@ def active_transaction(manager, dialog, rid):
     observations = {}
 
     def record(connection, event, active=None):
-        observations.setdefault(id(connection), []).append((event, active))
+        observations.setdefault(connection, []).append((event, active))
 
     @contextmanager
     def observe_transaction(db, *args, **kwargs):
@@ -277,7 +277,7 @@ def active_transaction(manager, dialog, rid):
         if owner is not manager or name != package:
             return
         assert held, "Операция не началась до замены пакета"
-        events = observations.get(id(held[0]), [])
+        events = observations.get(held[0], [])
         assert events in (
             [("cancelled", True), ("commit", False), ("closed", None)],
             [("cancelled", True), ("rollback", False), ("closed", None)],

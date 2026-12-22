@@ -8,6 +8,7 @@ from typing import Any
 from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.text import normalize_kana_width, reading_key, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
+from anki_toolkit.dictionaries.frequency import DOWNLOADS
 from anki_toolkit.dictionaries.model import SOURCE_ID, Installation, Operation, Source
 from anki_toolkit.dictionaries.storage import Stored
 from anki_toolkit.dictionaries.user import UserEntry, validated
@@ -41,14 +42,28 @@ def source_id(value: object) -> str:
 
 
 def entry(value: object) -> UserEntry:
-    if not isinstance(value, dict) or set(value) != {"term", "reading", "positions"}:
+    if (
+        not isinstance(value, dict)
+        or not {"term", "reading", "positions"}
+        <= set(value)
+        <= UserEntry.__dataclass_fields__.keys()
+    ):
         raise ValueError("Передайте написание, чтение и варианты записи.")
     positions = value["positions"]
     if not isinstance(positions, list) or not all(
         type(item) is int or isinstance(item, str) for item in positions
     ):
         raise ValueError("Каждый вариант должен содержать позицию или строку тонов.")
-    return validated(text(value["term"]), text(value["reading"]), tuple(positions))
+    return validated(
+        **(
+            value
+            | {
+                "term": text(value["term"]),
+                "reading": text(value["reading"]),
+                "positions": tuple(positions),
+            }
+        )
+    )
 
 
 def segmentation(value: object) -> dict[str, Any]:
@@ -61,7 +76,7 @@ def _morae(reading: str) -> list[str]:
 
 
 def entry_view(item: UserEntry, *, compact: bool = False) -> dict[str, Any]:
-    morae = _morae(item.reading)
+    morae = _morae(item.reading) if item.reading else []
     positions = item.positions[:1] if compact else item.positions
     return {
         "entry": asdict(item),
@@ -111,6 +126,8 @@ def analysis_view(result: Analysis | RequestAnalysis) -> dict[str, Any]:
 def _source(source: Source, installed: Installation | None = None) -> dict[str, Any]:
     return {
         **asdict(source),
+        "file": DOWNLOADS[source.id][1] if source.id in DOWNLOADS else None,
+        "edition": DOWNLOADS[source.id][2] if source.id in DOWNLOADS else None,
         "revision": installed.archive.index.revision if installed else None,
         "state": installed.state if installed else "absent",
         "issue": installed.issue if installed else None,
@@ -139,7 +156,11 @@ class UiModel:
         return {
             "sources": [_source(item.source, item) for item in installed]
             + [_source(source) for source in catalog if source.id not in ids],
-            "priority": [item.source.id for item in installed],
+            "priority": [
+                item.source.id
+                for item in installed
+                if item.source.format not in ("ninjal", "tatoeba")
+            ],
         }
 
     def invalidate_entries(self) -> None:
@@ -167,7 +188,11 @@ class UiModel:
             matched = [
                 item
                 for item in entries
-                if term in term_key(item.term) or reading in reading_key(item.reading)
+                if term in term_key(item.term)
+                or reading in reading_key(item.reading)
+                or term in (item.pos or "")
+                or term in (item.sublemma or "")
+                or (item.frequency is not None and term == str(item.frequency))
             ]
             selected = min(page, max(0, (len(matched) - 1) // PAGE_SIZE))
             offset = selected * PAGE_SIZE
@@ -186,10 +211,11 @@ class UiModel:
         pair = parse_input(f"{reading}{{{term}}}")
         segment_morae(pair.display_reading)
         key = pair.normalized_term, reading_key(pair.reading)
-        for item in self.service.user_entries():
-            if item.key == key:
+        entries = self.service.user_entries()
+        for item in entries:
+            if item.pair == key and item.positions:
                 return entry_view(item)
-        return None
+        return next((entry_view(item) for item in entries if item.key == key), None)
 
     def run(self, action: str, args: dict[str, Any], operation: Operation) -> Any:
         match action:
@@ -204,31 +230,36 @@ class UiModel:
                 return entry_view(entry(args.get("entry")))
             case "personalExample":
                 items, _ = self._entries(refresh=True)
-                return entry_view(items[0], compact=True) if items else None
+                return next(
+                    (entry_view(item, compact=True) for item in items if item.positions), None
+                )
             case "existing":
                 return self.existing(text(args.get("term")), text(args.get("reading")))
             case "saveEntry":
-                draft = entry(args.get("entry"))
-                previous = entry(args["previous"]) if args.get("previous") is not None else None
-                saved = self.service.save_user_entry(
-                    draft.term, draft.reading, draft.positions, previous=previous
-                )
-                self.invalidate_entries()
-                return entry_view(saved)
+                return self._save_entry(args)
             case "removeEntry":
                 self.service.remove_user_entry(entry(args.get("entry")))
                 self.invalidate_entries()
                 return None
+            case "morphology":
+                from .morphology import installed
+
+                return installed()
+            case "installMorphology":
+                from .morphology import install
+
+                return install(operation)
+            case "frequency":
+                from .morphology import analyze
+
+                return analyze(self.service, args, operation)
             case "analyze":
                 view = analysis_view(analyze_request(text(args.get("query"), 8192), self.service))
                 if trace := active_trace.get():
                     trace.event("pitch", "result", view["status"], source="anki")
                 return view
             case "priority":
-                order = args.get("order")
-                if not isinstance(order, list):
-                    raise ValueError("Передайте порядок установленных словарей.")
-                return self.service.priority(tuple(source_id(item) for item in order))
+                return self._priority(args.get("order"))
             case "check":
                 identifier = args.get("id")
                 return [
@@ -239,25 +270,63 @@ class UiModel:
                     )
                 ]
             case "install":
-                return asdict(self.service.install(source_id(args.get("id")), operation=operation))
+                expected = args.get("expected")
+                if expected is not None and (
+                    not isinstance(expected, str)
+                    or len(expected) != 64
+                    or any(char not in "0123456789abcdef" for char in expected)
+                ):
+                    raise ValueError("Недопустимая версия установленного корпуса.")
+                return asdict(
+                    self.service.install(
+                        source_id(args.get("id")),
+                        operation=operation,
+                        replace_existing=args.get("replace") is True,
+                        expected_sha256=expected,
+                    )
+                )
             case "verify":
                 return asdict(self.service.verify(source_id(args.get("id")), operation=operation))
             case "rebuild":
                 return asdict(self.service.rebuild(source_id(args.get("id")), operation=operation))
             case "update":
-                replace = args.get("replace", False)
-                if type(replace) is not bool:
-                    raise ValueError("Недопустимый режим обновления.")
-                return asdict(
-                    self.service.update(
-                        source_id(args.get("id")),
-                        operation=operation,
-                        replace_same_revision=replace,
-                    )
-                )
+                return self._update(args, operation)
             case "removeSource":
                 removed = self.service.remove(source_id(args.get("id")))
                 self.invalidate_entries()
                 return asdict(removed)
             case _:
                 raise ValueError("Неизвестная операция.")
+
+    def _save_entry(self, args: dict[str, Any]) -> dict[str, Any]:
+        draft = entry(args.get("entry"))
+        previous = entry(args["previous"]) if args.get("previous") is not None else None
+        saved = self.service.save_user_entries((draft,), previous=previous)[0]
+        self.invalidate_entries()
+        return entry_view(saved)
+
+    def _priority(self, order: object) -> tuple[str, ...]:
+        if not isinstance(order, list):
+            raise ValueError("Передайте порядок установленных словарей.")
+        ids = tuple(source_id(item) for item in order)
+        installed = self.service.list()
+        visible = [i.source.id for i in installed if i.source.format not in ("ninjal", "tatoeba")]
+        if sorted(visible) != sorted(ids):
+            raise ValueError("Проверьте порядок словарей.")
+        values = iter(ids)
+        self.service.priority(
+            tuple(next(values) if i.source.id in visible else i.source.id for i in installed)
+        )
+        return ids
+
+    def _update(self, args: dict[str, Any], operation: Operation) -> dict[str, Any]:
+        replace = args.get("replace", False)
+        if type(replace) is not bool:
+            raise ValueError("Недопустимый режим обновления.")
+        return asdict(
+            self.service.update(
+                source_id(args.get("id")),
+                operation=operation,
+                replace_same_revision=replace,
+            )
+        )

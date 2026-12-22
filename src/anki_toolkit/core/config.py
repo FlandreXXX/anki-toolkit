@@ -10,7 +10,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -25,6 +25,7 @@ from anki_toolkit.core.errors import (
 )
 
 SCHEMA_VERSION: int = 1
+FREQUENCY_RULES = "frequency.rules"
 
 # Предел размера файла конфигурации: защита от чтения гигантского файла целиком.
 MAX_CONFIG_BYTES: int = 1024 * 1024
@@ -58,6 +59,7 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
                 "font_scale": 1.0,
             }
         ),
+        "frequency": MappingProxyType({"rules": (), "overwrite": False}),
         "appearance": MappingProxyType({"theme": "inherit"}),
     }
 )
@@ -98,6 +100,86 @@ class AppearanceConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class FrequencyRule:
+    collection: str
+    model: str
+    name: str
+    schema: str
+    source: str
+    targets: tuple[str, ...]
+    prefix: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class FrequencyConfig:
+    rules: tuple[FrequencyRule, ...] = ()
+    overwrite: bool = False
+
+
+def _rule(raw: Any) -> FrequencyRule:
+    invalid = ConfigValueError(
+        "Проверьте тип заметки, поля и префикс тега.", parameter=FREQUENCY_RULES
+    )
+    if not isinstance(raw, dict):
+        raise invalid
+    names = set(FrequencyRule.__dataclass_fields__)
+    unknown = sorted(set(raw) - names, key=_safe_text)
+    if unknown:
+        raise ConfigUnknownKeyError(
+            "неизвестный ключ конфигурации",
+            parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}",
+        )
+    if set(raw) != names:
+        raise invalid
+    fields = raw["targets"]
+    if not isinstance(fields, list) or any(not isinstance(v, str) or not v.strip() for v in fields):
+        raise invalid
+    for key in ("collection", "model", "name", "schema", "source"):
+        if not isinstance(raw[key], str) or not raw[key].strip():
+            raise invalid
+    prefix = raw["prefix"]
+    if prefix is not None and not _tag_prefix(prefix):
+        raise invalid
+    if (
+        (not fields and prefix is None)
+        or len(set(fields)) != len(fields)
+        or raw["source"] in fields
+    ):
+        raise invalid
+    return FrequencyRule(
+        raw["collection"],
+        raw["model"],
+        raw["name"],
+        raw["schema"],
+        raw["source"],
+        tuple(fields),
+        raw["prefix"],
+    )
+
+
+def _tag_prefix(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    return all(
+        segment
+        and ":" not in segment
+        and segment.isprintable()
+        and not any(char.isspace() for char in segment)
+        for segment in value.split("::")
+    )
+
+
+def _frequency(data: Mapping[str, Any]) -> FrequencyConfig:
+    rows = data["rules"]
+    if not isinstance(rows, (list, tuple)):
+        raise ConfigValueError("Ожидался список правил.", parameter=FREQUENCY_RULES)
+    rules = tuple(map(_rule, rows))
+    if len({(r.collection, r.model) for r in rules}) != len(rules):
+        raise ConfigValueError("Правило для типа заметки уже есть.", parameter=FREQUENCY_RULES)
+    return FrequencyConfig(rules, _bool(data["overwrite"], "frequency.overwrite"))
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     """Полная конфигурация.
 
@@ -111,6 +193,7 @@ class Config:
     dictionaries: DictionariesConfig
     display: DisplayConfig
     appearance: AppearanceConfig
+    frequency: FrequencyConfig = FrequencyConfig()
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any], *, source: str = "<memory>") -> Config:
@@ -133,6 +216,7 @@ class Config:
 
         return cls(
             schema_version=version,
+            frequency=_frequency(_section(merged, "frequency")),
             pitch_accent=PitchAccentConfig(
                 enabled=_bool(pitch_accent["enabled"], "pitch_accent.enabled"),
             ),
@@ -184,6 +268,10 @@ class Config:
                 "font_scale": self.display.font_scale,
             },
             "appearance": {"theme": self.appearance.theme},
+            "frequency": {
+                "rules": [asdict(r) | {"targets": list(r.targets)} for r in self.frequency.rules],
+                "overwrite": self.frequency.overwrite,
+            },
         }
 
 

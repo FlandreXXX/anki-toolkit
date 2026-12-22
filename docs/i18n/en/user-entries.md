@@ -1,45 +1,54 @@
-# Custom pitch accent dictionary entries
+# Custom dictionary entries
 
-[Русский оригинал](../../user-entries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/59c8a04bb0a372df0597e3f77ff7970b3369b68e/docs/user-entries.md)
+[Русский оригинал](../../user-entries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/b9ce18136e2a19bcc56002f29a593d19a9711edb/docs/user-entries.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
 [Documentation](README.md) · [Dictionary sources](dictionaries.md)
 
-Custom entries supplement external dictionaries and override pitch contours for an exact spelling–reading pair. Create and edit them in the Anki Desktop add-on's configuration window or with the CLI. General-purpose JSON import and export are not yet available as user-facing features. The JSON file described below is a test fixture, not a way to edit SQLite directly.
+Personal entries supplement external dictionaries and override the contours of an exact spelling–reading pair or set a personal frequency for a word or expression. For everyday use, create them in My Words in the Anki window or via the CLI. The `dictionary user export` and `dictionary user import` commands transfer the entire set of entries to a JSON object with the fields `version`, `semantics`, and `entries` (see the [CLI reference](cli.md#custom-entries)). The array of entries below describes the test bench fixture and is not the import format.
 
 ## Working with entries
 
-Each entry represents one normalized spelling–reading pair. Add a separate entry for each different reading. To supply several variants, repeat `--position`. Spellings follow the [pitch accent query grammar](pitch-accent.md#input-and-reading-selection), including Latin letters. When the analyzer selects a reading automatically, it gives priority to custom entries for that spelling. You can add an entry for any valid kana reading, including an entire expression. You can save any technically usable contour. Saving does not require independent confirmation of pronunciation from a dictionary or audio.
+One entry can contain an accent, a frequency, or both properties. For another reading, add a separate entry. Repeat `--position` for several variants. Spelling follows the shared [Pitch Accent grammar](pitch-accent.md#input-and-reading-selection), including Latin letters. For an automatic query, custom accent entries for that spelling keep their priority under the previous contract. An accent entry can be added for any valid kana reading, including an entire expression. A technically usable contour is sufficient to save an accent; confirmation of pronunciation by an external dictionary or audio is not required. Frequency is an optional integer 0–100, and the absence of a value differs from 0. A number specifies the downstep position, and an H/L string specifies mora tones. An additional character after all morae specifies the following tone. If it is absent, the following tone is unknown. A string that does not match the number of morae is rejected before saving. In the Anki editor, all tones of a new variant are initially unset. To save the entry, select H or L for every mora of each variant. As soon as all tones of a variant are set, the editor displays its contour. The following tone can be left unknown. When an entry is opened, the editor loads the saved tones.
 
-Use a number to specify the downstep position, or an H/L string to set individual mora tones. An optional extra character specifies the tone after the final mora. If omitted, the following tone is unknown. The editor or CLI rejects a string that does not match the mora count before saving.
-
-In the add-on's entry editor, a new variant starts with no tones assigned. To save the entry, select H or L for every mora of every variant. The editor displays a variant's contour as soon as every mora has a tone. The following tone may remain unknown. Opening an existing entry loads its saved tones.
-
-Use the absolute path of an isolated data directory for `$dictDir` in the following examples. Do not run these add and remove commands against your own working dictionary. External sources are optional for custom entries; if you need them, follow the [installation instructions](installation.md#first-cli-analysis).
+Before the examples, set `$dictDir` to the absolute path to a separate practice storage. Do not use your working personal dictionary for the add-and-remove example. If external sources are needed, install them according to the [instructions](installation.md#first-cli-analysis). They are optional for personal entries.
 
 ```powershell
 $dictDir = Join-Path ([IO.Path]::GetTempPath()) "anki-user-example-$([guid]::NewGuid())"
 anki-toolkit dictionary user preview '電源を切る' 'でんげんをきる' --position LHHLLLL --data-dir "$dictDir" --json
 anki-toolkit dictionary user add '電源を切る' 'でんげんをきる' --position LHHLLLL --position 3 --data-dir "$dictDir"
+anki-toolkit dictionary user edit '電源を切る' 'でんげんをきる' --frequency 42 --data-dir "$dictDir"
+anki-toolkit dictionary user add '雪が降る' --unit expression --frequency 50 --data-dir "$dictDir"
 anki-toolkit dictionary user list --data-dir "$dictDir"
 anki-toolkit dictionary user edit '電源を切る' 'でんげんをきる' --position LHHLLLLL --data-dir "$dictDir"
+anki-toolkit dictionary user edit '電源を切る' 'でんげんをきる' --clear-accent --data-dir "$dictDir"
 anki-toolkit dictionary user remove '電源を切る' 'でんげんをきる' --data-dir "$dictDir"
 ```
 
-In a POSIX-compatible shell, replace the first line of the example with `dictDir=$(mktemp -d)`. Proceed only if this creates a separate, empty directory with an absolute path. Keep `--data-dir "$dictDir"` in the remaining commands of the example above. Do not substitute your working dictionary directory.
+In a POSIX-compatible shell, use `dictDir=$(mktemp -d)` instead of the first line of the example. Continue only after successfully creating a separate empty directory with an absolute path; keep `--data-dir "$dictDir"` in the remaining commands of the example above. Do not substitute your working personal dictionary.
 
-Use `--term` and `--reading` with `edit` to change an entry's key. Deleting an entry removes it from reading selection and restores precedence to the external pitch accent for that exact pair. The CLI and Anki share a database when they use the same data directory.
+`edit` accepts `--term` and `--reading` to change the key. The source entry is specified by positional spelling and reading, and by `--unit`, `--pos`, and `--sublemma`; the new part of speech and sublemma are set with `--new-pos` and `--new-sublemma` and removed with `--clear-pos` and `--clear-sublemma`. `--clear-accent` removes the tones while preserving frequency, and `--clear-frequency` removes the score together with its refinements while preserving the accent. Both properties cannot be removed with one command: to do so, delete the entry entirely. After deletion, the entry no longer participates in reading selection and scoring, and the external accent or the previous exact-pair calculation comes first again. The CLI and Anki use the same database when the data directory matches.
 
-New entries use current mora segmentation rules. Historical archives may store the same numeric positions or H/L strings under different rules for segmenting mixed kana. If archive metadata does not identify the segmentation rules, analysis displays only contours that agree under both interpretations. Both analysis and the editor report ambiguity without altering the original data.
+New entries use the current mora segmentation. Old archives could store the same numbers and H/L strings with different segmentation of mixed kana. If the metadata of such an archive does not specify semantics, analysis shows only contours with the same result under both interpretations. When a contour is ambiguous, analysis and the editor report the ambiguity while preserving the original data.
 
-If you know the provenance of the **entire** archive, obtain its SHA-256 with `dictionary verify --id user --json` (the `installation.archive.sha256` field) and specify `legacy` for the older mixed-kana segmentation rules or `current` for the current rules. Point to the actual historical data directory, not the empty example directory. The command verifies the archive against the specified semantics and checks its metadata. It modifies metadata only. To identify semantics for the first time, the archive must have undefined semantics and a matching SHA-256. Repeating the command with the same SHA-256 and already established semantics revalidates the archive without changing metadata. Identification fails if you try to switch between `legacy` and `current`, the SHA-256 does not match, or no suitable custom archive exists (for example, an external source uses ID `user`). A conflict returns exit code 5; a missing source produces the corresponding storage error.
+If the provenance of the **entire** archive is known, obtain its SHA-256 from `dictionary verify --id user --json` (the `installation.archive.sha256` field) and specify `legacy` for the previous mixed-kana segmentation or `current` for the current one. Use the path to the actual historical storage, not the empty example directory above. The command verifies the archive against the specified semantics and its metadata and modifies only the metadata. Initial identification is allowed for an archive with undefined semantics and a matching SHA-256. A repeated call with the same SHA-256 and the same established semantics re-verifies the archive without modifying the metadata. An attempt to change `legacy` to `current` or vice versa, a SHA-256 mismatch, or the absence of a suitable custom archive (for example, an external source under ID `user`) does not permit identification; a conflict returns code 5, and a missing source returns the corresponding storage error.
 
-The next time you edit a legacy variant, the editor displays the converted tones. A merged mora takes the tone at its beginning; the following tone remains unchanged, including when it is unknown. Leave semantics undefined for archives of mixed or unknown provenance until you have verified the original entries.
+On the next edit, previous variants open with converted tones. A merged mora receives the tone of its beginning, and the following tone is preserved, including its absence. For an archive with mixed or unknown provenance, leave the semantics undefined until the original entries are checked.
 
-If any contour has an ambiguous interpretation, `editable_entries` rejects the entire entry snapshot with `conflict`. You cannot list entries with `dictionary user list`, add, edit, or remove individual entries, or load the custom entry list in the add-on. Exact-pair analysis remains independent: the analyzer can still use unambiguous variants and rejects ambiguous ones. `preview` neither reads nor modifies the archive. Do not guess the archive's semantics or delete it to restore access.
+If at least one contour has an ambiguous interpretation, `editable_entries` rejects the entire entry snapshot with `conflict`. In this state, `dictionary user list`, adding, editing, and deleting individual entries, and loading the My Words list are unavailable. Exact-pair analysis remains a separate operation: unambiguous variants can be used, and ambiguous ones are rejected. `preview` neither reads nor modifies the archive. Do not assign semantics at random and do not delete the archive to restore access.
 
-For the next PowerShell example, set `$dictDir` to the historical data directory you are verifying. Use `legacy` only if you have confirmed the provenance of the entire archive.
+## Frequency
+
+The personal score is stored in the same `user` source, not in a separate dictionary or database. Zero is a valid value; the absence of frequency (`null`) means that the user did not set it. An entry with only frequency does not require a reading, an accent, or a tonal variant. An expression has no reading or refinements, so an expression is specified by spelling and score.
+
+The identity of a frequency entry takes into account the unit type, the normalized spelling, and, for a word, the applicable reading, full part of speech, and sublemma. A word without refinements is stored separately from homonyms with refinements, and the absence of a refinement does not extend to all words with the same spelling. If an ordinary query resolves to one applicable personal entry, it takes priority over the corpus score and is designated as `personal` (`reference: "user"`), without fictitious corpus observations. If there are several applicable entries or the query is ambiguous, no number is assigned: the result remains `ambiguous`. Without a personal entry, the previous automatic calculation is used; the absence of corpora by itself does not cancel an unambiguous personal entry.
+
+The personal frequency of a word also applies to exact text that Sudachi parses into several morphemes if the spelling matches. An expression is matched against the stored spelling in full, including punctuation.
+
+For a word with a frequency, `--pos` and `--sublemma` can also be specified; in the Anki editor they are available in the refinement section. Accent duplicates for a spelling–reading pair are not created: an entry with the same key is edited in full. Old archives without frequency are read as entries with `frequency: null`. As long as the archive contains only accent entries for a word without refinements, it is saved in the previous list format and read by previous versions. After a frequency score, refinements, or expressions appear, the archive is saved as a `version: 2` object; previous versions reject such an archive entirely without overwriting the data.
+
+In the following example, `$dictDir` must point to the historical storage being verified, and `legacy` is allowed only when the provenance of the entire archive is confirmed.
 
 ```powershell
 $verification = anki-toolkit dictionary verify --id user --data-dir $dictDir --json | ConvertFrom-Json
@@ -48,52 +57,55 @@ $archiveSha256 = $verification.installation.archive.sha256
 anki-toolkit dictionary user identify-contours --sha256 $archiveSha256 --semantics legacy --data-dir $dictDir --json
 ```
 
-See [configuration](configuration.md#anki-desktop-dictionary-window) for the add-on window and the [CLI reference](cli.md#custom-entries) for all flags.
+For the Anki window, see [configuration](configuration.md#anki-desktop-dictionary-window); for all flags, see the [CLI reference](cli.md#custom-entries).
 
 ## Preparing a file for end-to-end testing
 
-Create a local JSON file, such as `user-entries.json`, in a directory outside the repository and pass its absolute path explicitly. The format does not require a particular personal corpus or directory structure. A syntactically valid, usable contour is sufficient for technical coverage. Verifying pronunciation requires independent evidence.
+Use any local JSON file, such as `user-entries.json` in a directory of your choice outside the repository, and pass its absolute path explicitly. Personal corpora and their directory structure are not requirements of the format. A syntactically valid contour is sufficient for technical coverage; verifying pronunciation requires independent evidence.
 
 ## From query to entry
 
-1. **Use the exact spelling from the deck field.** In `よみ{語}`, the spelling is `語` and the reading is `よみ`. For `{語}`, find the appropriate reading based on meaning in the note's context. If there are multiple readings, examine each required reading separately. A contour for a different reading does not establish which reading fits the note. If the analyzer reports `invalid_input`, check the field syntax separately; adding an entry cannot fix an invalid query.
-2. **Find evidence for the exact spelling–reading pair.** First check Kanjium and other primary sources cited in existing entries, such as Irodori, WaDoku, or UniDic. JMdict helps verify reading and meaning. If the source uses another spelling, verify that it is a variant of the same word with the same reading and meaning. Record the spelling actually used by the source.
-3. **Convert accent notation to the fixture format.** Segment the reading into morae. For down-arrow notation, count the morae to the left of the arrow. For example, `い↓くら` → `い | く | ら` → `[1]`. In Irodori, a circle indicates no downstep and is recorded as `[0]`. [Irodori notation, PDF page 2](https://www.irodori.jpf.go.jp/assets/data/wordlist_X.pdf#page=2).
-4. **Check for an existing entry for the pair.** If one exists, verify and update the entire entry. List confirmed variants for one reading in `positions` in the desired order. Store another reading of the same spelling as a separate entry with its own source. Differences in Latin-letter width within the spelling, or hiragana versus katakana in the reading, do not create distinct pairs.
-5. **Document the provenance of each variant.** Include the source edition or revision, link, and entry number, page, or line. For multiple variants, identify the source of each position. For an inferred contour of a compound or phrase, record its components, the rule used, and the calculation. If the goal is pronunciation verification, do not present an unconfirmed contour as a dictionary fact. A synthetic contour is acceptable for a separate technical test if explicitly labeled.
+1. **Take the exact spelling from the deck field.** In the query `よみ{語}`, the spelling is `語`, and the reading is `よみ`. For the query `{語}`, find the appropriate reading by meaning in the note's context. If there are several readings, analyze each required reading separately. The existence of a contour for another reading says nothing by itself about which reading fits the note. For `invalid_input`, analyze the field syntax separately. A dictionary entry does not fix the query syntax.
+2. **Look for evidence for the spelling + reading pair.** First check Kanjium and other primary sources cited in existing entries, such as Irodori, WaDoku, or UniDic. JMdict helps verify the reading and meaning. If the source uses a different spelling, verify that it is a variant of the same word with the same reading and meaning, and record which spelling the source uses.
+3. **Convert the notation into the file format.** Split the reading into morae. For down-arrow notation, count the morae to the left of the arrow. For example, `い↓くら` → `い | く | ら` → `[1]`. In Irodori, a circle denotes the absence of a downstep and is recorded as `[0]`. [Irodori notation, PDF page 2](https://www.irodori.jpf.go.jp/assets/data/wordlist_X.pdf#page=2).
+4. **Find an entry for the same pair in the file.** If one exists, verify and update it in full. List confirmed variants of one reading in `positions` in the desired order. Make another reading of the same spelling a separate entry with its own source. The width of Latin letters in the spelling and the distinction between hiragana and katakana in the reading do not create a new pair.
+5. **Record where each variant came from.** Include the source edition or revision, a link, and the entry number, page, or line. If there are several variants, the explanation must make clear which source provides which position. For a compound inference, record the components, the rule, and the calculation. If the goal is pronunciation verification, do not present an unconfirmed contour as a dictionary fact. For a separate technical check, an explicitly labeled synthetic contour is acceptable.
 
 ## What to put in JSON
 
-A fixture is a nonempty JSON array of objects encoded in UTF-8. Each object contains four fields. The `UserEntry` model stores only the first three; `source` documents the fixture's provenance and is not part of the product data model.
+The test bench fixture is a nonempty array of objects in UTF-8. In the working model, `UserEntry` stores the fields below; the `source` field is allowed only as a fixture explanation and is not a product field.
 
-| Field | Contents |
+| Field | What to record |
 | --- | --- |
-| `term` | Spelling from the query, without braces |
-| `reading` | One reading in hiragana or katakana, without braces or commas |
-| `positions` | Nonempty array of variants. Each variant is an integer from 0 to the mora count or a string of uppercase `H` and `L` |
-| `source` | Nonempty explanation of the evidence for the reading and contour |
+| `term` | Spelling from the query, without curly braces |
+| `reading` | One reading in hiragana or katakana, without parentheses or commas. May be omitted for frequency without accent and for an expression |
+| `positions` | Array of accent variants. Each variant is an integer from 0 to the number of morae or a string of uppercase `H` and `L`. An empty array is allowed when frequency is specified |
+| `frequency` | Optional integer 0–100; `null` or absence means “not set” |
+| `unit` | `word` or `expression`; defaults to `word` |
+| `pos`, `sublemma` | Optional refinements for a word with frequency; not applicable to an expression |
+| `source` | Nonempty text explanation with the basis for the reading and contour |
 
-For an exact pair, the analyzer selects the first usable variant in `positions`. Humans and agents use `source` to check provenance. When installing the fixture, the test harness passes only the spelling, reading, and variants to the custom dictionary.
+The first usable variant from `positions` will be selected for the exact pair. The `source` field serves a human and an agent when checking provenance. During installation, the test bench passes the spelling, reading, variants, and specified frequency, unit type, and refinements to the custom dictionary; the `source` field remains a fixture explanation.
 
 ### How to read a pitch contour
 
-This format counts morae, not syllables. For example, `こうじょう` is segmented as `こ | う | じょ | う`: `じょ` counts as one mora. `っ`, `ん`, and the long-vowel mark `ー` count separately. See [segmentation and contours](pitch-accent.md) for details.
+A mora is the unit of counting in this format. For example, `こうじょう` is segmented as `こ | う | じょ | う`: `じょ` counts as one mora. `っ`, `ん`, and the long-vowel mark `ー` count separately. See [segmentation and contours](pitch-accent.md) for details.
 
-For a three-mora reading, the following examples show how to encode tones.
+For three morae, the variants below show possible ways to record tones.
 
-| Element of `positions` | Three mora tones | Following tone | Meaning |
+| Element of the `positions` array | Tone of three morae | Following tone | Meaning |
 | --- | --- | --- | --- |
 | `0` | `L H H` | `H` | No downstep |
 | `1` | `H L L` | `L` | Downstep after the first mora |
 | `3` | `L H H` | `L` | Downstep after the last mora |
 | `"LHH"` | `L H H` | Unknown | Only the tones of the word itself are recorded |
-| `"LHHL"` | `L H H` | `L` | The fourth character specifies the following tone |
+| `"LHHL"` | `L H H` | `L` | The fourth letter specifies the following tone |
 
-For three morae, the validator rejects `[4]` and `["LH"]`. `[0]` specifies a concrete contour, so it cannot mean "accent unknown."
+For three morae, `[4]` and `["LH"]` will be rejected. `[0]` specifies a concrete contour, so it cannot be used to mean “accent unknown”.
 
 ## Three dictionary examples
 
-These three entries use abbreviated source notes to distinguish direct dictionary evidence, an inferred contour for an expression, and a synthetic test fixture.
+Below are three entries with abbreviated explanations. They show the difference between a direct source, an inference for an expression, and a technical fixture.
 
 ```json
 [
@@ -101,43 +113,43 @@ These three entries use abbreviated source notes to distinguish direct dictionar
     "term": "いくら",
     "reading": "いくら",
     "positions": [1],
-    "source": "Irodori, The Japan Foundation, 入門, PDF p. 58, い↓くら meaning 'how much does it cost?': https://www.irodori.jpf.go.jp/assets/data/wordlist_X.pdf#page=58"
+    "source": "Irodori, The Japan Foundation, 入門, PDF p. 58, い↓くら meaning 'how much does it cost': https://www.irodori.jpf.go.jp/assets/data/wordlist_X.pdf#page=58"
   },
   {
     "term": "即落ち",
     "reading": "そくおち",
     "positions": [4],
-    "source": "Contour inferred for 即 + 落ち: the nucleus 落ち from Kanjium pitch1 has a downstep after its second mora, preceded by two morae. Result: 2 + 2 = 4."
+    "source": "Contour inferred for 即 + 落ち: the nucleus 落ち from Kanjium pitch1 has a downstep after the second mora of the nucleus, with two morae before the nucleus. Result: 2 + 2 = 4."
   },
   {
     "term": "テンアゲ",
     "reading": "テンアゲ",
     "positions": [0],
-    "source": "Synthetic contour for a technical test. No dictionary evidence supports this contour."
+    "source": "Synthetic contour for a technical scenario. There is no dictionary evidence for this contour."
   }
 ]
 ```
 
-- **Direct evidence.** Irodori marks a downstep after `い` in the entry for asking a price (入門, PDF page 58, い↓くら meaning "how much does it cost?"). For another meaning of `いくら`, check the relevant entry first. [Irodori line](https://www.irodori.jpf.go.jp/assets/data/wordlist_X.pdf#page=58).
-- **Inferred contour.** In `そ | く | お | ち` the first two morae belong to `即`. This example applies a nucleus-shift rule: the nucleus `落ち` from Kanjium pitch1 has a drop after its second mora, preceded by two morae, giving 2 + 2 = 4. When checking a new pair, cite the source data for the component and justify why the rule applies to that expression. Treat the calculated contour as an inference, not direct evidence. [Kanjium](https://github.com/mifunetoshiro/kanjium).
-- **Synthetic contour.** This entry tests whether the application can construct and display a technically valid contour. The value `0` is synthetic, not dictionary evidence or evidence of pronunciation.
+- **Direct evidence.** Irodori shows an arrow after `い` for the question about the price. For another meaning of `いくら`, first check the corresponding entry. [Irodori line](https://www.irodori.jpf.go.jp/assets/data/wordlist_X.pdf#page=58).
+- **Inferred contour.** In `そ | く | お | ち`, the first two morae belong to `即`. This entry uses a nucleus-shift rule. When checking a new pair, specify the concrete source data for the component and the basis for applying the rule to this expression. Such a calculation has the status of an inference. [Kanjium](https://github.com/mifunetoshiro/kanjium).
+- **Synthetic contour.** The entry makes it possible to check the construction and display of a technically correct curve. The value `0` was chosen here for testing, so the entry does not serve as evidence of pronunciation.
 
 Example task for an agent preparing entries manually:
 
-> Check the pair `いくら{いくら}` meaning "how much does it cost?" Find the line with the accent in the source, segment the reading into morae, and propose a JSON object with `term`, `reading`, `positions`, and `source`. State whether this is direct evidence or an inference. Check whether the pair already exists in the file. If evidence is insufficient, explain exactly what is missing. Return the proposal for review by the file owner.
+> Check the pair `いくら{いくら}` meaning “how much does it cost”. Find the line with the accent in the source, split the reading into morae, and propose a JSON object with `term`, `reading`, `positions`, and `source`. State whether this is direct evidence or an inference. Check whether such a pair exists in the file. If the evidence is insufficient, describe exactly what is missing. Return the proposal for review by the file owner.
 
 ## How to verify a file before an end-to-end run
 
-Validate a working copy and keep the original fixture for comparison between runs. From the repository root, run the PowerShell commands below with `$entries` set to the absolute path of your fixture. Replace the example path with the actual path. Use a separate `$data` directory for this check.
+Validate a working copy of the file and keep the original fixture for comparing runs. From the repository root, run the following PowerShell commands, specifying the path to the file being checked in `$entries`. The `$data` directory is created separately for this check.
 
 ```powershell
-$entries = 'C:/path/to/user-entries.json'
+$entries = 'path/to/user-entries.json'
 $data = Join-Path ([IO.Path]::GetTempPath()) "anki-user-entries-$([guid]::NewGuid())"
 uv run --locked python -m tests.e2e.user_reference $entries $data
-if ($LASTEXITCODE -ne 0) { throw 'Custom entry verification failed.' }
+if ($LASTEXITCODE -ne 0) { throw 'Custom entries failed verification.' }
 uv run --locked anki-toolkit pitch analyze --data-dir $data --json -- 'いくら{いくら}'
 ```
 
-The verification command parses JSON, checks that `source` is present, validates pairs and contour lengths, and rejects duplicates. It then installs the entries in isolated storage and verifies the custom archive against the index. For the example `いくら{いくら}`, expect `status: "found"`, selected position `1` from the `user` source, and `H L L` tones. For another fixture, use a pair from that file. The `found` status confirms that the contour is technically usable. Verify pronunciation against the evidence recorded in `source`.
+The verification command reads the JSON, checks the presence of `source`, the validity of pairs, contour lengths, and duplicates. It then installs the set into separate storage and verifies the custom archive against the index. For the example `いくら{いくら}`, expect `status: "found"`, selected position `1` from the `user` source, and `H L L` levels. For another file, substitute a pair from it. The `found` status confirms the technical usability of the contour. Pronunciation accuracy is checked against the source in `source`.
 
-To measure the effect of custom entries on an entire deck, use the [Anki and CLI end-to-end test environment (Russian)](../../pitch-accent-testing.md#живой-прогон) with the same external dictionary revisions and source queries. An isolated check in an empty directory validates the fixture itself. The end-to-end test also verifies reading selection, source priorities, and coverage.
+To check the effect of entries on the entire deck, use the [Anki and CLI end-to-end test bench](../../pitch-accent-testing.md#живой-прогон) with the same external dictionary revisions and original queries. A targeted check in an empty directory checks the contents of the file. End-to-end acceptance also checks reading selection, source priorities, and coverage.

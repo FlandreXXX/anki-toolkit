@@ -30,6 +30,50 @@ def load_live():
 live = load_live()
 
 
+def test_frequency_session_rejects_unknown_phase(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Неизвестный этап"):
+        live.frequency_session(
+            tmp_path / "Anki.exe",
+            tmp_path / "base",
+            tmp_path / "candidate",
+            tmp_path,
+            "other",
+            {},
+        )
+
+
+def test_frequency_session_launches_selected_anki(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = tmp_path / "candidate.ankiaddon"
+    candidate.write_bytes(b"candidate")
+    base = tmp_path / "base"
+    base.mkdir()
+    output = tmp_path / "output"
+    output.mkdir()
+    executable = tmp_path / "Anki.exe"
+    calls: list[tuple[Path, Path, str, Path]] = []
+
+    monkeypatch.setattr(
+        live,
+        "_accept_module",
+        lambda: SimpleNamespace(profile_argument=lambda *args, **kwargs: None, NAME="live"),
+    )
+    monkeypatch.setattr(live.shutil, "copyfile", lambda *args: None)
+
+    def launch(exe, launch_base, profile, env, result, timeout, capture):
+        calls.append((exe, launch_base, profile, result))
+        result.write_text(json.dumps({"ok": True}), encoding="utf8")
+        return {"exit_code": 0, "result": {"ok": True}, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(live, "_launch", launch)
+    result = live.frequency_session(
+        executable, base, candidate, output, "install", {}, "ru_RU", "dark"
+    )
+    assert result == {"ok": True}
+    assert calls == [(executable, base, "live", output / "install-ru_RU-dark.json")]
+
+
 def load_live_driver(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     package_name = "desktop_live_driver_test"
     package = ModuleType(package_name)

@@ -41,6 +41,9 @@ def test_transfer(tmp_path: Path) -> None:
     other = UserEntry("雨", "あめ", (1,))
     service.save_user_entries([first, other])
     assert main([*args, "export", "--data-dir", str(db), "--output", str(path)]) == 0
+    exported = json.loads(path.read_bytes())
+    assert exported["version"] == 1
+    assert all(set(item) == {"term", "reading", "positions"} for item in exported["entries"])
     new = tmp_path / "new"
     target = DictionaryService(new)
     load = [*args, "import", "--input", str(path), "--data-dir", str(new), "--json"]
@@ -64,6 +67,148 @@ def test_transfer(tmp_path: Path) -> None:
     path.write_text(json.dumps(doc), "utf-8")
     assert main([*load, "--apply"]) == 5
     assert target.user_entries() == (first, other)
+
+
+def test_transfer_plan_limits_accent_conflicts_and_pair_replacement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    service.save_user_entries([UserEntry("雨", "あめ", (1,), 10, pos="名詞")])
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": "雨",
+                        "reading": "あめ",
+                        "positions": [1],
+                        "frequency": 20,
+                        "unit": "word",
+                        "pos": "動詞",
+                        "sublemma": None,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    before = service.user_entries()
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+    ]
+    assert main(args) == 5
+    report = json.loads(capsys.readouterr().out)
+    assert report["conflicts"] == [0]
+    assert report["conflict_count"] == 1
+    assert service.user_entries() == before
+    assert main([*args, "--apply", "--replace", "雨", "あめ"]) == 0
+    assert service.user_entries() == (UserEntry("雨", "あめ", (1,), 20, pos="動詞"),)
+
+
+def test_transfer_plan_counts_pair_replacement_once(tmp_path: Path, capsys) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    service.save_user_entries([UserEntry("雨", "あめ", (1,))])
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {"term": "雨", "reading": "あめ", "positions": [], "frequency": 10},
+                    {
+                        "term": "雨",
+                        "reading": "あめ",
+                        "positions": [1],
+                        "frequency": 20,
+                        "pos": "名詞",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--replace",
+        "雨",
+        "あめ",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["add"] == 1
+    assert report["replace"] == 1
+    assert main([*args, "--apply"]) == 0
+    assert service.user_entries() == (
+        UserEntry("雨", "あめ", (), 10),
+        UserEntry("雨", "あめ", (1,), 20, pos="名詞"),
+    )
+
+
+def test_transfer_plan_does_not_remove_unchanged_accent_for_incoming_duplicate(
+    tmp_path: Path, capsys
+) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    saved = UserEntry("雨", "あめ", (1,))
+    service.save_user_entries([saved])
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {"term": "雨", "reading": "あめ", "positions": [1]},
+                    {
+                        "term": "雨",
+                        "reading": "あめ",
+                        "positions": [1],
+                        "frequency": 20,
+                        "pos": "名詞",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--apply",
+        "--replace",
+        "雨",
+        "あめ",
+    ]
+    assert main(args) == 5
+    report = json.loads(capsys.readouterr().out)
+    assert report["conflicts"] == [1]
+    assert service.user_entries() == (saved,)
 
 
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

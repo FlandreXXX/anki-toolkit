@@ -1,0 +1,170 @@
+"""Локальная установка проверенных колёс для Python внутри Anki."""
+
+import platform
+import sys
+import sysconfig
+from dataclasses import asdict
+from hashlib import sha256
+from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
+from threading import Lock
+from typing import Any
+from zipfile import ZipFile
+
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind, Operation
+from anki_toolkit.dictionaries.network import PublicTransport
+
+SUDACHIPY_VERSION = "0.7.0"
+SUDACHIDICT_VERSION = "20261015"
+_VERSIONS = (SUDACHIPY_VERSION, SUDACHIDICT_VERSION)
+_WHEELS = {
+    "core": (
+        "https://files.pythonhosted.org/packages/3d/6a/9dddc36e33ff7f86e394315a77b90d0f41bfd161e011d77a8397662d53e0/"
+        f"sudachidict_core-{SUDACHIDICT_VERSION}-py3-none-any.whl",
+        "6d7774b518e64c88a0578975d569590b3dae3b3c834f166486aa611879ee9d98",
+        76937301,
+    ),
+    "darwin": (
+        "https://files.pythonhosted.org/packages/44/aa/47edbec02618803ac8ef8f1561b233760bbd266fb040ba9d4d577a5f1773/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-macosx_10_12_universal2.whl",
+        "6be34e856c99498e990904f7155e1a102f675cf5edfdaf7a396f26d71ce4b333",
+        3147103,
+    ),
+    "aarch64": (
+        "https://files.pythonhosted.org/packages/9f/12/5455c3e4afea272c1ef0995c489dc9c2a6ead2a6d980822a53ae879a2042/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-manylinux_2_28_aarch64.whl",
+        "68be139f5d7f053eba16fd3f792e4ef0c6bfed81a1b63e68b4544c7159296034",
+        1720464,
+    ),
+    "x86_64": (
+        "https://files.pythonhosted.org/packages/1d/2d/b2c2511b3627032e81ef1626d6bce4506efacc7b698ca0e70cf6b4345e86/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-manylinux_2_28_x86_64.whl",
+        "dfc90631aa2276d2165e1995bc94b56c9f5bc27b875f43fb7d67e4a3b7346d4f",
+        1758941,
+    ),
+    "win32": (
+        "https://files.pythonhosted.org/packages/e9/a1/03e40b0eadbdd48ed47aef7aaf27d4703f5cc225750872af1a26de08ec2b/"
+        f"sudachipy-{SUDACHIPY_VERSION}-cp310-abi3-win_amd64.whl",
+        "8d0429db2d02d408daa7dccd062a6d8c2984a07f8e448b49a3ea694377617658",
+        1515929,
+    ),
+}
+_LOCK = Lock()
+
+
+def _platform() -> str:
+    machine = platform.machine().lower()
+    if (
+        sys.implementation.name == "cpython"
+        and not sysconfig.get_config_var("Py_GIL_DISABLED")
+        and sys.maxsize > 2**32
+    ):
+        if sys.platform == "win32" and machine in ("amd64", "x86_64"):
+            return "win32"
+        if sys.platform == "darwin" and machine in ("arm64", "x86_64"):
+            return "darwin"
+        if sys.platform == "linux" and machine in ("aarch64", "x86_64"):
+            return machine
+    raise DictionaryError(
+        ErrorKind.STORAGE_UNAVAILABLE,
+        "Для этой сборки Anki нет совместимого компонента Sudachi.",
+        "sudachi",
+    )
+
+
+def _root() -> Path:
+    return (
+        Path(__file__).resolve().parents[3]
+        / "user_files"
+        / f"sudachi-{SUDACHIPY_VERSION}-{SUDACHIDICT_VERSION}-{_platform()}"
+    )
+
+
+def installed() -> bool:
+    return (_root() / "sudachidict_core/resources/system.dic").is_file()
+
+
+def install(operation: Operation) -> None:
+    root = _root()
+    try:
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with _LOCK, TemporaryDirectory(dir=root.parent) as temp:
+            stage = Path(temp) / "packages"
+            for key in (_platform(), "core"):
+                url, digest, size = _WHEELS[key]
+                with TemporaryFile("w+b") as output:
+                    PublicTransport().fetch(url, output, size, operation)
+                    output.seek(0)
+                    checksum = sha256()
+                    while chunk := output.read(1024 * 1024):
+                        operation.check()
+                        checksum.update(chunk)
+                    if checksum.hexdigest() != digest:
+                        raise DictionaryError(
+                            ErrorKind.INTEGRITY, "SHA-256 компонента Sudachi не совпадает."
+                        )
+                    with ZipFile(output) as wheel:
+                        for member in wheel.infolist():
+                            operation.check()
+                            wheel.extract(member, stage)
+            operation.check()
+            backup = Path(temp) / "old"
+            if root.exists():
+                root.rename(backup)
+            try:
+                stage.rename(root)
+            except OSError:
+                if backup.exists():
+                    backup.rename(root)
+                raise
+    except OSError as error:
+        raise DictionaryError(
+            ErrorKind.STORAGE_UNAVAILABLE,
+            "Не удалось переустановить Sudachi. Перезапустите Anki и повторите.",
+            "sudachi",
+        ) from error
+
+
+def _load(root: Path) -> None:
+    for name in ("sudachipy", "sudachidict_core"):
+        existing = sys.modules.get(name)
+        if existing and not Path(existing.__file__ or "").is_relative_to(root):
+            raise DictionaryError(
+                ErrorKind.CONFLICT, "Другое дополнение уже загрузило Sudachi.", "sudachi"
+            )
+    sys.path.insert(0, str(root))
+    try:
+        for name in ("sudachipy", "sudachidict_core"):
+            import_module(name)
+    finally:
+        sys.path.remove(str(root))
+
+
+def analyze(
+    service: DictionaryService, args: dict[str, Any], operation: Operation
+) -> dict[str, Any]:
+    if not {"text"} <= args.keys() <= {"text", "unit", "reading", "pos", "sublemma"}:
+        raise ValueError("Проверьте параметры запроса.")
+    with _LOCK:
+        operation.check()
+        root = _root()
+        if not root.is_dir():
+            raise DictionaryError(
+                ErrorKind.STORAGE_UNAVAILABLE, "Установите компонент Sudachi.", "sudachi"
+            )
+        try:
+            _load(root)
+            from anki_toolkit.modules.frequency import Analyzer, Request
+
+            request = Request(**args)
+            with service.frequency_snapshot() as view:
+                result = Analyzer(view, operation, versions=_VERSIONS).analyze(request)
+                operation.check()
+                return asdict(result)
+        except (ImportError, OSError) as error:
+            raise DictionaryError(
+                ErrorKind.STORAGE_UNAVAILABLE,
+                "Не удалось загрузить Sudachi. Переустановите компонент.",
+                "sudachi",
+            ) from error

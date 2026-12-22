@@ -298,6 +298,26 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
         assert not dialog._busy("mutation")
         assert model.service.verify("jmdict").archive.sha256 != original
 
+        archive = tmp_path / "jpn.tsv"
+        archive.write_text("1\tjpn\t雪が降る。\n", encoding="utf-8")
+        model.service.import_archive(archive, source_id="tatoeba-jpn")
+        archive.write_text("2\tjpn\t雨が降る。\n", encoding="utf-8")
+        dialog._start(4, "mutation", lambda op: dialog._import(4, archive, None, op))
+        try:
+            origin = dispatch_until("confirmImport", 4)
+            assert origin == {"id": 4, "source": "jpn.tsv", "origin": True}
+            replies.clear()
+            decision = {"id": 4, "confirmed": True, "origin": True}
+            dialog._local("importDecision", decision)
+            replacement = dispatch_until("confirmImport", 4)
+            assert replacement == {"id": 4, "source": "tatoeba-jpn", "origin": False}
+            with pytest.raises(ValueError, match="Нет ожидающего подтверждения"):
+                dialog._local("importDecision", decision)
+            dialog._local("importDecision", {**decision, "origin": False})
+            assert dispatch_until("reply", 4)["ok"]
+        finally:
+            dialog._local("cancel", {"id": 4})
+
 
 def test_register_card_assets_and_live_config(
     dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -506,10 +526,21 @@ def test_import_tatoeba_uses_explicit_source_choice_from_window(
     dialog.locale = "ru"
     dialog.model = UiModel(tmp_path / "data")
 
+    def decline(event: str, data: dict) -> None:
+        assert event == "confirmImport"
+        assert data == {"id": 1, "source": path.name, "origin": True}
+        dialog._local("importDecision", {"id": 1, "origin": True, "confirmed": False})
+
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "mw",
+        SimpleNamespace(taskman=SimpleNamespace(run_on_main=lambda callback: callback())),
+        raising=False,
+    )
+    dialog._send = decline
     with pytest.raises(DictionaryError) as failure:
         dialog._import(1, path, None, Operation())
-    assert failure.value.kind == ErrorKind.INVALID_INPUT
-    assert "tatoeba-jpn" in failure.value.message
+    assert failure.value.kind == ErrorKind.CANCELLED
 
     picker = SimpleNamespace(getOpenFileName=lambda *args: (str(path), ""))
     monkeypatch.setattr(dialog_module._qt, "QFileDialog", picker, raising=False)
@@ -526,3 +557,57 @@ def test_import_tatoeba_uses_explicit_source_choice_from_window(
     assert source["license"] == "CC BY 2.0 FR"
     assert source["attribution"] == "Tatoeba contributors"
     assert dialog.model.service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+
+
+def test_note_types_and_rule_validation_use_the_active_collection(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    model = {
+        "id": 10,
+        "name": "Японский",
+        "flds": [
+            {"id": 101, "name": "Слово"},
+            {"id": 102, "name": "Чтение"},
+            {"id": 103, "name": "Частотность"},
+        ],
+    }
+    mw = SimpleNamespace(
+        col=SimpleNamespace(crt=123, models=SimpleNamespace(all=lambda: [model])),
+        pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
+    )
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    context = module._note_types()
+    (note_type,) = context["types"]
+    assert context == module._note_types()
+    assert note_type["model"] == "10"
+    assert note_type["fields"] == ["Слово", "Чтение", "Частотность"]
+    scope = context["collection"]
+    raw = {
+        "collection": scope,
+        "model": "10",
+        "name": "Японский",
+        "schema": note_type["schema"],
+        "source": "Слово",
+        "targets": ["Частотность"],
+        "prefix": "Частотность",
+    }
+    old = default_config()
+    saved = module.Config.from_mapping({"frequency": {"rules": [raw], "overwrite": True}})
+    module._validate_rules(old, saved)
+    module._validate_rules(saved, old)
+    unknown_rule = module.Config.from_mapping({"frequency": {"rules": [raw | {"model": "99"}]}})
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, unknown_rule)
+    foreign = module.Config.from_mapping(
+        {"frequency": {"rules": [raw | {"collection": "other-profile"}]}}
+    )
+    with pytest.raises(ValueError, match="другой коллекции"):
+        module._validate_rules(old, foreign)
+    renamed = module.Config.from_mapping({"frequency": {"rules": [raw | {"name": "Старое имя"}]}})
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, renamed)
+    model["flds"] = [{"id": 101, "name": "Слово"}, {"id": 103, "name": "Частотность"}]
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, saved)
+    module._validate_rules(saved, old)

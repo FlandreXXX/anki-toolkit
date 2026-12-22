@@ -11,6 +11,7 @@ from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import asdict
 from functools import partial
+from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -51,6 +52,9 @@ _BACKGROUND = {
     "personalExample": "entries",
     "existing": "entry",
     "analyze": "analysis",
+    "frequency": "analysis",
+    "morphology": "component",
+    "installMorphology": "mutation",
     "priority": "mutation",
     "saveEntry": "mutation",
     "removeEntry": "mutation",
@@ -251,6 +255,48 @@ def _failure(error: Exception) -> dict[str, Any]:
     }
 
 
+def _note_types() -> dict[str, Any]:
+    mw = _aqt.mw
+    col = mw.col
+    collection = sha256(f"{mw.pm.profileFolder()}|{col.crt}".encode()).hexdigest()
+    types = []
+    for model in col.models.all():
+        fields = [(field.get("id"), field["name"]) for field in model["flds"]]
+        schema = sha256(json.dumps(fields).encode()).hexdigest()
+        types.append(
+            {
+                "model": str(model["id"]),
+                "name": model["name"],
+                "schema": schema,
+                "fields": [name for _, name in fields],
+            }
+        )
+    return {"collection": collection, "types": types}
+
+
+def _validate_rules(old: Config, new: Config) -> None:
+    if old.frequency.rules == new.frequency.rules:
+        return
+    context = _note_types()
+    scope = context["collection"]
+    if [r for r in old.frequency.rules if r.collection != scope] != [
+        r for r in new.frequency.rules if r.collection != scope
+    ]:
+        raise ValueError("Нельзя менять правила другой коллекции.")
+    models = {m["model"]: m for m in context["types"]}
+    for rule in new.frequency.rules:
+        if rule in old.frequency.rules:
+            continue
+        model = models.get(rule.model)
+        if (
+            not model
+            or rule.name != model["name"]
+            or rule.schema != model["schema"]
+            or not {rule.source, *rule.targets} <= set(model["fields"])
+        ):
+            raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
+
+
 class ConfigDialog(_qt.QDialog):
     def __init__(
         self,
@@ -272,7 +318,7 @@ class ConfigDialog(_qt.QDialog):
         self.last_id = 0
         self.alive = True
         self.ready = False
-        self.import_confirmation: tuple[int, Future[bool]] | None = None
+        self.import_confirmation: tuple[int, bool, Future[bool]] | None = None
 
         self.setWindowTitle("Anki Toolkit")
         self.setMinimumSize(430, 390)
@@ -354,6 +400,7 @@ class ConfigDialog(_qt.QDialog):
                     or action
                     in {
                         "initialize",
+                        "noteTypes",
                         "saveConfig",
                         "segment",
                         "claimCheck",
@@ -412,6 +459,8 @@ class ConfigDialog(_qt.QDialog):
                     "version": __version__,
                     "directory": str(self.path),
                 }
+            case "noteTypes":
+                return _note_types()
             case "saveConfig":
                 return self._save_config(args)
             case "segment":
@@ -439,6 +488,7 @@ class ConfigDialog(_qt.QDialog):
         if not isinstance(data, dict):
             raise ValueError("Не переданы параметры конфигурации.")
         config = Config.from_mapping(data)
+        _validate_rules(self.config, config)
         if config.dictionaries.data_dir != self.config.dictionaries.data_dir:
             raise ValueError("Каталог словарей нельзя менять из черновика оформления.")
         manager = _aqt.mw.addonManager
@@ -457,7 +507,7 @@ class ConfigDialog(_qt.QDialog):
         pending = self.import_confirmation
         if type(rid) is not int or type(answer) is not bool:
             raise ValueError("Недопустимое подтверждение импорта.")
-        if pending is None or pending[0] != rid:
+        if pending is None or pending[0] != rid or pending[1] is not args.get("origin", False):
             raise ValueError("Нет ожидающего подтверждения импорта.")
         self._dismiss_import(answer)
 
@@ -569,21 +619,21 @@ class ConfigDialog(_qt.QDialog):
 
     def _dismiss_import(self, answer: bool = False) -> None:
         if self.import_confirmation is not None:
-            _, pending = self.import_confirmation
+            _, _, pending = self.import_confirmation
             self.import_confirmation = None
             pending.set_result(answer)
 
     def _import(self, rid: int, path: Path, identifier: str | None, operation: Operation) -> Any:
-        def confirm(replacement: str) -> bool:
+        def confirm(source: str, *, origin: bool = False) -> bool:
             pending: Future[bool] = Future()
 
             def ask() -> None:
                 if not self.alive or (operation.cancelled and operation.cancelled()):
                     pending.set_result(False)
                     return
-                self.import_confirmation = rid, pending
+                self.import_confirmation = rid, origin, pending
                 try:
-                    self._send("confirmImport", {"id": rid, "source": replacement})
+                    self._send("confirmImport", {"id": rid, "source": source, "origin": origin})
                 except Exception as error:
                     self.import_confirmation = None
                     pending.set_exception(error)
@@ -592,7 +642,11 @@ class ConfigDialog(_qt.QDialog):
             return _answer(pending, operation)
 
         result = self.model.service.import_archive(
-            path, source_id=identifier, confirm_replace=confirm, operation=operation
+            path,
+            source_id=identifier,
+            confirm_replace=confirm,
+            confirm_origin=lambda: confirm(path.name, origin=True),
+            operation=operation,
         )
         self.model.invalidate_entries()
         return asdict(result)

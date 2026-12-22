@@ -163,15 +163,18 @@
             <tr class="bg-card text-muted-foreground text-left text-[12px] uppercase tracking-wide">
               <th class="w-[30%] px-3 py-2 font-medium">{t('spelling')}</th>
               <th class="px-2 py-2 font-medium">{t('readingPitch')}</th>
+              <th class="w-[23%] px-1 py-2 text-center font-medium wrap-anywhere">{t('frequency')}</th>
               <th class="w-[72px] px-2 py-2"><span class="sr-only">{t('actions')}</span></th>
             </tr>
           </thead>
           <tbody>
-            {#each result.entries as row (JSON.stringify([row.entry.term, row.entry.reading]))}
+            {#each result.entries as row (JSON.stringify(row.entry))}
               <tr class="border-border hover:bg-accent/40 border-t align-middle">
                 <td class="px-3 py-1 wrap-anywhere">
                   <div class="word-pair flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                     <strong class="text-[16px] font-semibold" lang="ja">{row.entry.term}</strong>
+                    {#if row.entry.unit === 'expression'}<small class="text-meta">{t('exprUnit')}</small>{/if}
+                    {#if row.entry.pos || row.entry.sublemma}<small class="text-meta">{[row.entry.pos, row.entry.sublemma].filter(Boolean).join(' · ')}</small>{/if}
                   </div>
                 </td>
                 <td class="px-2 py-1">
@@ -187,7 +190,7 @@
                         label={row.entry.reading}
                       />
                     {:else}
-                      <span class="wrap-anywhere text-[14px]" lang="ja">{row.entry.reading}</span>
+                      <span class="wrap-anywhere text-[14px]">{row.entry.reading} <span class="text-meta">{t('noAccent')}</span></span>
                     {/if}
                     {#if row.entry.positions.length > 1}
                       <span class="bg-muted text-muted-foreground flex-none rounded-full px-1.5 py-0.5 text-[11px] tabular-nums">
@@ -196,6 +199,7 @@
                     {/if}
                   </div>
                 </td>
+                <td class="text-center tabular-nums"><span class={row.entry.frequency == null ? "text-muted-foreground" : "bg-selected text-primary rounded-full px-2 py-1 font-medium"}>{row.entry.frequency ?? "—"}</span></td>
                 <td class="px-2 py-2">
                   <div class="flex items-center justify-end">
                     <Button variant="ghost" size="icon-sm" aria-label={t('editEntry', { term: row.entry.term, reading: row.entry.reading })}
