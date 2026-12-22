@@ -42,7 +42,7 @@ dev = [
 ]
 visual = [
     "pillow>=13.0.0,<14",
-    "playwright==1.66.0",
+    "playwright==1.66.1",
 ]
 
 [tool.hatch.version]
