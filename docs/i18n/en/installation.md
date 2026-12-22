@@ -1,6 +1,6 @@
 # Installation and first run
 
-[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/b9ce18136e2a19bcc56002f29a593d19a9711edb/docs/installation.md)
+[Русский оригинал](../../installation.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/c090fe67b554d0ba77416b6fbfb07626d5ee3a94/docs/installation.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -71,7 +71,7 @@ You can activate this environment or run its executable directly. For a reproduc
 
 For written and spoken language, as well as expressions, open Dictionaries and click Install next to BCCWJ1 SUW or CEJC SUW: the add-on downloads a pinned revision from the publisher's official server and verifies SHA-256. For Tatoeba, the Install button downloads the current official export: origin is confirmed by the official address, the structure is validated, and SHA-256 is stored as the snapshot revision; keep the original file for reproducibility. Alternatively, download and unpack the [tables](frequency.md) in advance and import them with the file-selection button or with the `anki-toolkit dictionary import PATH --data-dir DIRECTORY` command. For a local Japanese Tatoeba export, explicitly confirm the origin: specify `tatoeba-jpn` in Import with a custom ID in Anki or pass `--id tatoeba-jpn` in the CLI. The data is available through `dictionary frequency` and the [manual check](frequency-analysis.md#manual-check-in-anki). These tables are not required for pitch accent analysis.
 
-For analysis in the Anki window, open Tools → Word frequency and click Install Sudachi. The component is downloaded from PyPI into the add-on's `user_files`, does not require an external Python or `pip`, and works offline after installation. In the CLI, the same versions are installed with the `frequency` group.
+For analysis in the Anki window, open Tools → Word frequency and click Install Sudachi. The component is downloaded from PyPI into the add-on's `user_files`, does not require an external Python or `pip`, and works offline after installation. In the CLI, the same versions are installed with the `frequency` extra (`uv sync --locked --extra frequency`).
 
 ## First CLI analysis
 

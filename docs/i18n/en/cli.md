@@ -1,6 +1,6 @@
 # CLI reference
 
-[Русский оригинал](../../cli.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/b9ce18136e2a19bcc56002f29a593d19a9711edb/docs/cli.md)
+[Русский оригинал](../../cli.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/c090fe67b554d0ba77416b6fbfb07626d5ee3a94/docs/cli.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -10,7 +10,7 @@ Use the installed command `anki-toolkit` or `python -m anki_toolkit`. From the r
 
 ## Frequency scoring
 
-Install the optional `frequency` group as described in the [analysis guide](frequency-analysis.md). The command accepts Japanese text, `--unit auto|word|expression`, and, for words, `--reading`, `--pos`, and `--sublemma`. The common options below apply.
+Install the optional `frequency` extra with `--extra frequency` as described in the [analysis guide](frequency-analysis.md). The command accepts Japanese text, `--unit auto|word|expression`, and, for words, `--reading`, `--pos`, and `--sublemma`. The common options below apply.
 
 ```console
 anki-toolkit frequency 食べた --json
