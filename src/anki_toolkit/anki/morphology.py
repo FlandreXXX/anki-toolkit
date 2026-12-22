@@ -101,6 +101,34 @@ def _discard(path: Path) -> None:
         _LOG.exception("Не удалось удалить временный каталог Sudachi %s.", path)
 
 
+def _fail(error: OSError) -> None:
+    raise error
+
+
+def _files(stage: Path) -> list[tuple[Path, Path]]:
+    files = []
+    for directory, _, names in os.walk(stage, onerror=_fail):
+        for name in names:
+            path = Path(directory) / name
+            if path.is_file():
+                files.append((path, path.relative_to(stage)))
+    return files
+
+
+def _move_file(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(target)
+
+
+def _publish_files(stage: Path, root: Path, operation: Operation) -> None:
+    for path, relative in _files(stage):
+        operation.check()
+        if relative != _DICTIONARY:
+            _move_file(path, root / relative)
+    operation.check()
+    _move_file(stage / _DICTIONARY, root / _DICTIONARY)
+
+
 def _publish(stage: Path, root: Path, operation: Operation) -> None:
     try:
         stage.rename(root)
@@ -110,26 +138,7 @@ def _publish(stage: Path, root: Path, operation: Operation) -> None:
         # Windows может запрещать перенос каталога. Готовность публикуем последним файлом.
         root.mkdir()
         try:
-
-            def fail(error: OSError) -> None:
-                raise error
-
-            files = []
-            for directory, _, names in os.walk(stage, onerror=fail):
-                for name in names:
-                    path = Path(directory) / name
-                    if path.is_file():
-                        files.append((path, path.relative_to(stage)))
-            for path, relative in files:
-                operation.check()
-                if relative != _DICTIONARY:
-                    target = root / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    path.rename(target)
-            operation.check()
-            target = root / _DICTIONARY
-            target.parent.mkdir(parents=True, exist_ok=True)
-            (stage / _DICTIONARY).rename(target)
+            _publish_files(stage, root, operation)
         except BaseException:
             _discard(root)
             raise

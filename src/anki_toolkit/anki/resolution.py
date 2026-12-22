@@ -71,6 +71,19 @@ def meanings(view: Any, identity: dict[str, Any]) -> list[str]:
     return list(values)
 
 
+def _candidate_choice(analyzer: Any, result: Any, candidate: Any) -> tuple:
+    chosen = analyzer.candidate(result, candidate)
+    if chosen.status == "personal" and chosen.identity is not None:
+        return asdict(chosen.identity), chosen.score, None, chosen.status
+    matched = chosen.identity == candidate
+    return (
+        asdict(candidate),
+        chosen.score if matched else None,
+        chosen.preliminary if matched else None,
+        chosen.status,
+    )
+
+
 def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
     from anki_toolkit.modules.frequency import Request
 
@@ -82,18 +95,10 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
             or [asdict(i) for i in result.candidates] != answer["candidates"]
         ):
             raise ValueError(STALE)
-        for candidate in dict.fromkeys(result.candidates):
-            chosen = analyzer.candidate(result, candidate)
-            if chosen.status == "personal" and chosen.identity is not None:
-                identity = asdict(chosen.identity)
-                score = chosen.score
-                preliminary = None
-            else:
-                identity = asdict(candidate)
-                matched = chosen.identity == candidate
-                score = chosen.score if matched else None
-                preliminary = chosen.preliminary if matched else None
-            items.append((identity, score, preliminary, chosen.status))
+        items.extend(
+            _candidate_choice(analyzer, result, candidate)
+            for candidate in dict.fromkeys(result.candidates)
+        )
     else:
         items.append(
             (
@@ -320,7 +325,7 @@ def _write_batch(
                 f"SELECT id FROM notes WHERE id IN ({placeholders}) AND outcome='written'",
                 [n.id for n in notes],
             ).fetchall()
-            finished.update({nid: "written" for (nid,) in written})
+            finished.update(dict.fromkeys((row[0] for row in written), "written"))
             raise
         finished.update({n.id: "written" for n in notes})
     for nid, outcome in outcomes.items():
