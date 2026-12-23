@@ -115,7 +115,7 @@
   "futureNotes": {"ru":"Массовая обработка пока недоступна. Настройки можно сохранить.","en":"Bulk processing is not available yet. You can save the settings.","zh-Hans":"批量处理尚不可用。可保存设置。"},
   "staleRule": {"ru":"Тип или поля изменились. Проверьте правило.","en":"Note type or fields changed. Review the rule.","zh-Hans":"笔记类型或字段已更改。请检查规则。"},
   "emptyRules": {"ru":"Добавьте тип заметки и выберите поля для частотности.","en":"Add a note type and select its frequency fields.","zh-Hans":"请添加笔记类型并选择词频字段。"},
-  "ruleHint": {"ru":"Поле с японским словом или выражением.","en":"The field containing a Japanese word or expression.","zh-Hans":"包含日语单词或表达的字段。"},
+  "ruleHint": {"ru":"Поле с японским словом или выражением.","en":"Japanese word or expression.","zh-Hans":"包含日语单词或表达的字段。"},
   "saveRuleHint": {"ru":"Выберите поля или задайте префикс тега без пробелов.","en":"Select fields or enter a tag prefix without spaces.","zh-Hans":"请选择字段或输入不含空格的标签前缀。"},
   "about": {"ru":"О дополнении","en":"About","zh-Hans":"关于插件"},
   "aboutIntro": {"ru":"Сведения о продукте и окружении.","en":"Product and environment details.","zh-Hans":"产品及运行环境信息。"},
