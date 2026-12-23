@@ -11,9 +11,9 @@ export function discardReviewDrafts(confirm: () => boolean): boolean {
 }
 
 export function closeDescription(drafts: boolean, editorDirty: boolean, dirty: boolean): string {
-  return [
+  return t('closeLoss') + '\n• ' + [
     dirty ? t('loseChanges') : '',
     editorDirty ? t('loseEntry') : '',
     drafts ? t('reviewLose') : '',
-  ].filter(Boolean).join(' ') || t('loseChanges');
+  ].filter(Boolean).join('\n• ');
 }

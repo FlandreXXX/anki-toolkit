@@ -58,10 +58,10 @@ assert.equal(reviewState.discardReviewDrafts(() => false), false);
 assert.deepEqual(Object.keys(reviewState.review.drafts), ['1']);
 assert.equal(reviewState.discardReviewDrafts(() => true), true);
 assert.deepEqual(reviewState.review.drafts, {});
-assert.equal(reviewState.closeDescription(true, false, false), 'Unsaved decisions will be lost.');
+assert.equal(reviewState.closeDescription(true, false, false), 'Unsaved changes will be lost\n• Review decisions');
 assert.equal(
   reviewState.closeDescription(true, true, true),
-  'Unsaved changes will be lost. The unsaved entry will be lost. Unsaved decisions will be lost.',
+  'Unsaved changes will be lost\n• Settings\n• User dictionary\n• Review decisions',
 );
 reviewState.review.drafts = {1: {}};
 let prompts = 0;
@@ -158,15 +158,20 @@ const row = {id:123, category:'ambiguous', source:'今日', context:'説明', de
   fields:[{name:'順位',value:'19',filled:true}],prefix:'F',tags:['F::19'],overwrite:false,
   choices:[{id:'one',score:0,meanings:['today']},{id:'two',preliminary:12,meanings:[]},
     {id:'three',meanings:[],identity:{unit:'word',origin:'user',lemma:'今日'}}]};
-reply(queue.task,{ok:true,value:{cases:[row],next:null,stale:[],summary}});
+reply(queue.task,{ok:true,value:{cases:[row],next:null,stale:[],summary,jmdict:true,matched:1}});
 const [item] = (await page).cases;
 assert.equal(item.options[0].value,'0');
+assert.equal(item.options[1].value,'12');
+assert.equal(item.options[1].caption,'Preliminary');
+assert.equal(item.options[1].description,'No definition found');
+assert.equal(item.options[2].caption,'Enter manually');
 assert.equal(item.choose('one','',false).decision,undefined);
 assert.deepEqual(item.choose('one','',true).decision,{option:'one',action:'select',id:123,replace:true});
 assert.equal(item.choose('two','',true).decision.action,'accept');
 for (const input of ['','-1','1.5','101','true']) assert.equal(item.choose('three',input,true).decision,undefined);
 const manual = item.choose('three','0',true);
 assert.equal(manual.replacements,2);
+assert.equal(manual.preview, 'Field 順位 19 → 0 · Tag F::19 → F::0');
 assert.equal(manual.decision.value,0);
 const applying = queue.apply([manual.decision]);
 assert.deepEqual(JSON.parse(commands.at(-1).slice('anki-toolkit:'.length)).args,
@@ -208,6 +213,8 @@ reply(queue.task, {ok: true, value: {
 }});
 const more = await secondLoad;
 assert.deepEqual(more.stale, [9]);
+assert.match(more.hint, /JMdict/);
+assert.equal(more.cases[0].options[0].description, '');
 assert.equal(more.cases.length, 9);
 for (const missingCase of more.cases.slice(0, statuses.length)) {
   assert.ok(missingCase.reason);
@@ -229,7 +236,7 @@ assert.ok(protectedCase.current.includes('A · 0'));
 assert.ok(protectedCase.current.includes('старый'));
 const kept = protectedCase.choose('s', '', false);
 assert.equal(kept.decision, undefined);
-assert.equal(kept.preview, 'B → 0 · C → 0');
+assert.equal(kept.preview, 'Field A = 0 · Field B 5 → 0 · Field C → 0');
 assert.equal(kept.replacements, 1);
 assert.equal(kept.change, true);
 assert.deepEqual(protectedCase.choose('s', '', true).decision, {
@@ -240,17 +247,17 @@ assert.equal(expressionCase.options[0].title, 'いぬ · 犬');
 assert.equal(expressionCase.options[0].description, 'dog');
 assert.equal(expressionCase.options[0].input, undefined);
 assert.ok(expressionCase.options[0].info.includes(' · '));
-assert.ok(expressionCase.context.includes(' · '));
+assert.equal(expressionCase.contextField, '例');
 const accepted = expressionCase.choose('p', '', true);
 assert.equal(accepted.decision.action, 'accept');
-assert.equal(accepted.preview, 'A → 12 · F::12');
+assert.equal(accepted.preview, 'Field A 0 → 12 · Tag F::0 → F::12');
 assert.equal(accepted.replacements, 2);
 assert.equal(accepted.protected, false);
 const sameCase = more.cases[8];
 assert.equal(sameCase.keep, true);
 const unchanged = sameCase.choose('same', '', false);
 assert.ok(unchanged.preview.length > 0);
-assert.notEqual(unchanged.preview, 'A → 12 · F::12');
+assert.notEqual(unchanged.preview, 'Field A 0 → 12 · Tag F::0 → F::12');
 assert.equal(unchanged.change, false);
 assert.equal(unchanged.replacements, 0);
 assert.equal(unchanged.decision.action, 'select');

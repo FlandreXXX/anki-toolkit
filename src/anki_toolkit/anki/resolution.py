@@ -222,6 +222,9 @@ def page(
     return {
         "summary": plan.summary(),
         "cases": cases,
+        "jmdict": analyzer.view.has_jmdict,
+        "matched": plan.counts[category or "review"]
+        - (plan.counts["unsafe"] if category == "protected" else 0),
         "stale": stale,
         "next": rows[7][0] if len(rows) > 8 else None,
     }

@@ -557,7 +557,7 @@
 {/if}
 
 {#if confirmation === 'close'}
-  <Confirm title={t('closeTitle')} label={t('close')}
+  <Confirm title={t('closeTitle')} label={t(operation ? 'close' : 'closeDiscard')} cancel={t('closeContinue')}
     description={operation
       ? operation.cancellable
         ? t('closePending')

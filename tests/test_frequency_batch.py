@@ -328,6 +328,8 @@ def test_partial_review(plan, queue):
     plan.state = "filled"
     page = resolution.page(plan, Mock(), 0, "", Operation())
     assert page["next"] == 507
+    assert page["matched"] == 19
+    assert resolution.page(plan, Mock(), 0, "protected", Operation())["matched"] == 0
     rows = page["cases"]
     assert rows[0]["detail"] == "Кот"
     assert plan.counts["review"] == 19

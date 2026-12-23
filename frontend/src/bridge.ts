@@ -110,7 +110,7 @@ export type BatchPage = Batch & {
   rows: BatchNoteResult[];
 };
 type Contract = {
-  reviewPage: [{id:string; after:number; category:string}, {summary:Batch; cases:Conflict[]; stale:number[]; next:number|null}];
+  reviewPage: [{id:string; after:number; category:string}, {summary:Batch; cases:Conflict[]; matched:number; jmdict:boolean; stale:number[]; next:number|null}];
   reviewEdit: [{id:string; note:number}, null];
   reviewApply: [{id:string; confirmed:true; actions:import('./resolution').Decision[]},
     {summary:Batch; finished:Record<string,string>; state:string}];
@@ -161,7 +161,7 @@ export class BridgeError extends Error {
 
 let sequence = 0;
 let savedFrequency: string | null = null;
-const MAX_COMMAND = 256_000;
+export const MAX_COMMAND = 256_000;
 const pending = new Map<number, (reply: Reply) => void>();
 window.addEventListener('anki-toolkit:reply', (event) => {
   const reply = (event as CustomEvent<Reply & { id: number }>).detail;

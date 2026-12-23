@@ -459,9 +459,14 @@ class FrequencySnapshot:
                 yield _observations(self._db, corpus, self.sources.get(name), term_key(term), False)
         self.check_active()
 
+    @property
+    def has_jmdict(self) -> bool:
+        self.check_active()
+        return any(i.source.format == "jmdict" for i in self.sources.values())
+
     def lexical(self, term: str) -> Iterator[LexicalEntry]:
         self.check_active()
-        if self._db is not None and any(i.source.format == "jmdict" for i in self.sources.values()):
+        if self._db is not None and self.has_jmdict:
             matches = storage.lexical_matches(self._db, term_key(term))
             while True:
                 self.check_active()

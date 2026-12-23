@@ -1,4 +1,4 @@
-import { call, requestFits, start, type Batch, type Conflict } from './bridge';
+import { MAX_COMMAND, call, requestFits, start, type Batch, type Conflict } from './bridge';
 import { t } from './lib/i18n';
 import type { Case, Draft, Option, Queue } from './resolution';
 
@@ -27,7 +27,7 @@ function categoryReason(row: Conflict): string {
 
 function contextLabel(row: Conflict): string {
   if (!row.context) return t('reviewNoField');
-  return row.context + ' · ' + (row.detail || t('reviewEmptyField'));
+  return row.detail || t('reviewEmptyField');
 }
 
 function choiceTitle(item: Choice, source: string): string {
@@ -44,19 +44,23 @@ function choiceInfo(identity: Choice['identity']): string {
 
 function choiceValue(item: Choice): string {
   if (item.score != null) return String(item.score);
-  if (item.preliminary != null) return t('reviewEstimate', { value: item.preliminary });
+  if (item.preliminary != null) return String(item.preliminary);
   return t('reviewMissing');
 }
 
-function choiceOption(row: Conflict, item: Choice): Option {
+function choiceOption(row: Conflict, item: Choice, jmdict: boolean): Option {
+  const manual = item.score == null && item.preliminary == null;
+  const caption = manual ? t('reviewManual') : undefined;
   return {
     id: item.id,
     title: choiceTitle(item, row.source),
-    description: item.meanings.join(' / '),
+    description: item.meanings.join(' / ') || (jmdict ? t('reviewNoMeaning') : ''),
+    caption: item.preliminary != null ? t('reviewEstimate') : caption,
+    invalid: t('reviewInvalid'),
     info: choiceInfo(item.identity),
     value: choiceValue(item),
     tone: item.score != null ? 'success' : 'muted',
-    input: item.score == null && item.preliminary == null ? t('freqRange') : undefined,
+    input: manual ? t('freqRange') : undefined,
   };
 }
 
@@ -81,10 +85,18 @@ function fillDraft(
   const manual = item.score == null && item.preliminary == null;
   const prefix = row.prefix;
   const tag = Boolean(prefix) && (row.tags.length !== 1 || Number(row.tags[0].split('::').at(-1)) !== value);
-  const targets = row.fields.filter(f => f.value !== String(value)).map(f => f.name + ' → ' + value);
-  if (prefix && tag) targets.push(prefix + '::' + value);
-  draft.preview = targets.join(' · ') || t('reviewKeep');
-  draft.change = targets.length > 0;
+  const targets = row.fields.map(f => {
+    const before = f.filled ? f.value : '';
+    const action = f.value === String(value) ? '= ' + value : before + ' → ' + value;
+    return t('reviewTarget') + ' ' + f.name + ' ' + action.trim();
+  });
+  if (prefix) {
+    const before = row.tags.join(', ');
+    const action = tag ? (before ? before + ' → ' : '+ ') + prefix + '::' + value : '= ' + before;
+    targets.push(t('tag') + ' ' + action);
+  }
+  draft.preview = targets.join(' · ');
+  draft.change = tag || row.fields.some(f => f.value !== String(value));
   draft.replacements = values.filter(f => f.value !== String(value)).length + Number(Boolean(tag && row.tags.length));
   draft.protected = draft.replacements > 0 && !row.overwrite;
   if (draft.protected && !replace) return draft;
@@ -101,17 +113,18 @@ function fillDraft(
   return draft;
 }
 
-function conflict(row: Conflict): Case {
+function conflict(row: Conflict, jmdict: boolean): Case {
   const values = row.fields.filter(f => f.filled);
   return {
     id: row.id,
     title: row.source,
     reason: categoryReason(row),
     context: contextLabel(row),
+    contextField: row.context ?? undefined,
     detail: row.model + ' · ' + row.id,
     keep: Boolean(values.length || row.tags.length),
-    current: [...row.fields.map(f => f.name + ' · ' + (f.value || '—')), ...row.tags].join(' · '),
-    options: row.choices.map(item => choiceOption(row, item)),
+    current: [...values.map(f => t('reviewTarget') + ' ' + f.name + ' · ' + f.value), ...row.tags.map(tag => t('tag') + ' · ' + tag)].join(' · '),
+    options: row.choices.map(item => choiceOption(row, item, jmdict)),
     choose(option, input, replace) {
       const draft: Draft = {
         option,
@@ -139,12 +152,19 @@ export function frequencyQueue(plan: Batch, update: (result: Batch) => void): Qu
     title: t('freqTitle'),
     total: plan.counts.review ?? 0,
     filters: categories(),
+    limit: t('reviewLimit', { limit: MAX_COMMAND }),
     async load(after, category) {
       const request = start('reviewPage', { id, after, category });
       task = request.id;
       const result = await request.result;
       update(result.summary);
-      return { cases: result.cases.map(conflict), next: result.next, stale: result.stale };
+      return {
+        cases: result.cases.map(row => conflict(row, result.jmdict)),
+        hint: result.jmdict ? undefined : t('reviewDictionary'),
+        matched: result.matched,
+        pages: Math.ceil(result.matched / 8),
+        next: result.next, stale: result.stale,
+      };
     },
     async apply(actions) {
       const request = start('reviewApply', { id, actions, confirmed: true });

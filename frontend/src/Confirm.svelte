@@ -7,10 +7,11 @@
   } from '$lib/components/ui/alert-dialog/index.js';
   import { buttonVariants } from '$lib/components/ui/button/index.js';
 
-  let { title, description, label = t('confirm'), onAnswer }: {
+  let { title, description, label = t('confirm'), cancel = t('cancel'), onAnswer }: {
     title: string;
     description: string;
     label?: string;
+    cancel?: string;
     onAnswer: (confirmed: boolean) => void;
   } = $props();
 
@@ -33,10 +34,10 @@
   <AlertDialogContent>
     <AlertDialogHeader class="min-h-0 overflow-y-auto wrap-anywhere" tabindex={0}>
       <AlertDialogTitle>{title}</AlertDialogTitle>
-      <AlertDialogDescription class="text-[13px]">{description}</AlertDialogDescription>
+      <AlertDialogDescription class="whitespace-pre-line text-[13px]">{description}</AlertDialogDescription>
     </AlertDialogHeader>
     <AlertDialogFooter class="shrink-0">
-      <button class={buttonVariants({ variant: 'outline', size: 'sm' })} onclick={() => onAnswer(false)}>{t('cancel')}</button>
+      <button class={buttonVariants({ variant: 'outline', size: 'sm' })} onclick={() => onAnswer(false)}>{cancel}</button>
       <button class={buttonVariants({ variant: 'default', size: 'sm' })} onclick={() => onAnswer(true)}>{label}</button>
     </AlertDialogFooter>
   </AlertDialogContent>
