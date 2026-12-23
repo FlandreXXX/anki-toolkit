@@ -565,6 +565,168 @@ def test_broad_corpus_pos_reaches_full_pos_candidates(
         assert missing.status == "not_listed"
 
 
+@pytest.mark.parametrize(
+    ("canonical", "aliases"),
+    (
+        ("名詞", ("名詞", "noun", "существительное", "имя существительное", "名词")),
+        (
+            "名詞-数詞",
+            ("数詞", "numeral", "числительное", "имя числительное", "数词"),
+        ),
+        ("代名詞", ("代名詞", "pronoun", "местоимение", "代词", "代名词")),
+        (
+            "形状詞",
+            (
+                "形状詞",
+                "形容動詞",
+                "形容动词",
+                "形状词",
+                "(な) прилагательное",
+                "な-прилагательное",
+                "на-прилагательное",
+                "полуприлагательное",
+                "adjectival",
+                "adjectival noun",
+                "na-adjective",
+                "(na) adjective",
+                "な形容詞",
+                "ナ形容詞",
+                "な形容词",
+                "(な)形容词",
+            ),
+        ),
+        (
+            "形容詞",
+            (
+                "形容詞",
+                "adjective",
+                "прилагательное",
+                "имя прилагательное",
+                "(い) прилагательное",
+                "い-прилагательное",
+                "i-adjective",
+                "(i) adjective",
+                "(い) adjective",
+                "い形容詞",
+                "い形容词",
+                "(い)形容词",
+                "形容词",
+            ),
+        ),
+        (
+            "連体詞",
+            (
+                "連体詞",
+                "連體詞",
+                "连体词",
+                "adnominal",
+                "adnominal adjective",
+                "адноминальное прилагательное",
+            ),
+        ),
+        ("副詞", ("副詞", "adverb", "наречие", "副词")),
+        (
+            "接続詞",
+            ("接続詞", "conjunction", "союз", "连词", "接续词"),
+        ),
+        (
+            "感動詞",
+            ("感動詞", "間投詞", "interjection", "междометие", "感叹词", "感动词"),
+        ),
+        ("動詞", ("動詞", "verb", "глагол", "动词")),
+        (
+            "助動詞",
+            (
+                "助動詞",
+                "auxiliary verb",
+                "auxiliary",
+                "вспомогательный глагол",
+                "助动词",
+            ),
+        ),
+        ("助詞", ("助詞", "particle", "частица", "助词")),
+        (
+            "接頭辞",
+            (
+                "接頭辞",
+                "接頭詞",
+                "接頭語",
+                "prefix",
+                "приставка",
+                "префикс",
+                "接头词",
+                "前缀",
+            ),
+        ),
+        (
+            "接尾辞",
+            (
+                "接尾辞",
+                "接尾詞",
+                "接尾語",
+                "suffix",
+                "суффикс",
+                "接尾词",
+                "后缀",
+            ),
+        ),
+        (
+            "補助記号",
+            (
+                "補助記号",
+                "辅助符号",
+                "supplementary symbol",
+                "дополнительный знак",
+                "знак препинания",
+            ),
+        ),
+        (
+            "記号",
+            ("記号", "記號", "符号", "记号", "symbol", "sign", "символ", "знак"),
+        ),
+        ("空白", ("空白", "whitespace", "space", "blank", "пробел", "空格")),
+        (
+            "連語",
+            ("連語", "phrase", "collocation", "словосочетание", "词组"),
+        ),
+    ),
+)
+def test_localized_pos_aliases(canonical: str, aliases: tuple[str, ...]) -> None:
+    for alias in aliases:
+        assert Request("語", pos=alias).pos == canonical
+
+
+def test_localized_pos_subtype_is_preserved() -> None:
+    assert Request("語", pos="形容動詞-一般").pos == "形状詞-一般"
+    assert Request("語", pos="(な) прилагательное-一般").pos == "形状詞-一般"
+    assert Request("語", pos="i-adjective-一般").pos == "形容詞-一般"
+    assert Request("語", pos="名詞-普通名詞-一般").pos == "名詞-普通名詞-一般"
+
+
+def test_localized_pos_reaches_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    written = "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t900\t\t2\t0\t\n"
+    spoken = "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t101\t\t1\t101\t\n2\t\t\t\t\t\t899\t\t2\t0\t\n"
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for pos in (
+            "(な) прилагательное",
+            "な-прилагательное",
+            "形容動詞",
+            "形状詞",
+            "na-adjective",
+            "(na) adjective",
+            "(な)形容词",
+            "形容动词",
+        ):
+            result = analyzer.analyze(Request("奇麗", reading="きれい", pos=pos))
+            assert result.status == "complete"
+            assert result.score == 100
+            assert result.identity
+            assert result.identity.pos == "形状詞-一般"
+
+
 def test_sense_overlap_does_not_merge_transitively(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     article = (
         "<entry><ent_seq>93</ent_seq>"

@@ -21,10 +21,11 @@ export function show(name) {
     window.loadCount=0;
     const queue={
       session:'text',title:'Spelling',total:5,filters:{},cancel:()=>{},fits:()=>!window.blockFits,
+      async edit(id) { window.edited=id; },
       async load() {
         window.loadCount++;
         return {next:null,stale:[],cases:[1,2].map(id=>({
-          id,title:'Title '+id,reason:'Spelling',context:'English',detail:'',current:'',keep:false,
+          id,title:'Title '+id,reason:'Spelling',current:'',keep:false,
           options:['color','colour'].map(title=>({id:title,title})),
           choose:option=>({option,preview:option,change:true,replacements:0,decision:{id,action:'select',option,replace:false}})
         }))};

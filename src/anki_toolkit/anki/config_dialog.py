@@ -227,6 +227,7 @@ def register(module: str) -> None:
             if config is None:
                 return
             active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
+            active.setWindowModality(_qt.Qt.WindowModality.WindowModal)
         try:
             active.exec()
         finally:
@@ -535,37 +536,14 @@ class ConfigDialog(_qt.QDialog):
         if not self.alive or self.plan is not plan:
             return
         try:
-            try:
-                self._check_plan(plan)
-                resolution.row_for(plan, nid)
-                note = plan.col.get_note(nid)
-            except Exception:
-                _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
-                return
-            module = import_module("aqt.editor")
-
-            class NoteDialog(_qt.QDialog):
-                def reject(self):
-                    editor.call_after_note_saved(self.accept)
-
-            window = NoteDialog(self)
-            window.setWindowTitle(f"{note.note_type()['name']} · {nid}")
-            window.resize(760, 560)
-            layout = _qt.QVBoxLayout(window)
-            area = _qt.QWidget(window)
-            layout.addWidget(area)
-            editor = module.Editor(_aqt.mw, area, window, editor_mode=module.EditorMode.BROWSER)
-            buttons = _qt.QDialogButtonBox(_qt.QDialogButtonBox.StandardButton.Close)
-            buttons.rejected.connect(window.reject)
-            layout.addWidget(buttons)
-            try:
-                editor.set_note(note)
-                window.exec()
-            finally:
-                editor.cleanup()
-                window.deleteLater()
-        finally:
-            self._send("reviewChanged", {"id": plan.id})
+            self._check_plan(plan)
+            resolution.row_for(plan, nid)
+            note = plan.col.get_note(nid)
+            card = next(iter(note.cards()), None)
+        except Exception:
+            _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
+            return
+        _aqt.dialogs.open("Browser", _aqt.mw, card=card, search=(f"nid:{nid}",))
 
     def _review_mode(self, current: batch.Plan, action: str, args: dict[str, Any]) -> str:
         if current.state == "scanning":

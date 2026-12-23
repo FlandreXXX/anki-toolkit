@@ -186,10 +186,8 @@
           <div class="flex flex-wrap items-center gap-x-2">
             <h3 class="text-lg font-semibold">{item.title}</h3>
             <span>{item.reason}</span>
-            <span class="text-meta ml-auto min-w-0 max-w-[32%] text-right">{item.detail}</span>
-            {#if queue.edit}<Button size="sm" variant="ghost" data-edit onclick={()=>queue.edit?.(item.id).catch(e=>error=message(e))}>{t('reviewEdit')}</Button>{/if}
+            {#if queue.edit}<Button class="ml-auto" size="sm" variant="ghost" data-edit onclick={()=>queue.edit?.(item.id).catch(e=>error=message(e))}>{t('reviewEdit')}</Button>{/if}
           </div>
-          <p class="whitespace-pre-wrap"><span class="text-meta mr-2">{t('reviewContext')}{#if item.contextField}{' · '}{item.contextField}{/if}</span>{item.context}</p>
           {#if item.current && !draft?.preview}<p class="text-meta">{item.current}</p>{/if}
           <fieldset class="grid min-w-0 gap-1">
             <legend class="sr-only">{item.title}</legend>

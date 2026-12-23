@@ -1716,6 +1716,11 @@ def test_text_resolution(component_page: Page) -> None:
     page.evaluate("components.show('resolution')")
     save = page.locator("[data-save-decisions]")
     expect(save).to_be_disabled()
+    expect(page.locator("[data-edit]")).to_have_count(2)
+    expect(page.locator("[data-edit]").first).to_have_text("Open note")
+    expect(page.locator("[data-resolution]")).not_to_contain_text("Context")
+    page.locator("[data-edit]").first.click()
+    assert page.evaluate("window.edited") == 1
     page.get_by_role("radio", name="colour").first.check()
     page.evaluate("window.blockFits = true")
     page.get_by_role("radio", name="color").first.click()

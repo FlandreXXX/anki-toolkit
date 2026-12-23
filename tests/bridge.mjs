@@ -219,7 +219,8 @@ assert.equal(more.cases.length, 9);
 for (const missingCase of more.cases.slice(0, statuses.length)) {
   assert.ok(missingCase.reason);
   assert.equal(missingCase.title, '猫');
-  assert.ok(missingCase.context);
+  assert.equal(missingCase.context, undefined);
+  assert.equal(missingCase.detail, undefined);
   assert.equal(missingCase.options[0].title, '猫');
   assert.equal(missingCase.options[0].input !== undefined, true);
   assert.equal(missingCase.options[0].info, '');
@@ -247,7 +248,7 @@ assert.equal(expressionCase.options[0].title, 'いぬ · 犬');
 assert.equal(expressionCase.options[0].description, 'dog');
 assert.equal(expressionCase.options[0].input, undefined);
 assert.ok(expressionCase.options[0].info.includes(' · '));
-assert.equal(expressionCase.contextField, '例');
+assert.equal(expressionCase.contextField, undefined);
 const accepted = expressionCase.choose('p', '', true);
 assert.equal(accepted.decision.action, 'accept');
 assert.equal(accepted.preview, 'Field A 0 → 12 · Tag F::0 → F::12');

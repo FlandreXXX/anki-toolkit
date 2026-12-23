@@ -169,8 +169,7 @@
           {:else if report.state === 'cancelled'}<strong>{t('cancelled')}</strong>{/if}
           <strong>{t('batchTotals', {total: counts.total ?? 0, ready: counts.ready ?? 0, written: counts.written ?? 0})}</strong>
           <p class="text-meta">{t('batchSkipped', {same: counts.same ?? 0, protected: counts.protected ?? 0,
-            missing: (counts.missing ?? 0) + (counts.empty ?? 0) + (counts.invalid ?? 0)})}</p>
-          <p class="text-meta">{t('batchOther',{
+            missing: (counts.missing ?? 0) + (counts.empty ?? 0) + (counts.invalid ?? 0)})} · {t('batchOther',{
             stale: counts.stale ?? 0, errors: counts.error ?? 0})}</p>
           {#if counts.unsafe}<p>{t('reviewRisk',{count:counts.unsafe})}</p>{/if}
         </div>

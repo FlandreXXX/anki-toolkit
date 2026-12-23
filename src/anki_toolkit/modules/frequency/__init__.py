@@ -5,6 +5,7 @@ from copy import replace
 from dataclasses import dataclass
 from importlib.metadata import version
 from typing import Literal
+from unicodedata import normalize
 
 from sudachipy import Dictionary, Morpheme, SplitMode
 from sudachipy.errors import SudachiError
@@ -19,6 +20,166 @@ from anki_toolkit.dictionaries.service import FrequencySnapshot
 from .expressions import Occurrences, Positions, Token, token
 from .model import PROFILE, Calculation, Profile, Sample, calculate, removal_floor
 
+_POS_ALIASES: dict[str, str] = {}
+
+
+def _pos_key(value: str) -> str:
+    return "".join(char for char in normalize("NFKC", value).casefold() if char.isalnum())
+
+
+def _pos_alias(canonical: str, *aliases: str) -> None:
+    for alias in (canonical, *aliases):
+        _POS_ALIASES[_pos_key(alias)] = canonical
+
+
+_pos_alias(
+    "名詞",
+    "noun",
+    "существительное",
+    "имя существительное",
+    "名词",
+)
+_pos_alias(
+    "名詞-数詞",
+    "数詞",
+    "numeral",
+    "числительное",
+    "имя числительное",
+    "数词",
+)
+_pos_alias("代名詞", "pronoun", "местоимение", "代词", "代名词")
+_pos_alias(
+    "形状詞",
+    "形容動詞",
+    "形容动词",
+    "形状词",
+    "adjectival",
+    "adjectival noun",
+    "adjectival verb",
+    "na-adjective",
+    "na adjective",
+    "(na) adjective",
+    "adjective (na)",
+    "(な) adjective",
+    "な形容詞",
+    "ナ形容詞",
+    "な形容词",
+    "ナ形容词",
+    "(な)形容詞",
+    "(な)形容词",
+    "な-形容詞",
+    "な-形容词",
+    "(な) прилагательное",
+    "な-прилагательное",
+    "на-прилагательное",
+    "прилагательное (な)",
+    "прилагательное (на)",
+    "полуприлагательное",
+    "адъективное существительное",
+    "предикативное прилагательное",
+)
+_pos_alias(
+    "形容詞",
+    "adjective",
+    "прилагательное",
+    "имя прилагательное",
+    "i-adjective",
+    "i adjective",
+    "(i) adjective",
+    "adjective (i)",
+    "い形容詞",
+    "イ形容詞",
+    "い形容词",
+    "(い) adjective",
+    "(い)形容詞",
+    "(い)形容词",
+    "(い) прилагательное",
+    "い-прилагательное",
+    "и-прилагательное",
+    "прилагательное (い)",
+    "прилагательное (и)",
+    "形容词",
+)
+_pos_alias(
+    "連体詞",
+    "連體詞",
+    "连体词",
+    "adnominal",
+    "adnominal adjective",
+    "prenominal adjective",
+    "pre-noun adjectival",
+    "адноминальное прилагательное",
+    "атрибутивное прилагательное",
+)
+_pos_alias("副詞", "adverb", "наречие", "副词")
+_pos_alias("接続詞", "conjunction", "союз", "连词", "接续词")
+_pos_alias(
+    "感動詞",
+    "間投詞",
+    "间投词",
+    "interjection",
+    "междометие",
+    "感叹词",
+    "感动词",
+)
+_pos_alias("動詞", "verb", "глагол", "动词")
+_pos_alias(
+    "助動詞",
+    "auxiliary verb",
+    "auxiliary",
+    "вспомогательный глагол",
+    "助动词",
+)
+_pos_alias("助詞", "particle", "частица", "助词")
+_pos_alias(
+    "接頭辞",
+    "接頭詞",
+    "接頭語",
+    "prefix",
+    "приставка",
+    "префикс",
+    "接头词",
+    "前缀",
+)
+_pos_alias(
+    "接尾辞",
+    "接尾詞",
+    "接尾語",
+    "suffix",
+    "суффикс",
+    "接尾词",
+    "后缀",
+)
+_pos_alias(
+    "補助記号",
+    "辅助符号",
+    "supplementary symbol",
+    "auxiliary symbol",
+    "дополнительный знак",
+    "вспомогательный знак",
+    "знак препинания",
+)
+_pos_alias("記号", "記號", "符号", "记号", "symbol", "sign", "символ", "знак")
+_pos_alias("空白", "whitespace", "space", "blank", "пробел", "空格")
+_pos_alias("連語", "phrase", "collocation", "словосочетание", "词组")
+
+
+def _normalize_pos(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return value
+    text = normalize("NFKC", value).strip()
+    if not text:
+        return text
+    if canonical := _POS_ALIASES.get(_pos_key(text)):
+        return canonical
+    for index, char in enumerate(text):
+        if char != "-":
+            continue
+        tail = text[index + 1 :].strip()
+        if tail and (canonical := _POS_ALIASES.get(_pos_key(text[:index]))):
+            return f"{canonical}-{tail}"
+    return text
+
 
 @dataclass(frozen=True, slots=True)
 class Request:
@@ -29,6 +190,8 @@ class Request:
     sublemma: str | None = None
 
     def __post_init__(self):
+        if self.pos is not None:
+            object.__setattr__(self, "pos", _normalize_pos(self.pos))
         if (
             self.unit not in ("auto", "word", "expression")
             or not self.text

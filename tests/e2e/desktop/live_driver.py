@@ -717,25 +717,31 @@ def _review_contract(dialog, snapshot, js, click, wait, frame):
     dialog.resize(650, 520)
     frame("compact-review", "[data-resolution]")
     dialog.resize(initial)
-    opened = []
 
-    def dismiss_editor():
-        editor = qt.QApplication.activeModalWidget()
-        if editor and editor is not dialog and str(notes[0].id) in editor.windowTitle():
-            opened.append(editor.windowTitle())
-            editor.reject()
+    def browser():
+        return aqt.dialogs.getInstance("Browser")
 
-    timer = QTimer()
-    timer.timeout.connect(dismiss_editor)
-    timer.start(800)
-    try:
-        click("[data-case] [data-edit]")
-        _wait_until(lambda: opened and qt.QApplication.activeModalWidget() is dialog, 15)
-    finally:
-        timer.stop()
+    def selected():
+        current = browser()
+        return list(current.selected_cards()) if current else []
+
+    click("[data-case] [data-edit]")
+    _wait_until(
+        lambda: selected() == [notes[0].card_ids()[0]],
+        15,
+    )
+    first_browser = browser()
+    assert first_browser
+    click(f'[data-case="{notes[1].id}"] [data-edit]')
+    _wait_until(
+        lambda: browser() is first_browser and selected() == [notes[1].card_ids()[0]],
+        15,
+    )
+    first_browser.close()
+    _wait_until(lambda: browser() is None, 15)
     selector = f'[data-case="{notes[0].id}"]'
     radios = selector + " input[type=radio]"
-    assert js(f"document.querySelector('{selector}').innerText.includes('Нынешние времена')")
+    assert not js(f"document.querySelector('{selector}').innerText.includes('Нынешние времена')")
     assert js(f"document.querySelectorAll('{radios}').length===2")
     values = js(
         f"Array.from(document.querySelectorAll('{radios}'),e=>Number(e.parentNode.lastElementChild.innerText))"

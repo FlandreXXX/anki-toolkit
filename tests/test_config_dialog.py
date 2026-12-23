@@ -348,6 +348,12 @@ def test_register_card_assets_and_live_config(
     assert links == ["link"]
     timer = Mock()
     monkeypatch.setattr(dialog_module._qt, "QTimer", timer, raising=False)
+    monkeypatch.setattr(
+        dialog_module._qt,
+        "Qt",
+        SimpleNamespace(WindowModality=SimpleNamespace(WindowModal=0)),
+        raising=False,
+    )
     callback = toolbar.create_link.call_args.args[2]
     callback()
     timer.singleShot.assert_called_once_with(0, manager.setConfigAction.call_args.args[1])
@@ -377,6 +383,7 @@ def test_register_card_assets_and_live_config(
     dialog.assert_called_once()
     dialog.return_value.raise_.assert_called_once()
     dialog.return_value.activateWindow.assert_called_once()
+    dialog.return_value.setWindowModality.assert_called_once_with(0)
     dialog.return_value.exec.assert_called_once()
     dialog.return_value.deleteLater.assert_called_once()
     claim = dialog.call_args.args[-1]
@@ -823,108 +830,43 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
             dialog._review(plan, {"id": "plan", "after": 0, "category": ""}, op)
 
 
-def test_edit_note_failures_and_dialog_lifetime(dialog_module, monkeypatch):
+def test_edit_note_opens_browser_on_card(dialog_module, monkeypatch):
     module = dialog_module
     dialog = object.__new__(module.ConfigDialog)
     plan = Mock()
-    note = SimpleNamespace(note_type=lambda: {"name": "Простая"})
+    card = SimpleNamespace(id=77)
+    note = SimpleNamespace(cards=lambda: [card])
     plan.col.get_note.return_value = note
     dialog.plan = plan
     dialog.alive = True
     dialog.locale = "ru"
     dialog._check_plan = Mock()
-    send = Mock()
-    dialog._send = send
     row_for = Mock()
     monkeypatch.setattr(module.resolution, "row_for", row_for)
     warning = Mock()
     monkeypatch.setattr(module._utils, "showWarning", warning, raising=False)
+    dialogs = SimpleNamespace(open=Mock())
+    mw = Mock()
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
     dialog.alive = False
     dialog._edit_note(plan, 1)
-    send.assert_not_called()
+    dialogs.open.assert_not_called()
     dialog.alive = True
     dialog._edit_note(Mock(), 1)
-    send.assert_not_called()
+    dialogs.open.assert_not_called()
     dialog._check_plan.assert_not_called()
     dialog._check_plan.side_effect = ValueError("stale")
     dialog._edit_note(plan, 1)
     warning.assert_called_once()
-    send.assert_called_once_with("reviewChanged", {"id": plan.id})
+    dialogs.open.assert_not_called()
     dialog._check_plan.side_effect = None
-    events = []
-
-    class Dialog:
-        def __init__(self, parent):
-            self.parent = parent
-            self.deleted = False
-
-        def setWindowTitle(self, title):
-            self.title = title
-
-        def resize(self, width, height):
-            self.size = (width, height)
-
-        def exec(self):
-            events.append("exec")
-            self.reject()
-
-        def accept(self):
-            self.accepted = True
-            events.append("accept")
-
-        def reject(self):
-            events.append("reject")
-
-        def deleteLater(self):
-            self.deleted = True
-
-    class Buttons:
-        class StandardButton:
-            Close = 0
-
-        def __init__(self, *_args):
-            self.rejected = SimpleNamespace(connect=lambda callback: events.append("connected"))
-
-    editors = []
-
-    class Editor:
-        def __init__(self, mw, area, window, editor_mode):
-            self.window = window
-            self.mode = editor_mode
-            self.note = None
-            self.cleaned = False
-            editors.append(self)
-
-        def set_note(self, value):
-            self.note = value
-            events.append("set")
-
-        def call_after_note_saved(self, callback):
-            events.append("saved")
-            callback()
-
-        def cleanup(self):
-            self.cleaned = True
-            events.append("cleanup")
-
-    editor_module = ModuleType("aqt.editor")
-    vars(editor_module).update({"Editor": Editor, "EditorMode": SimpleNamespace(BROWSER="browser")})
-    monkeypatch.setitem(sys.modules, "aqt.editor", editor_module)
-    monkeypatch.setattr(module._aqt, "mw", Mock(), raising=False)
-    monkeypatch.setattr(module._qt, "QDialog", Dialog, raising=False)
-    monkeypatch.setattr(module._qt, "QVBoxLayout", Mock(), raising=False)
-    monkeypatch.setattr(module._qt, "QWidget", lambda *_args: Mock(), raising=False)
-    monkeypatch.setattr(module._qt, "QDialogButtonBox", Buttons, raising=False)
+    warning.reset_mock()
     dialog._edit_note(plan, 5)
     row_for.assert_called_with(plan, 5)
     plan.col.get_note.assert_called_with(5)
-    editor = editors[0]
-    assert editor.note is note
-    assert editor.cleaned
-    assert editor.window.deleted
-    assert editor.window.accepted
-    assert events[-3:] == ["saved", "accept", "cleanup"]
-    assert send.call_args_list[-1].args == ("reviewChanged", {"id": plan.id})
+    dialogs.open.assert_called_once_with("Browser", mw, card=card, search=("nid:5",))
+    warning.assert_not_called()
 
 
 def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):

@@ -12,7 +12,7 @@ export type Option = {
   caption?: string; invalid?: string; tone?: 'success' | 'muted'; disabled?: boolean; input?: string;
 };
 export type Case = {
-  id: number; title: string; context: string; contextField?: string; detail: string; reason: string;
+  id: number; title: string; reason: string;
   options: Option[]; current: string; keep: boolean;
   choose: (option: string, input: string, replace: boolean) => Draft;
 };

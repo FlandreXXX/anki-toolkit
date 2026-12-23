@@ -25,7 +25,7 @@
   "reviewPending": {"ru":"Требуется разрешение на замену","en":"Allow replacement to proceed","zh-Hans":"需要允许替换"},
   "reviewReady": {"ru":"Готово к применению","en":"Ready to apply","zh-Hans":"可应用"},
   "reviewReset": {"ru":"Сбросить выбор","en":"Reset choice","zh-Hans":"重置选择"},
-  "reviewEdit": {"ru":"Изменить заметку","en":"Edit note","zh-Hans":"编辑笔记"},
+  "reviewEdit": {"ru":"Открыть заметку","en":"Open note","zh-Hans":"打开笔记"},
   "reviewContext": {"ru":"Контекст","en":"Context","zh-Hans":"上下文"},
   "reviewNoMeaning": {"ru":"Значение не найдено","en":"No definition found","zh-Hans":"未找到释义"},
   "reviewDictionary": {"ru":"Для просмотра значений установите JMdict в разделе «Словари».","en":"Install JMdict under Dictionaries to see definitions.","zh-Hans":"请在“词典”中安装 JMdict 以查看释义。"},
