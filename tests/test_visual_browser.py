@@ -1735,35 +1735,38 @@ def test_text_resolution(component_page: Page) -> None:
     expect(page.locator("progress")).to_have_attribute("value", "2")
     save.click()
     panel = page.locator("[data-resolution]")
-    expect(panel).to_contain_text("Notes changing 1, including replacements 0")
-    expect(panel).to_contain_text("Keeping existing values 0")
-    expect(panel).to_contain_text("Skipping 1")
-    expect(panel).to_contain_text("Remaining in queue 3")
+    expect(panel).to_contain_text("Ready to apply: 2")
+    expect(panel).to_contain_text("To skip: 1")
+    expect(panel).to_contain_text("Remaining in queue: 3")
     page.locator("[data-apply]").click()
     expect(page.get_by_role("alert")).to_be_visible()
     save.click()
     page.locator("[data-apply]").click()
     expect(save).to_be_disabled()
     assert page.evaluate("window.decisions") == [
-        dict(id=1, action="select", option="colour", replace=False),
+        dict(id=1, action="choose", option="colour"),
         dict(id=2, action="skip"),
     ]
 
 
-def test_text_resolution_reloads_after_editor(component_page: Page) -> None:
+def test_text_resolution_keeps_existing_value(component_page: Page) -> None:
     page = component_page
     page.evaluate("components.show('resolution')")
-    page.wait_for_function("window.loadCount === 1")
-    page.evaluate(
-        "window.dispatchEvent(new CustomEvent("
-        "'anki-toolkit:reviewChanged', {detail: {id: 'other'}}))"
+    page.get_by_role("button", name="Keep existing values").click()
+    expect(page.locator("[data-case='1']").get_by_role("status")).to_have_text(
+        "Existing values will be kept"
     )
-    assert page.evaluate("window.loadCount") == 1
-    page.evaluate(
-        "window.dispatchEvent(new CustomEvent("
-        "'anki-toolkit:reviewChanged', {detail: {id: 'text'}}))"
-    )
-    page.wait_for_function("window.loadCount === 2")
+    page.locator("[data-save-decisions]").click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Ready to apply: 1")
+    expect(panel).to_contain_text("To skip: 0")
+    expect(panel).to_contain_text("Remaining in queue: 4")
+    page.locator("[data-apply]").click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    page.locator("[data-save-decisions]").click()
+    page.locator("[data-apply]").click()
+    page.wait_for_function("window.decisions?.length === 1")
+    assert page.evaluate("window.decisions") == [dict(id=1, action="keep")]
 
 
 def test_analysis_clear_discards_pending_error(component_page: Page) -> None:

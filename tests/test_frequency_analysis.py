@@ -12,7 +12,7 @@ import anki_toolkit.modules.frequency as frequency_module
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, Operation, frequency
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
-from anki_toolkit.modules.frequency import Analyzer, Request
+from anki_toolkit.modules.frequency import Analyzer, Identity, Request
 from anki_toolkit.modules.frequency.model import Profile, Sample, calculate, points
 
 from .dictionary_fixtures import jmdict_file
@@ -694,6 +694,7 @@ def test_broad_corpus_pos_reaches_full_pos_candidates(
 def test_localized_pos_aliases(canonical: str, aliases: tuple[str, ...]) -> None:
     for alias in aliases:
         assert Request("語", pos=alias).pos == canonical
+        assert Identity("語", None, alias, None).pos == canonical
 
 
 def test_localized_pos_subtype_is_preserved() -> None:
@@ -701,6 +702,10 @@ def test_localized_pos_subtype_is_preserved() -> None:
     assert Request("語", pos="(な) прилагательное-一般").pos == "形状詞-一般"
     assert Request("語", pos="i-adjective-一般").pos == "形容詞-一般"
     assert Request("語", pos="名詞-普通名詞-一般").pos == "名詞-普通名詞-一般"
+    assert Identity("語", None, "形容動詞-一般", None).pos == "形状詞-一般"
+    assert Identity("語", None, "(な) прилагательное-一般", None).pos == "形状詞-一般"
+    assert Identity("語", None, "i-adjective-一般", None).pos == "形容詞-一般"
+    assert Identity("語", None, "名詞-普通名詞-一般", None).pos == "名詞-普通名詞-一般"
 
 
 def test_localized_pos_reaches_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

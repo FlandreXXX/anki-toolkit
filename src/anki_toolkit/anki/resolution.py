@@ -160,9 +160,6 @@ def _page_case(
         "id": nid,
         "category": kind,
         "source": text(note[rule.source]),
-        "model": rule.name,
-        "context": rule.context,
-        "detail": text(note[rule.context]) if rule.context else "",
         "fields": [
             {
                 "name": k,

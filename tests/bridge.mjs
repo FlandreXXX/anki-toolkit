@@ -154,7 +154,7 @@ const { frequencyQueue } = await import('../frontend/src/frequencyQueue.ts');
 const summary = {id:'plan',counts:{review:1}};
 const queue = frequencyQueue(summary, value => assert.equal(value.id,'plan'));
 const page = queue.load(0,'ambiguous');
-const row = {id:123, category:'ambiguous', source:'今日', context:'説明', detail:'現在',
+const row = {id:123, category:'ambiguous', source:'今日',
   fields:[{name:'順位',value:'19',filled:true}],prefix:'F',tags:['F::19'],overwrite:false,
   choices:[{id:'one',score:0,meanings:['today']},{id:'two',preliminary:12,meanings:[]},
     {id:'three',meanings:[],identity:{unit:'word',origin:'user',lemma:'今日'}}]};
@@ -170,9 +170,24 @@ assert.deepEqual(item.choose('one','',true).decision,{option:'one',action:'selec
 assert.equal(item.choose('two','',true).decision.action,'accept');
 for (const input of ['','-1','1.5','101','true']) assert.equal(item.choose('three',input,true).decision,undefined);
 const manual = item.choose('three','0',true);
-assert.equal(manual.replacements,2);
+assert.equal(manual.data.replacements,2);
 assert.equal(manual.preview, 'Field 順位 19 → 0 · Tag F::19 → F::0');
 assert.equal(manual.decision.value,0);
+assert.deepEqual(manual.toggle,{label:'Allow replacement in this note',checked:true});
+assert.equal(manual.status.text,'✓ Ready to apply');
+assert.equal(manual.status.tone,'success');
+const pending = item.choose('three','0',false);
+assert.equal(pending.decision,undefined);
+assert.equal(pending.preview,manual.preview);
+assert.equal(pending.toggle.checked,false);
+assert.equal(pending.status.text,'Allow replacement to proceed');
+for (const key of ['protected','replacements','change','replace']) assert.equal(Object.hasOwn(manual,key),false);
+assert.deepEqual(queue.confirm([manual]),[
+  'Notes to change: 1 · Notes with replacements: 1',
+  'Keeping existing values: 0',
+  'To skip: 0',
+  'Remaining in queue 0',
+]);
 const applying = queue.apply([manual.decision]);
 assert.deepEqual(JSON.parse(commands.at(-1).slice('anki-toolkit:'.length)).args,
   {id:'plan',confirmed:true,actions:[manual.decision]});
@@ -180,12 +195,12 @@ reply(queue.task,{ok:true,value:{summary,finished:{123:'written'},state:'done'}}
 assert.equal((await applying).finished[123],'written');
 const statuses = ['unavailable', 'incomplete', 'unconfirmed', 'not_listed', 'insufficient', 'other'];
 const missingRows = statuses.map((status, index) => ({
-  id: 300 + index, category: 'missing', status, source: '猫', context: null, detail: '',
+  id: 300 + index, category: 'missing', status, source: '猫',
   fields: [], prefix: null, tags: [], overwrite: false,
   choices: [{id: 'missing', identity: null, meanings: [], score: null, preliminary: null}]
 }));
 const protectedRow = {
-  id: 201, category: 'protected', status: 'complete', source: '鳥', context: '', detail: '',
+  id: 201, category: 'protected', status: 'complete', source: '鳥',
   fields: [
     {name: 'A', value: '0', filled: true},
     {name: 'B', value: '5', filled: true},
@@ -195,7 +210,7 @@ const protectedRow = {
   choices: [{id: 's', identity: null, meanings: [], score: 0, preliminary: null}]
 };
 const expressionRow = {
-  id: 202, category: 'preliminary', status: 'preliminary', source: '犬', context: '例', detail: '',
+  id: 202, category: 'preliminary', status: 'preliminary', source: '犬',
   fields: [{name: 'A', value: '0', filled: true}], prefix: 'F', tags: ['F::0'], overwrite: true,
   choices: [{
     id: 'p', identity: {unit: 'expression', origin: 'user', lemma: '犬', reading: 'いぬ', pos: null, sublemma: null},
@@ -203,7 +218,7 @@ const expressionRow = {
   }]
 };
 const sameRow = {
-  id: 203, category: 'ambiguous', status: 'ambiguous', source: '鳥', context: '', detail: 'd',
+  id: 203, category: 'ambiguous', status: 'ambiguous', source: '鳥',
   fields: [{name: 'A', value: '12', filled: true}], prefix: 'F', tags: ['F::12'], overwrite: false,
   choices: [{id: 'same', identity: null, meanings: [], score: 12, preliminary: null}]
 };
@@ -219,8 +234,7 @@ assert.equal(more.cases.length, 9);
 for (const missingCase of more.cases.slice(0, statuses.length)) {
   assert.ok(missingCase.reason);
   assert.equal(missingCase.title, '猫');
-  assert.equal(missingCase.context, undefined);
-  assert.equal(missingCase.detail, undefined);
+  for (const key of ['model', 'context', 'detail']) assert.equal(Object.hasOwn(missingCase, key), false);
   assert.equal(missingCase.options[0].title, '猫');
   assert.equal(missingCase.options[0].input !== undefined, true);
   assert.equal(missingCase.options[0].info, '');
@@ -238,29 +252,35 @@ assert.ok(protectedCase.current.includes('старый'));
 const kept = protectedCase.choose('s', '', false);
 assert.equal(kept.decision, undefined);
 assert.equal(kept.preview, 'Field A = 0 · Field B 5 → 0 · Field C → 0');
-assert.equal(kept.replacements, 1);
-assert.equal(kept.change, true);
-assert.deepEqual(protectedCase.choose('s', '', true).decision, {
+assert.equal(kept.data.replacements, 1);
+assert.equal(kept.data.change, true);
+assert.equal(kept.toggle.checked, false);
+assert.equal(kept.status.text, 'Allow replacement to proceed');
+const replacement = protectedCase.choose('s', '', true);
+assert.deepEqual(replacement.decision, {
   id: 201, option: 's', replace: true, action: 'confirm'
 });
+assert.equal(replacement.toggle.checked, true);
+assert.equal(replacement.status.text, '✓ Ready to apply');
 const expressionCase = more.cases[7];
 assert.equal(expressionCase.options[0].title, 'いぬ · 犬');
 assert.equal(expressionCase.options[0].description, 'dog');
 assert.equal(expressionCase.options[0].input, undefined);
 assert.ok(expressionCase.options[0].info.includes(' · '));
-assert.equal(expressionCase.contextField, undefined);
 const accepted = expressionCase.choose('p', '', true);
 assert.equal(accepted.decision.action, 'accept');
 assert.equal(accepted.preview, 'Field A 0 → 12 · Tag F::0 → F::12');
-assert.equal(accepted.replacements, 2);
-assert.equal(accepted.protected, false);
+assert.equal(accepted.data.replacements, 2);
+assert.equal(accepted.toggle, undefined);
+assert.equal(accepted.status.text, '✓ Ready to apply');
 const sameCase = more.cases[8];
 assert.equal(sameCase.keep, true);
 const unchanged = sameCase.choose('same', '', false);
 assert.ok(unchanged.preview.length > 0);
 assert.notEqual(unchanged.preview, 'Field A 0 → 12 · Tag F::0 → F::12');
-assert.equal(unchanged.change, false);
-assert.equal(unchanged.replacements, 0);
+assert.equal(unchanged.data.change, false);
+assert.equal(unchanged.data.replacements, 0);
+assert.equal(unchanged.status.text, 'Existing values will be kept');
 assert.equal(unchanged.decision.action, 'select');
 const manyDecisions = Array.from({length: 2000}, (_, index) => ({
   id: 10 ** 12 + index, action: 'manual', option: 'x'.repeat(64), replace: false, value: 50,

@@ -69,6 +69,39 @@ def test_bridge_actions_have_one_dispatch_path() -> None:
     }
 
 
+def test_text_resolution_consumer_typechecks() -> None:
+    node = shutil.which("node")
+    assert node
+    tsc = ROOT / "frontend" / "node_modules" / "typescript" / "bin" / "tsc"
+    assert tsc.is_file()
+    consumer = ROOT / "tests" / "resolution-consumer.ts"
+    source = consumer.read_text(encoding="utf-8")
+    assert not re.search(r"\b(score|replace|protected|replacements)\b", source)
+    result = subprocess.run(
+        [
+            node,
+            str(tsc),
+            "--noEmit",
+            "--strict",
+            "--target",
+            "ES2022",
+            "--lib",
+            "ES2022,DOM",
+            "--module",
+            "ESNext",
+            "--moduleResolution",
+            "bundler",
+            "--skipLibCheck",
+            str(consumer),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_progress_uses_python_phases_and_units() -> None:
     bridge = (FRONTEND / "bridge.ts").read_text(encoding="utf-8")
     hints = get_type_hints(Progress)

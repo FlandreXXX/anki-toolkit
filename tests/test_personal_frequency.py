@@ -73,6 +73,111 @@ def test_personal_priority(tmp_path, monkeypatch):
         assert chosen["identity"]["origin"] == "user"
 
 
+@pytest.mark.parametrize(
+    ("term", "reading", "stored", "canonical", "query", "wrong"),
+    (
+        ("奇麗", "きれい", "(な) прилагательное", "形状詞", "na-adjective", "形容詞"),
+        ("奇麗", "きれい", "на-прилагательное", "形状詞", "(な)形容词", "形容詞"),
+        ("奇麗", "きれい", "形容动词", "形状詞", "形状词", "形容詞"),
+        ("高い", "たかい", "i-adjective", "形容詞", "(い) прилагательное", "形状詞"),
+        ("猫", "ねこ", "noun", "名詞", "существительное", "動詞"),
+        ("一", "いち", "numeral", "名詞-数詞", "数词", "名詞-普通名詞-一般"),
+        ("これ", "これ", "pronoun", "代名詞", "местоимение", "名詞"),
+        ("食べる", "たべる", "verb", "動詞", "глагол", "名詞"),
+        ("ゆっくり", "ゆっくり", "adverb", "副詞", "наречие", "名詞"),
+        ("この", "この", "adnominal", "連体詞", "连体词", "副詞"),
+        ("そして", "そして", "conjunction", "接続詞", "союз", "助詞"),
+        ("もしもし", "もしもし", "interjection", "感動詞", "междометие", "副詞"),
+        ("です", "です", "auxiliary verb", "助動詞", "вспомогательный глагол", "動詞"),
+        ("は", "は", "particle", "助詞", "частица", "接続詞"),
+        ("お", "お", "prefix", "接頭辞", "приставка", "接尾辞"),
+        ("的", "てき", "suffix", "接尾辞", "суффикс", "接頭辞"),
+    ),
+)
+def test_localized_personal_pos_is_canonical_for_matching(
+    tmp_path: Path,
+    term: str,
+    reading: str,
+    stored: str,
+    canonical: str,
+    query: str,
+    wrong: str,
+) -> None:
+    service = DictionaryService(tmp_path)
+    service.save_user_entries([validated(term, reading, (), 87, pos=stored)])
+    reopened = DictionaryService(tmp_path)
+    assert reopened.user_entries()[0].pos == stored
+    with reopened.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for pos in (canonical, query):
+            result = analyzer.analyze(Request(term, reading=reading, pos=pos))
+            assert (result.status, result.score, result.reference, result.automatic) == (
+                "personal",
+                87,
+                "user",
+                False,
+            )
+            assert result.identity is not None
+            assert result.identity.pos == canonical
+        rejected = analyzer.analyze(Request(term, reading=reading, pos=wrong))
+        assert rejected.status != "personal"
+        assert rejected.score != 87
+
+
+@pytest.mark.parametrize(
+    ("term", "reading", "stored", "canonical", "queries", "wrong"),
+    (
+        (
+            "奇麗",
+            "きれい",
+            "(な) прилагательное-一般",
+            "形状詞-一般",
+            ("形状詞", "形状詞-一般", "na-adjective", "na-adjective-一般", "(な)形容词-一般"),
+            "形容詞-一般",
+        ),
+        (
+            "高い",
+            "たかい",
+            "i-adjective-一般",
+            "形容詞-一般",
+            ("形容詞", "形容詞-一般", "(い) прилагательное", "(い) прилагательное-一般"),
+            "形状詞-一般",
+        ),
+        (
+            "猫",
+            "ねこ",
+            "noun-普通名詞-一般",
+            "名詞-普通名詞-一般",
+            ("名詞", "名詞-普通名詞-一般", "существительное-普通名詞-一般"),
+            "動詞-一般",
+        ),
+    ),
+)
+def test_localized_personal_pos_preserves_subtype(
+    tmp_path: Path,
+    term: str,
+    reading: str,
+    stored: str,
+    canonical: str,
+    queries: tuple[str, ...],
+    wrong: str,
+) -> None:
+    service = DictionaryService(tmp_path)
+    service.save_user_entries([validated(term, reading, (), 63, pos=stored)])
+    reopened = DictionaryService(tmp_path)
+    assert reopened.user_entries()[0].pos == stored
+    with reopened.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for pos in queries:
+            result = analyzer.analyze(Request(term, reading=reading, pos=pos))
+            assert (result.status, result.score) == ("personal", 63)
+            assert result.identity is not None
+            assert result.identity.pos == canonical
+        rejected = analyzer.analyze(Request(term, reading=reading, pos=wrong))
+        assert rejected.status != "personal"
+        assert rejected.score != 63
+
+
 def test_broad_personal_record_does_not_duplicate_ambiguous_options(tmp_path, monkeypatch):
     service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
     install(tmp_path, monkeypatch, "cejc-suw", 101)

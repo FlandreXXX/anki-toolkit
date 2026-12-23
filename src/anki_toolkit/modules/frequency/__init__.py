@@ -216,6 +216,10 @@ class Identity:
     unit: str = "word"
     origin: str = "lexical"
 
+    def __post_init__(self) -> None:
+        if self.pos is not None:
+            object.__setattr__(self, "pos", _normalize_pos(self.pos))
+
 
 @dataclass(frozen=True, slots=True)
 class Evidence:
@@ -1029,7 +1033,7 @@ class Analyzer:
             i
             for i in options
             if (not identity.reading or i.reading == identity.reading)
-            and (not identity.pos or i.pos == identity.pos)
+            and (not identity.pos or _pos_matches(i.pos, identity.pos))
             and (not identity.sublemma or i.sublemma == identity.sublemma)
         ]
         return applicable == selected and len(applicable) == 1

@@ -1,5 +1,7 @@
 import { discardReviewDrafts } from './review.svelte';
 import { t } from './lib/i18n';
+import type { FrequencyAction } from './frequencyQueue';
+import type { Decision } from './resolution';
 export type Theme = 'inherit' | 'light' | 'dark';
 export type Tone = 'H' | 'L';
 export type Position = number | string;
@@ -99,7 +101,7 @@ export type BatchNoteResult = {
 };
 export type Conflict = {
   id: number; category: 'ambiguous' | 'missing' | 'protected' | 'preliminary'; status: string;
-  source: string; model: string; context: string | null; detail: string; overwrite: boolean;
+  source: string; overwrite: boolean;
   fields: {name: string; value: string; filled: boolean}[]; prefix: string | null; tags: string[];
   choices: {id: string; identity: Identity | null; meanings: string[]; score: number | null; preliminary: number | null}[];
 };
@@ -112,7 +114,7 @@ export type BatchPage = Batch & {
 type Contract = {
   reviewPage: [{id:string; after:number; category:string}, {summary:Batch; cases:Conflict[]; matched:number; jmdict:boolean; stale:number[]; next:number|null}];
   reviewEdit: [{id:string; note:number}, null];
-  reviewApply: [{id:string; confirmed:true; actions:import('./resolution').Decision[]},
+  reviewApply: [{id:string; confirmed:true; actions:Decision<FrequencyAction>[]},
     {summary:Batch; finished:Record<string,string>; state:string}];
   scan: [NoArgs, Batch];
   fill: [{ id: string; confirmed: true }, Batch];

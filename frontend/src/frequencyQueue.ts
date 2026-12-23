@@ -1,8 +1,19 @@
 import { MAX_COMMAND, call, requestFits, start, type Batch, type Conflict } from './bridge';
 import { t } from './lib/i18n';
-import type { Case, Draft, Option, Queue } from './resolution';
+import type { Case, Decision, Draft, Option, Queue } from './resolution';
 
 type Choice = Conflict['choices'][number];
+
+export type FrequencyAction =
+  | { id: number; option: string; replace: boolean; action: 'select' | 'accept' | 'confirm' }
+  | { id: number; option: string; replace: boolean; action: 'manual'; value: number };
+type FrequencyData = { change: boolean; replacements: number };
+
+function omission(draft: Draft<FrequencyAction>): 'skip' | 'keep' | undefined {
+  const decision = draft.decision;
+  if (typeof decision !== 'object' || decision === null || !('action' in decision)) return;
+  return decision.action === 'skip' || decision.action === 'keep' ? decision.action : undefined;
+}
 
 function categories(): Record<Conflict['category'], string> {
   return {
@@ -85,35 +96,63 @@ function preview(row: Conflict, value: number, tag: boolean): string {
 }
 
 function fillDraft(
-  draft: Draft,
   row: Conflict,
   item: Choice,
   replace: boolean,
   values: Conflict['fields'],
-): Draft {
-  const value = item.score ?? item.preliminary ?? Number(draft.input);
+  option: string,
+  input: string,
+): Draft<FrequencyAction> {
+  const value = item.score ?? item.preliminary ?? Number(input);
   const manual = item.score == null && item.preliminary == null;
   const prefix = row.prefix;
   const tag = Boolean(prefix) && (row.tags.length !== 1 || Number(row.tags[0].split('::').at(-1)) !== value);
-  draft.preview = preview(row, value, tag);
-  draft.change = tag || row.fields.some(f => f.value !== String(value));
-  draft.replacements = values.filter(f => f.value !== String(value)).length + Number(Boolean(tag && row.tags.length));
-  draft.protected = draft.replacements > 0 && !row.overwrite;
-  if (draft.protected && !replace) return draft;
-  if (manual) {
-    draft.decision = { id: row.id, option: item.id, replace: draft.protected && replace, action: 'manual', value };
-  } else {
-    draft.decision = {
-      id: row.id,
-      option: item.id,
-      replace: draft.protected && replace,
-      action: nonManualAction(row, item),
+  const change = tag || row.fields.some(f => f.value !== String(value));
+  const replacements = values.filter(f => f.value !== String(value)).length + Number(Boolean(tag && row.tags.length));
+  const protectedValue = replacements > 0 && !row.overwrite;
+  const toggle = protectedValue ? { label: t('reviewReplace'), checked: replace } : undefined;
+  const data: FrequencyData = { change, replacements };
+  const previewText = preview(row, value, tag);
+  if (protectedValue && !replace) {
+    return {
+      option,
+      input,
+      preview: previewText,
+      status: { text: t('reviewPending') },
+      toggle,
+      valid: true,
+      data,
     };
   }
-  return draft;
+  const decision: FrequencyAction = manual
+    ? {
+        id: row.id,
+        option: item.id,
+        replace: protectedValue && replace,
+        action: 'manual',
+        value,
+      }
+    : {
+        id: row.id,
+        option: item.id,
+        replace: protectedValue && replace,
+        action: nonManualAction(row, item),
+      };
+  return {
+    option,
+    input,
+    preview: previewText,
+    status: change
+      ? { text: '✓ ' + t('reviewReady'), tone: 'success' }
+      : { text: t('reviewKept') },
+    toggle,
+    valid: true,
+    data,
+    decision,
+  };
 }
 
-function conflict(row: Conflict, jmdict: boolean): Case {
+function conflict(row: Conflict, jmdict: boolean): Case<FrequencyAction> {
   const values = row.fields.filter(f => f.filled);
   return {
     id: row.id,
@@ -122,32 +161,24 @@ function conflict(row: Conflict, jmdict: boolean): Case {
     keep: Boolean(values.length || row.tags.length),
     current: [...values.map(f => t('reviewTarget') + ' ' + f.name + ' · ' + f.value), ...row.tags.map(tag => t('tag') + ' · ' + tag)].join(' · '),
     options: row.choices.map(item => choiceOption(row, item, jmdict)),
-    choose(option, input, replace) {
-      const draft: Draft = {
-        option,
-        input,
-        replace,
-        preview: '',
-        replacements: 0,
-        protected: false,
-        change: false,
-      };
+    choose(option, input, replace = false) {
       const item = row.choices.find(c => c.id === option);
-      if (!item) return draft;
-      if (!manualValid(item, input)) return draft;
-      return fillDraft(draft, row, item, replace, values);
+      if (!item) return { option, input };
+      if (!manualValid(item, input)) return { option, input, valid: false };
+      return fillDraft(row, item, replace, values, option, input);
     },
   };
 }
 
-export function frequencyQueue(plan: Batch, update: (result: Batch) => void): Queue {
+export function frequencyQueue(plan: Batch, update: (result: Batch) => void): Queue<FrequencyAction> {
   const id = plan.id;
+  const total = plan.counts.review ?? 0;
   let task = 0;
   return {
     get task() { return task; },
     session: id,
     title: t('freqTitle'),
-    total: plan.counts.review ?? 0,
+    total,
     filters: categories(),
     limit: t('reviewLimit', { limit: MAX_COMMAND }),
     async load(after, category) {
@@ -163,7 +194,7 @@ export function frequencyQueue(plan: Batch, update: (result: Batch) => void): Qu
         next: result.next, stale: result.stale,
       };
     },
-    async apply(actions) {
+    async apply(actions: Decision<FrequencyAction>[]) {
       const request = start('reviewApply', { id, actions, confirmed: true });
       task = request.id;
       const result = await request.result;
@@ -172,6 +203,18 @@ export function frequencyQueue(plan: Batch, update: (result: Batch) => void): Qu
     },
     async edit(note) { await call('reviewEdit', { id, note }); },
     cancel() { void call('cancel', { id: task }); },
-    fits(actions) { return requestFits('reviewApply', { id, actions, confirmed: true }); },
+    fits(actions: Decision<FrequencyAction>[]) { return requestFits('reviewApply', { id, actions, confirmed: true }); },
+    confirm(ready) {
+      const prepared = ready.filter(draft => !omission(draft));
+      const changes = prepared.filter(draft => (draft.data as FrequencyData | undefined)?.change).length;
+      const replaced = prepared.filter(draft => ((draft.data as FrequencyData | undefined)?.replacements ?? 0) > 0).length;
+      const skipped = ready.filter(draft => omission(draft) === 'skip').length;
+      return [
+        t('reviewConfirm', { changes, replaced }),
+        t('reviewKeepCount', { kept: ready.length - changes - skipped }),
+        t('reviewSkipCount', { skipped }),
+        t('reviewLeft', { left: total - ready.length }),
+      ];
+    },
   };
 }

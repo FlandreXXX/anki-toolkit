@@ -5,7 +5,13 @@
   import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription } from '$lib/components/ui/alert-dialog/index.js';
   import { t } from '$lib/i18n';
   import { message } from './bridge';
-  import type { Queue, Case, Draft, Decision } from './resolution';
+  import type { Queue, Case, Draft } from './resolution';
+
+  function omission(draft?: Draft): 'skip' | 'keep' | undefined {
+    const decision = draft?.decision;
+    if (typeof decision !== 'object' || decision === null || !('action' in decision)) return;
+    return decision.action === 'skip' || decision.action === 'keep' ? decision.action : undefined;
+  }
 
   let { queue, close, drafts = $bindable() }: {
     queue: Queue; close: () => void; drafts: Record<number,Draft>;
@@ -29,9 +35,8 @@
   let alive = true;
   const chosen = $derived(Object.values(drafts));
   const ready = $derived(chosen.filter(d => d.decision));
-  const skipped = $derived(ready.filter(d => d.decision?.action==='skip').length);
-  const changes = $derived(ready.filter(d => d.change).length);
-  const replaced = $derived(ready.filter(d => d.replacements > 0).length);
+  const skipped = $derived(ready.filter(d => omission(d)==='skip').length);
+  const confirmation = $derived(queue.confirm(ready));
   const total = $derived(queue.total);
 
   onMount(() => {
@@ -39,17 +44,11 @@
       const {id,completed,total}=(event as CustomEvent).detail;
       if (id===queue.task && total) work=completed+' / '+total;
     }
-    function changed(event:Event) {
-      const { id } = (event as CustomEvent<{id?:string}>).detail ?? {};
-      if (alive && id===queue.session) void load();
-    }
     window.addEventListener('anki-toolkit:progress',progress);
-    window.addEventListener('anki-toolkit:reviewChanged',changed);
     void load();
     return () => {
       alive=false;
       window.removeEventListener('anki-toolkit:progress',progress);
-      window.removeEventListener('anki-toolkit:reviewChanged',changed);
       if (busy) queue.cancel();
     };
   });
@@ -115,13 +114,12 @@
   }
 
   function omit(id:number,action:'skip'|'keep') {
-    remember(id,{option:'',input:'',replace:false,preview:'',replacements:0,
-      protected:false,change:false,decision:{id,action}});
+    remember(id,{option:'',input:'',decision:{id,action}});
   }
 
   async function save() {
     if (busy || !ready.length) return;
-    const actions=ready.map(d=>d.decision as Decision);
+    const actions=ready.flatMap(d=>d.decision===undefined ? [] : [d.decision]);
     if (!queue.fits(actions)) {
       confirming=false;
       limited=true;
@@ -210,27 +208,27 @@
               </label>
               {#if selected && option.input}
                 <label class="flex flex-wrap items-center gap-2">{option.input}
-                  <Input class="w-24" inputmode="numeric" value={draft.input} aria-invalid={!draft.preview}
-                    oninput={(e)=>{if(!remember(item.id,item.choose(option.id,e.currentTarget.value,false))) e.currentTarget.value=draft.input}}/>
-                  {#if !draft.preview}<span class="text-destructive" role="alert">{option.invalid}</span>{/if}
+                  <Input class="w-24" inputmode="numeric" value={draft.input} aria-invalid={draft.valid === false}
+                    oninput={(e)=>{if(!remember(item.id,item.choose(option.id,e.currentTarget.value))) e.currentTarget.value=draft.input}}/>
+                  {#if draft.valid === false}<span class="text-destructive" role="alert">{option.invalid}</span>{/if}
                 </label>
               {/if}
             {/each}
           </fieldset>
           {#if draft?.preview}<p class="font-medium">{draft.preview}</p>{/if}
-          {#if draft?.protected}
-            <label><input class="accent-primary align-middle" type="checkbox" checked={draft.replace} onchange={(e)=>{if(!remember(item.id,item.choose(draft.option,draft.input,e.currentTarget.checked))) e.currentTarget.checked=draft.replace}}/> {t('reviewReplace')}</label>
+          {#if draft?.toggle}
+            {@const toggle=draft.toggle}
+            <label><input class="accent-primary align-middle" type="checkbox" checked={toggle.checked} onchange={(e)=>{if(!remember(item.id,item.choose(draft.option,draft.input,e.currentTarget.checked))) e.currentTarget.checked=toggle.checked}}/> {toggle.label}</label>
           {/if}
           <div class="flex flex-wrap items-center gap-1">
-            {#if item.keep}<Button size="sm" variant="outline" aria-pressed={draft?.decision?.action==='keep'} onclick={()=>omit(item.id,'keep')}>{t('reviewKeep')}</Button>{/if}
-            <Button size="sm" data-skip variant="outline" aria-pressed={draft?.decision?.action==='skip'} onclick={()=>omit(item.id,'skip')}>{t('reviewSkip')}</Button>
+            {#if item.keep}<Button size="sm" variant="outline" aria-pressed={omission(draft)==='keep'} onclick={()=>omit(item.id,'keep')}>{t('reviewKeep')}</Button>{/if}
+            <Button size="sm" data-skip variant="outline" aria-pressed={omission(draft)==='skip'} onclick={()=>omit(item.id,'skip')}>{t('reviewSkip')}</Button>
             {#if draft}
               <Button size="sm" variant="ghost" onclick={()=>remember(item.id)}>{t('reviewReset')}</Button>
               <span class="ml-auto font-medium" role="status">
-                {#if draft.decision?.action==='skip'}{t('reviewSkipped')}
-                {:else if draft.decision && !draft.change}{t('reviewKept')}
-                {:else if draft.decision}<span class="text-success">✓ {t('reviewReady')}</span>
-                {:else if draft.protected}{t('reviewPending')}{/if}
+                {#if omission(draft)==='skip'}{t('reviewSkipped')}
+                {:else if omission(draft)==='keep'}{t('reviewKept')}
+                {:else if draft.status}<span class={draft.status.tone==='success' ? 'text-success' : undefined}>{draft.status.text}</span>{/if}
               </span>
             {/if}
           </div>
@@ -258,10 +256,7 @@
           <strong>{t('reviewQuestion')}</strong>
           <span class="text-meta ml-2">{t('reviewScope')} · {ready.length}</span>
           <div class="flex flex-wrap gap-x-4">
-            <span>{t('reviewConfirm',{changes,replaced})}</span>
-            <span>{t('reviewKeepCount',{kept:ready.length-changes-skipped})}</span>
-            <span>{t('reviewSkipCount',{skipped})}</span>
-            <span>{t('reviewLeft',{left:total-ready.length})}</span>
+            {#each confirmation as line}<span>{line}</span>{/each}
           </div>
         </div>
         <Button variant="outline" onclick={()=>confirming=false}>{t('reviewBack')}</Button>

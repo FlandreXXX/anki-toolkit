@@ -830,7 +830,7 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
             dialog._review(plan, {"id": "plan", "after": 0, "category": ""}, op)
 
 
-def test_edit_note_opens_browser_on_card(dialog_module, monkeypatch):
+def test_edit_note_opens_browser_on_card(dialog_module, monkeypatch, caplog):
     module = dialog_module
     dialog = object.__new__(module.ConfigDialog)
     plan = Mock()
@@ -849,6 +849,8 @@ def test_edit_note_opens_browser_on_card(dialog_module, monkeypatch):
     mw = Mock()
     monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
     monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    stale = module.translate(module.batch.STALE, "ru")
+    failed = "Не удалось открыть заметку в Anki Browser."
     dialog.alive = False
     dialog._edit_note(plan, 1)
     dialogs.open.assert_not_called()
@@ -858,15 +860,30 @@ def test_edit_note_opens_browser_on_card(dialog_module, monkeypatch):
     dialog._check_plan.assert_not_called()
     dialog._check_plan.side_effect = ValueError("stale")
     dialog._edit_note(plan, 1)
-    warning.assert_called_once()
+    warning.assert_called_once_with(stale, parent=dialog)
     dialogs.open.assert_not_called()
     dialog._check_plan.side_effect = None
+    warning.reset_mock()
+    row_for.side_effect = ValueError("stale")
+    dialog._edit_note(plan, 1)
+    warning.assert_called_once_with(stale, parent=dialog)
+    dialogs.open.assert_not_called()
+    row_for.side_effect = None
     warning.reset_mock()
     dialog._edit_note(plan, 5)
     row_for.assert_called_with(plan, 5)
     plan.col.get_note.assert_called_with(5)
     dialogs.open.assert_called_once_with("Browser", mw, card=card, search=("nid:5",))
     warning.assert_not_called()
+    dialogs.open.reset_mock()
+    plan.col.get_note.side_effect = RuntimeError("boom")
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"):
+        dialog._edit_note(plan, 5)
+    warning.assert_called_once_with(failed, parent=dialog)
+    dialogs.open.assert_not_called()
+    assert any(record.exc_info for record in caplog.records)
+    assert "Traceback" in caplog.text
+    assert "RuntimeError: boom" in caplog.text
 
 
 def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):

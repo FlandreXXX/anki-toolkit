@@ -33,7 +33,7 @@ from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import batch, card_pitch, dictionary_directory, morphology, resolution
 from .lifetime import lifetime
-from .localization import host_locale, localize, translate
+from .localization import host_locale, label, localize, translate
 from .ui_model import UiModel, segmentation, source_id
 
 _aqt = import_module("aqt")
@@ -536,14 +536,18 @@ class ConfigDialog(_qt.QDialog):
         if not self.alive or self.plan is not plan:
             return
         try:
-            self._check_plan(plan)
-            resolution.row_for(plan, nid)
+            try:
+                self._check_plan(plan)
+                resolution.row_for(plan, nid)
+            except ValueError:
+                _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
+                return
             note = plan.col.get_note(nid)
             card = next(iter(note.cards()), None)
+            _aqt.dialogs.open("Browser", _aqt.mw, card=card, search=(f"nid:{nid}",))
         except Exception:
-            _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
-            return
-        _aqt.dialogs.open("Browser", _aqt.mw, card=card, search=(f"nid:{nid}",))
+            _LOG.exception("Не удалось открыть заметку %s в Anki Browser.", nid)
+            _utils.showWarning(label("reviewOpenFailed", self.locale), parent=self)
 
     def _review_mode(self, current: batch.Plan, action: str, args: dict[str, Any]) -> str:
         if current.state == "scanning":

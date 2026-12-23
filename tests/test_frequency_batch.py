@@ -331,7 +331,7 @@ def test_partial_review(plan, queue):
     assert page["matched"] == 19
     assert resolution.page(plan, Mock(), 0, "protected", Operation())["matched"] == 0
     rows = page["cases"]
-    assert rows[0]["detail"] == "Кот"
+    assert {"model", "context", "detail"}.isdisjoint(rows[0])
     assert plan.counts["review"] == 19
     assert plan.counts["unsafe"] == 1
     assert resolution.page(plan, Mock(), 507, "missing", Operation())["cases"][0]["id"] == 508
@@ -434,6 +434,30 @@ def test_page_reports_original_fill_and_defers_stale(plan, queue):
     assert plan.counts["review"] == 18
     with pytest.raises(ValueError):
         resolution.row_for(plan, 500)
+
+
+@pytest.mark.parametrize("changed", ["source", "context", "target", "tag"])
+def test_review_apply_rejects_note_changed_after_page(plan, queue, changed):
+    rows = resolution.page(plan, Mock(), 0, "", Operation())["cases"]
+    row = next(case for case in rows if case["id"] == 502)
+    action = manual(row, 0)
+    del action["value"]
+    action["action"] = "accept"
+    note = queue[502]
+    if changed == "source":
+        note["原文"] = "犬"
+    elif changed == "context":
+        note["Перевод"] = "Собака"
+    elif changed == "target":
+        note["A"] = "0"
+    else:
+        note.tags = ["другое", "Моя::Частота::5"]
+    before = (note["原文"], note["A"], note["B"], note["Перевод"], list(note.tags))
+    result = save(plan, [action])
+    assert result["finished"] == {502: "stale"}
+    assert (note["原文"], note["A"], note["B"], note["Перевод"], note.tags) == before
+    plan.col.update_notes.assert_not_called()
+    plan.col.add_custom_undo_entry.assert_not_called()
 
 
 def test_review_apply_keeps_written_notes_on_undo_failure(plan, queue, caplog):
