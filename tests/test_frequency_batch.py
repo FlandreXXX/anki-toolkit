@@ -455,7 +455,7 @@ def test_review_apply_rejects_note_changed_after_page(plan, queue, changed):
     before = (note["原文"], note["A"], note["B"], note["Перевод"], list(note.tags))
     result = save(plan, [action])
     assert result["finished"] == {502: "stale"}
-    assert (note["原文"], note["A"], note["B"], note["Перевод"], note.tags) == before
+    assert before == (note["原文"], note["A"], note["B"], note["Перевод"], note.tags)
     plan.col.update_notes.assert_not_called()
     plan.col.add_custom_undo_entry.assert_not_called()
 
