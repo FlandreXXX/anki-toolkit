@@ -74,6 +74,21 @@ function nonManualAction(row: Conflict, item: Choice): 'accept' | 'select' | 'co
   return row.category === 'ambiguous' ? 'select' : 'confirm';
 }
 
+function preview(row: Conflict, value: number, tag: boolean): string {
+  const targets = row.fields.map(f => {
+    const before = f.filled ? f.value : '';
+    const action = f.value === String(value) ? '= ' + value : before + ' → ' + value;
+    return t('reviewTarget') + ' ' + f.name + ' ' + action.trim();
+  });
+  if (row.prefix) {
+    const before = row.tags.join(', ');
+    const operation = before ? before + ' → ' : '+ ';
+    const action = tag ? operation + row.prefix + '::' + value : '= ' + before;
+    targets.push(t('tag') + ' ' + action);
+  }
+  return targets.join(' · ');
+}
+
 function fillDraft(
   draft: Draft,
   row: Conflict,
@@ -85,17 +100,7 @@ function fillDraft(
   const manual = item.score == null && item.preliminary == null;
   const prefix = row.prefix;
   const tag = Boolean(prefix) && (row.tags.length !== 1 || Number(row.tags[0].split('::').at(-1)) !== value);
-  const targets = row.fields.map(f => {
-    const before = f.filled ? f.value : '';
-    const action = f.value === String(value) ? '= ' + value : before + ' → ' + value;
-    return t('reviewTarget') + ' ' + f.name + ' ' + action.trim();
-  });
-  if (prefix) {
-    const before = row.tags.join(', ');
-    const action = tag ? (before ? before + ' → ' : '+ ') + prefix + '::' + value : '= ' + before;
-    targets.push(t('tag') + ' ' + action);
-  }
-  draft.preview = targets.join(' · ');
+  draft.preview = preview(row, value, tag);
   draft.change = tag || row.fields.some(f => f.value !== String(value));
   draft.replacements = values.filter(f => f.value !== String(value)).length + Number(Boolean(tag && row.tags.length));
   draft.protected = draft.replacements > 0 && !row.overwrite;
