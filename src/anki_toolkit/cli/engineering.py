@@ -139,14 +139,16 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     drafts = _load_entries(args.input)
     existing = list(entries)
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
-    changes, conflicts, replace, remove = _transfer_plan(drafts, existing, allowed)
+    changes, conflicts, replace, remove, unchanged, restored = _transfer_plan(
+        drafts, existing, allowed
+    )
     removed = replace | remove
     result.update(
         add=len(changes) - len(removed),
-        replace=len(removed),
+        replace=len(removed) - restored,
         conflicts=conflicts[:32],
         conflict_count=len(conflicts),
-        unchanged=len(drafts) - len(changes) - len(conflicts),
+        unchanged=unchanged,
     )
     if conflicts:
         return 5, result
@@ -183,7 +185,14 @@ def _transfer_plan(
     drafts: list[UserEntry],
     existing: list[UserEntry],
     allowed: set[tuple[str, str]],
-) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]], set[tuple[str, ...]]]:
+) -> tuple[
+    list[UserEntry],
+    list[int],
+    set[tuple[str, ...]],
+    set[tuple[str, ...]],
+    int,
+    int,
+]:
     existing_pairs = {entry.pair for entry in existing}
     existing_set = set(existing)
     existing_by_key, existing_by_stored, existing_accents = _existing_indexes(existing)
@@ -216,6 +225,7 @@ def _transfer_plan(
         remove.update(removed)
         changes.append((i, entry))
     removed = replace | remove
+    restored = sum(stored_key(entry) in removed for _, entry in unchanged)
     changes.extend((i, entry) for i, entry in unchanged if stored_key(entry) in removed)
     changes.sort(key=lambda item: item[0])
     entries = [entry for _, entry in changes]
@@ -224,7 +234,7 @@ def _transfer_plan(
         check_accents(tuple(result))
     except ValueError as error:
         raise InvalidInput from error
-    return entries, conflicts, replace, remove
+    return entries, conflicts, replace, remove, len(unchanged), restored
 
 
 def _entry_change(

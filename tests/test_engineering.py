@@ -394,6 +394,7 @@ def test_transfer_logical_replacement_expands_to_selected_stored_keys(
     assert main(args) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["replace"] == 2
+    assert report["add"] + report["replace"] + report["unchanged"] + report["conflict_count"] == 1
     assert DictionaryService(db).user_entries() == (
         validated("走る", "はしる", (), 88, pos="глагол"),
     )
@@ -507,7 +508,10 @@ def test_transfer_keeps_unchanged_draft_replaced_by_other_draft(tmp_path: Path, 
     assert main(args) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["conflict_count"] == 0
-    assert report["replace"] == 1
+    assert report["add"] == 1
+    assert report["replace"] == 0
+    assert report["unchanged"] == 1
+    assert report["add"] + report["replace"] + report["unchanged"] + report["conflict_count"] == 2
     assert DictionaryService(db).user_entries() == (unchanged, other)
 
 
