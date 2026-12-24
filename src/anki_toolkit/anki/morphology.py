@@ -1,6 +1,9 @@
 """Локальная установка проверенных колёс для Python внутри Anki."""
 
+import logging
+import os
 import platform
+import shutil
 import sys
 import sysconfig
 from collections.abc import Iterator
@@ -9,7 +12,8 @@ from dataclasses import asdict
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from stat import S_ISREG
+from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 from threading import Lock
 from typing import Any
 from zipfile import ZipFile
@@ -53,6 +57,7 @@ _WHEELS = {
     ),
 }
 _LOCK = Lock()
+_LOG = logging.getLogger(__name__)
 
 
 def _platform() -> str:
@@ -84,14 +89,96 @@ def _root() -> Path:
 
 
 def installed() -> bool:
-    return (_root() / "sudachidict_core/resources/system.dic").is_file()
+    return (_root() / _DICTIONARY).is_file()
+
+
+_DICTIONARY = Path("sudachidict_core/resources/system.dic")
+
+
+def _discard(path: Path) -> None:
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        _LOG.exception("Не удалось удалить временный каталог Sudachi %s.", path)
+
+
+def _fail(error: OSError) -> None:
+    raise error
+
+
+def _files(stage: Path) -> list[tuple[Path, Path]]:
+    files = []
+    for directory, _, names in os.walk(stage, onerror=_fail):
+        for name in names:
+            path = Path(directory) / name
+            if S_ISREG(path.stat().st_mode):
+                files.append((path, path.relative_to(stage)))
+    return files
+
+
+def _move_file(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(target)
+
+
+def _publish_files(stage: Path, root: Path, operation: Operation) -> None:
+    for path, relative in _files(stage):
+        operation.check()
+        if relative != _DICTIONARY:
+            _move_file(path, root / relative)
+    operation.check()
+    _move_file(stage / _DICTIONARY, root / _DICTIONARY)
+
+
+def _publish(stage: Path, root: Path, operation: Operation) -> None:
+    try:
+        stage.rename(root)
+    except PermissionError as exc:
+        if getattr(exc, "winerror", None) != 5:
+            raise
+        # Windows может запрещать перенос каталога. Готовность публикуем последним файлом.
+        root.mkdir()
+        try:
+            _publish_files(stage, root, operation)
+        except BaseException:
+            _discard(root)
+            raise
+
+
+def _restore(root: Path, backup: Path, holder: Path) -> bool:
+    if not backup.exists():
+        return False
+    if root.exists():
+        try:
+            shutil.rmtree(root)
+        except OSError:
+            _LOG.exception("Не удалось удалить частичную публикацию Sudachi в %s.", root)
+            try:
+                root.rename(holder / "failed")
+            except OSError:
+                _LOG.exception(
+                    "Не удалось восстановить прежний Sudachi: путь %s занят; копия сохранена в %s.",
+                    root,
+                    backup,
+                )
+                return True
+    try:
+        backup.rename(root)
+    except OSError:
+        _LOG.exception(
+            "Не удалось восстановить прежний Sudachi в %s; копия сохранена в %s.",
+            root,
+            backup,
+        )
+        return True
+    return False
 
 
 def install(operation: Operation) -> None:
     root = _root()
     try:
         root.parent.mkdir(parents=True, exist_ok=True)
-        with _LOCK, TemporaryDirectory(dir=root.parent) as temp:
+        with _LOCK, TemporaryDirectory(dir=root.parent, ignore_cleanup_errors=True) as temp:
             stage = Path(temp) / "packages"
             for key in (_platform(), "core"):
                 url, digest, size = _WHEELS[key]
@@ -111,15 +198,20 @@ def install(operation: Operation) -> None:
                             operation.check()
                             wheel.extract(member, stage)
             operation.check()
-            backup = Path(temp) / "old"
-            if root.exists():
-                root.rename(backup)
+            holder = Path(mkdtemp(prefix=f".{root.name}-backup-", dir=root.parent))
+            backup = holder / "old"
+            preserved = False
             try:
-                stage.rename(root)
-            except OSError:
-                if backup.exists():
-                    backup.rename(root)
-                raise
+                if root.exists():
+                    root.rename(backup)
+                try:
+                    _publish(stage, root, operation)
+                except BaseException:
+                    preserved = _restore(root, backup, holder)
+                    raise
+            finally:
+                if not preserved:
+                    _discard(holder)
     except OSError as error:
         raise DictionaryError(
             ErrorKind.STORAGE_UNAVAILABLE,
@@ -161,7 +253,7 @@ def series(service: DictionaryService, operation: Operation) -> Iterator[Any]:
     with _LOCK:
         operation.check()
         root = _root()
-        if not root.is_dir():
+        if not (root / _DICTIONARY).is_file():
             raise DictionaryError(
                 ErrorKind.STORAGE_UNAVAILABLE, "Установите компонент Sudachi.", "sudachi"
             )

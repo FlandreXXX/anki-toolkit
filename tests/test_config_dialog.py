@@ -36,6 +36,9 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         def done(self, result: int) -> None:
             self.result = result
 
+        def parentWidget(self) -> Any:
+            return getattr(self, "parent", None)
+
     monkeypatch.setattr(qt, "QDialog", Dialog, raising=False)
     spec = spec_from_file_location(
         "anki_toolkit.anki.config_dialog",
@@ -46,6 +49,66 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class _Window:
+    def __init__(self, *, visible: bool = True, enabled: bool = True) -> None:
+        self.visible = visible
+        self.enabled = enabled
+        self.parent: _Window | None = None
+        self.editor: Any = None
+
+    def isVisible(self) -> bool:
+        return self.visible
+
+    def isEnabled(self) -> bool:
+        return self.enabled
+
+    def setEnabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+
+    def parentWidget(self) -> "_Window | None":
+        return self.parent
+
+
+def _top_level(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *windows: Any) -> None:
+    monkeypatch.setattr(
+        module._qt,
+        "QApplication",
+        SimpleNamespace(topLevelWidgets=lambda: list(windows)),
+        raising=False,
+    )
+
+
+def _pending_fill(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, rid: int
+) -> tuple[Any, _Window, _Window, list[Callable[[], None]], Any]:
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.import_confirmation = None
+    dialog.blocked_windows = []
+    dialog.pending_fill = None
+    callbacks: list[Callable[[], None]] = []
+    editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    browser = _Window()
+    browser.editor = editor
+    other = _Window()
+    _top_level(monkeypatch, module, browser, other)
+    dialogs = SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._start(rid, "fill", lambda op: None)
+    assert not browser.enabled
+    assert not other.enabled
+    assert dialog.pending_fill == rid
+    assert len(callbacks) == 1
+    return dialog, browser, other, callbacks, taskman
 
 
 def test_native_language_and_theme_lifetime(
@@ -348,6 +411,12 @@ def test_register_card_assets_and_live_config(
     assert links == ["link"]
     timer = Mock()
     monkeypatch.setattr(dialog_module._qt, "QTimer", timer, raising=False)
+    monkeypatch.setattr(
+        dialog_module._qt,
+        "Qt",
+        SimpleNamespace(WindowModality=SimpleNamespace(WindowModal=0)),
+        raising=False,
+    )
     callback = toolbar.create_link.call_args.args[2]
     callback()
     timer.singleShot.assert_called_once_with(0, manager.setConfigAction.call_args.args[1])
@@ -377,6 +446,7 @@ def test_register_card_assets_and_live_config(
     dialog.assert_called_once()
     dialog.return_value.raise_.assert_called_once()
     dialog.return_value.activateWindow.assert_called_once()
+    dialog.return_value.setWindowModality.assert_called_once_with(0)
     dialog.return_value.exec.assert_called_once()
     dialog.return_value.deleteLater.assert_called_once()
     claim = dialog.call_args.args[-1]
@@ -701,3 +771,428 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     assert not plan.valid
     mw.col.update_notes.assert_not_called()
     dialog._forget()
+
+
+def test_batch_review_modes_and_dispatch(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.id = "plan"
+    plan.state = "scanning"
+    dialog.plan = plan
+    dialog.jobs = {}
+    dialog._start = Mock()
+    row_for = Mock()
+    monkeypatch.setattr(module.resolution, "row_for", row_for)
+    with pytest.raises(ValueError):
+        dialog._batch(1, "reviewPage", {"id": "plan", "after": 0, "category": ""})
+    plan.state = "scanned"
+    for action, args in (
+        ("reviewUnknown", {}),
+        ("reviewEdit", {"id": "plan"}),
+        ("reviewPage", {"id": "plan", "after": 0, "category": "", "extra": 1}),
+        ("reviewApply", {"id": "plan", "actions": [], "confirmed": False}),
+    ):
+        with pytest.raises(ValueError):
+            dialog._batch(1, action, args)
+    dialog._batch(2, "reviewPage", {"id": "plan", "after": 0, "category": "ambiguous"})
+    assert dialog._start.call_args.args[:2] == (2, "fill")
+    dialog._start.reset_mock()
+    scheduled = []
+    monkeypatch.setattr(
+        module._qt,
+        "QTimer",
+        SimpleNamespace(singleShot=lambda _ms, fn: scheduled.append(fn)),
+        raising=False,
+    )
+    dialog._edit_note = Mock()
+    assert dialog._batch(3, "reviewEdit", {"id": "plan", "note": 9}) == {
+        "ok": True,
+        "value": None,
+    }
+    assert row_for.call_args.args == (plan, 9)
+    assert len(scheduled) == 1
+    scheduled[0]()
+    dialog._edit_note.assert_called_once_with(plan, 9)
+    dialog._batch(4, "reviewApply", {"id": "plan", "actions": [{"a": 1}], "confirmed": True})
+    assert dialog._start.call_args.args[:2] == (4, "fill")
+
+
+def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
+    from contextlib import nullcontext
+
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.generations = {"dict": "1"}
+    plan.revisions = {"bccwj": ("1", "2")}
+    dialog.plan = plan
+    dialog.model = SimpleNamespace(service=Mock())
+    dialog.locale = "ru"
+    dialog.alive = True
+    check = Mock()
+    sources = Mock()
+    dialog._check_plan = check
+    dialog._sources_current = sources
+    view = SimpleNamespace(generations=lambda: {"dict": "1"})
+    analyzer = SimpleNamespace(view=view, revisions={"bccwj": ("1", "2")})
+    op = Operation()
+    calls = []
+
+    def page(*args, **kwargs):
+        calls.append(("page", args))
+        kwargs["check"]()
+        return {"cases": []}
+
+    def apply(*args):
+        calls.append(("apply", args))
+        return {"finished": {}, "state": "done"}
+
+    monkeypatch.setattr(module.resolution, "page", page)
+    monkeypatch.setattr(
+        module.resolution,
+        "apply",
+        apply,
+    )
+    monkeypatch.setattr(module.morphology, "series", lambda *_: nullcontext(analyzer))
+    assert dialog._review(plan, {"id": "plan", "after": 0, "category": "ambiguous"}, op) == {
+        "cases": []
+    }
+    assert check.call_count == 2
+    assert sources.call_count == 2
+    name, args = calls[0]
+    assert name == "page"
+    assert args[0] is plan
+    assert args[1] is analyzer
+    assert args[2:] == (0, "ambiguous", op)
+    check.reset_mock()
+    sources.reset_mock()
+    assert dialog._review(plan, {"id": "plan", "actions": []}, op) == {
+        "finished": {},
+        "state": "done",
+    }
+    assert check.call_count == 1
+    assert sources.call_count == 1
+    name, args = calls[1]
+    assert name == "apply"
+    assert args[0] is plan
+    assert args[1] is analyzer
+    assert args[2] == []
+    assert callable(args[4])
+    for broken in (
+        SimpleNamespace(
+            view=SimpleNamespace(generations=lambda: {"dict": "other"}),
+            revisions=analyzer.revisions,
+        ),
+        SimpleNamespace(view=view, revisions={"bccwj": ("1", "other")}),
+    ):
+        monkeypatch.setattr(
+            module.morphology, "series", lambda *_args, value=broken: nullcontext(value)
+        )
+        with pytest.raises(ValueError, match="Данные изменились"):
+            dialog._review(plan, {"id": "plan", "after": 0, "category": ""}, op)
+
+
+def test_edit_note_opens_browser_on_card(dialog_module, monkeypatch, caplog):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    card = SimpleNamespace(id=77)
+    note = SimpleNamespace(cards=lambda: [card])
+    plan.col.get_note.return_value = note
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.locale = "ru"
+    dialog._check_plan = Mock()
+    row_for = Mock()
+    monkeypatch.setattr(module.resolution, "row_for", row_for)
+    warning = Mock()
+    monkeypatch.setattr(module._utils, "showWarning", warning, raising=False)
+    dialogs = SimpleNamespace(open=Mock())
+    mw = Mock()
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    stale = module.translate(module.batch.STALE, "ru")
+    failed = "Не удалось открыть заметку в Anki Browser."
+    dialog.alive = False
+    dialog._edit_note(plan, 1)
+    dialogs.open.assert_not_called()
+    dialog.alive = True
+    dialog._edit_note(Mock(), 1)
+    dialogs.open.assert_not_called()
+    dialog._check_plan.assert_not_called()
+    dialog._check_plan.side_effect = ValueError("stale")
+    dialog._edit_note(plan, 1)
+    warning.assert_called_once_with(stale, parent=dialog)
+    dialogs.open.assert_not_called()
+    dialog._check_plan.side_effect = None
+    warning.reset_mock()
+    row_for.side_effect = ValueError("stale")
+    dialog._edit_note(plan, 1)
+    warning.assert_called_once_with(stale, parent=dialog)
+    dialogs.open.assert_not_called()
+    row_for.side_effect = None
+    warning.reset_mock()
+    dialog._edit_note(plan, 5)
+    row_for.assert_called_with(plan, 5)
+    plan.col.get_note.assert_called_with(5)
+    dialogs.open.assert_called_once_with("Browser", mw, card=card, search=("nid:5",))
+    warning.assert_not_called()
+    dialogs.open.reset_mock()
+    plan.col.get_note.side_effect = RuntimeError("boom")
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"):
+        dialog._edit_note(plan, 5)
+    warning.assert_called_once_with(failed, parent=dialog)
+    dialogs.open.assert_not_called()
+    assert any(record.exc_info for record in caplog.records)
+    assert "Traceback" in caplog.text
+    assert "RuntimeError: boom" in caplog.text
+
+
+def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {5: ("fill", Event())}
+    dialog.pending_fill = None
+    window = _Window(enabled=False)
+    dialog.blocked_windows = [window]
+    mw = SimpleNamespace(col=plan.col)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    operations = SimpleNamespace(on_op_finished=Mock())
+    monkeypatch.setitem(sys.modules, "aqt.operations", operations)
+    done: Future = Future()
+    done.set_result("ok")
+    change = plan.changes
+    dialog._finish_job(5, done)
+    assert plan.changes is None
+    operations.on_op_finished.assert_called_once_with(mw, change, None)
+    assert window.enabled
+    assert not dialog.blocked_windows
+
+
+def test_write_flushes_browser_and_blocks_other_windows(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    cancelled = Event()
+    dialog.jobs = {7: ("fill", cancelled)}
+    dialog.import_confirmation = None
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    main = _Window()
+    dialog.parent = main
+    callbacks = []
+    editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    browser = _Window()
+    browser.editor = editor
+    other = _Window()
+    hidden = _Window(visible=False)
+    disabled = _Window(enabled=False)
+    _top_level(monkeypatch, module, main, browser, other, hidden, disabled)
+    dialogs = SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._submit(7, lambda op: None, cancelled, None)
+    assert not browser.enabled
+    assert not other.enabled
+    assert main.enabled
+    assert hidden.enabled
+    assert not disabled.enabled
+    assert dialog.blocked_windows == [browser, other]
+    assert len(callbacks) == 1
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert taskman.run_in_background.call_args.kwargs["uses_collection"] is True
+    assert not browser.enabled
+    assert dialog._local("cancel", {"id": 7}) is None
+    assert not browser.enabled
+    assert not other.enabled
+    assert 7 in dialog.jobs
+    done: Future = Future()
+    done.set_result(None)
+    dialog._finish(7, cancelled, None, done)
+    assert browser.enabled
+    assert other.enabled
+    assert main.enabled
+    assert hidden.enabled
+    assert not disabled.enabled
+    assert not dialog.blocked_windows
+    dialog._send.assert_called_once()
+
+
+def test_write_without_browser_submits_immediately(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    cancelled = Event()
+    dialog.jobs = {8: ("fill", cancelled)}
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    browser = _Window()
+    _top_level(monkeypatch, module, browser)
+    dialogs = SimpleNamespace(getInstance=lambda name: None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._submit(8, lambda op: None, cancelled, None)
+    assert not browser.enabled
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result(None)
+    dialog._finish(8, cancelled, None, done)
+    assert browser.enabled
+    assert not dialog.blocked_windows
+
+
+def test_write_failure_never_starts_and_restores_windows(dialog_module, monkeypatch, caplog):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    callbacks = []
+
+    def fail_save(callback: Callable[[], None]) -> None:
+        callbacks.append(callback)
+        raise RuntimeError("сбой сохранения")
+
+    editor = SimpleNamespace(note=object(), call_after_note_saved=fail_save)
+    browser = _Window()
+    browser.editor = editor
+    _top_level(monkeypatch, module, browser)
+    dialogs = SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    with (
+        caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"),
+        pytest.raises(RuntimeError, match="сбой сохранения"),
+    ):
+        dialog._start(10, "fill", lambda op: None)
+    assert not dialog.jobs
+    assert browser.enabled
+    assert not dialog.blocked_windows
+    taskman.run_in_background.assert_not_called()
+    assert "Не удалось сохранить правки Browser перед записью." in caplog.text
+    assert any(record.exc_info for record in caplog.records)
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+
+
+def test_cancel_before_resume_unblocks_and_ignores_late_callback(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 11)
+    assert dialog._local("cancel", {"id": 11}) is None
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    dialog._send.assert_called_once()
+    event, reply = dialog._send.call_args.args
+    assert event == "reply"
+    assert reply["id"] == 11
+    assert reply["ok"] is False
+    assert reply["error"]["kind"] == "cancelled"
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    assert browser.enabled
+    assert other.enabled
+    assert dialog._send.call_count == 1
+
+
+def test_done_with_pending_resume_unblocks_and_ignores_late_callback(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 12)
+    hooks = SimpleNamespace(theme_did_change=[dialog._theme_changed])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    dialog.web = Mock()
+    dialog.done(0)
+    assert not dialog.alive
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    assert browser.enabled
+
+
+def test_done_keeps_windows_blocked_until_running_write_finishes(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 13)
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert not browser.enabled
+    assert dialog.pending_fill is None
+    hooks = SimpleNamespace(theme_did_change=[dialog._theme_changed])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    dialog.web = Mock()
+    dialog.done(0)
+    assert not dialog.alive
+    assert not browser.enabled
+    assert not other.enabled
+    assert dialog.blocked_windows == [browser, other]
+    assert 13 in dialog.jobs
+    finish = taskman.run_in_background.call_args.args[1]
+    done: Future = Future()
+    done.set_result(None)
+    finish(done)
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert not dialog.jobs
+
+
+def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {9: ("fill", Event())}
+    dialog.pending_fill = None
+    window = _Window(enabled=False)
+    dialog.blocked_windows = [window]
+    mw = SimpleNamespace(col=plan.col)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    reload_note = Mock()
+    browser = SimpleNamespace(editor=SimpleNamespace(reload_note=reload_note))
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: browser),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(9, done)
+    reload_note.assert_called_once_with()
+    assert window.enabled
+    assert not dialog.blocked_windows

@@ -459,9 +459,14 @@ class FrequencySnapshot:
                 yield _observations(self._db, corpus, self.sources.get(name), term_key(term), False)
         self.check_active()
 
+    @property
+    def has_jmdict(self) -> bool:
+        self.check_active()
+        return any(i.source.format == "jmdict" for i in self.sources.values())
+
     def lexical(self, term: str) -> Iterator[LexicalEntry]:
         self.check_active()
-        if self._db is not None and any(i.source.format == "jmdict" for i in self.sources.values()):
+        if self._db is not None and self.has_jmdict:
             matches = storage.lexical_matches(self._db, term_key(term))
             while True:
                 self.check_active()
@@ -985,6 +990,7 @@ class DictionaryService:
         previous: user.UserEntry | None = None,
         expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None,
         replacements: frozenset[tuple[str, ...]] = frozenset(),
+        allow_legacy_duplicates: bool = False,
     ) -> tuple[user.UserEntry, ...]:
         """Сохранить набор записей одной публикацией; при правке заменить одну пару."""
         additions = _validated_drafts(drafts)
@@ -995,8 +1001,15 @@ class DictionaryService:
         current, entries = self.user_entries_snapshot()
         if expected is not None and (current, entries) != expected:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок изменился.")
-        merged = _merge_user_entries(entries, additions, previous, replacements, expected)
-        self._save_user_entries(current, tuple(merged.values()))
+        merged = _merge_user_entries(
+            entries,
+            additions,
+            previous,
+            replacements,
+            expected,
+            allow_legacy_duplicates=allow_legacy_duplicates,
+        )
+        self._save_user_entries(current, tuple(merged))
         return additions
 
     def remove_user_entry(self, entry: user.UserEntry) -> None:
@@ -1654,22 +1667,31 @@ def _merge_user_entries(
     previous: user.UserEntry | None,
     replacements: frozenset[tuple[str, ...]],
     expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None,
-) -> dict[tuple[str, ...], user.UserEntry]:
-    indexed = {item.key: item for item in entries}
+    *,
+    allow_legacy_duplicates: bool = False,
+) -> list[user.UserEntry]:
     if replacements and (expected is None or previous is not None):
         raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
-    if not replacements <= indexed.keys():
+    replaceable = {user.stored_key(item) for item in entries}
+    if not replacements <= replaceable:
         raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
-    for key in replacements:
-        del indexed[key]
-    if previous is not None and indexed.pop(previous.key, None) != previous:
-        raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
+    merged = [item for item in entries if user.stored_key(item) not in replacements]
+    previous_key = previous.key if previous is not None else None
+    if previous is not None:
+        matches = [index for index, item in enumerate(merged) if item == previous]
+        if len(matches) != 1:
+            raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
+        del merged[matches[0]]
+    keys = {item.key for item in merged}
     for entry in additions:
-        if entry.key in indexed:
+        if entry.key in keys and not allow_legacy_duplicates and entry.key != previous_key:
             raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
-        indexed[entry.key] = entry
+        merged.append(entry)
+        keys.add(entry.key)
     try:
-        user.check_accents(tuple(indexed.values()))
+        user.check_accents(tuple(merged))
     except ValueError as error:
         raise DictionaryError(ErrorKind.CONFLICT, str(error)) from error
-    return indexed
+    if len({user.stored_key(item) for item in merged}) != len(merged):
+        raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
+    return merged

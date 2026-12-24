@@ -68,6 +68,29 @@ def test_catalogs_are_complete_and_parameters_match() -> None:
             assert not re.search("[а-яё]", item["en"] + item["zh-Hans"], re.I), key
 
 
+def test_review_english_wording_is_consistent() -> None:
+    expected = {
+        "reviewSkipCount": "To skip: {skipped}",
+        "reviewKeepCount": "Keeping existing values: {kept}",
+        "reviewConfirm": "Notes to change: {changes} · Notes with replacements: {replaced}",
+        "batchChoices": "Ambiguous: {ambiguous} · Preliminary: {preliminary}",
+        "batchSkipped": "Unchanged: {same} · Protected: {protected} · Unscored: {missing}",
+        "reviewDictionary": "Install JMdict from the Dictionaries section to view definitions.",
+        "reviewLimit": "Command length limit: {limit} characters.",
+    }
+    for key, text in expected.items():
+        assert label(key, "en") == text
+    assert "снимок актуальности" in label("reviewHelp", "ru")
+    assert "freshness snapshot" in label("reviewHelp", "en")
+    assert "快照校验" in label("reviewHelp", "zh-Hans")
+
+
+def test_undo_failure_message_does_not_promise_single_step() -> None:
+    assert "несколько действий" in label("batchFailed", "ru")
+    assert "several steps" in label("batchFailed", "en")
+    assert "多步撤销" in label("batchFailed", "zh-Hans")
+
+
 def test_illustrative_braces_are_never_substituted() -> None:
     """Скобки примеров запроса остаются текстом, а не подстановкой."""
     for key in ILLUSTRATIVE:

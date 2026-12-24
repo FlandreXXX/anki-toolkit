@@ -1711,6 +1711,218 @@ def component_page(browser: Browser, components: str) -> Iterator[Page]:
         assert not errors
 
 
+def test_text_resolution(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution')")
+    save = page.locator("[data-save-decisions]")
+    expect(save).to_be_disabled()
+    expect(page.locator("[data-edit]")).to_have_count(2)
+    expect(page.locator("[data-edit]").first).to_have_text("Open note")
+    expect(page.locator("[data-resolution]")).not_to_contain_text("Context")
+    page.locator("[data-edit]").first.click()
+    assert page.evaluate("window.edited") == 1
+    page.get_by_role("radio", name="colour").first.check()
+    page.evaluate("window.blockFits = true")
+    page.get_by_role("radio", name="color").first.click()
+    expect(page.get_by_role("radio", name="color").first).not_to_be_checked()
+    expect(page.get_by_role("radio", name="colour").first).to_be_checked()
+    page.get_by_role("button", name="Skip", exact=True).last.click()
+    expect(page.get_by_role("alert")).to_contain_text("Too many decisions")
+    expect(page.locator("progress")).to_have_attribute("value", "1")
+    page.evaluate("window.blockFits = false")
+    page.get_by_role("button", name="Skip", exact=True).last.click()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(page.locator("progress")).to_have_attribute("value", "2")
+    save.click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Ready to apply: 2")
+    expect(panel).to_contain_text("To skip: 1")
+    expect(panel).to_contain_text("Remaining in queue: 3")
+    page.locator("[data-apply]").click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    save.click()
+    page.locator("[data-apply]").click()
+    expect(save).to_be_disabled()
+    assert page.evaluate("window.decisions") == [
+        dict(id=1, action="choose", option="colour"),
+        dict(id=2, action="skip"),
+    ]
+
+
+def test_resolution_focuses_loaded_cases(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution', 50)")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    expect(page.locator("[data-resolution] [tabindex='-1']")).to_be_focused()
+
+
+def test_resolution_ignores_escape_while_loading(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution', 300)")
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_be_visible()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(50)
+    expect(panel).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    expect(page.locator("[data-case]")).to_have_count(2)
+
+
+def test_resolution_ignores_escape_while_applying(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("window.attempt = true")
+    page.evaluate("components.show('resolution', 0, 300)")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    page.get_by_role("radio", name="colour").first.check()
+    page.locator("[data-save-decisions]").click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Ready to apply: 1")
+    page.locator("[data-apply]").click()
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(50)
+    expect(panel).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    page.wait_for_function("window.decisions?.length === 1")
+    expect(page.locator("[data-save-decisions]")).to_be_disabled()
+
+
+def _open_frequency_review(page: Page, transport: Transport, rows: int) -> None:
+    transport.config = _batch_rule_config()
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate(
+        """rows => heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{review:rows,total:rows,ambiguous:rows}}})""",
+        rows,
+    )
+    expect(page.locator("[data-review]")).to_be_enabled()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.reviewHeld = [];
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'reviewPage' || request.action === 'reviewApply') {
+          window.reviewHeld.push({ request, receive });
+        } else send(request, receive);
+      };
+    }""")
+    page.locator("[data-review]").click()
+    page.wait_for_function("window.reviewHeld.length === 1")
+
+
+def test_frequency_review_rebuilds_queue_and_keeps_session(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    _open_frequency_review(page, transport, 16)
+    page.evaluate("""() => {
+      const cases = Array.from({length: 16}, (_, i) => i + 1).map(id => ({
+        id, category: 'ambiguous', status: 'ambiguous', source: '語' + id,
+        fields: [], prefix: null, tags: [], overwrite: false,
+        choices: [{id: 'c' + id, identity: null, meanings: [], score: 10, preliminary: null}],
+      }));
+      window.reviewHeld[0].receive({ok: true, value: {
+        cases, next: null, stale: [],
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 16, total: 16}},
+        jmdict: true, matched: 16,
+      }});
+    }""")
+    expect(page.locator("[data-case]")).to_have_count(16)
+    for case_id in range(1, 8):
+        page.locator(f"[data-case='{case_id}'] [data-skip]").click()
+    page.locator("[data-save-decisions]").click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Останется в очереди 9")
+    page.locator("[data-apply]").click()
+    page.wait_for_function("window.reviewHeld.length === 2")
+    finished = {str(case_id): "skipped" for case_id in range(1, 8)}
+    page.evaluate(
+        """finished => window.reviewHeld[1].receive({ok: true, value: {
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 9, total: 16}},
+        finished, state: 'done',
+      }})""",
+        finished,
+    )
+    page.wait_for_function("window.reviewHeld.length === 3")
+    page.evaluate("""() => {
+      const cases = Array.from({length: 9}, (_, i) => i + 8).map(id => ({
+        id, category: 'ambiguous', status: 'ambiguous', source: '語' + id,
+        fields: [], prefix: null, tags: [], overwrite: false,
+        choices: [{id: 'c' + id, identity: null, meanings: [], score: 10, preliminary: null}],
+      }));
+      window.reviewHeld[2].receive({ok: true, value: {
+        cases, next: null, stale: [],
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 9, total: 16}},
+        jmdict: true, matched: 9,
+      }});
+    }""")
+    expect(page.locator("[data-case]")).to_have_count(9)
+    expect(page.locator("[data-case='1']")).to_have_count(0)
+    page.locator("[data-case='8'] [data-skip]").click()
+    page.locator("[data-save-decisions]").click()
+    expect(panel).to_contain_text("Останется в очереди 8")
+    assert page.evaluate("window.reviewHeld.map(item => item.request.args.id)") == [
+        "plan",
+        "plan",
+        "plan",
+    ]
+
+
+def test_frequency_review_empty_stale_page_keeps_next_case(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    _open_frequency_review(page, transport, 9)
+    page.evaluate("""() => {
+      const stale = [1,2,3,4,5,6,7,8];
+      window.reviewHeld[0].receive({ok: true, value: {
+        cases: [], next: 9, stale,
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 1, total: 9}},
+        jmdict: true, matched: 1,
+      }});
+    }""")
+    page.wait_for_function("window.reviewHeld.length === 2")
+    assert page.evaluate("window.reviewHeld[1].request.args") == {
+        "id": "plan",
+        "after": 0,
+        "category": "",
+    }
+    page.evaluate("""() => {
+      window.reviewHeld[1].receive({ok: true, value: {
+        cases: [{id: 9, category: 'ambiguous', status: 'ambiguous', source: '語9',
+          fields: [], prefix: null, tags: [], overwrite: false,
+          choices: [{id: 'c9', identity: null, meanings: [], score: 10, preliminary: null}]}],
+        next: null, stale: [],
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 1, total: 9}},
+        jmdict: true, matched: 1,
+      }});
+    }""")
+    expect(page.locator("[data-case='9']")).to_be_visible()
+
+
+def test_text_resolution_keeps_existing_value(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution')")
+    page.get_by_role("button", name="Keep existing values").click()
+    expect(page.locator("[data-case='1']").get_by_role("status")).to_have_text(
+        "Existing values will be kept"
+    )
+    page.locator("[data-save-decisions]").click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Ready to apply: 1")
+    expect(panel).to_contain_text("To skip: 0")
+    expect(panel).to_contain_text("Remaining in queue: 4")
+    page.locator("[data-apply]").click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    page.locator("[data-save-decisions]").click()
+    page.locator("[data-apply]").click()
+    page.wait_for_function("window.decisions?.length === 1")
+    assert page.evaluate("window.decisions") == [dict(id=1, action="keep")]
+
+
 def test_analysis_clear_discards_pending_error(component_page: Page) -> None:
     page = component_page
     page.evaluate("components.show('analysis')")
@@ -1848,9 +2060,11 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
     cards = page.locator("main section article")
     expect(cards).to_have_count(2)
-    expect(cards.first.locator("dd")).to_have_text(["表", "裏"])
-    expect(cards.last.locator("dt")).to_have_text(["Исходное поле", "Тег"])
-    expect(cards.last.locator("dd")).to_have_text(["Слово", "Частотность::…"])
+    expect(cards.first.locator("dd")).to_have_text(["表", "裏", "Поле контекста не выбрано"])
+    expect(cards.last.locator("dt")).to_have_text(["Исходное поле", "Контекст", "Тег"])
+    expect(cards.last.locator("dd")).to_have_text(
+        ["Слово", "Поле контекста не выбрано", "Частотность::…"]
+    )
     cards.first.get_by_role("button", name="Удалить").click()
     page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
     expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)

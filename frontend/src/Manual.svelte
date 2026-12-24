@@ -118,7 +118,7 @@
           </label>
           {#if unit !== 'expression'}
             <label>{t('reading')}<Input bind:value={reading} lang="ja"/></label>
-            <label>{t('partOfSpeech')}<Input bind:value={pos} lang="ja"/></label>
+            <label>{t('partOfSpeech')}<Input bind:value={pos}/></label>
             <label>{t('sublemma')}<Input bind:value={sublemma} lang="ja"/></label>
           {/if}
         </div>

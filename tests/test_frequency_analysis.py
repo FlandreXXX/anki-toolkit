@@ -12,7 +12,7 @@ import anki_toolkit.modules.frequency as frequency_module
 from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, Operation, frequency
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
-from anki_toolkit.modules.frequency import Analyzer, Request
+from anki_toolkit.modules.frequency import Analyzer, Identity, Request
 from anki_toolkit.modules.frequency.model import Profile, Sample, calculate, points
 
 from .dictionary_fixtures import jmdict_file
@@ -227,6 +227,10 @@ def test_pos_alternatives_and_subtypes(tmp_path: Path, monkeypatch: pytest.Monke
         assert not raw.automatic
         assert raw.score is None
         assert {c.pos for c in raw.candidates} >= {"名詞-普通名詞-形状詞可能", "接頭辞"}
+        exact = {c.pos: a.candidate(raw, c) for c in raw.candidates}
+        assert exact["名詞-普通名詞-形状詞可能"].score == 100
+        assert exact["接頭辞"].score is None
+        assert exact["接頭辞"].identity == next(i for i in raw.candidates if i.pos == "接頭辞")
         assert a.analyze(Request("生", pos="名詞")).score == 100
         assert a.analyze(Request("生", pos="名詞-普通名詞-形状詞可能")).score == 100
         prefix = a.analyze(Request("生", pos="接頭辞"))
@@ -561,6 +565,184 @@ def test_broad_corpus_pos_reaches_full_pos_candidates(
         assert missing.status == "not_listed"
 
 
+@pytest.mark.parametrize(
+    ("canonical", "aliases"),
+    (
+        ("名詞", ("名詞", "noun", "существительное", "имя существительное", "名词")),
+        (
+            "名詞-数詞",
+            ("数詞", "numeral", "числительное", "имя числительное", "数词"),
+        ),
+        ("代名詞", ("代名詞", "pronoun", "местоимение", "代词", "代名词")),
+        (
+            "形状詞",
+            (
+                "形状詞",
+                "形容動詞",
+                "形容动词",
+                "形状词",
+                "(な) прилагательное",
+                "な-прилагательное",
+                "на-прилагательное",
+                "полуприлагательное",
+                "adjectival",
+                "adjectival noun",
+                "na-adjective",
+                "(na) adjective",
+                "な形容詞",
+                "ナ形容詞",
+                "な形容词",
+                "(な)形容词",
+            ),
+        ),
+        (
+            "形容詞",
+            (
+                "形容詞",
+                "adjective",
+                "прилагательное",
+                "имя прилагательное",
+                "(い) прилагательное",
+                "い-прилагательное",
+                "i-adjective",
+                "(i) adjective",
+                "(い) adjective",
+                "い形容詞",
+                "い形容词",
+                "(い)形容词",
+                "形容词",
+            ),
+        ),
+        (
+            "連体詞",
+            (
+                "連体詞",
+                "連體詞",
+                "连体词",
+                "adnominal",
+                "adnominal adjective",
+                "адноминальное прилагательное",
+            ),
+        ),
+        ("副詞", ("副詞", "adverb", "наречие", "副词")),
+        (
+            "接続詞",
+            ("接続詞", "conjunction", "союз", "连词", "接续词"),
+        ),
+        (
+            "感動詞",
+            ("感動詞", "間投詞", "interjection", "междометие", "感叹词", "感动词"),
+        ),
+        ("動詞", ("動詞", "verb", "глагол", "动词")),
+        (
+            "助動詞",
+            (
+                "助動詞",
+                "auxiliary verb",
+                "auxiliary",
+                "вспомогательный глагол",
+                "助动词",
+            ),
+        ),
+        ("助詞", ("助詞", "particle", "частица", "助词")),
+        (
+            "接頭辞",
+            (
+                "接頭辞",
+                "接頭詞",
+                "接頭語",
+                "prefix",
+                "приставка",
+                "префикс",
+                "接头词",
+                "前缀",
+            ),
+        ),
+        (
+            "接尾辞",
+            (
+                "接尾辞",
+                "接尾詞",
+                "接尾語",
+                "suffix",
+                "суффикс",
+                "接尾词",
+                "后缀",
+            ),
+        ),
+        (
+            "補助記号",
+            (
+                "補助記号",
+                "辅助符号",
+                "supplementary symbol",
+                "дополнительный знак",
+                "знак препинания",
+            ),
+        ),
+        (
+            "記号",
+            ("記号", "記號", "符号", "记号", "symbol", "sign", "символ", "знак"),
+        ),
+        ("空白", ("空白", "whitespace", "space", "blank", "пробел", "空格")),
+        (
+            "連語",
+            ("連語", "phrase", "collocation", "словосочетание", "词组"),
+        ),
+    ),
+)
+def test_localized_pos_aliases(canonical: str, aliases: tuple[str, ...]) -> None:
+    for alias in aliases:
+        assert Request("語", pos=alias).pos == canonical
+        assert Identity("語", None, alias, None).pos == canonical
+
+
+def test_localized_pos_subtype_is_preserved() -> None:
+    assert Request("語", pos="形容動詞-一般").pos == "形状詞-一般"
+    assert Request("語", pos="(な) прилагательное-一般").pos == "形状詞-一般"
+    assert Request("語", pos="i-adjective-一般").pos == "形容詞-一般"
+    assert Request("語", pos="名詞-普通名詞-一般").pos == "名詞-普通名詞-一般"
+    assert Identity("語", None, "形容動詞-一般", None).pos == "形状詞-一般"
+    assert Identity("語", None, "(な) прилагательное-一般", None).pos == "形状詞-一般"
+    assert Identity("語", None, "i-adjective-一般", None).pos == "形容詞-一般"
+    assert Identity("語", None, "名詞-普通名詞-一般", None).pos == "名詞-普通名詞-一般"
+
+
+def test_request_checks_raw_pos_length_before_normalization() -> None:
+    assert Request("語", pos="a" * 512).pos == "a" * 512
+    for pos in ("-" * 513, "e\u0301" * 257, " " * 513 + "名詞"):
+        with pytest.raises(DictionaryError) as error:
+            Request("語", pos=pos)
+        assert error.value.kind == "invalid_input"
+    with pytest.raises(DictionaryError) as error:
+        Request("語", pos="㎒" * 200)
+    assert error.value.kind == "invalid_input"
+
+
+def test_localized_pos_reaches_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    written = "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t900\t\t2\t0\t\n"
+    spoken = "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t101\t\t1\t101\t\n2\t\t\t\t\t\t899\t\t2\t0\t\n"
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for pos in (
+            "(な) прилагательное",
+            "な-прилагательное",
+            "形容動詞",
+            "形状詞",
+            "na-adjective",
+            "(na) adjective",
+            "(な)形容词",
+            "形容动词",
+        ):
+            result = analyzer.analyze(Request("奇麗", reading="きれい", pos=pos))
+            assert result.status == "complete"
+            assert result.score == 100
+            assert result.identity
+            assert result.identity.pos == "形状詞-一般"
+
+
 def test_sense_overlap_does_not_merge_transitively(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     article = (
         "<entry><ent_seq>93</ent_seq>"
@@ -843,3 +1025,112 @@ def test_corrupt_and_unconfirmed(tmp_path: Path, capsys: pytest.CaptureFixture[s
         db.execute("UPDATE sources SET manifest=json_remove(manifest,'$.origin_confirmed')")
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "unconfirmed"
+
+
+def test_resolution_options_and_meanings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from dataclasses import replace
+    from typing import Any, cast
+
+    from anki_toolkit.anki import batch, resolution
+    from anki_toolkit.modules.frequency import Identity
+
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    glosses = "".join(f"<gloss>g{index}</gloss>" for index in range(20))
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>端</keb></k_ele>"
+            "<r_ele><reb>はし</reb></r_ele><r_ele><reb>はた</reb></r_ele>"
+            f"<sense><stagr>はし</stagr><pos>n</pos>{glosses}</sense>"
+            "<sense><stagr>はし</stagr><pos>v</pos><gloss>wrong</gloss></sense>"
+            "<sense><stagr>はた</stagr><pos>n</pos><gloss>side</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        result = analyzer.analyze(Request("端"))
+        assert result.status == "ambiguous"
+        answer = batch.evaluate(analyzer, "端") | {"request": "端"}
+        choices = resolution.options(analyzer, answer, 501, "session")
+        by_reading = {item["identity"]["reading"]: item for item in choices if item["identity"]}
+        assert {"はし", "はた"} <= set(by_reading)
+        meanings = resolution.meanings(view, by_reading["はし"]["identity"])
+        assert meanings == [f"g{index}" for index in range(16)]
+        assert "wrong" not in meanings
+        assert "side" in resolution.meanings(view, by_reading["はた"]["identity"])
+        assert (
+            resolution.meanings(
+                view, {"lemma": "端", "reading": "はし", "pos": "名詞-普通名詞-一般"}
+            )
+            == meanings
+        )
+        assert resolution.meanings(view, {"lemma": "端", "reading": "はし", "pos": "形容詞"}) == []
+        assert resolution.meanings(view, {"lemma": "端", "reading": None}) == []
+        stale_request = dict(answer, request="猫")
+        with pytest.raises(ValueError, match="Данные изменились"):
+            resolution.options(analyzer, stale_request, 501, "session")
+        candidates = list(cast(list[Any], answer["candidates"]))
+        candidates.reverse()
+        stale_candidates = dict(answer, candidates=candidates)
+        with pytest.raises(ValueError, match="Данные изменились"):
+            resolution.options(analyzer, stale_candidates, 501, "session")
+        plain_answer = batch.evaluate(analyzer, "猫") | {"request": "猫"}
+        plain = resolution.options(analyzer, plain_answer, 501, "session")
+        assert plain[0]["identity"] == plain_answer["identity"]
+        assert plain[0]["score"] is None
+        assert plain[0]["preliminary"] is None
+        bogus = Identity("端", "ねこ", "名詞-普通名詞-一般", None)
+        with pytest.raises(ValueError, match="Вариант недоступен"):
+            analyzer.candidate(result, bogus)
+        resolved = analyzer.analyze(Request("端", reading="はし"))
+        first = result.candidates[0]
+        with pytest.raises(ValueError, match="Вариант недоступен"):
+            analyzer.candidate(resolved, first)
+        missing = replace(result, candidates=(result.candidates[0], bogus))
+        assert analyzer.candidate(missing, bogus).status == "unresolved"
+
+
+@pytest.mark.parametrize(
+    ("pos", "tag", "wrong"),
+    (
+        ("接頭辞", "pref", "接尾辞"),
+        ("接頭辞", "n-pref", "接尾辞"),
+        ("接尾辞", "suf", "接頭辞"),
+        ("接尾辞", "n-suf", "接頭辞"),
+        ("助動詞", "aux-v", "動詞"),
+        ("助動詞", "cop", "動詞"),
+        ("連体詞", "adj-pn", "副詞"),
+        ("名詞-数詞", "num", "名詞"),
+        ("動詞", "v1", "助動詞"),
+        ("形容詞", "adj-i", "形状詞"),
+        ("形状詞", "adj-na", "形容詞"),
+        ("名詞-普通名詞-一般", "n", "動詞"),
+        ("名詞-普通名詞-一般", "n-adv", "動詞"),
+        ("名詞-固有名詞-一般", "n-pr", "動詞"),
+        ("代名詞", "pn", "名詞"),
+        ("副詞", "adv", "形容詞"),
+        ("接続詞", "conj", "助詞"),
+        ("感動詞", "int", "副詞"),
+        ("助詞", "prt", "接続詞"),
+        ("連語", "exp", "名詞"),
+    ),
+)
+def test_dictionary_meanings_use_compatible_pos_tags(
+    tmp_path: Path, pos: str, tag: str, wrong: str
+) -> None:
+    from anki_toolkit.anki import resolution
+
+    service = DictionaryService(tmp_path / "data")
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.xml",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>語</keb></k_ele>"
+            "<r_ele><reb>ご</reb></r_ele>"
+            f"<sense><pos>{tag}</pos><gloss>значение</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        identity = {"lemma": "語", "reading": "ご", "pos": pos}
+        assert resolution.meanings(view, identity) == ["значение"]
+        assert resolution.meanings(view, identity | {"pos": wrong}) == []

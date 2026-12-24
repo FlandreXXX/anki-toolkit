@@ -28,12 +28,12 @@ from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.diagnostics import operation as trace_operation
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
-from anki_toolkit.dictionaries import DictionaryError
+from anki_toolkit.dictionaries import DictionaryError, ErrorKind
 from anki_toolkit.dictionaries.model import Operation, Progress
 
-from . import batch, card_pitch, dictionary_directory, morphology
+from . import batch, card_pitch, dictionary_directory, morphology, resolution
 from .lifetime import lifetime
-from .localization import host_locale, localize, translate
+from .localization import host_locale, label, localize, translate
 from .ui_model import UiModel, segmentation, source_id
 
 _aqt = import_module("aqt")
@@ -46,7 +46,7 @@ _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
-_BATCH = {"scan", "fill", "batchPage"}
+_BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
     "sources": "sources",
     "entries": "entries",
@@ -227,6 +227,7 @@ def register(module: str) -> None:
             if config is None:
                 return
             active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
+            active.setWindowModality(_qt.Qt.WindowModality.WindowModal)
         try:
             active.exec()
         finally:
@@ -294,6 +295,7 @@ def _validate_rules(old: Config, new: Config) -> None:
             not model
             or rule.name != model["name"]
             or rule.schema != model["schema"]
+            or (rule.context and rule.context not in model["fields"])
             or not {rule.source, *rule.targets} <= set(model["fields"])
         ):
             raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
@@ -322,6 +324,8 @@ class ConfigDialog(_qt.QDialog):
         self.alive = True
         self.ready = False
         self.import_confirmation: tuple[int, bool, Future[bool]] | None = None
+        self.blocked_windows: list[Any] = []
+        self.pending_fill: int | None = None
 
         self.setWindowTitle("Anki Toolkit")
         self.setMinimumSize(430, 390)
@@ -367,6 +371,17 @@ class ConfigDialog(_qt.QDialog):
             )
         for _, cancelled in self.jobs.values():
             cancelled.set()
+        if self.pending_fill is not None:
+            rid = self.pending_fill
+            self.pending_fill = None
+            if rid in self.jobs:
+                failed: Future[Any] = Future()
+                failed.set_exception(
+                    DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
+                )
+                self._finish_job(rid, failed)
+            else:
+                self._unblock_windows()
         if not self._busy("scan") and not self._busy("fill"):
             self._forget()
         self._dismiss_import()
@@ -507,6 +522,73 @@ class ConfigDialog(_qt.QDialog):
                 raise ValueError(batch.STALE)
             return plan.fill(op, check, translate("Заполнение частотности", self.locale))
 
+    def _review(self, plan: batch.Plan, args: dict, op: Operation) -> dict:
+        def check():
+            self._check_plan(plan)
+            self._sources_current(plan)
+
+        check()
+        with morphology.series(self.model.service, op) as analyzer:
+            if (
+                analyzer.view.generations() != plan.generations
+                or analyzer.revisions != plan.revisions
+            ):
+                raise ValueError(batch.STALE)
+            if "actions" in args:
+                return resolution.apply(
+                    plan,
+                    analyzer,
+                    args["actions"],
+                    op,
+                    check,
+                    translate("Заполнение частотности", self.locale),
+                )
+            return resolution.page(plan, analyzer, args["after"], args["category"], op, check=check)
+
+    def _edit_note(self, plan: batch.Plan, nid: int) -> None:
+        if not self.alive or self.plan is not plan:
+            return
+        try:
+            try:
+                self._check_plan(plan)
+                resolution.row_for(plan, nid)
+            except ValueError:
+                _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
+                return
+            note = plan.col.get_note(nid)
+            card = next(iter(note.cards()), None)
+            _aqt.dialogs.open("Browser", _aqt.mw, card=card, search=(f"nid:{nid}",))
+        except Exception:
+            _LOG.exception("Не удалось открыть заметку %s в Anki Browser.", nid)
+            _utils.showWarning(label("reviewOpenFailed", self.locale), parent=self)
+
+    def _review_mode(self, current: batch.Plan, action: str, args: dict[str, Any]) -> str:
+        if current.state == "scanning":
+            raise ValueError(batch.STALE)
+        expected = {
+            "reviewEdit": ({"id", "note"}, False),
+            "reviewPage": ({"id", "after", "category"}, False),
+            "reviewApply": ({"id", "actions", "confirmed"}, True),
+        }
+        entry = expected.get(action)
+        if entry is None:
+            raise ValueError(batch.STALE)
+        keys, confirmed = entry
+        if set(args) != keys or (confirmed and args.get("confirmed") is not True):
+            raise ValueError(batch.STALE)
+        if action == "reviewEdit":
+            resolution.row_for(current, args["note"])
+        return action
+
+    @staticmethod
+    def _fill_allowed(current: batch.Plan, action: str, args: dict[str, Any]) -> bool:
+        return (
+            action == "fill"
+            and set(args) == {"id", "confirmed"}
+            and args["confirmed"] is True
+            and current.valid
+        )
+
     def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
         if any(self._busy(group) for group in ("mutation", "scan", "fill")):
             raise ValueError(_WAIT)
@@ -519,14 +601,16 @@ class ConfigDialog(_qt.QDialog):
         current = self.plan
         if not current or args.get("id") != current.id:
             raise ValueError(batch.STALE)
+        if action.startswith("review"):
+            mode = self._review_mode(current, action, args)
+            if mode == "reviewEdit":
+                _qt.QTimer.singleShot(0, partial(self._edit_note, current, args["note"]))
+                return {"ok": True, "value": None}
+            self._start(rid, "fill", lambda op: self._review(current, args, op))
+            return None
         if action == "batchPage" and args.keys() <= {"id", "after", "limit"}:
             return {"ok": True, "value": current.page(args.get("after", 0), args.get("limit", 50))}
-        if (
-            action != "fill"
-            or set(args) != {"id", "confirmed"}
-            or args["confirmed"] is not True
-            or not current.valid
-        ):
+        if not self._fill_allowed(current, action, args):
             raise ValueError(batch.STALE)
         current.valid = False
         self._start(rid, "fill", lambda op: self._fill(current, op))
@@ -614,10 +698,18 @@ class ConfigDialog(_qt.QDialog):
             raise ValueError("Недопустимый идентификатор отмены.")
         if item := self.jobs.get(rid):
             item[1].set()
-            if trace := active_trace.get():
+            trace = active_trace.get()
+            if trace:
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
+            if item[0] == "fill" and self.pending_fill == rid:
+                self.pending_fill = None
+                failed: Future[Any] = Future()
+                failed.set_exception(
+                    DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
+                )
+                self._finish(rid, item[1], trace, failed)
 
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())
@@ -654,6 +746,10 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
+            if group == "fill":
+                if self.pending_fill == rid:
+                    self.pending_fill = None
+                self._unblock_windows()
             if trace:
                 trace.event(
                     "bridge",
@@ -665,12 +761,95 @@ class ConfigDialog(_qt.QDialog):
                 )
             raise
 
+    @staticmethod
+    def _browser_editor() -> Any:
+        try:
+            dialogs = getattr(_aqt, "dialogs", None)
+            get_instance = getattr(dialogs, "getInstance", None)
+            browser = get_instance("Browser") if callable(get_instance) else None
+            return getattr(browser, "editor", None)
+        except Exception:
+            return None
+
+    def _block_windows(self) -> None:
+        # Смена windowModality у видимого окна не обновляет модальный стек Qt,
+        # поэтому остальные окна закрываются на время записи явно.
+        ancestors = {self}
+        parent = self.parentWidget()
+        while parent is not None:
+            ancestors.add(parent)
+            parent = parent.parentWidget()
+        for window in _qt.QApplication.topLevelWidgets():
+            if window in ancestors or not window.isVisible() or not window.isEnabled():
+                continue
+            owner = window
+            while owner is not None and owner is not self:
+                owner = owner.parentWidget()
+            if owner is self:
+                continue
+            window.setEnabled(False)
+            self.blocked_windows.append(window)
+
+    def _unblock_windows(self) -> None:
+        windows, self.blocked_windows = self.blocked_windows, []
+        for window in windows:
+            with suppress(RuntimeError):
+                window.setEnabled(True)
+
+    @staticmethod
+    def _editor_has_note(editor: Any) -> bool:
+        return editor is not None and (
+            getattr(editor, "note", None) is not None or getattr(editor, "nid", None) is not None
+        )
+
+    def _resume_fill(
+        self,
+        rid: int,
+        run: Callable[[], None],
+        cancelled: Event,
+        trace: Trace | None,
+    ) -> None:
+        if self.pending_fill != rid:
+            return
+        if cancelled.is_set() or rid not in self.jobs:
+            self.pending_fill = None
+            self._unblock_windows()
+            return
+        self.pending_fill = None
+        try:
+            run()
+        except Exception as error:
+            failed: Future[Any] = Future()
+            failed.set_exception(error)
+            self._finish(rid, cancelled, trace, failed)
+
+    def _submit_fill(
+        self,
+        rid: int,
+        editor: Any,
+        run: Callable[[], None],
+        cancelled: Event,
+        trace: Trace | None,
+    ) -> None:
+        def resume() -> None:
+            self._resume_fill(rid, run, cancelled, trace)
+
+        try:
+            self.pending_fill = rid
+            editor.call_after_note_saved(resume)
+        except Exception:
+            if self.pending_fill == rid:
+                self.pending_fill = None
+            _LOG.exception("Не удалось сохранить правки Browser перед записью.")
+            raise
+
     def _submit(
         self, rid: int, execute: Callable[[Operation], Any], cancelled: Event, trace: Trace | None
     ) -> None:
         taskman = _aqt.mw.taskman
         progress = self._progress_callback(rid)
         request = f"{self.window_id}/{rid}" if trace else ""
+        group = self.jobs[rid][0]
 
         def work() -> Any:
             with (
@@ -681,20 +860,46 @@ class ConfigDialog(_qt.QDialog):
                     return None
                 return execute(Operation(progress, cancelled.is_set))
 
-        taskman.run_in_background(
-            partial(copy_context().run, work),
-            partial(self._finish, rid, cancelled, trace),
-            uses_collection=self.jobs[rid][0] == "fill",
-        )
+        def run() -> None:
+            taskman.run_in_background(
+                partial(copy_context().run, work),
+                partial(self._finish, rid, cancelled, trace),
+                uses_collection=group == "fill",
+            )
+
+        if group != "fill":
+            run()
+            return
+        # Запись монопольна: незавершённые правки Browser ложатся в коллекцию
+        # раньше неё, а ввод в другие окна закрыт до конца задания.
+        self._block_windows()
+        editor = self._browser_editor()
+        if self._editor_has_note(editor):
+            self._submit_fill(rid, editor, run, cancelled, trace)
+        else:
+            run()
 
     def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
-        if job and job[0] in {"scan", "fill"} and self.plan:
-            plan = self.plan
-            if plan.changes is not None and _aqt.mw.col is plan.col:
-                import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
-            if not self.alive or (job[0] == "scan" and task.exception()):
-                self._forget()
+        if getattr(self, "pending_fill", None) == rid:
+            self.pending_fill = None
+        try:
+            if job and job[0] in {"scan", "fill"} and self.plan:
+                plan = self.plan
+                if plan.changes is not None and _aqt.mw.col is plan.col:
+                    import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
+                    plan.changes = None
+                    with suppress(Exception):
+                        # Новый редактор Anki не перечитывает заметку по operation_did_execute.
+                        editor = self._browser_editor()
+                        reload_note = getattr(editor, "reload_note", None)
+                        if callable(reload_note):
+                            reload_note()
+                if not self.alive or (job[0] == "scan" and task.exception()):
+                    self._forget()
+        finally:
+            if job and job[0] == "fill":
+                self._unblock_windows()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self._finish_job(rid, task)

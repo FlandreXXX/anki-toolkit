@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from typing import IO, Literal
 
 from anki_toolkit.core.errors import Message
-from anki_toolkit.core.text import reading_key, term_key
+from anki_toolkit.core.text import normalize_pos, reading_key, term_key
 from anki_toolkit.modules.pitch_accent.reading import parse_input, segment_morae
 from anki_toolkit.modules.pitch_accent.tones import (
     ContourSemantics,
@@ -56,9 +56,16 @@ class UserEntry:
 
     @property
     def key(self) -> tuple[str, ...]:
-        if self.unit == "word" and not self.pos and not self.sublemma:
+        pos = normalize_pos(self.pos) or ""
+        if self.unit == "word" and not pos and not self.sublemma:
             return self.pair
-        return (*self.pair, self.unit, self.pos or "", self.sublemma or "")
+        return (*self.pair, self.unit, pos, self.sublemma or "")
+
+
+def stored_key(entry: UserEntry) -> tuple[str, ...]:
+    if entry.unit == "word" and not entry.pos and not entry.sublemma:
+        return entry.pair
+    return (*entry.pair, entry.unit, entry.pos or "", entry.sublemma or "")
 
 
 _LEGACY_FIELDS = frozenset({"term", "reading", "positions"})
@@ -219,7 +226,7 @@ class UserArchive:
                 for item in document
             )
             check_accents(self.entries)
-            if len({item.key for item in self.entries}) != len(self.entries):
+            if len({stored_key(item) for item in self.entries}) != len(self.entries):
                 raise ValueError("В словаре найдены одинаковые пары.")
         except ValueError as error:
             raise DictionaryError(ErrorKind.INVALID_ARCHIVE, str(error), SOURCE.id) from error

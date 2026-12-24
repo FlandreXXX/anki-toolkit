@@ -21,6 +21,7 @@ from anki_toolkit.dictionaries.user import (
     UserEntry,
     check_accents,
     legacy_entry,
+    stored_key,
     validated,
 )
 
@@ -136,36 +137,72 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
             json.dump(document, file)
         return 0, result | {"count": len(entries)}
     drafts = _load_entries(args.input)
-    existing = {e.key: e for e in entries}
+    existing = list(entries)
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
-    changes, conflicts, replace, remove = _transfer_plan(drafts, existing, allowed)
+    changes, conflicts, replace, remove, unchanged, restored = _transfer_plan(
+        drafts, existing, allowed
+    )
     removed = replace | remove
     result.update(
-        add=len(changes) - len(removed),
-        replace=len(removed),
+        # Групповая замена может удалить больше stored keys, чем добавить записей.
+        add=max(0, len(changes) - len(removed)),
+        replace=len(removed) - restored,
         conflicts=conflicts[:32],
         conflict_count=len(conflicts),
-        unchanged=len(drafts) - len(changes) - len(conflicts),
+        unchanged=unchanged,
     )
     if conflicts:
         return 5, result
     if args.apply and changes:
-        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(removed))
+        service.save_user_entries(
+            changes,
+            expected=snapshot,
+            replacements=frozenset(removed),
+            allow_legacy_duplicates=True,
+        )
         result["applied"] = True
     return 0, result
 
 
+def _existing_indexes(
+    existing: list[UserEntry],
+) -> tuple[
+    dict[tuple[str, ...], list[UserEntry]],
+    dict[tuple[str, ...], UserEntry],
+    dict[tuple[str, str], set[tuple[str, ...]]],
+]:
+    by_key: dict[tuple[str, ...], list[UserEntry]] = {}
+    by_stored: dict[tuple[str, ...], UserEntry] = {}
+    accents: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+    for current in existing:
+        by_key.setdefault(current.key, []).append(current)
+        by_stored[stored_key(current)] = current
+        if current.positions:
+            accents.setdefault(current.pair, set()).add(stored_key(current))
+    return by_key, by_stored, accents
+
+
 def _transfer_plan(
     drafts: list[UserEntry],
-    existing: dict[tuple[str, ...], UserEntry],
+    existing: list[UserEntry],
     allowed: set[tuple[str, str]],
-) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]], set[tuple[str, ...]]]:
-    existing_pairs = {key[:2] for key in existing}
-    seen = {entry.key for entry in drafts}
+) -> tuple[
+    list[UserEntry],
+    list[int],
+    set[tuple[str, ...]],
+    set[tuple[str, ...]],
+    int,
+    int,
+]:
+    existing_pairs = {entry.pair for entry in existing}
+    existing_set = set(existing)
+    existing_by_key, existing_by_stored, existing_accents = _existing_indexes(existing)
+    seen = {stored_key(entry) for entry in drafts}
     seen_pairs = {key[:2] for key in seen}
     if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
         raise InvalidInput
-    changes: list[UserEntry] = []
+    changes: list[tuple[int, UserEntry]] = []
+    unchanged: list[tuple[int, UserEntry]] = []
     conflicts = []
     replace = set()
     remove = set()
@@ -176,41 +213,51 @@ def _transfer_plan(
                 conflicts.append(i)
                 continue
             accents.add(entry.pair)
-        if existing.get(entry.key) == entry:
+        if entry in existing_set:
+            unchanged.append((i, entry))
             continue
-        added, removed, conflict = _entry_change(entry, existing, allowed)
+        added, removed, conflict = _entry_change(
+            entry, existing_by_key, existing_by_stored, existing_accents, allowed
+        )
         if conflict:
             conflicts.append(i)
             continue
         replace.update(added)
         remove.update(removed)
-        changes.append(entry)
-    result = {key: entry for key, entry in existing.items() if key not in replace | remove}
-    result.update({entry.key: entry for entry in changes})
+        changes.append((i, entry))
+    removed = replace | remove
+    restored = sum(stored_key(entry) in removed for _, entry in unchanged)
+    changes.extend((i, entry) for i, entry in unchanged if stored_key(entry) in removed)
+    changes.sort(key=lambda item: item[0])
+    entries = [entry for _, entry in changes]
+    result = [current for current in existing if stored_key(current) not in removed] + entries
     try:
-        check_accents(tuple(result.values()))
+        check_accents(tuple(result))
     except ValueError as error:
         raise InvalidInput from error
-    return changes, conflicts, replace, remove
+    return entries, conflicts, replace, remove, len(unchanged), restored
 
 
 def _entry_change(
     entry: UserEntry,
-    existing: dict[tuple[str, ...], UserEntry],
+    existing_by_key: dict[tuple[str, ...], list[UserEntry]],
+    existing_by_stored: dict[tuple[str, ...], UserEntry],
+    existing_accents: dict[tuple[str, str], set[tuple[str, ...]]],
     allowed: set[tuple[str, str]],
 ) -> tuple[set[tuple[str, ...]], set[tuple[str, ...]], bool]:
     key = entry.key
-    if key in existing:
+    if key in existing_by_key:
         if key not in allowed and entry.pair not in allowed:
             return set(), set(), True
-        return {key}, set(), False
+        selected = {stored_key(current) for current in existing_by_key[key]}
+        added = {stored_key(entry)} if stored_key(entry) in existing_by_stored else selected
+        collided = existing_accents.get(entry.pair, set()) - selected if entry.positions else set()
+        if collided and entry.pair not in allowed:
+            return set(), set(), True
+        return added, collided, False
     if not entry.positions:
         return set(), set(), False
-    collided = {
-        existing_key
-        for existing_key, current in existing.items()
-        if current.positions and current.pair == entry.pair
-    }
+    collided = existing_accents.get(entry.pair, set())
     if collided and entry.pair not in allowed:
         return set(), set(), True
     return set(), collided, False

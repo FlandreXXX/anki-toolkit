@@ -18,6 +18,7 @@
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
   import Editor from './Editor.svelte';
+  import { closeDescription, review } from './review.svelte';
   import Tools from './Tools.svelte';
   import Words from './Words.svelte';
   import {
@@ -202,7 +203,7 @@
   function requestClose() {
     if (saving || editorSaving || closing) return;
     if (document.querySelector('[role="alertdialog"]')) return;
-    if (dirty || editorDirty || operation) confirmation = 'close';
+    if (dirty || editorDirty || operation || Object.keys(review.drafts).length) confirmation = 'close';
     else void call('close', {});
   }
 
@@ -556,14 +557,12 @@
 {/if}
 
 {#if confirmation === 'close'}
-  <Confirm title={t('closeTitle')} label={t('close')}
+  <Confirm title={t('closeTitle')} label={t(operation ? 'close' : 'closeDiscard')} cancel={t('closeContinue')}
     description={operation
       ? operation.cancellable
         ? t('closePending')
         : t('closeBusy')
-      : editorDirty
-        ? t('loseEntry')
-        : t('loseChanges')} onAnswer={handleConfirmation} />
+      : closeDescription(Object.keys(review.drafts).length > 0, editorDirty, dirty)} onAnswer={handleConfirmation} />
 {:else if confirmation === 'discard-settings'}
   <Confirm title={t('discardTitle')} label={t('discard')}
     description={t('discardBody')}

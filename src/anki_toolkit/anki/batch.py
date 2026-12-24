@@ -25,6 +25,10 @@ _CLOZE = re.compile(r"\{\{c([0-9,]+)::")
 _LOG = logging.getLogger(__name__)
 
 
+def has_value(value: str) -> bool:
+    return _EMPTY.fullmatch(value) is None
+
+
 def _condition_names(template: str) -> list[str]:
     names = []
     for marker in ("{{#", "{{^"):
@@ -85,6 +89,10 @@ class BatchCounts(TypedDict, total=False):
     invalid: int
     error: int
     stale: int
+    review: int
+    kept: int
+    skipped: int
+    unsafe: int
 
 
 class BatchSummary(TypedDict):
@@ -129,6 +137,7 @@ class BatchRule(TypedDict):
     source: str
     targets: list[str]
     prefix: str | None
+    context: str | None
 
 
 class BatchNoteResult(TypedDict):
@@ -154,7 +163,7 @@ class Projection:
 
 
 def project(
-    rule: FrequencyRule, source: str, fields: tuple[str, ...], tags: list[str]
+    rule: FrequencyRule, source: str, fields: tuple[str, ...], tags: list[str], context: str = ""
 ) -> Projection:
     relevant = []
     if rule.prefix:
@@ -167,7 +176,10 @@ def project(
                 and int(value) <= 100
             ):
                 relevant.append(tag)
-    return Projection(sha256(source.encode()).hexdigest(), fields, tuple(sorted(relevant)))
+    digest = sha256(source.encode())
+    if rule.context:
+        digest.update(sha256(context.encode()).digest())
+    return Projection(digest.hexdigest(), fields, tuple(sorted(relevant)))
 
 
 def decide(
@@ -178,7 +190,7 @@ def decide(
     for field in row.fields:
         if field != expected:
             changes += 1
-            replacements += int(not _EMPTY.fullmatch(field))
+            replacements += int(has_value(field))
     if rule.prefix:
         values = [int(t.rsplit("::", 1)[1]) for t in row.tags]
         if values != [score]:
@@ -240,9 +252,12 @@ class Plan:
         self.db = sqlite3.connect("", check_same_thread=False)
         self.db.execute(
             "CREATE TABLE notes(id INTEGER PRIMARY KEY, model TEXT, "
-            "data TEXT, analysis TEXT, outcome TEXT, changes INTEGER)"
+            "data TEXT, analysis TEXT, outcome TEXT, changes INTEGER, review TEXT)"
         )
         self.db.execute("CREATE INDEX outcomes ON notes(outcome,id)")
+
+        self.db.execute("CREATE INDEX queue ON notes(id) WHERE review IS NOT NULL")
+        self.db.execute("CREATE INDEX category ON notes(review,id) WHERE review IS NOT NULL")
 
     def close(self):
         self.valid = False
@@ -259,6 +274,7 @@ class Plan:
                 or model["schema"] != rule.schema
                 or model["name"] != rule.name
                 or not (rule.targets or rule.prefix)
+                or (rule.context and rule.context not in model["fields"])
                 or not {rule.source, *rule.targets} <= set(model["fields"])
             ):
                 raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
@@ -470,8 +486,12 @@ class Plan:
 
     def read(self, rule: FrequencyRule, after: int, upper: int):
         fields = self.models[rule.model]["fields"]
-        columns = ",".join("field_at_index(flds,?)" for _ in range(1 + len(rule.targets)))
+        columns = ",".join(
+            "field_at_index(flds,?)" for _ in range(1 + len(rule.targets) + bool(rule.context))
+        )
         indices = [fields.index(f) for f in (rule.source, *rule.targets)]
+        if rule.context:
+            indices.append(fields.index(rule.context))
         tags = "tags" if rule.prefix else "''"
         rows = self.col.db.all(
             f"SELECT id,{tags},{columns} FROM notes "
@@ -484,17 +504,39 @@ class Plan:
         )
         return rows, self.risky_cards(rule, [r[0] for r in rows]) if rows else set()
 
-    def scan(self, analyzer: Any, op: Operation, run: Callable[..., Any]):
-        self.revisions = analyzer.revisions.copy()
-        self.generations = analyzer.view.generations()
-        analyze = lru_cache(maxsize=1024)(lambda text: evaluate(analyzer, text))
-        strip = import_module("anki.utils").strip_html
-        bounds = run(
+    def _scan_bounds(self, run: Callable[..., Any]):
+        return run(
             lambda: {
                 m: self.col.db.first("SELECT count(*),max(id) FROM notes WHERE mid=?", int(m))
                 for m in self.rules
             }
         )
+
+    def _scan_rows(
+        self,
+        rule: FrequencyRule,
+        rows: list[Any],
+        risky: set[int],
+        analyze: Callable[[str], BatchAnalysisResult],
+        strip: Callable[[str], str],
+        op: Operation,
+    ) -> None:
+        for nid, tags, source, *fields in rows:
+            op.check()
+            context = fields.pop() if rule.context else ""
+            row = project(rule, source, tuple(fields), tags.split(), context)
+            text = strip_japanese_field(strip(source)).strip()
+            answer: BatchAnalysisResult = (
+                analyze(text) if len(text) <= 512 else {"status": "invalid"}
+            )
+            self.record(nid, rule, row, {**answer, "request": text[:512]}, nid in risky)
+
+    def scan(self, analyzer: Any, op: Operation, run: Callable[..., Any]):
+        self.revisions = analyzer.revisions.copy()
+        self.generations = analyzer.view.generations()
+        analyze = lru_cache(maxsize=1024)(lambda text: evaluate(analyzer, text))
+        strip = import_module("anki.utils").strip_html
+        bounds = self._scan_bounds(run)
         total = sum(v[0] for v in bounds.values())
         for model, rule in self.rules.items():
             after = -1
@@ -504,13 +546,8 @@ class Plan:
                 rows, risky = run(self.read, rule, after, upper)
                 if not rows:
                     break
-                for nid, tags, source, *fields in rows:
-                    op.check()
-                    after = nid
-                    row = project(rule, source, tuple(fields), tags.split())
-                    text = strip_japanese_field(strip(source)).strip()
-                    answer = analyze(text) if len(text) <= 512 else {"status": "invalid"}
-                    self.record(nid, rule, row, {**answer, "request": text[:512]}, nid in risky)
+                self._scan_rows(rule, rows, risky, analyze, strip, op)
+                after = rows[-1][0]
         op.check()
         self.db.commit()
         self.valid = bool(self.counts["ready"])
@@ -536,8 +573,16 @@ class Plan:
                 answer = {**answer, "reason": "Назначение может создать карточку."}
         elif status not in {"empty", "invalid", "error", "preliminary", "ambiguous"}:
             status = "missing"
+        review = status if status in {"ambiguous", "missing", "preliminary", "protected"} else None
+        if review and risky:
+            status = "protected"
+            self.counts["unsafe"] += 1
+            review = None
+            answer = {**answer, "reason": "Назначение может создать карточку."}
+        if review:
+            self.counts["review"] += 1
         self.db.execute(
-            "INSERT INTO notes VALUES(?,?,?,?,?,?)",
+            "INSERT INTO notes VALUES(?,?,?,?,?,?,?)",
             (
                 nid,
                 rule.model,
@@ -545,6 +590,7 @@ class Plan:
                 json.dumps(answer, ensure_ascii=False),
                 status,
                 changes,
+                review,
             ),
         )
         self.counts.update([status, "total"])
@@ -577,20 +623,30 @@ class Plan:
                 self.counts["stale"] += 1
                 self.counts["ready"] -= 1
                 continue
-            score = str(json.loads(answer)["score"])
-            for name in rule.targets:
-                note[name] = score
-            if rule.prefix:
-                old = json.loads(data)["tags"]
-                if len(old) != 1 or int(old[0].rsplit("::", 1)[1]) != int(score):
-                    note.tags = [t for t in note.tags if t not in old]
-                    note.tags.append(f"{rule.prefix}::{score}")
+            self.assign(note, rule, data, json.loads(answer)["score"])
             notes.append(note)
         return notes
 
     @staticmethod
+    def assign(note: Any, rule: FrequencyRule, data: str, value: int):
+        score = str(value)
+        for name in rule.targets:
+            note[name] = score
+        if rule.prefix:
+            old = json.loads(data)["tags"]
+            if len(old) != 1 or int(old[0].rsplit("::", 1)[1]) != int(score):
+                note.tags = [t for t in note.tags if t not in old]
+                note.tags.append(f"{rule.prefix}::{score}")
+
+    @staticmethod
     def current(note: Any, rule: FrequencyRule) -> str:
-        row = project(rule, note[rule.source], tuple(note[t] for t in rule.targets), note.tags)
+        row = project(
+            rule,
+            note[rule.source],
+            tuple(note[t] for t in rule.targets),
+            note.tags,
+            note[rule.context] if rule.context else "",
+        )
         return json.dumps(asdict(row), ensure_ascii=False)
 
     def fill(self, op: Operation, check: Callable[[], None], label: str):
@@ -612,37 +668,52 @@ class Plan:
                 if not notes:
                     continue
                 op.check()
-                if target is None:
-                    target = self.col.add_custom_undo_entry(label)
-                elif self.col.undo_status().last_step != target:
-                    raise ValueError(STALE)
-                self.changes = self.col.update_notes(notes)
-                self.counts["written"] += len(notes)
-                self.counts["ready"] -= len(notes)
-                amounts = {r[0]: r[-1] for r in rows}
-                self.counts["writtenAssignments"] += sum(amounts[n.id] for n in notes)
-                try:
-                    self.db.executemany(
-                        "UPDATE notes SET outcome='written' WHERE id=?", [(n.id,) for n in notes]
-                    )
-                finally:
-                    self.changes = self.col.merge_undo_entries(target)
+                target = self.write(notes, label, target, {r[0]: r[-1] for r in rows})
         except Exception as exc:
-            self._interrupted(exc, target)
+            self._interrupted(exc)
         return self.summary()
 
-    def _interrupted(self, error: Exception, target: int | None) -> None:
+    def transition(self, nid: int, outcome: str, old: str):
+        self.db.execute("UPDATE notes SET outcome=?,review=NULL WHERE id=?", (outcome, nid))
+        self.counts[old] -= 1
+        self.counts[outcome] += 1
+        if old != "ready":
+            self.counts["review"] -= 1
+
+    def write(
+        self,
+        notes: list[Any],
+        label: str,
+        target: int | None,
+        amounts: dict[int, int],
+        previous: dict[int, str] | None = None,
+    ) -> int:
+        first = target is None
+        if target is None:
+            target = self.col.add_custom_undo_entry(label)
+        elif self.col.undo_status().last_step != target:
+            raise ValueError(STALE)
+        try:
+            self.changes = self.col.update_notes(notes)
+        except Exception:
+            if first and self.col.undo_status().last_step == target:
+                self.changes = self.col.undo()
+            raise
+        try:
+            for note in notes:
+                self.transition(note.id, "written", previous[note.id] if previous else "ready")
+                self.counts["writtenAssignments"] += amounts[note.id]
+        finally:
+            self.changes = self.col.merge_undo_entries(target)
+        return cast(int, target)
+
+    def _interrupted(self, error: Exception) -> None:
         self.state = (
             "cancelled"
             if isinstance(error, DictionaryError) and error.kind == ErrorKind.CANCELLED
             else "failed"
         )
         if not self.counts["written"]:
-            if target is not None and self.col.undo_status().last_step == target:
-                try:
-                    self.changes = self.col.undo()
-                except Exception:
-                    _LOG.exception("Не удалось откатить пустую запись отмены.")
             raise error
         if self.state == "failed":
             _LOG.exception(

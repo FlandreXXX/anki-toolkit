@@ -9,7 +9,7 @@ from typing import Literal
 from sudachipy import Dictionary, Morpheme, SplitMode
 from sudachipy.errors import SudachiError
 
-from anki_toolkit.core.text import reading_key, strip_japanese_field, term_key
+from anki_toolkit.core.text import normalize_pos, reading_key, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.dictionaries.frequency import FrequencyEntry, Observation
 from anki_toolkit.dictionaries.lexical import LexicalEntry, facts
@@ -29,6 +29,13 @@ class Request:
     sublemma: str | None = None
 
     def __post_init__(self):
+        if isinstance(self.pos, str) and len(self.pos) > 512:
+            raise DictionaryError(
+                ErrorKind.INVALID_INPUT,
+                "Проверьте текст, чтение, часть речи, подтип и тип запроса.",
+            )
+        if self.pos is not None:
+            object.__setattr__(self, "pos", normalize_pos(self.pos))
         if (
             self.unit not in ("auto", "word", "expression")
             or not self.text
@@ -52,6 +59,10 @@ class Identity:
     sublemma: str | None
     unit: str = "word"
     origin: str = "lexical"
+
+    def __post_init__(self) -> None:
+        if self.pos is not None:
+            object.__setattr__(self, "pos", normalize_pos(self.pos))
 
 
 @dataclass(frozen=True, slots=True)
@@ -589,7 +600,13 @@ def _combined_entry(
     )
 
 
-def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: Morpheme) -> Result:
+def _word(
+    view: FrequencySnapshot,
+    analyzer: "Analyzer",
+    result: Result,
+    head: Morpheme,
+    exact: Identity | None = None,
+) -> Result:
     variants = _variants(view, head)
     base_key = term_key(head.dictionary_form())
     candidates, statuses, duplicate = _observations(view, analyzer, variants, base_key)
@@ -621,6 +638,10 @@ def _word(view: FrequencySnapshot, analyzer: "Analyzer", result: Result, head: M
         result,
         candidates=tuple(sorted(options, key=_identity_order)),
     )
+    if exact is not None:
+        if exact not in options:
+            return replace(result, status="unresolved")
+        options = {exact: options[exact]}
     chosen = _choose(result, options)
     aggregated = any(
         c.identity == chosen.identity and any(len(rows) > 1 for rows in c.rows.values())
@@ -635,7 +656,7 @@ def _personal(result: Result, matches: list[tuple[Identity, int]]) -> Result:
             result,
             status="ambiguous",
             reason="Уточните вариант личной записи.",
-            candidates=tuple(i for i, _ in matches),
+            candidates=tuple(dict.fromkeys(i for i, _ in matches)),
             identity=None,
             score=None,
             automatic=False,
@@ -681,15 +702,17 @@ class Analyzer:
             ) from error
         self._lexicon: dict[str, tuple[tuple[str, str], ...]] = {}
         self.personal: dict[tuple[str, str], list[tuple[Identity, int]]] = {}
+        seen_personal: set[tuple[Identity, int]] = set()
         for e in view.personal:
             if e.frequency is not None:
                 lemma, reading = e.pair
-                self.personal.setdefault((e.unit, lemma), []).append(
-                    (
-                        Identity(lemma, reading or None, e.pos, e.sublemma, e.unit, "user"),
-                        e.frequency,
-                    )
+                item = (
+                    Identity(lemma, reading or None, e.pos, e.sublemma, e.unit, "user"),
+                    e.frequency,
                 )
+                if item not in seen_personal:
+                    seen_personal.add(item)
+                    self.personal.setdefault((e.unit, lemma), []).append(item)
         self.positions: Positions | None = None
         self._positions_error: tuple[ErrorKind, str, str | None] | None = None
         self.revisions = {
@@ -723,6 +746,34 @@ class Analyzer:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Ошибка морфологического разбора."
             ) from error
+
+    def candidate(self, result: Result, identity: Identity) -> Result:
+        """Адресная оценка только для предложенного варианта исходного запроса."""
+        self.view.check_active()
+        self.operation.check()
+        if result.status != "ambiguous" or identity not in result.candidates:
+            raise ValueError("Вариант недоступен.")
+        if identity.origin == "user":
+            matches = [
+                item
+                for item in self.personal.get((identity.unit, identity.lemma), ())
+                if item[0] == identity
+            ]
+            return _personal(result, matches)
+        records = self._candidate_records(result, identity)
+        if records:
+            return _personal(result, records)
+        head = next(iter(self.tokenizer.tokenize(result.normalized)))
+        return _word(self.view, self, result, head, identity)
+
+    def _candidate_records(self, result: Result, identity: Identity) -> list[tuple[Identity, int]]:
+        matches: list[tuple[Identity, int]] = []
+        selected = [identity]
+        for key in dict.fromkeys((term_key(result.normalized), identity.lemma)):
+            for record, value in self.personal.get((identity.unit, key), ()):
+                if self._record_applies(record, result.request, result.candidates, selected):
+                    matches.append((record, value))
+        return matches
 
     def _resolve(self, request: Request) -> Result:
         key = term_key(strip_japanese_field(request.text))
@@ -820,7 +871,11 @@ class Analyzer:
         options: tuple[Identity, ...],
         selected: list[Identity],
     ) -> bool:
-        if not _matches(identity, request):
+        if request.reading and reading_key(request.reading) != identity.reading:
+            return False
+        if request.pos and (not identity.pos or not _pos_compatible(identity.pos, request.pos)):
+            return False
+        if request.sublemma is not None and identity.sublemma != request.sublemma:
             return False
         if not options:
             return True
@@ -828,7 +883,7 @@ class Analyzer:
             i
             for i in options
             if (not identity.reading or i.reading == identity.reading)
-            and (not identity.pos or i.pos == identity.pos)
+            and (not identity.pos or _pos_matches(i.pos, identity.pos))
             and (not identity.sublemma or i.sublemma == identity.sublemma)
         ]
         return applicable == selected and len(applicable) == 1
