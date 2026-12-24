@@ -708,6 +708,17 @@ def test_localized_pos_subtype_is_preserved() -> None:
     assert Identity("語", None, "名詞-普通名詞-一般", None).pos == "名詞-普通名詞-一般"
 
 
+def test_request_checks_raw_pos_length_before_normalization() -> None:
+    assert Request("語", pos="a" * 512).pos == "a" * 512
+    for pos in ("-" * 513, "e\u0301" * 257, " " * 513 + "名詞"):
+        with pytest.raises(DictionaryError) as error:
+            Request("語", pos=pos)
+        assert error.value.kind == "invalid_input"
+    with pytest.raises(DictionaryError) as error:
+        Request("語", pos="㎒" * 200)
+    assert error.value.kind == "invalid_input"
+
+
 def test_localized_pos_reaches_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     written = "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t900\t\t2\t0\t\n"
     spoken = "1\tキレイ\t奇麗\t形状詞-一般\t\t和\t101\t\t1\t101\t\n2\t\t\t\t\t\t899\t\t2\t0\t\n"

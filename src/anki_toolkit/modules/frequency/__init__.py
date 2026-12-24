@@ -190,6 +190,11 @@ class Request:
     sublemma: str | None = None
 
     def __post_init__(self):
+        if isinstance(self.pos, str) and len(self.pos) > 512:
+            raise DictionaryError(
+                ErrorKind.INVALID_INPUT,
+                "Проверьте текст, чтение, часть речи, подтип и тип запроса.",
+            )
         if self.pos is not None:
             object.__setattr__(self, "pos", _normalize_pos(self.pos))
         if (
