@@ -2,14 +2,14 @@
   "name": "anki-toolkit-configuration",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.30.0",
   "scripts": {
     "build": "vite build && vite build --mode card-pitch",
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
     "@internationalized/date": "^3.12.4",
-    "@lucide/svelte": "1.91.0",
+    "@lucide/svelte": "1.94.0",
     "bits-ui": "2.24.1",
     "svelte": "5.61.1"
   },
