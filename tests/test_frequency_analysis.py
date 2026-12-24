@@ -1089,3 +1089,48 @@ def test_resolution_options_and_meanings(tmp_path: Path, monkeypatch: pytest.Mon
             analyzer.candidate(resolved, first)
         missing = replace(result, candidates=(result.candidates[0], bogus))
         assert analyzer.candidate(missing, bogus).status == "unresolved"
+
+
+@pytest.mark.parametrize(
+    ("pos", "tag", "wrong"),
+    (
+        ("接頭辞", "pref", "接尾辞"),
+        ("接頭辞", "n-pref", "接尾辞"),
+        ("接尾辞", "suf", "接頭辞"),
+        ("接尾辞", "n-suf", "接頭辞"),
+        ("助動詞", "aux-v", "動詞"),
+        ("助動詞", "cop", "動詞"),
+        ("連体詞", "adj-pn", "副詞"),
+        ("名詞-数詞", "num", "名詞"),
+        ("動詞", "v1", "助動詞"),
+        ("形容詞", "adj-i", "形状詞"),
+        ("形状詞", "adj-na", "形容詞"),
+        ("名詞-普通名詞-一般", "n", "動詞"),
+        ("名詞-普通名詞-一般", "n-adv", "動詞"),
+        ("名詞-固有名詞-一般", "n-pr", "動詞"),
+        ("代名詞", "pn", "名詞"),
+        ("副詞", "adv", "形容詞"),
+        ("接続詞", "conj", "助詞"),
+        ("感動詞", "int", "副詞"),
+        ("助詞", "prt", "接続詞"),
+        ("連語", "exp", "名詞"),
+    ),
+)
+def test_dictionary_meanings_use_compatible_pos_tags(
+    tmp_path: Path, pos: str, tag: str, wrong: str
+) -> None:
+    from anki_toolkit.anki import resolution
+
+    service = DictionaryService(tmp_path / "data")
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.xml",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>語</keb></k_ele>"
+            "<r_ele><reb>ご</reb></r_ele>"
+            f"<sense><pos>{tag}</pos><gloss>значение</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        identity = {"lemma": "語", "reading": "ご", "pos": pos}
+        assert resolution.meanings(view, identity) == ["значение"]
+        assert resolution.meanings(view, identity | {"pos": wrong}) == []

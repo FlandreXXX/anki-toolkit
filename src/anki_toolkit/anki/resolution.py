@@ -19,27 +19,44 @@ from .batch import SIZE, STALE, Plan, Projection, decide, has_value
 CATEGORIES = ("ambiguous", "preliminary", "missing", "protected")
 _LOG = logging.getLogger(__name__)
 _POS = {
-    "名詞": ("noun", "n"),
-    "動詞": ("verb", "v"),
-    "形容詞": ("adjective", "adj"),
-    "副詞": ("adverb", "adv"),
-    "助詞": ("particle", "prt"),
-    "接続詞": ("conjunction", "conj"),
-    "代名詞": ("pronoun", "pn"),
-    "感動詞": ("interjection", "int"),
-    "形状詞": ("adjectival", "adj-na"),
+    "名詞": ("noun", ("n", "n-adv", "n-t", "n-pr", "n-pref", "n-suf")),
+    "名詞-固有名詞": ("proper noun", ("n-pr",)),
+    "名詞-数詞": ("numeric", ("num",)),
+    "動詞": ("verb", ("v",)),
+    "形容詞": ("adjective", ("adj-i", "adj-ix", "adj-kari", "adj-ku")),
+    "副詞": ("adverb", ("adv", "adv-to")),
+    "助詞": ("particle", ("prt",)),
+    "接続詞": ("conjunction", ("conj",)),
+    "代名詞": ("pronoun", ("pn",)),
+    "感動詞": ("interjection", ("int",)),
+    "形状詞": ("adjectival", ("adj-na", "adj-nari")),
+    "助動詞": ("auxiliary", ("aux", "aux-v", "aux-adj", "cop")),
+    "連体詞": ("adnominal", ("adj-pn",)),
+    "接頭辞": ("prefix", ("pref", "n-pref")),
+    "接尾辞": ("suffix", ("suf", "n-suf")),
+    "連語": ("phrase", ("exp",)),
 }
 
 
 def compatible(pos: str | None, tags: list[str]) -> bool:
     if not pos or not tags:
         return True
-    if pos.startswith("名詞-固有名詞"):
-        return any(t == "n-pr" or "proper noun" in t.lower() for t in tags)
-    word, code = _POS.get(pos.split("-")[0], ("", ""))
-    return bool(word) and any(
-        t == code or t.startswith(code + "-") or word in t.lower().split() for t in tags
-    )
+    key = pos
+    while key not in _POS and "-" in key:
+        key = key.rsplit("-", 1)[0]
+    if key not in _POS:
+        return False
+    word, codes = _POS[key]
+    for t in tags:
+        lower = t.lower()
+        if (
+            t in codes
+            or (key == "動詞" and t.startswith("v"))
+            or (key == "名詞-固有名詞" and "proper noun" in lower)
+            or word in lower.split()
+        ):
+            return True
+    return False
 
 
 def _fact_glosses(fact: Any, wanted: str, pos: Any):

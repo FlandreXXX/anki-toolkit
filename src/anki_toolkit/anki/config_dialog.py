@@ -725,6 +725,8 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
+            if group == "fill":
+                self._restore_modality()
             if trace:
                 trace.event(
                     "bridge",
@@ -736,12 +738,27 @@ class ConfigDialog(_qt.QDialog):
                 )
             raise
 
+    @staticmethod
+    def _browser_editor() -> Any:
+        try:
+            dialogs = getattr(_aqt, "dialogs", None)
+            get_instance = getattr(dialogs, "getInstance", None)
+            browser = get_instance("Browser") if callable(get_instance) else None
+            return getattr(browser, "editor", None)
+        except Exception:
+            return None
+
+    def _restore_modality(self) -> None:
+        if self.alive:
+            self.setWindowModality(_qt.Qt.WindowModality.WindowModal)
+
     def _submit(
         self, rid: int, execute: Callable[[Operation], Any], cancelled: Event, trace: Trace | None
     ) -> None:
         taskman = _aqt.mw.taskman
         progress = self._progress_callback(rid)
         request = f"{self.window_id}/{rid}" if trace else ""
+        group = self.jobs[rid][0]
 
         def work() -> Any:
             with (
@@ -752,21 +769,65 @@ class ConfigDialog(_qt.QDialog):
                     return None
                 return execute(Operation(progress, cancelled.is_set))
 
-        taskman.run_in_background(
-            partial(copy_context().run, work),
-            partial(self._finish, rid, cancelled, trace),
-            uses_collection=self.jobs[rid][0] == "fill",
-        )
+        def run() -> None:
+            taskman.run_in_background(
+                partial(copy_context().run, work),
+                partial(self._finish, rid, cancelled, trace),
+                uses_collection=group == "fill",
+            )
+
+        if group != "fill":
+            run()
+            return
+        # Запись монопольна: незавершённые правки Browser ложатся в коллекцию
+        # раньше неё, а ввод в другие окна закрыт до конца задания.
+        self.setWindowModality(_qt.Qt.WindowModality.ApplicationModal)
+        editor = self._browser_editor()
+        if editor is None or not (
+            getattr(editor, "note", None) is not None or getattr(editor, "nid", None) is not None
+        ):
+            run()
+            return
+        resumed = False
+
+        def resume() -> None:
+            nonlocal resumed
+            if resumed:
+                return
+            resumed = True
+            try:
+                run()
+            except Exception as error:
+                failed: Future[Any] = Future()
+                failed.set_exception(error)
+                self._finish(rid, cancelled, trace, failed)
+
+        try:
+            editor.call_after_note_saved(resume)
+        except Exception:
+            if not resumed:
+                resumed = True
+                run()
 
     def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
-        if job and job[0] in {"scan", "fill"} and self.plan:
-            plan = self.plan
-            if plan.changes is not None and _aqt.mw.col is plan.col:
-                import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
-                plan.changes = None
-            if not self.alive or (job[0] == "scan" and task.exception()):
-                self._forget()
+        try:
+            if job and job[0] in {"scan", "fill"} and self.plan:
+                plan = self.plan
+                if plan.changes is not None and _aqt.mw.col is plan.col:
+                    import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
+                    plan.changes = None
+                    with suppress(Exception):
+                        # Новый редактор Anki не перечитывает заметку по operation_did_execute.
+                        editor = self._browser_editor()
+                        reload_note = getattr(editor, "reload_note", None)
+                        if callable(reload_note):
+                            reload_note()
+                if not self.alive or (job[0] == "scan" and task.exception()):
+                    self._forget()
+        finally:
+            if job and job[0] == "fill":
+                self._restore_modality()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self._finish_job(rid, task)

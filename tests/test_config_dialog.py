@@ -895,6 +895,13 @@ def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):
     dialog.plan = plan
     dialog.alive = True
     dialog.jobs = {5: ("fill", Event())}
+    dialog.setWindowModality = Mock()
+    monkeypatch.setattr(
+        module._qt,
+        "Qt",
+        SimpleNamespace(WindowModality=SimpleNamespace(WindowModal=0, ApplicationModal=1)),
+        raising=False,
+    )
     mw = SimpleNamespace(col=plan.col)
     monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
     operations = SimpleNamespace(on_op_finished=Mock())
@@ -905,3 +912,116 @@ def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):
     dialog._finish_job(5, done)
     assert plan.changes is None
     operations.on_op_finished.assert_called_once_with(mw, change, None)
+    dialog.setWindowModality.assert_called_once_with(0)
+
+
+def test_write_flushes_browser_and_blocks_other_windows(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    cancelled = Event()
+    dialog.jobs = {7: ("fill", cancelled)}
+    modalities = []
+    dialog.setWindowModality = modalities.append
+    monkeypatch.setattr(
+        module._qt,
+        "Qt",
+        SimpleNamespace(WindowModality=SimpleNamespace(WindowModal=0, ApplicationModal=1)),
+        raising=False,
+    )
+    callbacks = []
+    editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    browser = SimpleNamespace(editor=editor)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None),
+        raising=False,
+    )
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._submit(7, lambda op: None, cancelled, None)
+    assert modalities == [1]
+    assert len(callbacks) == 1
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert taskman.run_in_background.call_args.kwargs["uses_collection"] is True
+    done: Future = Future()
+    done.set_result(None)
+    dialog._finish(7, cancelled, None, done)
+    assert modalities == [1, 0]
+    dialog._send.assert_called_once()
+
+
+def test_write_without_browser_submits_immediately(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    cancelled = Event()
+    dialog.jobs = {8: ("fill", cancelled)}
+    modalities = []
+    dialog.setWindowModality = modalities.append
+    monkeypatch.setattr(
+        module._qt,
+        "Qt",
+        SimpleNamespace(WindowModality=SimpleNamespace(WindowModal=0, ApplicationModal=1)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: None),
+        raising=False,
+    )
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._submit(8, lambda op: None, cancelled, None)
+    assert modalities == [1]
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result(None)
+    dialog._finish(8, cancelled, None, done)
+    assert modalities == [1, 0]
+
+
+def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {9: ("fill", Event())}
+    dialog.setWindowModality = Mock()
+    monkeypatch.setattr(
+        module._qt,
+        "Qt",
+        SimpleNamespace(WindowModality=SimpleNamespace(WindowModal=0, ApplicationModal=1)),
+        raising=False,
+    )
+    mw = SimpleNamespace(col=plan.col)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    reload_note = Mock()
+    browser = SimpleNamespace(editor=SimpleNamespace(reload_note=reload_note))
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: browser),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(9, done)
+    reload_note.assert_called_once_with()
+    dialog.setWindowModality.assert_called_once_with(0)

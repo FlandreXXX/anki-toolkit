@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription } from '$lib/components/ui/alert-dialog/index.js';
@@ -87,6 +87,9 @@
       filter=category;
       cursors=path;
       list.scrollTop=0;
+      busy=false;
+      await tick();
+      if (!alive || session!==queue.session) return;
       list.focus();
     } catch (reason) { loadFailed=true; error=message(reason); }
     finally { busy=false; }

@@ -160,6 +160,8 @@ def test_existing_personal_pos_alias_collisions_survive_and_analyze(
     with reopened.frequency_snapshot() as view:
         result = Analyzer(view).analyze(Request("奇麗", reading="きれい", pos="na-adjective"))
     assert (result.status, result.score, result.automatic) == (status, score, False)
+    assert len(result.candidates) == (0 if score is not None else 1)
+    assert len(result.candidates) == len(set(result.candidates))
     if score is not None:
         assert result.identity is not None
         assert result.identity.pos == "形状詞"
@@ -172,6 +174,28 @@ def test_existing_personal_pos_alias_collisions_survive_and_analyze(
     with service.frequency_snapshot() as view:
         again = Analyzer(view).analyze(Request("奇麗", reading="きれい", pos="形状詞"))
     assert (again.status, again.score) == (status, score)
+    assert len(again.candidates) == (0 if score is not None else 1)
+    assert len(again.candidates) == len(set(again.candidates))
+
+
+def test_coarse_personal_pos_retains_override_for_refined_request(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path)
+    service.save_user_entries([validated("猫", "ねこ", (), 64, pos="noun")])
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for pos in (None, "名詞", "名詞-普通名詞-一般"):
+            result = analyzer.analyze(Request("猫", reading="ねこ", pos=pos))
+            assert (result.status, result.score, result.reference, result.automatic) == (
+                "personal",
+                64,
+                "user",
+                False,
+            )
+            assert result.identity is not None
+            assert result.identity.pos == "名詞"
+        rejected = analyzer.analyze(Request("猫", reading="ねこ", pos="動詞-一般"))
+        assert rejected.status != "personal"
+        assert rejected.score != 64
 
 
 def test_cli_selects_legacy_personal_pos_entries_by_stored_spelling(tmp_path, capsys):

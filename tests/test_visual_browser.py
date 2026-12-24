@@ -1749,6 +1749,13 @@ def test_text_resolution(component_page: Page) -> None:
     ]
 
 
+def test_resolution_focuses_loaded_cases(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution', 50)")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    expect(page.locator("[data-resolution] [tabindex='-1']")).to_be_focused()
+
+
 def test_text_resolution_keeps_existing_value(component_page: Page) -> None:
     page = component_page
     page.evaluate("components.show('resolution')")

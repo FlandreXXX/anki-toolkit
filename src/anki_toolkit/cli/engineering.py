@@ -214,11 +214,7 @@ def _transfer_plan(
         remove.update(removed)
         changes.append(entry)
     removed = replace | remove
-    result = [
-        current
-        for current in existing
-        if stored_key(current) not in removed and current.key not in removed
-    ] + changes
+    result = [current for current in existing if stored_key(current) not in removed] + changes
     try:
         check_accents(tuple(result))
     except ValueError as error:
@@ -239,7 +235,7 @@ def _entry_change(
             return set(), set(), True
         if stored_key(entry) in existing_by_stored:
             return {stored_key(entry)}, set(), False
-        return {key}, set(), False
+        return {stored_key(current) for current in existing_by_key[key]}, set(), False
     if not entry.positions:
         return set(), set(), False
     collided = existing_accents.get(entry.pair, set())

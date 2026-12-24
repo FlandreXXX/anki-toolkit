@@ -290,6 +290,166 @@ def test_transfer_preserves_legacy_pos_alias_duplicates(tmp_path: Path, capsys) 
     assert set(DictionaryService(fresh).user_entries()) == {alias, canonical}
 
 
+def test_transfer_replacement_preserves_adjacent_alias_entry(tmp_path: Path, capsys) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    japanese = validated("走る", "はしる", (), 87, pos="動詞")
+    english = validated("走る", "はしる", (), 42, pos="verb")
+    service._save_user_entries(None, (japanese, english))
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": "走る",
+                        "reading": "はしる",
+                        "positions": [],
+                        "frequency": 88,
+                        "unit": "word",
+                        "pos": "動詞",
+                        "sublemma": None,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--replace",
+        "走る",
+        "はしる",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["add"] == 0
+    assert report["replace"] == 1
+    assert main([*args, "--apply"]) == 0
+    capsys.readouterr()
+    assert set(DictionaryService(db).user_entries()) == {
+        validated("走る", "はしる", (), 88, pos="動詞"),
+        english,
+    }
+
+
+def test_transfer_logical_replacement_expands_to_selected_stored_keys(
+    tmp_path: Path, capsys
+) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    service._save_user_entries(
+        None,
+        (
+            validated("走る", "はしる", (), 87, pos="動詞"),
+            validated("走る", "はしる", (), 42, pos="verb"),
+        ),
+    )
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": "走る",
+                        "reading": "はしる",
+                        "positions": [],
+                        "frequency": 88,
+                        "unit": "word",
+                        "pos": "глагол",
+                        "sublemma": None,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--replace",
+        "走る",
+        "はしる",
+        "--apply",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["replace"] == 2
+    assert DictionaryService(db).user_entries() == (
+        validated("走る", "はしる", (), 88, pos="глагол"),
+    )
+
+
+def test_transfer_plan_keeps_unselected_alias_for_accent_conflict(tmp_path: Path, capsys) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    service._save_user_entries(
+        None,
+        (
+            validated("走る", "はしる", (), 87, pos="動詞"),
+            validated("走る", "はしる", (1,), 42, pos="verb"),
+        ),
+    )
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": "走る",
+                        "reading": "はしる",
+                        "positions": [1],
+                        "frequency": 88,
+                        "unit": "word",
+                        "pos": "動詞",
+                        "sublemma": None,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    before = DictionaryService(db).user_entries()
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--replace",
+        "走る",
+        "はしる",
+    ]
+    assert main(args) == 5
+    assert json.loads(capsys.readouterr().out) == {"version": 1, "error": "invalid_input"}
+    assert DictionaryService(db).user_entries() == before
+
+
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db = tmp_path / "data"
     DictionaryService(db).save_user_entries([UserEntry("雨", "あめ", (1,))])

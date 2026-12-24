@@ -656,7 +656,7 @@ def _personal(result: Result, matches: list[tuple[Identity, int]]) -> Result:
             result,
             status="ambiguous",
             reason="Уточните вариант личной записи.",
-            candidates=tuple(i for i, _ in matches),
+            candidates=tuple(dict.fromkeys(i for i, _ in matches)),
             identity=None,
             score=None,
             automatic=False,
@@ -871,7 +871,11 @@ class Analyzer:
         options: tuple[Identity, ...],
         selected: list[Identity],
     ) -> bool:
-        if not _matches(identity, request):
+        if request.reading and reading_key(request.reading) != identity.reading:
+            return False
+        if request.pos and (not identity.pos or not _pos_compatible(identity.pos, request.pos)):
+            return False
+        if request.sublemma is not None and identity.sublemma != request.sublemma:
             return False
         if not options:
             return True
