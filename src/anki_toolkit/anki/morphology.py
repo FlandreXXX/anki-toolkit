@@ -12,6 +12,7 @@ from dataclasses import asdict
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 from threading import Lock
 from typing import Any
@@ -110,7 +111,7 @@ def _files(stage: Path) -> list[tuple[Path, Path]]:
     for directory, _, names in os.walk(stage, onerror=_fail):
         for name in names:
             path = Path(directory) / name
-            if path.is_file():
+            if S_ISREG(path.stat().st_mode):
                 files.append((path, path.relative_to(stage)))
     return files
 

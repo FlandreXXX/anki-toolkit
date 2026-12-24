@@ -124,6 +124,55 @@ def test_localized_personal_pos_is_canonical_for_matching(
         assert rejected.score != 87
 
 
+@pytest.mark.parametrize("conflict_score", (87, 42))
+def test_personal_pos_alias_and_canonical_share_storage_key(
+    tmp_path: Path, conflict_score: int
+) -> None:
+    service = DictionaryService(tmp_path)
+    alias = validated("奇麗", "きれい", (), 87, pos="na-adjective")
+    canonical = validated("奇麗", "きれい", (), conflict_score, pos="形状詞")
+    assert alias.key == canonical.key
+    saved = service.save_user_entries([alias])
+    reopened = DictionaryService(tmp_path)
+    assert reopened.user_entries() == saved
+    with pytest.raises(DictionaryError) as error:
+        reopened.save_user_entries([canonical])
+    assert error.value.kind == ErrorKind.CONFLICT
+    assert reopened.user_entries() == saved
+    with reopened.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("奇麗", reading="きれい", pos="形状詞"))
+        assert (result.status, result.score) == ("personal", 87)
+
+
+@pytest.mark.parametrize(
+    ("second_score", "status", "score"),
+    ((87, "personal", 87), (42, "ambiguous", None)),
+)
+def test_existing_personal_pos_alias_collisions_survive_and_analyze(
+    tmp_path: Path, second_score: int, status: str, score: int | None
+) -> None:
+    service = DictionaryService(tmp_path)
+    alias = validated("奇麗", "きれい", (), 87, pos="na-adjective")
+    canonical = validated("奇麗", "きれい", (), second_score, pos="形状詞")
+    service._save_user_entries(None, (alias, canonical))
+    reopened = DictionaryService(tmp_path)
+    assert set(reopened.user_entries()) == {alias, canonical}
+    with reopened.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("奇麗", reading="きれい", pos="na-adjective"))
+    assert (result.status, result.score, result.automatic) == (status, score, False)
+    if score is not None:
+        assert result.identity is not None
+        assert result.identity.pos == "形状詞"
+
+    reopened.save_user_entries([validated("猫", "ねこ", (), 55)])
+    stored = DictionaryService(tmp_path).user_entries()
+    assert alias in stored and canonical in stored
+    assert len(stored) == 3
+    with service.frequency_snapshot() as view:
+        again = Analyzer(view).analyze(Request("奇麗", reading="きれい", pos="形状詞"))
+    assert (again.status, again.score) == (status, score)
+
+
 @pytest.mark.parametrize(
     ("term", "reading", "stored", "canonical", "queries", "wrong"),
     (
@@ -1070,6 +1119,61 @@ def test_morphology_publish_errors_restore_backup(tmp_path, monkeypatch):
         patch.setattr(Path, "rename", fail_backup)
         assert morphology._restore(tmp_path / "restored", backup, holder) is True
         assert (backup / "marker").read_bytes() == b"old"
+
+
+def test_morphology_publish_stat_error_restores_backup(tmp_path, monkeypatch):
+    from anki_toolkit.anki import morphology
+    from anki_toolkit.dictionaries import ErrorKind
+
+    raw = _wheel(
+        {
+            "sudachidict_core/resources/system.dic": b"new",
+            "sudachidict_core/extra.py": b"new-extra",
+            "sudachipy/__init__.py": b"new-sudachi",
+        }
+    )
+    wheels = {
+        key: ("https://example.invalid/wheel.whl", sha256(raw).hexdigest(), len(raw))
+        for key in ("test", "core")
+    }
+
+    class Transport:
+        def fetch(self, url, output, size, operation):
+            operation.check()
+            output.write(raw)
+
+    target = tmp_path / "target"
+    (target / "sudachidict_core/resources").mkdir(parents=True)
+    marker = target / "sudachidict_core/resources/system.dic"
+    marker.write_bytes(b"old")
+    monkeypatch.setattr(morphology, "_WHEELS", wheels)
+    monkeypatch.setattr(morphology, "_platform", lambda: "test")
+    monkeypatch.setattr(morphology, "_root", lambda: target)
+    monkeypatch.setattr(morphology, "PublicTransport", Transport)
+    original_rename = Path.rename
+    original_stat = Path.stat
+
+    class Denied(PermissionError):
+        winerror = 5
+
+    def denied_packages(path, destination):
+        if path.name == "packages":
+            raise Denied()
+        return original_rename(path, destination)
+
+    def denied_stat(path, *args, **kwargs):
+        if path.name == "extra.py":
+            raise PermissionError(13, "Отказано")
+        return original_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", denied_packages)
+        patch.setattr(Path, "stat", denied_stat)
+        with pytest.raises(DictionaryError) as error:
+            morphology.install(Operation())
+    assert error.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+    assert marker.read_bytes() == b"old"
+    assert not (target / "sudachidict_core/extra.py").exists()
 
 
 def test_morphology_load_and_analyze(tmp_path, monkeypatch):

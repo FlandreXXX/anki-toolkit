@@ -1001,7 +1001,7 @@ class DictionaryService:
         if expected is not None and (current, entries) != expected:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок изменился.")
         merged = _merge_user_entries(entries, additions, previous, replacements, expected)
-        self._save_user_entries(current, tuple(merged.values()))
+        self._save_user_entries(current, tuple(merged))
         return additions
 
     def remove_user_entry(self, entry: user.UserEntry) -> None:
@@ -1659,22 +1659,25 @@ def _merge_user_entries(
     previous: user.UserEntry | None,
     replacements: frozenset[tuple[str, ...]],
     expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None,
-) -> dict[tuple[str, ...], user.UserEntry]:
-    indexed = {item.key: item for item in entries}
+) -> list[user.UserEntry]:
     if replacements and (expected is None or previous is not None):
         raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
-    if not replacements <= indexed.keys():
+    if not replacements <= {item.key for item in entries}:
         raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
-    for key in replacements:
-        del indexed[key]
-    if previous is not None and indexed.pop(previous.key, None) != previous:
-        raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
+    merged = [item for item in entries if item.key not in replacements]
+    if previous is not None:
+        matches = [index for index, item in enumerate(merged) if item == previous]
+        if len(matches) != 1:
+            raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
+        del merged[matches[0]]
+    keys = {item.key for item in merged}
     for entry in additions:
-        if entry.key in indexed:
+        if entry.key in keys:
             raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
-        indexed[entry.key] = entry
+        merged.append(entry)
+        keys.add(entry.key)
     try:
-        user.check_accents(tuple(indexed.values()))
+        user.check_accents(tuple(merged))
     except ValueError as error:
         raise DictionaryError(ErrorKind.CONFLICT, str(error)) from error
-    return indexed
+    return merged

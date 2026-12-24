@@ -85,6 +85,12 @@ def test_review_english_wording_is_consistent() -> None:
     assert "快照校验" in label("reviewHelp", "zh-Hans")
 
 
+def test_undo_failure_message_does_not_promise_single_step() -> None:
+    assert "несколько действий" in label("batchFailed", "ru")
+    assert "several steps" in label("batchFailed", "en")
+    assert "多步撤销" in label("batchFailed", "zh-Hans")
+
+
 def test_illustrative_braces_are_never_substituted() -> None:
     """Скобки примеров запроса остаются текстом, а не подстановкой."""
     for key in ILLUSTRATIVE:
