@@ -144,7 +144,8 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     )
     removed = replace | remove
     result.update(
-        add=len(changes) - len(removed),
+        # Групповая замена может удалить больше stored keys, чем добавить записей.
+        add=max(0, len(changes) - len(removed)),
         replace=len(removed) - restored,
         conflicts=conflicts[:32],
         conflict_count=len(conflicts),

@@ -393,8 +393,10 @@ def test_transfer_logical_replacement_expands_to_selected_stored_keys(
     ]
     assert main(args) == 0
     report = json.loads(capsys.readouterr().out)
+    assert report["add"] == 0
     assert report["replace"] == 2
-    assert report["add"] + report["replace"] + report["unchanged"] + report["conflict_count"] == 1
+    assert report["unchanged"] == 0
+    assert report["conflict_count"] == 0
     assert DictionaryService(db).user_entries() == (
         validated("走る", "はしる", (), 88, pos="глагол"),
     )
@@ -449,6 +451,8 @@ def test_transfer_logical_replacement_removes_other_accented_pos(tmp_path: Path,
     assert DictionaryService(db).user_entries() == before
     assert main([*base, "--replace", "猫", "ねこ", "--apply"]) == 0
     report = json.loads(capsys.readouterr().out)
+    assert report["add"] == 0
+    assert report["replace"] == 2
     assert report["conflict_count"] == 0
     assert report["applied"] is True
     assert DictionaryService(db).user_entries() == (validated("猫", "ねこ", (2,), 88, pos="名詞"),)
