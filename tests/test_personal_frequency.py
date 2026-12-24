@@ -166,7 +166,8 @@ def test_existing_personal_pos_alias_collisions_survive_and_analyze(
 
     reopened.save_user_entries([validated("猫", "ねこ", (), 55)])
     stored = DictionaryService(tmp_path).user_entries()
-    assert alias in stored and canonical in stored
+    assert alias in stored
+    assert canonical in stored
     assert len(stored) == 3
     with service.frequency_snapshot() as view:
         again = Analyzer(view).analyze(Request("奇麗", reading="きれい", pos="形状詞"))
