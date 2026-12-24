@@ -191,7 +191,8 @@ def _transfer_plan(
     seen_pairs = {key[:2] for key in seen}
     if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
         raise InvalidInput
-    changes: list[UserEntry] = []
+    changes: list[tuple[int, UserEntry]] = []
+    unchanged: list[tuple[int, UserEntry]] = []
     conflicts = []
     replace = set()
     remove = set()
@@ -203,6 +204,7 @@ def _transfer_plan(
                 continue
             accents.add(entry.pair)
         if entry in existing_set:
+            unchanged.append((i, entry))
             continue
         added, removed, conflict = _entry_change(
             entry, existing_by_key, existing_by_stored, existing_accents, allowed
@@ -212,14 +214,17 @@ def _transfer_plan(
             continue
         replace.update(added)
         remove.update(removed)
-        changes.append(entry)
+        changes.append((i, entry))
     removed = replace | remove
-    result = [current for current in existing if stored_key(current) not in removed] + changes
+    changes.extend((i, entry) for i, entry in unchanged if stored_key(entry) in removed)
+    changes.sort(key=lambda item: item[0])
+    entries = [entry for _, entry in changes]
+    result = [current for current in existing if stored_key(current) not in removed] + entries
     try:
         check_accents(tuple(result))
     except ValueError as error:
         raise InvalidInput from error
-    return changes, conflicts, replace, remove
+    return entries, conflicts, replace, remove
 
 
 def _entry_change(
@@ -233,9 +238,12 @@ def _entry_change(
     if key in existing_by_key:
         if key not in allowed and entry.pair not in allowed:
             return set(), set(), True
-        if stored_key(entry) in existing_by_stored:
-            return {stored_key(entry)}, set(), False
-        return {stored_key(current) for current in existing_by_key[key]}, set(), False
+        selected = {stored_key(current) for current in existing_by_key[key]}
+        added = {stored_key(entry)} if stored_key(entry) in existing_by_stored else selected
+        collided = existing_accents.get(entry.pair, set()) - selected if entry.positions else set()
+        if collided and entry.pair not in allowed:
+            return set(), set(), True
+        return added, collided, False
     if not entry.positions:
         return set(), set(), False
     collided = existing_accents.get(entry.pair, set())

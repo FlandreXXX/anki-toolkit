@@ -16,7 +16,7 @@ const contourStyle = {
   fontScale: 1,
 };
 
-export function show(name, delay = 0) {
+export function show(name, delay = 0, applyDelay = 0) {
   if (name==='resolution') {
     const drafts=$state({});
     window.loadCount=0;
@@ -26,6 +26,13 @@ export function show(name, delay = 0) {
       queue.load=async (...args) => {
         await new Promise(resolve => setTimeout(resolve, delay));
         return load(...args);
+      };
+    }
+    if (applyDelay) {
+      const apply=queue.apply;
+      queue.apply=async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, applyDelay));
+        return apply(...args);
       };
     }
     const view=mount(Resolution,{target:document.body,props:{queue,drafts,close:()=>{}}});

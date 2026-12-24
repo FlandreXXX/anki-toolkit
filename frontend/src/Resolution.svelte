@@ -153,7 +153,8 @@
 </script>
 
 <AlertDialog open onOpenChange={open=>{ if (!open && !busy) close(); }}>
-  <AlertDialogContent class="bg-card w-[calc(100%-1rem)] gap-2 rounded-xl p-3 sm:max-w-4xl" data-resolution>
+  <AlertDialogContent class="bg-card w-[calc(100%-1rem)] gap-2 rounded-xl p-3 sm:max-w-4xl" data-resolution
+    onEscapeKeydown={event=>{ if (busy) event.preventDefault(); }}>
     <div class="flex flex-wrap items-center justify-between gap-x-2">
       <AlertDialogTitle>{t('reviewTitle')}</AlertDialogTitle>
       <AlertDialogDescription>{queue.title}{#if total}{' · '}{t('reviewReady')} {ready.length} / {total}{/if}</AlertDialogDescription>
