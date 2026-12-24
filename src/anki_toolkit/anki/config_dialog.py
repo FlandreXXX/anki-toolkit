@@ -324,6 +324,7 @@ class ConfigDialog(_qt.QDialog):
         self.alive = True
         self.ready = False
         self.import_confirmation: tuple[int, bool, Future[bool]] | None = None
+        self.blocked_windows: list[Any] = []
 
         self.setWindowTitle("Anki Toolkit")
         self.setMinimumSize(430, 390)
@@ -726,7 +727,7 @@ class ConfigDialog(_qt.QDialog):
         except Exception:
             self.jobs.pop(rid)
             if group == "fill":
-                self._restore_modality()
+                self._unblock_windows()
             if trace:
                 trace.event(
                     "bridge",
@@ -748,9 +749,30 @@ class ConfigDialog(_qt.QDialog):
         except Exception:
             return None
 
-    def _restore_modality(self) -> None:
-        if self.alive:
-            self.setWindowModality(_qt.Qt.WindowModality.WindowModal)
+    def _block_windows(self) -> None:
+        # Смена windowModality у видимого окна не обновляет модальный стек Qt,
+        # поэтому остальные окна закрываются на время записи явно.
+        ancestors = {self}
+        parent = self.parentWidget()
+        while parent is not None:
+            ancestors.add(parent)
+            parent = parent.parentWidget()
+        for window in _qt.QApplication.topLevelWidgets():
+            if window in ancestors or not window.isVisible() or not window.isEnabled():
+                continue
+            owner = window
+            while owner is not None and owner is not self:
+                owner = owner.parentWidget()
+            if owner is self:
+                continue
+            window.setEnabled(False)
+            self.blocked_windows.append(window)
+
+    def _unblock_windows(self) -> None:
+        windows, self.blocked_windows = self.blocked_windows, []
+        for window in windows:
+            with suppress(RuntimeError):
+                window.setEnabled(True)
 
     def _submit(
         self, rid: int, execute: Callable[[Operation], Any], cancelled: Event, trace: Trace | None
@@ -781,7 +803,7 @@ class ConfigDialog(_qt.QDialog):
             return
         # Запись монопольна: незавершённые правки Browser ложатся в коллекцию
         # раньше неё, а ввод в другие окна закрыт до конца задания.
-        self.setWindowModality(_qt.Qt.WindowModality.ApplicationModal)
+        self._block_windows()
         editor = self._browser_editor()
         if editor is None or not (
             getattr(editor, "note", None) is not None or getattr(editor, "nid", None) is not None
@@ -805,9 +827,9 @@ class ConfigDialog(_qt.QDialog):
         try:
             editor.call_after_note_saved(resume)
         except Exception:
-            if not resumed:
-                resumed = True
-                run()
+            resumed = True
+            _LOG.exception("Не удалось сохранить правки Browser перед записью.")
+            raise
 
     def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
@@ -827,7 +849,7 @@ class ConfigDialog(_qt.QDialog):
                     self._forget()
         finally:
             if job and job[0] == "fill":
-                self._restore_modality()
+                self._unblock_windows()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self._finish_job(rid, task)
