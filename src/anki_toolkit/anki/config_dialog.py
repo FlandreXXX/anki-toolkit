@@ -28,7 +28,7 @@ from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.diagnostics import operation as trace_operation
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
-from anki_toolkit.dictionaries import DictionaryError
+from anki_toolkit.dictionaries import DictionaryError, ErrorKind
 from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import batch, card_pitch, dictionary_directory, morphology, resolution
@@ -325,6 +325,7 @@ class ConfigDialog(_qt.QDialog):
         self.ready = False
         self.import_confirmation: tuple[int, bool, Future[bool]] | None = None
         self.blocked_windows: list[Any] = []
+        self.pending_fill: int | None = None
 
         self.setWindowTitle("Anki Toolkit")
         self.setMinimumSize(430, 390)
@@ -370,6 +371,17 @@ class ConfigDialog(_qt.QDialog):
             )
         for _, cancelled in self.jobs.values():
             cancelled.set()
+        if self.pending_fill is not None:
+            rid = self.pending_fill
+            self.pending_fill = None
+            if rid in self.jobs:
+                failed: Future[Any] = Future()
+                failed.set_exception(
+                    DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
+                )
+                self._finish_job(rid, failed)
+            else:
+                self._unblock_windows()
         if not self._busy("scan") and not self._busy("fill"):
             self._forget()
         self._dismiss_import()
@@ -686,10 +698,18 @@ class ConfigDialog(_qt.QDialog):
             raise ValueError("Недопустимый идентификатор отмены.")
         if item := self.jobs.get(rid):
             item[1].set()
-            if trace := active_trace.get():
+            trace = active_trace.get()
+            if trace:
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
+            if item[0] == "fill" and self.pending_fill == rid:
+                self.pending_fill = None
+                failed: Future[Any] = Future()
+                failed.set_exception(
+                    DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
+                )
+                self._finish(rid, item[1], trace, failed)
 
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())
@@ -727,6 +747,8 @@ class ConfigDialog(_qt.QDialog):
         except Exception:
             self.jobs.pop(rid)
             if group == "fill":
+                if self.pending_fill == rid:
+                    self.pending_fill = None
                 self._unblock_windows()
             if trace:
                 trace.event(
@@ -817,6 +839,12 @@ class ConfigDialog(_qt.QDialog):
             if resumed:
                 return
             resumed = True
+            if self.pending_fill != rid or cancelled.is_set() or rid not in self.jobs:
+                if self.pending_fill == rid:
+                    self.pending_fill = None
+                    self._unblock_windows()
+                return
+            self.pending_fill = None
             try:
                 run()
             except Exception as error:
@@ -825,14 +853,19 @@ class ConfigDialog(_qt.QDialog):
                 self._finish(rid, cancelled, trace, failed)
 
         try:
+            self.pending_fill = rid
             editor.call_after_note_saved(resume)
         except Exception:
             resumed = True
+            if self.pending_fill == rid:
+                self.pending_fill = None
             _LOG.exception("Не удалось сохранить правки Browser перед записью.")
             raise
 
     def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
+        if getattr(self, "pending_fill", None) == rid:
+            self.pending_fill = None
         try:
             if job and job[0] in {"scan", "fill"} and self.plan:
                 plan = self.plan

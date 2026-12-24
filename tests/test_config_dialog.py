@@ -80,6 +80,37 @@ def _top_level(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *windows: An
     )
 
 
+def _pending_fill(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, rid: int
+) -> tuple[Any, _Window, _Window, list[Callable[[], None]], Any]:
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.import_confirmation = None
+    dialog.blocked_windows = []
+    dialog.pending_fill = None
+    callbacks: list[Callable[[], None]] = []
+    editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    browser = _Window()
+    browser.editor = editor
+    other = _Window()
+    _top_level(monkeypatch, module, browser, other)
+    dialogs = SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._start(rid, "fill", lambda op: None)
+    assert not browser.enabled
+    assert not other.enabled
+    assert dialog.pending_fill == rid
+    assert len(callbacks) == 1
+    return dialog, browser, other, callbacks, taskman
+
+
 def test_native_language_and_theme_lifetime(
     dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -927,6 +958,7 @@ def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):
     dialog.plan = plan
     dialog.alive = True
     dialog.jobs = {5: ("fill", Event())}
+    dialog.pending_fill = None
     window = _Window(enabled=False)
     dialog.blocked_windows = [window]
     mw = SimpleNamespace(col=plan.col)
@@ -952,6 +984,8 @@ def test_write_flushes_browser_and_blocks_other_windows(dialog_module, monkeypat
     dialog.plan = None
     cancelled = Event()
     dialog.jobs = {7: ("fill", cancelled)}
+    dialog.import_confirmation = None
+    dialog.pending_fill = None
     dialog.blocked_windows = []
     main = _Window()
     dialog.parent = main
@@ -981,6 +1015,10 @@ def test_write_flushes_browser_and_blocks_other_windows(dialog_module, monkeypat
     taskman.run_in_background.assert_called_once()
     assert taskman.run_in_background.call_args.kwargs["uses_collection"] is True
     assert not browser.enabled
+    assert dialog._local("cancel", {"id": 7}) is None
+    assert not browser.enabled
+    assert not other.enabled
+    assert 7 in dialog.jobs
     done: Future = Future()
     done.set_result(None)
     dialog._finish(7, cancelled, None, done)
@@ -1002,6 +1040,7 @@ def test_write_without_browser_submits_immediately(dialog_module, monkeypatch):
     dialog.plan = None
     cancelled = Event()
     dialog.jobs = {8: ("fill", cancelled)}
+    dialog.pending_fill = None
     dialog.blocked_windows = []
     browser = _Window()
     _top_level(monkeypatch, module, browser)
@@ -1028,6 +1067,7 @@ def test_write_failure_never_starts_and_restores_windows(dialog_module, monkeypa
     dialog.locale = "ru"
     dialog.plan = None
     dialog.jobs = {}
+    dialog.pending_fill = None
     dialog.blocked_windows = []
     callbacks = []
 
@@ -1059,6 +1099,74 @@ def test_write_failure_never_starts_and_restores_windows(dialog_module, monkeypa
     taskman.run_in_background.assert_not_called()
 
 
+def test_cancel_before_resume_unblocks_and_ignores_late_callback(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 11)
+    assert dialog._local("cancel", {"id": 11}) is None
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    dialog._send.assert_called_once()
+    event, reply = dialog._send.call_args.args
+    assert event == "reply"
+    assert reply["id"] == 11
+    assert reply["ok"] is False
+    assert reply["error"]["kind"] == "cancelled"
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    assert browser.enabled
+    assert other.enabled
+    assert dialog._send.call_count == 1
+
+
+def test_done_with_pending_resume_unblocks_and_ignores_late_callback(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 12)
+    hooks = SimpleNamespace(theme_did_change=[dialog._theme_changed])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    dialog.web = Mock()
+    dialog.done(0)
+    assert not dialog.alive
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    assert browser.enabled
+
+
+def test_done_keeps_windows_blocked_until_running_write_finishes(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 13)
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert not browser.enabled
+    assert dialog.pending_fill is None
+    hooks = SimpleNamespace(theme_did_change=[dialog._theme_changed])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    dialog.web = Mock()
+    dialog.done(0)
+    assert not dialog.alive
+    assert not browser.enabled
+    assert not other.enabled
+    assert dialog.blocked_windows == [browser, other]
+    assert 13 in dialog.jobs
+    finish = taskman.run_in_background.call_args.args[1]
+    done: Future = Future()
+    done.set_result(None)
+    finish(done)
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert not dialog.jobs
+
+
 def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
     module = dialog_module
     dialog = object.__new__(module.ConfigDialog)
@@ -1068,6 +1176,7 @@ def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
     dialog.plan = plan
     dialog.alive = True
     dialog.jobs = {9: ("fill", Event())}
+    dialog.pending_fill = None
     window = _Window(enabled=False)
     dialog.blocked_windows = [window]
     mw = SimpleNamespace(col=plan.col)
