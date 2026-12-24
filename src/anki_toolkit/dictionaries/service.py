@@ -1672,9 +1672,14 @@ def _merge_user_entries(
 ) -> list[user.UserEntry]:
     if replacements and (expected is None or previous is not None):
         raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
-    if not replacements <= {item.key for item in entries}:
+    replaceable = {item.key for item in entries} | {user.stored_key(item) for item in entries}
+    if not replacements <= replaceable:
         raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
-    merged = [item for item in entries if item.key not in replacements]
+    merged = [
+        item
+        for item in entries
+        if item.key not in replacements and user.stored_key(item) not in replacements
+    ]
     previous_key = previous.key if previous is not None else None
     if previous is not None:
         matches = [index for index, item in enumerate(merged) if item == previous]

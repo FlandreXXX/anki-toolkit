@@ -250,6 +250,37 @@ def test_transfer_preserves_legacy_pos_alias_duplicates(tmp_path: Path, capsys) 
     assert report["applied"] is False
     assert set(DictionaryService(db).user_entries()) == {alias, canonical}
 
+    document = json.loads(exported.read_text("utf8"))
+    for item in document["entries"]:
+        if item["pos"] == "na-adjective":
+            item["frequency"] = 77
+    modified = tmp_path / "modified.json"
+    modified.write_text(json.dumps(document), encoding="utf8")
+    modified_args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(modified),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--apply",
+        "--replace",
+        "奇麗",
+        "きれい",
+    ]
+    assert main(modified_args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["conflict_count"] == 0
+    assert report["unchanged"] == 1
+    assert report["replace"] == 1
+    assert report["applied"] is True
+    assert set(DictionaryService(db).user_entries()) == {
+        validated("奇麗", "きれい", (), 77, pos="na-adjective"),
+        canonical,
+    }
+
     fresh = tmp_path / "fresh"
     assert main([*base, "--data-dir", str(fresh), "--apply"]) == 0
     report = json.loads(capsys.readouterr().out)

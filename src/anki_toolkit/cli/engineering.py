@@ -167,6 +167,15 @@ def _transfer_plan(
     allowed: set[tuple[str, str]],
 ) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]], set[tuple[str, ...]]]:
     existing_pairs = {entry.pair for entry in existing}
+    existing_set = set(existing)
+    existing_by_key: dict[tuple[str, ...], list[UserEntry]] = {}
+    existing_by_stored: dict[tuple[str, ...], UserEntry] = {}
+    existing_accents: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+    for current in existing:
+        existing_by_key.setdefault(current.key, []).append(current)
+        existing_by_stored[stored_key(current)] = current
+        if current.positions:
+            existing_accents.setdefault(current.pair, set()).add(stored_key(current))
     seen = {stored_key(entry) for entry in drafts}
     seen_pairs = {key[:2] for key in seen}
     if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
@@ -182,16 +191,23 @@ def _transfer_plan(
                 conflicts.append(i)
                 continue
             accents.add(entry.pair)
-        if any(current == entry for current in existing):
+        if entry in existing_set:
             continue
-        added, removed, conflict = _entry_change(entry, existing, allowed)
+        added, removed, conflict = _entry_change(
+            entry, existing_by_key, existing_by_stored, existing_accents, allowed
+        )
         if conflict:
             conflicts.append(i)
             continue
         replace.update(added)
         remove.update(removed)
         changes.append(entry)
-    result = [entry for entry in existing if entry.key not in replace | remove] + changes
+    removed = replace | remove
+    result = [
+        current
+        for current in existing
+        if stored_key(current) not in removed and current.key not in removed
+    ] + changes
     try:
         check_accents(tuple(result))
     except ValueError as error:
@@ -201,19 +217,21 @@ def _transfer_plan(
 
 def _entry_change(
     entry: UserEntry,
-    existing: list[UserEntry],
+    existing_by_key: dict[tuple[str, ...], list[UserEntry]],
+    existing_by_stored: dict[tuple[str, ...], UserEntry],
+    existing_accents: dict[tuple[str, str], set[tuple[str, ...]]],
     allowed: set[tuple[str, str]],
 ) -> tuple[set[tuple[str, ...]], set[tuple[str, ...]], bool]:
     key = entry.key
-    if any(current.key == key for current in existing):
+    if key in existing_by_key:
         if key not in allowed and entry.pair not in allowed:
             return set(), set(), True
+        if stored_key(entry) in existing_by_stored:
+            return {stored_key(entry)}, set(), False
         return {key}, set(), False
     if not entry.positions:
         return set(), set(), False
-    collided = {
-        current.key for current in existing if current.positions and current.pair == entry.pair
-    }
+    collided = existing_accents.get(entry.pair, set())
     if collided and entry.pair not in allowed:
         return set(), set(), True
     return set(), collided, False
