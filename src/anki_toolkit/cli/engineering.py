@@ -161,6 +161,24 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     return 0, result
 
 
+def _existing_indexes(
+    existing: list[UserEntry],
+) -> tuple[
+    dict[tuple[str, ...], list[UserEntry]],
+    dict[tuple[str, ...], UserEntry],
+    dict[tuple[str, str], set[tuple[str, ...]]],
+]:
+    by_key: dict[tuple[str, ...], list[UserEntry]] = {}
+    by_stored: dict[tuple[str, ...], UserEntry] = {}
+    accents: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+    for current in existing:
+        by_key.setdefault(current.key, []).append(current)
+        by_stored[stored_key(current)] = current
+        if current.positions:
+            accents.setdefault(current.pair, set()).add(stored_key(current))
+    return by_key, by_stored, accents
+
+
 def _transfer_plan(
     drafts: list[UserEntry],
     existing: list[UserEntry],
@@ -168,14 +186,7 @@ def _transfer_plan(
 ) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]], set[tuple[str, ...]]]:
     existing_pairs = {entry.pair for entry in existing}
     existing_set = set(existing)
-    existing_by_key: dict[tuple[str, ...], list[UserEntry]] = {}
-    existing_by_stored: dict[tuple[str, ...], UserEntry] = {}
-    existing_accents: dict[tuple[str, str], set[tuple[str, ...]]] = {}
-    for current in existing:
-        existing_by_key.setdefault(current.key, []).append(current)
-        existing_by_stored[stored_key(current)] = current
-        if current.positions:
-            existing_accents.setdefault(current.pair, set()).add(stored_key(current))
+    existing_by_key, existing_by_stored, existing_accents = _existing_indexes(existing)
     seen = {stored_key(entry) for entry in drafts}
     seen_pairs = {key[:2] for key in seen}
     if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
