@@ -796,6 +796,53 @@ class ConfigDialog(_qt.QDialog):
             with suppress(RuntimeError):
                 window.setEnabled(True)
 
+    @staticmethod
+    def _editor_has_note(editor: Any) -> bool:
+        return editor is not None and (
+            getattr(editor, "note", None) is not None or getattr(editor, "nid", None) is not None
+        )
+
+    def _resume_fill(
+        self,
+        rid: int,
+        run: Callable[[], None],
+        cancelled: Event,
+        trace: Trace | None,
+    ) -> None:
+        if self.pending_fill != rid:
+            return
+        if cancelled.is_set() or rid not in self.jobs:
+            self.pending_fill = None
+            self._unblock_windows()
+            return
+        self.pending_fill = None
+        try:
+            run()
+        except Exception as error:
+            failed: Future[Any] = Future()
+            failed.set_exception(error)
+            self._finish(rid, cancelled, trace, failed)
+
+    def _submit_fill(
+        self,
+        rid: int,
+        editor: Any,
+        run: Callable[[], None],
+        cancelled: Event,
+        trace: Trace | None,
+    ) -> None:
+        def resume() -> None:
+            self._resume_fill(rid, run, cancelled, trace)
+
+        try:
+            self.pending_fill = rid
+            editor.call_after_note_saved(resume)
+        except Exception:
+            if self.pending_fill == rid:
+                self.pending_fill = None
+            _LOG.exception("Не удалось сохранить правки Browser перед записью.")
+            raise
+
     def _submit(
         self, rid: int, execute: Callable[[Operation], Any], cancelled: Event, trace: Trace | None
     ) -> None:
@@ -827,40 +874,10 @@ class ConfigDialog(_qt.QDialog):
         # раньше неё, а ввод в другие окна закрыт до конца задания.
         self._block_windows()
         editor = self._browser_editor()
-        if editor is None or not (
-            getattr(editor, "note", None) is not None or getattr(editor, "nid", None) is not None
-        ):
+        if self._editor_has_note(editor):
+            self._submit_fill(rid, editor, run, cancelled, trace)
+        else:
             run()
-            return
-        resumed = False
-
-        def resume() -> None:
-            nonlocal resumed
-            if resumed:
-                return
-            resumed = True
-            if self.pending_fill != rid or cancelled.is_set() or rid not in self.jobs:
-                if self.pending_fill == rid:
-                    self.pending_fill = None
-                    self._unblock_windows()
-                return
-            self.pending_fill = None
-            try:
-                run()
-            except Exception as error:
-                failed: Future[Any] = Future()
-                failed.set_exception(error)
-                self._finish(rid, cancelled, trace, failed)
-
-        try:
-            self.pending_fill = rid
-            editor.call_after_note_saved(resume)
-        except Exception:
-            resumed = True
-            if self.pending_fill == rid:
-                self.pending_fill = None
-            _LOG.exception("Не удалось сохранить правки Browser перед записью.")
-            raise
 
     def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
