@@ -252,10 +252,20 @@ def _user_command(
 
 
 def _previous_entry(args: argparse.Namespace, service: "DictionaryService") -> "UserEntry | None":
+    from anki_toolkit.dictionaries import DictionaryError, ErrorKind
     from anki_toolkit.dictionaries.user import UserEntry
 
     key = UserEntry(args.term, args.reading, (), None, args.unit, args.pos, args.sublemma).key
-    return next((item for item in service.user_entries() if item.key == key), None)
+    candidates = [item for item in service.user_entries() if item.key == key]
+    if args.pos is not None:
+        exact = [item for item in candidates if item.pos == args.pos]
+        if exact:
+            candidates = exact
+    if len(candidates) > 1:
+        raise DictionaryError(
+            ErrorKind.CONFLICT, "Найдено несколько личных записей; уточните часть речи."
+        )
+    return candidates[0] if candidates else None
 
 
 def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "UserEntry":

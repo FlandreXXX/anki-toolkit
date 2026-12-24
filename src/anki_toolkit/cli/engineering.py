@@ -21,6 +21,7 @@ from anki_toolkit.dictionaries.user import (
     UserEntry,
     check_accents,
     legacy_entry,
+    stored_key,
     validated,
 )
 
@@ -136,7 +137,7 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
             json.dump(document, file)
         return 0, result | {"count": len(entries)}
     drafts = _load_entries(args.input)
-    existing = {e.key: e for e in entries}
+    existing = list(entries)
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
     changes, conflicts, replace, remove = _transfer_plan(drafts, existing, allowed)
     removed = replace | remove
@@ -150,18 +151,23 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     if conflicts:
         return 5, result
     if args.apply and changes:
-        service.save_user_entries(changes, expected=snapshot, replacements=frozenset(removed))
+        service.save_user_entries(
+            changes,
+            expected=snapshot,
+            replacements=frozenset(removed),
+            allow_legacy_duplicates=True,
+        )
         result["applied"] = True
     return 0, result
 
 
 def _transfer_plan(
     drafts: list[UserEntry],
-    existing: dict[tuple[str, ...], UserEntry],
+    existing: list[UserEntry],
     allowed: set[tuple[str, str]],
 ) -> tuple[list[UserEntry], list[int], set[tuple[str, ...]], set[tuple[str, ...]]]:
-    existing_pairs = {key[:2] for key in existing}
-    seen = {entry.key for entry in drafts}
+    existing_pairs = {entry.pair for entry in existing}
+    seen = {stored_key(entry) for entry in drafts}
     seen_pairs = {key[:2] for key in seen}
     if len(seen) != len(drafts) or not allowed <= seen_pairs & existing_pairs:
         raise InvalidInput
@@ -176,7 +182,7 @@ def _transfer_plan(
                 conflicts.append(i)
                 continue
             accents.add(entry.pair)
-        if existing.get(entry.key) == entry:
+        if any(current == entry for current in existing):
             continue
         added, removed, conflict = _entry_change(entry, existing, allowed)
         if conflict:
@@ -185,10 +191,9 @@ def _transfer_plan(
         replace.update(added)
         remove.update(removed)
         changes.append(entry)
-    result = {key: entry for key, entry in existing.items() if key not in replace | remove}
-    result.update({entry.key: entry for entry in changes})
+    result = [entry for entry in existing if entry.key not in replace | remove] + changes
     try:
-        check_accents(tuple(result.values()))
+        check_accents(tuple(result))
     except ValueError as error:
         raise InvalidInput from error
     return changes, conflicts, replace, remove
@@ -196,20 +201,18 @@ def _transfer_plan(
 
 def _entry_change(
     entry: UserEntry,
-    existing: dict[tuple[str, ...], UserEntry],
+    existing: list[UserEntry],
     allowed: set[tuple[str, str]],
 ) -> tuple[set[tuple[str, ...]], set[tuple[str, ...]], bool]:
     key = entry.key
-    if key in existing:
+    if any(current.key == key for current in existing):
         if key not in allowed and entry.pair not in allowed:
             return set(), set(), True
         return {key}, set(), False
     if not entry.positions:
         return set(), set(), False
     collided = {
-        existing_key
-        for existing_key, current in existing.items()
-        if current.positions and current.pair == entry.pair
+        current.key for current in existing if current.positions and current.pair == entry.pair
     }
     if collided and entry.pair not in allowed:
         return set(), set(), True

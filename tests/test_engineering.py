@@ -9,7 +9,7 @@ import pytest
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.diagnostics import current
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
-from anki_toolkit.dictionaries.user import UserEntry
+from anki_toolkit.dictionaries.user import UserEntry, validated
 
 
 def test_settings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -209,6 +209,54 @@ def test_transfer_plan_does_not_remove_unchanged_accent_for_incoming_duplicate(
     report = json.loads(capsys.readouterr().out)
     assert report["conflicts"] == [1]
     assert service.user_entries() == (saved,)
+
+
+def test_transfer_preserves_legacy_pos_alias_duplicates(tmp_path: Path, capsys) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    alias = validated("奇麗", "きれい", (), 87, pos="na-adjective")
+    canonical = validated("奇麗", "きれい", (), 42, pos="形状詞")
+    service._save_user_entries(None, (alias, canonical))
+    exported = tmp_path / "entries.json"
+    assert (
+        main(
+            [
+                "dictionary",
+                "user",
+                "export",
+                "--data-dir",
+                str(db),
+                "--output",
+                str(exported),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert len(json.loads(exported.read_text("utf8"))["entries"]) == 2
+
+    base = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(exported),
+        "--json",
+    ]
+    assert main([*base, "--data-dir", str(db)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["conflict_count"] == 0
+    assert report["unchanged"] == 2
+    assert report["applied"] is False
+    assert set(DictionaryService(db).user_entries()) == {alias, canonical}
+
+    fresh = tmp_path / "fresh"
+    assert main([*base, "--data-dir", str(fresh), "--apply"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["conflict_count"] == 0
+    assert report["add"] == 2
+    assert report["applied"] is True
+    assert set(DictionaryService(fresh).user_entries()) == {alias, canonical}
 
 
 def test_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

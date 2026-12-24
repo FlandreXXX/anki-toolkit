@@ -990,6 +990,7 @@ class DictionaryService:
         previous: user.UserEntry | None = None,
         expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None,
         replacements: frozenset[tuple[str, ...]] = frozenset(),
+        allow_legacy_duplicates: bool = False,
     ) -> tuple[user.UserEntry, ...]:
         """Сохранить набор записей одной публикацией; при правке заменить одну пару."""
         additions = _validated_drafts(drafts)
@@ -1000,7 +1001,14 @@ class DictionaryService:
         current, entries = self.user_entries_snapshot()
         if expected is not None and (current, entries) != expected:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок изменился.")
-        merged = _merge_user_entries(entries, additions, previous, replacements, expected)
+        merged = _merge_user_entries(
+            entries,
+            additions,
+            previous,
+            replacements,
+            expected,
+            allow_legacy_duplicates=allow_legacy_duplicates,
+        )
         self._save_user_entries(current, tuple(merged))
         return additions
 
@@ -1659,12 +1667,15 @@ def _merge_user_entries(
     previous: user.UserEntry | None,
     replacements: frozenset[tuple[str, ...]],
     expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None,
+    *,
+    allow_legacy_duplicates: bool = False,
 ) -> list[user.UserEntry]:
     if replacements and (expected is None or previous is not None):
         raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
     if not replacements <= {item.key for item in entries}:
         raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
     merged = [item for item in entries if item.key not in replacements]
+    previous_key = previous.key if previous is not None else None
     if previous is not None:
         matches = [index for index, item in enumerate(merged) if item == previous]
         if len(matches) != 1:
@@ -1672,7 +1683,7 @@ def _merge_user_entries(
         del merged[matches[0]]
     keys = {item.key for item in merged}
     for entry in additions:
-        if entry.key in keys:
+        if entry.key in keys and not allow_legacy_duplicates and entry.key != previous_key:
             raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
         merged.append(entry)
         keys.add(entry.key)
@@ -1680,4 +1691,6 @@ def _merge_user_entries(
         user.check_accents(tuple(merged))
     except ValueError as error:
         raise DictionaryError(ErrorKind.CONFLICT, str(error)) from error
+    if len({user.stored_key(item) for item in merged}) != len(merged):
+        raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
     return merged

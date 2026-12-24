@@ -174,6 +174,40 @@ def test_existing_personal_pos_alias_collisions_survive_and_analyze(
     assert (again.status, again.score) == (status, score)
 
 
+def test_cli_selects_legacy_personal_pos_entries_by_stored_spelling(tmp_path, capsys):
+    service = DictionaryService(tmp_path)
+    japanese = validated("走る", "はしる", (), 87, pos="動詞")
+    english = validated("走る", "はしる", (), 42, pos="verb")
+    service._save_user_entries(None, (japanese, english))
+
+    def run(*args):
+        assert main([*args, "--data-dir", str(tmp_path), "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    edited = run(
+        "dictionary",
+        "user",
+        "edit",
+        "走る",
+        "はしる",
+        "--pos",
+        "動詞",
+        "--frequency",
+        "33",
+    )
+    assert edited["entry"]["pos"] == "動詞"
+    stored = DictionaryService(tmp_path).user_entries()
+    assert set(stored) == {
+        validated("走る", "はしる", (), 33, pos="動詞"),
+        english,
+    }
+    removed = run("dictionary", "user", "remove", "走る", "はしる", "--pos", "verb")
+    assert removed["entry"]["pos"] == "verb"
+    assert DictionaryService(tmp_path).user_entries() == (
+        validated("走る", "はしる", (), 33, pos="動詞"),
+    )
+
+
 @pytest.mark.parametrize(
     ("term", "reading", "stored", "canonical", "queries", "wrong"),
     (

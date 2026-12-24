@@ -62,7 +62,7 @@ class UserEntry:
         return (*self.pair, self.unit, pos, self.sublemma or "")
 
 
-def _stored_key(entry: UserEntry) -> tuple[str, ...]:
+def stored_key(entry: UserEntry) -> tuple[str, ...]:
     if entry.unit == "word" and not entry.pos and not entry.sublemma:
         return entry.pair
     return (*entry.pair, entry.unit, entry.pos or "", entry.sublemma or "")
@@ -226,7 +226,7 @@ class UserArchive:
                 for item in document
             )
             check_accents(self.entries)
-            if len({_stored_key(item) for item in self.entries}) != len(self.entries):
+            if len({stored_key(item) for item in self.entries}) != len(self.entries):
                 raise ValueError("В словаре найдены одинаковые пары.")
         except ValueError as error:
             raise DictionaryError(ErrorKind.INVALID_ARCHIVE, str(error), SOURCE.id) from error
