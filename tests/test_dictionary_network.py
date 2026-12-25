@@ -29,6 +29,7 @@ from anki_toolkit.dictionaries import (
     network,
 )
 from anki_toolkit.dictionaries import proxy as proxy_policy
+from anki_toolkit.dictionaries.archive import CHUNK
 
 from .dictionary_fixtures import archive, index, pitch
 
@@ -66,10 +67,16 @@ def _relay(client: socket.socket, upstream: socket.socket, stop: Event) -> None:
 class _TLSServer:
     def __init__(self) -> None:
         server = self
+        self.closed = Event()
+        self.scripts: dict[str, Callable[[Any], None]] = {}
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 server.requests.append((self.path, self.headers.get("Host")))
+                script = server.scripts.get(self.path)
+                if script is not None:
+                    script(self.connection)
+                    return
                 status, body, headers = server.routes.get(self.path, (404, b"", {}))
                 if isinstance(body, str):
                     body = body.encode()
@@ -117,6 +124,7 @@ class _TLSServer:
         self.thread.start()
 
     def close(self) -> None:
+        self.closed.set()
         self.server.shutdown()
         self.thread.join(5)
         self.server.server_close()
@@ -331,6 +339,22 @@ def trusted_tls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         ssl, "create_default_context", lambda: original(cafile=str(CERTS / "ca.pem"))
     )
+
+
+@pytest.fixture
+def captured_tls_sockets(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    sockets: list[Any] = []
+    original = network._wrap_tls_socket
+
+    def wrap(
+        context: ssl.SSLContext, transport: socket.socket, server_hostname: str
+    ) -> tuple[ssl.SSLSocket, Callable[..., None] | None]:
+        sock, verify = original(context, transport, server_hostname)
+        sockets.append(sock)
+        return sock, verify
+
+    monkeypatch.setattr(network, "_wrap_tls_socket", wrap)
+    return sockets
 
 
 @pytest.fixture
@@ -1673,6 +1697,410 @@ def test_truststore_0105_keeps_socket_handshake_verifier(
     assert len(truststore_0105_tls) == 1
     assert truststore_0105_tls[0][1] is not None
     assert truststore_0105_tls[0][2] == "dictionary.example"
+
+
+def _send_after(server: _TLSServer, sock: Any, delay: float, data: bytes) -> bool:
+    if server.closed.wait(delay):
+        return False
+    with suppress(OSError):
+        sock.sendall(data)
+        return True
+    return False
+
+
+def test_transport_timeout_defaults() -> None:
+    assert (network.TIMEOUT, network.HEADER_TIMEOUT, network.DEADLINE) == (8.0, 20.0, 60.0)
+
+
+@pytest.mark.parametrize("tls_mode", ["standard", "truststore_0104", "truststore_0105"])
+def test_delayed_headers_within_header_timeout_complete_body(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+    tls_mode: str,
+) -> None:
+    request.getfixturevalue("trusted_tls" if tls_mode == "standard" else f"{tls_mode}_tls")
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.12)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 1.0)
+    monkeypatch.setattr(network, "DEADLINE", 5.0)
+
+    def respond(sock: Any) -> None:
+        _send_after(tls_server, sock, 0.35, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+
+    tls_server.scripts["/slow"] = respond
+    started = monotonic()
+    assert fetch(f"https://dictionary.example:{tls_server.port}/slow") == b"hello"
+    assert monotonic() - started >= 0.3
+    assert captured_tls_sockets
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_header_timeout_raises_http_response_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.1)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 0.4)
+    monkeypatch.setattr(network, "DEADLINE", 5.0)
+
+    def stall(_sock: Any) -> None:
+        tls_server.closed.wait(5)
+
+    tls_server.scripts["/stall"] = stall
+    started = monotonic()
+    with pytest.raises(DictionaryError) as failure:
+        fetch(f"https://dictionary.example:{tls_server.port}/stall")
+    elapsed = monotonic() - started
+    assert failure.value.kind == ErrorKind.NETWORK
+    assert failure.value.message == network._HTTP_TIMEOUT
+    assert 0.35 <= elapsed < 2.0
+    assert len(tls_server.requests) == 1
+    assert captured_tls_sockets
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_fragmented_headers_share_absolute_header_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.25)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 0.5)
+    monkeypatch.setattr(network, "DEADLINE", 5.0)
+
+    def trickle(sock: Any) -> None:
+        with suppress(OSError):
+            sock.sendall(b"HTTP/1.1 200 OK\r\n")
+            for _ in range(10):
+                if tls_server.closed.wait(0.15):
+                    return
+                sock.sendall(b"X-Part: value\r\n")
+
+    tls_server.scripts["/trickle"] = trickle
+    started = monotonic()
+    with pytest.raises(DictionaryError) as failure:
+        fetch(f"https://dictionary.example:{tls_server.port}/trickle")
+    elapsed = monotonic() - started
+    assert failure.value.kind == ErrorKind.NETWORK
+    assert failure.value.message == network._HTTP_TIMEOUT
+    assert 0.45 <= elapsed < 1.2
+    assert len(tls_server.requests) == 1
+    assert captured_tls_sockets
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_overall_deadline_wins_over_header_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.1)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 5.0)
+    monkeypatch.setattr(network, "DEADLINE", 0.4)
+
+    def stall(_sock: Any) -> None:
+        tls_server.closed.wait(5)
+
+    tls_server.scripts["/stall"] = stall
+    started = monotonic()
+    with pytest.raises(DictionaryError) as failure:
+        fetch(f"https://dictionary.example:{tls_server.port}/stall")
+    elapsed = monotonic() - started
+    assert failure.value.kind == ErrorKind.NETWORK
+    assert failure.value.message == "Истекло время загрузки."
+    assert 0.35 <= elapsed < 1.5
+    assert captured_tls_sockets
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_cancellation_during_header_wait_closes_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 5.0)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 5.0)
+    monkeypatch.setattr(network, "DEADLINE", 10.0)
+    received = Event()
+    peer_closed = Event()
+
+    def stall(sock: Any) -> None:
+        received.set()
+        sock.settimeout(2)
+        try:
+            while sock.recv(1):
+                pass
+        except OSError:
+            return
+        peer_closed.set()
+
+    tls_server.scripts["/cancel"] = stall
+    target = BytesIO()
+    started = monotonic()
+    transport = network.PublicTransport()
+    operation = Operation(cancelled=received.is_set)
+    with pytest.raises(DictionaryError) as failure:
+        transport.fetch(
+            f"https://dictionary.example:{tls_server.port}/cancel", target, 1024, operation
+        )
+    assert failure.value.kind == ErrorKind.CANCELLED
+    assert monotonic() - started < 2.5
+    assert peer_closed.wait(2)
+    assert len(tls_server.requests) == 1
+    assert not target.getvalue()
+    assert captured_tls_sockets
+    assert captured_tls_sockets[0].fileno() == -1
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_body_stall_keeps_normal_read_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.25)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 5.0)
+    monkeypatch.setattr(network, "DEADLINE", 5.0)
+
+    def partial(sock: Any) -> None:
+        _send_after(tls_server, sock, 0, b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nx")
+        tls_server.closed.wait(5)
+
+    tls_server.scripts["/partial"] = partial
+    target = BytesIO()
+    started = monotonic()
+    transport = network.PublicTransport()
+    operation = Operation()
+    with pytest.raises(DictionaryError) as failure:
+        transport.fetch(
+            f"https://dictionary.example:{tls_server.port}/partial", target, 1024, operation
+        )
+    elapsed = monotonic() - started
+    assert failure.value.kind == ErrorKind.NETWORK
+    assert failure.value.message == network._BODY_TIMEOUT
+    assert 0.2 <= elapsed < 1.5
+    assert target.getvalue() == b"x"
+    assert captured_tls_sockets
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_delayed_headers_release_body_for_large_slow_response(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.3)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 0.7)
+    monkeypatch.setattr(network, "DEADLINE", 6.0)
+    body = b"0123456789abcdef" * ((CHUNK + 4096) // 16)
+    assert len(body) > CHUNK
+
+    def respond(sock: Any) -> None:
+        if tls_server.closed.wait(0.35):
+            return
+        with suppress(OSError):
+            sock.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode())
+            for offset in range(0, len(body), 8192):
+                if offset and tls_server.closed.wait(0.12):
+                    return
+                sock.sendall(body[offset : offset + 8192])
+
+    tls_server.scripts["/large"] = respond
+    target = BytesIO()
+    started = monotonic()
+    network.PublicTransport().fetch(
+        f"https://dictionary.example:{tls_server.port}/large", target, len(body), Operation()
+    )
+    elapsed = monotonic() - started
+    assert target.getvalue() == body
+    assert elapsed > 0.7
+    assert captured_tls_sockets
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_redirects_get_independent_header_phases(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.12)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 0.7)
+    monkeypatch.setattr(network, "DEADLINE", 5.0)
+
+    def redirect(location: str):
+        def respond(sock: Any) -> None:
+            _send_after(
+                tls_server,
+                sock,
+                0.3,
+                f"HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n".encode(),
+            )
+
+        return respond
+
+    def final(sock: Any) -> None:
+        _send_after(tls_server, sock, 0.3, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfinal")
+
+    tls_server.scripts["/start"] = redirect("/next")
+    tls_server.scripts["/next"] = redirect("/final")
+    tls_server.scripts["/final"] = final
+    started = monotonic()
+    assert fetch(f"https://dictionary.example:{tls_server.port}/start") == b"final"
+    assert monotonic() - started >= 0.8
+    assert [path for path, _ in tls_server.requests] == ["/start", "/next", "/final"]
+    assert len(captured_tls_sockets) == 3
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_redirect_chain_keeps_original_overall_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.1)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 5.0)
+    monkeypatch.setattr(network, "DEADLINE", 0.9)
+
+    def start(sock: Any) -> None:
+        _send_after(
+            tls_server,
+            sock,
+            0.45,
+            b"HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\n\r\n",
+        )
+
+    def stall(_sock: Any) -> None:
+        tls_server.closed.wait(5)
+
+    tls_server.scripts["/start"] = start
+    tls_server.scripts["/slow"] = stall
+    started = monotonic()
+    with pytest.raises(DictionaryError) as failure:
+        fetch(f"https://dictionary.example:{tls_server.port}/start")
+    elapsed = monotonic() - started
+    assert failure.value.kind == ErrorKind.NETWORK
+    assert failure.value.message == "Истекло время загрузки."
+    assert 0.8 <= elapsed < 2.0
+    assert [path for path, _ in tls_server.requests] == ["/start", "/slow"]
+    assert captured_tls_sockets
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_concurrent_header_deadlines_are_independent(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.2)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 0.8)
+    monkeypatch.setattr(network, "DEADLINE", 5.0)
+    slow_waiting = Event()
+
+    def slow(sock: Any) -> None:
+        slow_waiting.set()
+        _send_after(tls_server, sock, 1.0, b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nslow")
+
+    def quick(sock: Any) -> None:
+        _send_after(tls_server, sock, 0.2, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nquick")
+
+    tls_server.scripts["/slow"] = slow
+    tls_server.scripts["/quick"] = quick
+
+    def run(path: str) -> tuple[bytes, DictionaryError | None]:
+        target = BytesIO()
+        try:
+            network.PublicTransport().fetch(
+                f"https://dictionary.example:{tls_server.port}{path}", target, 1024, Operation()
+            )
+        except DictionaryError as error:
+            return target.getvalue(), error
+        return target.getvalue(), None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow_future = pool.submit(run, "/slow")
+        try:
+            assert slow_waiting.wait(2)
+            assert not tls_server.closed.wait(0.5)
+            quick_future = pool.submit(run, "/quick")
+            quick_body, quick_error = quick_future.result(timeout=3)
+            slow_body, slow_error = slow_future.result(timeout=3)
+        finally:
+            tls_server.closed.set()
+    assert quick_error is None
+    assert quick_body == b"quick"
+    assert slow_error is not None
+    assert slow_error.kind == ErrorKind.NETWORK
+    assert slow_error.message == network._HTTP_TIMEOUT
+    assert not slow_body
+    assert len(captured_tls_sockets) == 2
+    assert all(sock._header_deadline is None for sock in captured_tls_sockets)
+
+
+def test_http_read_error_clears_header_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server: _TLSServer,
+    trusted_tls: None,
+    allow_loopback: None,
+    resolver: SimpleNamespace,
+    captured_tls_sockets: list[Any],
+) -> None:
+    resolver.mapping["dictionary.example"] = "127.0.0.1"
+    monkeypatch.setattr(network, "TIMEOUT", 0.5)
+    monkeypatch.setattr(network, "HEADER_TIMEOUT", 2.0)
+    monkeypatch.setattr(network, "DEADLINE", 5.0)
+
+    def garbage(sock: Any) -> None:
+        _send_after(tls_server, sock, 0, b"not-http\r\n\r\n")
+
+    tls_server.scripts["/garbage"] = garbage
+    with pytest.raises(DictionaryError) as failure:
+        fetch(f"https://dictionary.example:{tls_server.port}/garbage")
+    assert failure.value.kind == ErrorKind.NETWORK
+    assert failure.value.message == network._HTTP_READ
+    assert captured_tls_sockets
+    assert captured_tls_sockets[0]._header_deadline is None
+    assert captured_tls_sockets[0].fileno() == -1
 
 
 @pytest.mark.parametrize("cancel", [True, False])

@@ -31,6 +31,7 @@ from .processes import reap as _reap_processes
 from .processes import stop as _stop
 
 TIMEOUT = 8.0
+HEADER_TIMEOUT = 20.0
 DEADLINE = 60.0
 REDIRECTS = 5
 _POLL = 0.05
@@ -927,10 +928,12 @@ class _TimedMixin:
 
     _started: float
     _operation: Operation
+    _header_deadline: float | None = None
 
     def handshake(self, started: float, operation: Operation) -> None:
         self._started = started
         self._operation = operation
+        self._header_deadline = None
         socket_self = cast(Any, self)
         socket_self.setblocking(False)
         self._retry(socket_self.do_handshake, time.monotonic() + _budget(started))
@@ -941,6 +944,7 @@ class _TimedMixin:
             _budget(self._started)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                _budget(self._started)
                 raise TimeoutError(_TLS_TIMEOUT)
             try:
                 return step()
@@ -952,9 +956,10 @@ class _TimedMixin:
     def recv_into(self, buffer: Buffer, nbytes: int | None = None, flags: int = 0) -> int:
         # HTTPResponse читает через socket.makefile(), который вызывает именно recv_into().
         receive = cast(Any, super()).recv_into
-        return self._retry(
-            lambda: receive(buffer, nbytes, flags), time.monotonic() + _budget(self._started)
-        )
+        deadline = self._header_deadline
+        if deadline is None:
+            deadline = time.monotonic() + _budget(self._started)
+        return self._retry(lambda: receive(buffer, nbytes, flags), deadline)
 
     def sendall(self, data: Buffer, flags: int = 0) -> None:
         deadline = time.monotonic() + _budget(self._started)
@@ -1071,13 +1076,21 @@ def _send_request(connection: http.client.HTTPSConnection, path: str) -> None:
         raise _network(_HTTP_SEND) from error
 
 
-def _read_response(connection: http.client.HTTPSConnection) -> http.client.HTTPResponse:
+def _read_response(connection: _PublicHTTPS) -> http.client.HTTPResponse:
+    sock = connection.sock
+    if isinstance(sock, _TimedMixin):
+        sock._header_deadline = min(
+            time.monotonic() + HEADER_TIMEOUT, connection._started + DEADLINE
+        )
     try:
         return connection.getresponse()
     except TimeoutError as error:
         raise _network(_HTTP_TIMEOUT) from error
     except (OSError, http.client.HTTPException) as error:
         raise _network(_HTTP_READ) from error
+    finally:
+        if isinstance(sock, _TimedMixin):
+            sock._header_deadline = None
 
 
 def _read_body(
