@@ -2018,7 +2018,7 @@ def test_redirect_chain_keeps_original_overall_deadline(
     assert failure.value.kind == ErrorKind.NETWORK
     assert failure.value.message == "Истекло время загрузки."
     assert 0.8 <= elapsed < 2.0
-    assert tls_server.requests[0][0] == "/start"
+    assert [path for path, _ in tls_server.requests] == ["/start", "/slow"]
     assert captured_tls_sockets
     assert all(sock._header_deadline is None for sock in captured_tls_sockets)
 
