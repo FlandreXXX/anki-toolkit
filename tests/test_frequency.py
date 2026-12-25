@@ -202,6 +202,30 @@ def test_expression_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert service.lookup_frequency("雪が降る", unit="expression")[-1].status == "unavailable"
 
 
+def test_tatoeba_explicit_reimport_restores_missing_archive(tmp_path: Path) -> None:
+    path = sentences(tmp_path)
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    installed = service.import_archive(path, source_id="tatoeba-jpn").installation
+    expected = service.lookup_frequency("雪が降る", unit="expression")
+    with Storage(data).connect() as db:
+        db.execute(
+            "DELETE FROM main.archives WHERE source = (SELECT key FROM main.sources WHERE id = ?)",
+            ("tatoeba-jpn",),
+        )
+    assert service.list()[0].issue == ErrorKind.ARCHIVE_MISSING
+    with pytest.raises(DictionaryError) as error:
+        service.import_archive(path, source_id="tatoeba-jpn")
+    assert error.value.kind == ErrorKind.ARCHIVE_MISSING
+    restored = service.import_archive(path, source_id="tatoeba-jpn", replace_existing=True)
+    assert restored.status == "installed"
+    assert restored.installation.source.id == "tatoeba-jpn"
+    assert restored.installation.archive == installed.archive
+    assert service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+    assert service.lookup_frequency("雪が降る", unit="expression") == expected
+    assert service.import_archive(path, source_id="tatoeba-jpn").status == "unchanged"
+
+
 def test_tatoeba_bom_is_accepted(tmp_path: Path) -> None:
     path = tmp_path / "bom.tsv"
     path.write_bytes("\ufeff1\tjpn\t雨が降る\n".encode())

@@ -241,7 +241,7 @@ def analyze(
     if (
         not {"text"}
         <= args.keys()
-        <= {"text", "unit", "reading", "pos", "sublemma", "exact_sublemma"}
+        <= {"text", "unit", "reading", "pos", "sublemma", "exact_sublemma", "lemma"}
     ):
         raise ValueError("Проверьте параметры запроса.")
     with series(service, operation) as analyzer:

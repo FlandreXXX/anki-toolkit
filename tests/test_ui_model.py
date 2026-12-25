@@ -162,6 +162,9 @@ def test_frequency_query_accepts_exact_sublemma(tmp_path: Path, monkeypatch: pyt
     model = UiModel(tmp_path)
     result = model.run("frequency", {"text": "記憶", "exact_sublemma": True}, Operation())
     assert result == {"status": "complete"}
-    assert [request.exact_sublemma for request in seen] == [True]
+    assert [(request.exact_sublemma, request.lemma) for request in seen] == [(True, None)]
+    result = model.run("frequency", {"text": "記憶", "lemma": "記憶"}, Operation())
+    assert result == {"status": "complete"}
+    assert (seen[-1].exact_sublemma, seen[-1].lemma) == (False, "記憶")
     with pytest.raises(ValueError):
         model.run("frequency", {"text": "記憶", "unknown": True}, Operation())

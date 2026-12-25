@@ -2111,6 +2111,7 @@ def test_manual_candidate_without_sublemma_sends_exact_identity(
         "reading": "はし",
         "pos": "名詞",
         "sublemma": None,
+        "lemma": "端",
         "exact_sublemma": True,
     }
     page.evaluate("""() => {
@@ -2127,6 +2128,144 @@ def test_manual_candidate_without_sublemma_sends_exact_identity(
     }""")
     expect(page.locator("[data-frequency]")).to_have_attribute("data-frequency", "complete")
     expect(page.locator("[data-frequency] [data-score] strong")).to_have_text("100")
+
+
+def test_manual_candidate_lemma_replaces_and_clears_on_text_change(
+    component_page: Page,
+) -> None:
+    page = component_page
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("はし")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    ambiguous = """() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: 'はし', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし', pos: '名詞',
+            sublemma: null},
+          {unit: 'word', origin: 'lexical', lemma: '箸', reading: 'はし', pos: '名詞',
+            sublemma: null},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }"""
+    page.evaluate(ambiguous)
+    candidates = page.locator("[data-frequency] button")
+    expect(candidates).to_have_count(2)
+    candidates.nth(1).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    assert field.input_value() == "はし"
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "はし",
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+        "lemma": "箸",
+        "exact_sublemma": True,
+    }
+    page.evaluate(ambiguous)
+    expect(page.locator("progress")).to_have_count(0)
+    expect(candidates).to_have_count(2)
+    candidates.first.click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    assert (
+        page.evaluate(
+            "requests.filter(item => item.request.action === 'frequency').at(-1).request.args.lemma"
+        )
+        == "橋"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: 'はし', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("progress")).to_have_count(0)
+    field.fill("橋")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 4"
+    )
+    args = page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    )
+    assert "lemma" not in args
+    assert args == {
+        "text": "橋",
+        "unit": "auto",
+        "reading": None,
+        "pos": None,
+        "sublemma": None,
+    }
+
+
+def test_manual_expression_unit_omits_candidate_lemma(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("はし")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: 'はし', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし', pos: '名詞',
+            sublemma: null},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }""")
+    page.locator("[data-frequency] button").click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: 'はし', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("progress")).to_have_count(0)
+    page.locator("form select").select_option("expression")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    args = page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    )
+    assert "lemma" not in args
+    assert args["unit"] == "expression"
 
 
 def test_frequency_rules_validate_persist_and_do_not_duplicate(

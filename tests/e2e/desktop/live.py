@@ -380,14 +380,7 @@ def frequency_session(
         timeout * 12 if batch_sizes else timeout,
         output / f"capture-{phase}",
     )
-    result = launch["result"]
-    if launch["exit_code"] != 0 or not isinstance(result, dict):
-        raise RuntimeError(
-            f"Anki завершилась без отчёта (код {launch['exit_code']}): {launch['stderr'][-1000:]}"
-        )
-    if not result["ok"]:
-        raise RuntimeError(result["traceback"])
-    return result
+    return _assert_ok(launch, "частотная приёмка")
 
 
 def _verify_installed_files(archive: Path, folder: Path) -> None:
@@ -662,7 +655,7 @@ def _run_mode(
             shutil.rmtree(work, ignore_errors=True)
 
 
-def _assert_ok(launch: dict, phase: str) -> None:
+def _assert_ok(launch: dict, phase: str) -> dict:
     result = launch.get("result")
     if launch.get("exit_code") != 0 or not isinstance(result, dict) or not result.get("ok"):
         raise AssertionError(
@@ -670,6 +663,7 @@ def _assert_ok(launch: dict, phase: str) -> None:
             f"result={json.dumps(result, ensure_ascii=False)[:1500]}, "
             f"stderr={launch.get('stderr', '')[-1000:]}"
         )
+    return result
 
 
 class _Parser(argparse.ArgumentParser):

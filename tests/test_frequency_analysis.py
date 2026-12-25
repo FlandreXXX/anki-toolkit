@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
@@ -107,6 +107,37 @@ def install(
     )
     service = DictionaryService(tmp_path / "data")
     service.import_archive(path)
+    return service
+
+
+def install_hashi(tmp_path: Path, patch: pytest.MonkeyPatch) -> DictionaryService:
+    written = (
+        "1\tハシ\tはし\t名詞-普通名詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tハシ\t橋\t名詞-普通名詞-一般\t\t和\t80\t\t2\t80\t\n"
+        "3\tハシ\t端\t名詞-普通名詞-一般\t\t和\t50\t\t3\t50\t\n"
+        "4\tハシ\t箸\t名詞-普通名詞-一般\t\t和\t20\t\t4\t20\t\n"
+        "5\t\t\t\t\t\t750\t\t5\t0\t\n"
+    )
+    spoken = (
+        "1\tハシ\tはし\t名詞-普通名詞-一般\t\t和\t102\t\t1\t102\t\n"
+        "2\tハシ\t橋\t名詞-普通名詞-一般\t\t和\t82\t\t2\t82\t\n"
+        "3\tハシ\t端\t名詞-普通名詞-一般\t\t和\t52\t\t3\t52\t\n"
+        "4\tハシ\t箸\t名詞-普通名詞-一般\t\t和\t22\t\t4\t22\t\n"
+        "5\t\t\t\t\t\t742\t\t5\t0\t\n"
+    )
+    service = install(tmp_path, patch, "bccwj-suw", 100, written)
+    install(tmp_path, patch, "cejc-suw", 101, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>橋</keb></k_ele>"
+            "<r_ele><reb>はし</reb></r_ele><sense><gloss>мост</gloss></sense></entry>"
+            "<entry><ent_seq>2</ent_seq><k_ele><keb>端</keb></k_ele>"
+            "<r_ele><reb>はし</reb></r_ele><sense><gloss>край</gloss></sense></entry>"
+            "<entry><ent_seq>3</ent_seq><k_ele><keb>箸</keb></k_ele>"
+            "<r_ele><reb>はし</reb></r_ele><sense><gloss>палочки</gloss></sense></entry>",
+        )
+    )
     return service
 
 
@@ -414,6 +445,95 @@ def test_exact_sublemma_identity_and_personal_override(
         with pytest.raises(DictionaryError) as error:
             Request("端", exact_sublemma=value)
         assert error.value.kind == "invalid_input"
+
+
+def test_lemma_refinement_selects_homonym(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = install_hashi(tmp_path, monkeypatch)
+    counts = {"はし": (100, 102), "橋": (80, 82), "端": (50, 52), "箸": (20, 22)}
+    base = {
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞-普通名詞-一般",
+        "exact_sublemma": True,
+    }
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        raw = analyzer.analyze(Request("はし", **base))
+        assert raw.status == "ambiguous"
+        assert {c.lemma for c in raw.candidates} == set(counts)
+        assert all(
+            (c.unit, c.reading, c.pos, c.sublemma) == ("word", "はし", "名詞-普通名詞-一般", None)
+            for c in raw.candidates
+        )
+        for lemma, expected in counts.items():
+            result = analyzer.analyze(Request("はし", **base, lemma=lemma))
+            assert (result.status, result.automatic) == ("complete", True)
+            assert result.identity is not None
+            assert result.identity.lemma == lemma
+            assert [e.count for e in result.evidence] == list(expected)
+        kanji = analyzer.analyze(Request("橋", **base, lemma="橋"))
+        assert (kanji.status, kanji.automatic) == ("complete", True)
+        assert kanji.identity is not None
+        assert kanji.identity.lemma == "橋"
+        missing = analyzer.analyze(Request("はし", **base, lemma="猫"))
+        assert (missing.status, missing.identity, missing.candidates) == ("unresolved", None, ())
+        mismatch = analyzer.analyze(Request("橋", **base, lemma="箸"))
+        assert (mismatch.status, mismatch.identity, mismatch.candidates) == (
+            "unresolved",
+            None,
+            (),
+        )
+        for request in (
+            Request("雪が降る", lemma="雪"),
+            Request("端", unit="expression", lemma="端"),
+        ):
+            with pytest.raises(DictionaryError) as error:
+                analyzer.analyze(request)
+            assert error.value.kind == "invalid_input"
+    assert Request("端", "word", "はし", "名詞", "A", True) == Request(
+        "端", unit="word", reading="はし", pos="名詞", sublemma="A", exact_sublemma=True
+    )
+    for raw in ("", " ", "\0", "橋" * 513, 123, True):
+        value: Any = raw
+        with pytest.raises(DictionaryError) as error:
+            Request("はし", lemma=value)
+        assert error.value.kind == "invalid_input"
+    assert Request("橋", lemma="橋" * 512).lemma == "橋" * 512
+
+
+def test_personal_override_with_explicit_lemma(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.dictionaries.user import validated
+
+    service = install_hashi(tmp_path, monkeypatch)
+    service.save_user_entries(
+        [
+            validated("橋", "はし", (), 71, pos="名詞-普通名詞-一般"),
+            validated("箸", "はし", (), 72, pos="名詞-普通名詞-一般"),
+        ]
+    )
+    base = {
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞-普通名詞-一般",
+        "exact_sublemma": True,
+    }
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for text in ("橋", "はし"):
+            bridge = analyzer.analyze(Request(text, **base, lemma="橋"))
+            assert (bridge.status, bridge.score, bridge.reference) == ("personal", 71, "user")
+            assert bridge.identity is not None
+            assert bridge.identity.lemma == "橋"
+            chopsticks = analyzer.analyze(Request(text, **base, lemma="箸"))
+            assert (chopsticks.status, chopsticks.score) == ("personal", 72)
+            assert chopsticks.identity is not None
+            assert chopsticks.identity.lemma == "箸"
+        end = analyzer.analyze(Request("はし", **base, lemma="端"))
+        assert (end.status, end.automatic) == ("complete", True)
+        assert end.identity is not None
+        assert end.identity.lemma == "端"
 
 
 def test_equivalent_variants_aggregate_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

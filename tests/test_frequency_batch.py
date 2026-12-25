@@ -93,6 +93,24 @@ def test_scoped_tags():
     assert decide(RULE, project(RULE, "x", ("", ""), keep), 0, False) == ("ready", 3, 0)
 
 
+def test_decomposed_prefix_matches_nfc_tags():
+    rule = replace(RULE, prefix="カ\u3099")
+    row = project(rule, "x", ("", ""), ["ガ::20"])
+    assert row.tags == ("ガ::20",)
+    assert decide(rule, row, 30, False) == ("protected", 0, 0)
+    assert decide(rule, row, 30, True) == ("ready", 3, 1)
+    nfc = replace(RULE, prefix="ガ")
+    assert project(nfc, "x", ("", ""), ["カ\u3099::20"]).tags == ("カ\u3099::20",)
+    assert project(
+        replace(RULE, prefix="Моя::Частота"), "x", ("", ""), ["моя::частота::0"]
+    ).tags == ("моя::частота::0",)
+    note = Note(1)
+    Plan.assign(note, rule, json.dumps({"tags": []}), 30)
+    assigned = project(rule, note["原文"], (note["A"], note["B"]), note.tags)
+    assert assigned.tags == (note.tags[-1],)
+    assert decide(rule, assigned, 30, False) == ("same", 0, 0)
+
+
 @pytest.mark.parametrize(
     ("status", "automatic", "score", "expected"),
     [

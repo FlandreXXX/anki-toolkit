@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import sqlite3
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -301,16 +302,21 @@ class Projection:
     tags: tuple[str, ...]
 
 
+def _prefix_key(value: str) -> str:
+    return unicodedata.normalize("NFC", value).lower()
+
+
 def project(
     rule: FrequencyRule, source: str, fields: tuple[str, ...], tags: list[str], context: str = ""
 ) -> Projection:
     relevant = []
     if rule.prefix:
+        rule_prefix = _prefix_key(rule.prefix)
         for tag in tags:
             prefix, sep, value = tag.rpartition("::")
             if (
                 sep
-                and prefix.lower() == rule.prefix.lower()
+                and _prefix_key(prefix) == rule_prefix
                 and re.fullmatch(r"\d{1,3}", value, re.ASCII)
                 and int(value) <= 100
             ):

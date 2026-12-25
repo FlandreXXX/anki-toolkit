@@ -820,9 +820,12 @@ class DictionaryService:
             try:
                 return self._unchanged(db, current, operation)
             except DictionaryError as error:
-                # Повреждённая сохранённая копия не выдаётся за unchanged: без
-                # --replace это отказ, с ним исходный ZIP восстанавливает копию.
-                if error.kind != ErrorKind.ARCHIVE_CORRUPT or not allow_change:
+                # Отсутствующая или повреждённая сохранённая копия не выдаётся за
+                # unchanged: без --replace это отказ, с ним исходный ZIP восстанавливает копию.
+                if (
+                    error.kind not in (ErrorKind.ARCHIVE_CORRUPT, ErrorKind.ARCHIVE_MISSING)
+                    or not allow_change
+                ):
                     raise
         elif not allow_change:
             raise DictionaryError(

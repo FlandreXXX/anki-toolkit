@@ -16,6 +16,7 @@
   let reading = $state('');
   let pos = $state('');
   let sublemma = $state('');
+  let chosenLemma = $state('');
   let composing = $state(false);
   let refine = $state(false);
   let exactSublemma = false;
@@ -54,7 +55,9 @@
     if (composing || pending || busy || !text.trim()) return;
     cancel();
     const filter = (value: string) => unit === 'expression' ? null : value.trim() || null;
+    const lemma = filter(chosenLemma);
     const task = start('frequency', { text: text.trim(), unit, reading: filter(reading), pos: filter(pos), sublemma: filter(sublemma),
+      ...(lemma ? { lemma } : {}),
       ...(exactSublemma && unit !== 'expression' ? { exact_sublemma: true } : {}) });
     pending = task.id;
     try {
@@ -78,6 +81,7 @@
     reading = candidate.reading ?? '';
     pos = candidate.pos ?? '';
     sublemma = candidate.sublemma ?? '';
+    chosenLemma = candidate.lemma;
     exactSublemma = candidate.sublemma === null;
     unit = candidate.unit;
     refine = true;
@@ -87,10 +91,11 @@
   function change() {
     unit = explicitUnit;
     exactSublemma = false;
-    if (reading || pos || sublemma) {
+    if (reading || pos || sublemma || chosenLemma) {
       reading = '';
       pos = '';
       sublemma = '';
+      chosenLemma = '';
     }
     cancel();
   }
@@ -116,7 +121,7 @@
         <summary class="text-meta cursor-pointer">{t('refine')}</summary>
         <div class="mt-2 grid min-w-0 gap-2 sm:grid-cols-2">
           <label class="grid gap-1">{t('unitType')}
-            <select class="border-input bg-muted h-9 min-w-0 rounded-md border px-2" bind:value={unit} onchange={(event) => explicitUnit = event.currentTarget.value}>
+            <select class="border-input bg-muted h-9 min-w-0 rounded-md border px-2" bind:value={unit} onchange={(event) => { explicitUnit = event.currentTarget.value; chosenLemma = ''; }}>
               <option value="auto">{t('auto')}</option><option value="word">{t('wordUnit')}</option><option value="expression">{t('exprUnit')}</option>
             </select>
           </label>

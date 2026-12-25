@@ -74,6 +74,66 @@ def test_frequency_session_launches_selected_anki(
     assert calls == [(executable, base, "live", output / "install-ru_RU-dark.json")]
 
 
+@pytest.mark.parametrize(
+    ("launch", "expected_result"),
+    [
+        (
+            {
+                "exit_code": 0,
+                "result": {"ok": False, "parse_error": "JSONDecodeError: Expecting value"},
+                "stdout": "",
+                "stderr": "ошибка разбора",
+            },
+            '{"ok": false, "parse_error": "JSONDecodeError: Expecting value"}',
+        ),
+        (
+            {"exit_code": 1, "result": {"ok": True}, "stdout": "", "stderr": "сбой запуска"},
+            '{"ok": true}',
+        ),
+        (
+            {"exit_code": 0, "result": None, "stdout": "", "stderr": "нет отчёта"},
+            "null",
+        ),
+    ],
+    ids=["невалидный-json", "ненулевой-код", "нет-отчёта"],
+)
+def test_frequency_session_failure_reports_result_and_stderr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launch: dict,
+    expected_result: str,
+) -> None:
+    candidate = tmp_path / "candidate.ankiaddon"
+    candidate.write_bytes(b"candidate")
+    base = tmp_path / "base"
+    base.mkdir()
+    output = tmp_path / "output"
+    output.mkdir()
+    monkeypatch.setattr(
+        live,
+        "_accept_module",
+        lambda: SimpleNamespace(profile_argument=lambda *args, **kwargs: None, NAME="live"),
+    )
+    monkeypatch.setattr(live.shutil, "copyfile", lambda *args: None)
+    monkeypatch.setattr(live, "_launch", lambda *args: launch)
+
+    with pytest.raises(AssertionError) as failure:
+        live.frequency_session(
+            tmp_path / "Anki.exe",
+            base,
+            candidate,
+            output,
+            "install",
+            {},
+            "ru_RU",
+            "dark",
+        )
+    message = str(failure.value)
+    assert "частотная приёмка" in message
+    assert expected_result in message
+    assert launch["stderr"] in message
+
+
 @pytest.mark.parametrize("custom_timeout", [None, 45.0])
 def test_frequency_session_timeout_reaches_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, custom_timeout: float | None

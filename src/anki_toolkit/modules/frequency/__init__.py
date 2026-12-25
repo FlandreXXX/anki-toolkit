@@ -30,6 +30,7 @@ class Request:
     pos: str | None = None
     sublemma: str | None = None
     exact_sublemma: bool = False
+    lemma: str | None = None
 
     def __post_init__(self):
         if type(self.exact_sublemma) is not bool:
@@ -43,7 +44,7 @@ class Request:
             or not self.text
             or any(
                 not isinstance(v, str) or not usable_text(v) or len(v) > 512
-                for v in (self.text, self.reading, self.pos, self.sublemma)
+                for v in (self.text, self.reading, self.pos, self.sublemma, self.lemma)
                 if v is not None
             )
         ):
@@ -228,6 +229,8 @@ def _pos_matches(candidate: str | None, requested: str) -> bool:
 
 
 def _matches(candidate: Identity, request: Request) -> bool:
+    if request.lemma is not None and term_key(request.lemma) != term_key(candidate.lemma):
+        return False
     if request.reading and reading_key(request.reading) != candidate.reading:
         return False
     if request.pos and not _pos_matches(candidate.pos, request.pos):
@@ -855,7 +858,13 @@ class Analyzer:
 
     def _expression_result(self, result: Result, key: str, parts: list, automatic: bool) -> Result:
         request = result.request
-        if request.reading or request.pos or request.sublemma or request.exact_sublemma:
+        if (
+            request.reading
+            or request.pos
+            or request.sublemma
+            or request.exact_sublemma
+            or request.lemma
+        ):
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Чтение, часть речи и подтип применимы к словам."
             )
@@ -880,15 +889,16 @@ class Analyzer:
         return records
 
     def _override(self, result: Result, lemma: str) -> Result:
+        request = result.request
+        target = term_key(request.lemma) if request.lemma is not None else lemma
         records = list(self.personal.get(("word", result.normalized), ()))
-        if lemma != result.normalized:
-            records.extend(self.personal.get(("word", lemma), ()))
+        if target != result.normalized:
+            records.extend(self.personal.get(("word", target), ()))
         if not records or result.status == "ambiguous":
             return result
-        request = result.request
         # Личная запись с явным подтипом должна сопоставляться с fallback-вариантами.
         options = result.candidates or tuple(
-            Identity(lemma, r, p, request.sublemma) for r, p in self.lexicon(lemma)
+            Identity(target, r, p, request.sublemma) for r, p in self.lexicon(target)
         )
         selected = [i for i in options if _matches(i, request)]
         if len(selected) > 1:
@@ -917,6 +927,8 @@ class Analyzer:
         options: tuple[Identity, ...],
         selected: list[Identity],
     ) -> bool:
+        if request.lemma is not None and term_key(request.lemma) != term_key(identity.lemma):
+            return False
         if request.reading and reading_key(request.reading) != identity.reading:
             return False
         if request.pos and (not identity.pos or not _pos_compatible(identity.pos, request.pos)):
@@ -930,7 +942,8 @@ class Analyzer:
         applicable = [
             i
             for i in options
-            if (not identity.reading or i.reading == identity.reading)
+            if (request.lemma is None or term_key(i.lemma) == term_key(request.lemma))
+            and (not identity.reading or i.reading == identity.reading)
             and (not identity.pos or _pos_matches(i.pos, identity.pos))
             and (
                 i.sublemma == identity.sublemma
