@@ -76,16 +76,10 @@ def _template_tokens(template: str) -> list[tuple[str, str]]:
         re.S,
     )
     tokens: list[tuple[str, str]] = []
-    text_start = 0
     for match in marker.finditer(template):
-        if match.start() > text_start:
-            tokens.append(("text", template[text_start : match.start()]))
         text = match.group()
         if not text.startswith(_COMMENT_START):
             tokens.append(_tag_token(text[len(start) : -len(end)]))
-        text_start = match.end()
-    if text_start < len(template):
-        tokens.append(("text", template[text_start:]))
     return tokens
 
 
@@ -134,8 +128,6 @@ def _parse_nodes(
     while position < len(tokens):
         kind, value = tokens[position]
         position += 1
-        if kind == "text":
-            continue
         if kind == "close":
             return (tuple(nodes), position) if open_key == value else None
         if kind == "replacement":
