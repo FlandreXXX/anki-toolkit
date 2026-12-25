@@ -152,7 +152,7 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 
 ## 文档
 
-俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/6220c0f6e19bbaaf465b0aee0035a2398a2ff906/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本见[英文用户指南](en/README.md)，语言政策见 [AGENTS.md](../../AGENTS.md#language-and-style)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
+俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/a923f0881ac227c6d1e862ef8a519793a8a6ac56/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本见[英文用户指南](en/README.md)，语言政策见 [AGENTS.md](../../AGENTS.md#language-and-style)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
 
 | 用户指南 | 开发者指南 |
 | --- | --- |
