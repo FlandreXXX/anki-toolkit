@@ -1858,12 +1858,11 @@ def test_cancellation_during_header_wait_closes_connection(
     tls_server.scripts["/cancel"] = stall
     target = BytesIO()
     started = monotonic()
+    transport = network.PublicTransport()
+    operation = Operation(cancelled=received.is_set)
     with pytest.raises(DictionaryError) as failure:
-        network.PublicTransport().fetch(
-            f"https://dictionary.example:{tls_server.port}/cancel",
-            target,
-            1024,
-            Operation(cancelled=received.is_set),
+        transport.fetch(
+            f"https://dictionary.example:{tls_server.port}/cancel", target, 1024, operation
         )
     assert failure.value.kind == ErrorKind.CANCELLED
     assert monotonic() - started < 2.5
@@ -1895,9 +1894,11 @@ def test_body_stall_keeps_normal_read_timeout(
     tls_server.scripts["/partial"] = partial
     target = BytesIO()
     started = monotonic()
+    transport = network.PublicTransport()
+    operation = Operation()
     with pytest.raises(DictionaryError) as failure:
-        network.PublicTransport().fetch(
-            f"https://dictionary.example:{tls_server.port}/partial", target, 1024, Operation()
+        transport.fetch(
+            f"https://dictionary.example:{tls_server.port}/partial", target, 1024, operation
         )
     elapsed = monotonic() - started
     assert failure.value.kind == ErrorKind.NETWORK
