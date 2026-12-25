@@ -600,6 +600,47 @@ def _combined_entry(
     )
 
 
+type _WordCache = dict[
+    tuple[str, Request],
+    tuple[Result, dict[Identity, dict[str, FrequencyEntry]], set[Identity]],
+]
+
+
+def _cached_word(
+    cache: _WordCache, key: tuple[str, Request], exact: Identity | None
+) -> Result | None:
+    cached = cache.get(key)
+    if cached is None:
+        return None
+    result, options, aggregated_ids = cached
+    if exact is not None:
+        if exact not in options:
+            return replace(result, status="unresolved")
+        options = {exact: options[exact]}
+    return _finish_word(result, options, aggregated_ids)
+
+
+def _finish_word(
+    result: Result,
+    options: dict[Identity, dict[str, FrequencyEntry]],
+    aggregated_ids: set[Identity],
+) -> Result:
+    chosen = _choose(result, options)
+    return replace(chosen, aggregated=True) if chosen.identity in aggregated_ids else chosen
+
+
+def _remember_word(
+    cache: _WordCache,
+    key: tuple[str, Request],
+    result: Result,
+    options: dict[Identity, dict[str, FrequencyEntry]],
+    aggregated_ids: set[Identity],
+) -> None:
+    if len(cache) >= 512:
+        cache.clear()
+    cache[key] = (result, options, aggregated_ids)
+
+
 def _word(
     view: FrequencySnapshot,
     analyzer: "Analyzer",
@@ -607,6 +648,10 @@ def _word(
     head: Morpheme,
     exact: Identity | None = None,
 ) -> Result:
+    cache_key = (result.normalized, result.request)
+    cached = _cached_word(analyzer._word_cache, cache_key, exact)
+    if cached is not None:
+        return cached
     variants = _variants(view, head)
     base_key = term_key(head.dictionary_form())
     candidates, statuses, duplicate = _observations(view, analyzer, variants, base_key)
@@ -634,20 +679,18 @@ def _word(
             source: _combined_entry(entries, candidate.identity)
             for source, entries in candidate.rows.items()
         }
-    result = replace(
-        result,
-        candidates=tuple(sorted(options, key=_identity_order)),
-    )
+    result = replace(result, candidates=tuple(sorted(options, key=_identity_order)))
+    aggregated_ids = {
+        candidate.identity
+        for candidate in candidates
+        if any(len(rows) > 1 for rows in candidate.rows.values())
+    }
+    _remember_word(analyzer._word_cache, cache_key, result, options, aggregated_ids)
     if exact is not None:
         if exact not in options:
             return replace(result, status="unresolved")
         options = {exact: options[exact]}
-    chosen = _choose(result, options)
-    aggregated = any(
-        c.identity == chosen.identity and any(len(rows) > 1 for rows in c.rows.values())
-        for c in candidates
-    )
-    return replace(chosen, aggregated=True) if aggregated else chosen
+    return _finish_word(result, options, aggregated_ids)
 
 
 def _personal(result: Result, matches: list[tuple[Identity, int]]) -> Result:
@@ -701,6 +744,7 @@ class Analyzer:
                 "sudachi",
             ) from error
         self._lexicon: dict[str, tuple[tuple[str, str], ...]] = {}
+        self._word_cache: _WordCache = {}
         self.personal: dict[tuple[str, str], list[tuple[Identity, int]]] = {}
         seen_personal: set[tuple[Identity, int]] = set()
         for e in view.personal:

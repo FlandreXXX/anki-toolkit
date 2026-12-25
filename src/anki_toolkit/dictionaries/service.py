@@ -4,7 +4,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
@@ -377,6 +377,7 @@ def _observations(
     item: Installation | None,
     key: str,
     expression: bool,
+    summary: str | None = None,
 ) -> frequency.FrequencyResult:
     if item is None:
         return frequency.FrequencyResult(corpus, "unavailable")
@@ -390,10 +391,15 @@ def _observations(
         entries = (frequency.expression(key, sentences, archive.statistics.records_imported),)
         status = "match"
     elif not expression and corpus.unit == "UniDic-SUW":
+        totals = (
+            iter((summary,))
+            if summary is not None
+            else storage.frequency_documents(db, source_id, "")
+        )
         entries = tuple(
             frequency.lemmas(
                 storage.frequency_documents(db, source_id, key),
-                storage.frequency_documents(db, source_id, ""),
+                totals,
             )
         )
         status = "match" if entries else "not_listed"
@@ -422,6 +428,7 @@ class FrequencySnapshot:
     sources: dict[str, Installation]
     _stack: ExitStack | None = None
     personal: tuple[user.UserEntry, ...] = ()
+    _summaries: dict[str, str | None] = field(default_factory=dict)
 
     _closed: bool = False
 
@@ -456,7 +463,18 @@ class FrequencySnapshot:
             if self._db is None:
                 yield frequency.FrequencyResult(corpus, "unavailable")
             else:
-                yield _observations(self._db, corpus, self.sources.get(name), term_key(term), False)
+                if name not in self._summaries:
+                    self._summaries[name] = next(
+                        storage.frequency_documents(self._db, name, ""), None
+                    )
+                yield _observations(
+                    self._db,
+                    corpus,
+                    self.sources.get(name),
+                    term_key(term),
+                    False,
+                    self._summaries[name],
+                )
         self.check_active()
 
     @property

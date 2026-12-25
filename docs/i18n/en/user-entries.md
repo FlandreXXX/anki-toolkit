@@ -1,6 +1,6 @@
 # Custom dictionary entries
 
-[Русский оригинал](../../user-entries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/b9ce18136e2a19bcc56002f29a593d19a9711edb/docs/user-entries.md)
+[Русский оригинал](../../user-entries.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/a923f0881ac227c6d1e862ef8a519793a8a6ac56/docs/user-entries.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -46,7 +46,7 @@ The identity of a frequency entry takes into account the unit type, the normaliz
 
 The personal frequency of a word also applies to exact text that Sudachi parses into several morphemes if the spelling matches. An expression is matched against the stored spelling in full, including punctuation.
 
-For a word with a frequency, `--pos` and `--sublemma` can also be specified; in the Anki editor they are available in the refinement section. Accent duplicates for a spelling–reading pair are not created: an entry with the same key is edited in full. Old archives without frequency are read as entries with `frequency: null`. As long as the archive contains only accent entries for a word without refinements, it is saved in the previous list format and read by previous versions. After a frequency score, refinements, or expressions appear, the archive is saved as a `version: 2` object; previous versions reject such an archive entirely without overwriting the data.
+For a word with a frequency, `--pos` and `--sublemma` can also be specified; in the Anki editor they are available in the refinement section. Accent duplicates for a spelling–reading pair are not created: an entry with the same key is edited in full. Localized part-of-speech labels are normalized for the entry key: an alias and a canonical label are treated as the same pair when saving. In old archives, entries that coincide after normalization are read; equal scores do not create ambiguity, while different scores are preserved and yield `ambiguous` without a number. Export and import transfer such old entries without merging or losing data. Old archives without frequency are read as entries with `frequency: null`. As long as the archive contains only accent entries for a word without refinements, it is saved in the previous list format and read by previous versions. After a frequency score, refinements, or expressions appear, the archive is saved as a `version: 2` object; previous versions reject such an archive entirely without overwriting the data.
 
 In the following example, `$dictDir` must point to the historical storage being verified, and `legacy` is allowed only when the provenance of the entire archive is confirmed.
 

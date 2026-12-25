@@ -1,6 +1,6 @@
 # CLI reference
 
-[Русский оригинал](../../cli.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/c090fe67b554d0ba77416b6fbfb07626d5ee3a94/docs/cli.md)
+[Русский оригинал](../../cli.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/a923f0881ac227c6d1e862ef8a519793a8a6ac56/docs/cli.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -10,7 +10,7 @@ Use the installed command `anki-toolkit` or `python -m anki_toolkit`. From the r
 
 ## Frequency scoring
 
-Install the optional `frequency` extra with `--extra frequency` as described in the [analysis guide](frequency-analysis.md). The command accepts Japanese text, `--unit auto|word|expression`, and, for words, `--reading`, `--pos`, and `--sublemma`. The common options below apply.
+Install the optional `frequency` extra with `--extra frequency` as described in the [analysis guide](frequency-analysis.md). In JSON, each candidate has the `unit` type and the `origin` (`user` for a personal entry, `lexical` for a lexical variant). The command accepts Japanese text, `--unit auto|word|expression`, and, for words, `--reading`, `--pos`, and `--sublemma`. The common options below apply.
 
 ```console
 anki-toolkit frequency 食べた --json
@@ -71,6 +71,8 @@ display.corner_radius = 6.0
 display.padding = 10.0
 display.font_scale = 1.0
 appearance.theme = "inherit"
+frequency.rules = []
+frequency.overwrite = false
 ```
 
 The displayed values use JSON notation: quoted strings, unquoted `null` for an unset path, and numbers as-is. The output follows schema section order. Neither the layout nor its ordering is a stable machine interface. Use `--json` for scripts rather than parsing human-readable output.
@@ -107,6 +109,10 @@ $ anki-toolkit config show --json
   },
   "appearance": {
     "theme": "inherit"
+  },
+  "frequency": {
+    "rules": [],
+    "overwrite": false
   }
 }
 ```

@@ -44,7 +44,7 @@ registerHooks({
 
 globalThis.window = new EventTarget();
 globalThis.document = { querySelector: () => null, documentElement: {} };
-const { BridgeError, call, connect, start } = await import(bridge);
+const { BridgeError, MAX_COMMAND, call, connect, requestFits, start } = await import(bridge);
 await assert.rejects(connect(), BridgeError);
 await assert.rejects(call('close', {}), error => error instanceof BridgeError && error.diagnostic.kind === 'host_missing');
 
@@ -287,6 +287,12 @@ const manyDecisions = Array.from({length: 2000}, (_, index) => ({
 }));
 assert.equal(queue.fits(manyDecisions.slice(0, 10)), true);
 assert.equal(queue.fits(manyDecisions), false);
+const exactBase = (
+  'anki-toolkit:' +
+  JSON.stringify({id: Number.MAX_SAFE_INTEGER, action: 'reviewApply', args: {x: ''}})
+).length;
+assert.equal(requestFits('reviewApply', {x: '日'.repeat(MAX_COMMAND - exactBase)}), true);
+assert.equal(requestFits('reviewApply', {x: '日'.repeat(MAX_COMMAND - exactBase + 1)}), false);
 
 const broken = new Error('Канал закрыт');
 window.pycmd = () => { throw broken; };

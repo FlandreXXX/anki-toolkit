@@ -1,7 +1,6 @@
 """Контракты локальной словарной подсистемы."""
 
 import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -11,6 +10,7 @@ if TYPE_CHECKING:
     from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
+_UNUSABLE_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
 class ErrorKind(StrEnum):
@@ -46,9 +46,7 @@ class DictionaryError(Exception):
 
 
 def usable_text(value: str) -> bool:
-    return bool(value.strip()) and all(
-        unicodedata.category(char) not in {"Cc", "Cs"} for char in value
-    )
+    return bool(value.strip()) and _UNUSABLE_TEXT.search(value) is None
 
 
 @dataclass(frozen=True, slots=True)

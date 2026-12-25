@@ -81,6 +81,39 @@ def grouped_notes(sections):
     return "\n\n".join(result)
 
 
+_CURATED_START = re.compile(
+    r"<!-- release-notes:start from=(v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}) -->"
+)
+_CURATED_END = "<!-- release-notes:end -->"
+
+
+def curated_notes(lines, previous):
+    if previous is None:
+        return None
+    started = None
+    body = []
+    for line in lines:
+        source = line.source.strip()
+        match = _CURATED_START.fullmatch(source)
+        if match:
+            if started is not None:
+                raise ValueError("Повторный блок release notes")
+            started = match.group(1)
+            continue
+        if source == _CURATED_END:
+            if started is None:
+                raise ValueError("Завершение без начала release notes")
+            content = "\n".join(body).strip()
+            if not content:
+                raise ValueError("Пустой блок release notes")
+            return content if semver(started) == previous else None
+        if started is not None:
+            body.append(line.source)
+    if started is not None:
+        raise ValueError("Незавершённый блок release notes")
+    return None
+
+
 def notes(text, tag, previous):
     sections = changelog_sections(text)
     if [key for key, _ in sections[:2]] != ["Unreleased", tag[1:]]:
@@ -95,6 +128,9 @@ def notes(text, tag, previous):
         if not any(line.visible and re.match(r"- \S", line.source) for line in lines):
             raise ValueError("Пустой раздел CHANGELOG")
         selected.append(lines)
+    curated = curated_notes(sections[0][1], previous)
+    if curated is not None:
+        return curated
     return grouped_notes(selected)
 
 

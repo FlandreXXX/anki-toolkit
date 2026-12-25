@@ -75,6 +75,39 @@ class Publication(unittest.TestCase):
         self.assertEqual(release.notes(text, "v0.2.0", (0, 1, 0)), expected)
         self.assertEqual(release.notes(text, "v0.2.0", None), "- Старый выпуск\n\n" + expected)
 
+    def test_notes_curated_block_matches_predecessor(self):
+        curated = """### Добавлено
+
+- Итоговая возможность
+
+### Ограничения
+
+- Известное ограничение"""
+        text = (
+            "## [Unreleased]\n"
+            "<!-- release-notes:start from=v0.1.0 -->\n"
+            f"{curated}\n"
+            "<!-- release-notes:end -->\n"
+            "## [0.2.0]\n"
+            "### Исправлено\n"
+            "- Промежуточное исправление\n"
+            "## [0.1.0]\n"
+            "- Старый выпуск"
+        )
+        self.assertEqual(release.notes(text, "v0.2.0", (0, 1, 0)), curated)
+        self.assertEqual(
+            release.notes(text, "v0.2.0", None),
+            "- Старый выпуск\n\n### Исправлено\n\n- Промежуточное исправление",
+        )
+        for broken in (
+            text.replace("<!-- release-notes:end -->\n", ""),
+            text.replace("<!-- release-notes:start from=v0.1.0 -->\n", ""),
+            text.replace(curated, ""),
+            text.replace("from=v0.1.0", "from=bad"),
+        ):
+            with self.assertRaises(ValueError):
+                release.notes(broken, "v0.2.0", (0, 1, 0))
+
     def test_id(self):
         for value in ["", "0", "01", "4294967296", "１", "5\n", "4e1", " 8", "5;exit"]:
             with patch.dict(os.environ, ADDON_ID=value), self.assertRaises(ValueError):

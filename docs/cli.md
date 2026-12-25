@@ -70,6 +70,8 @@ display.corner_radius = 6.0
 display.padding = 10.0
 display.font_scale = 1.0
 appearance.theme = "inherit"
+frequency.rules = []
+frequency.overwrite = false
 ```
 
 Значения печатаются в форме JSON: строки в кавычках, отсутствующий путь — без кавычек как
@@ -111,6 +113,10 @@ $ anki-toolkit config show --json
   },
   "appearance": {
     "theme": "inherit"
+  },
+  "frequency": {
+    "rules": [],
+    "overwrite": false
   }
 }
 ```

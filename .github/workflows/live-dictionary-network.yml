@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Установка uv
-        uses: astral-sh/setup-uv@ac87a45248d2d392aa1876b67bf2a7ee9fe36ca8 # ac87a452 (main), контрольные суммы uv до 0.13.17
+        uses: astral-sh/setup-uv@eb0c6b3896f14ea099ae7b18aab3482002f6dfec # eb0c6b38 (main), контрольные суммы uv до 0.14.0
         with:
           version-file: .github/requirements.txt
           require-checksums: true
@@ -36,7 +36,7 @@ jobs:
       - name: Установка Node.js для сборки окна Anki
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
 
       - name: Установка pnpm из packageManager
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
