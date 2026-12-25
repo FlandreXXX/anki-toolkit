@@ -29,6 +29,7 @@ _CLOZE = re.compile(r"\{\{c([0-9,]+)::")
 _RUBY_ANNOTATION = re.compile(
     r"<(rt|rp)\b[^>]*>(?:(?!</?(?:ruby|rb|rt|rtc)\b).)*?</\1\s*>", re.I | re.S
 )
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 _COMMENT_START = "<!--"
 _COMMENT_END = "-->"
 _ALT_HANDLEBAR = "{{=<% %>=}}"
@@ -40,8 +41,8 @@ def has_value(value: str) -> bool:
 
 
 def _strip_ruby_annotations(text: str) -> str:
-    """Убрать чтения и скобки ruby до HTML-очистки поля."""
-    return _RUBY_ANNOTATION.sub("", text)
+    """Убрать комментарии, чтения и скобки ruby до HTML-очистки поля."""
+    return _RUBY_ANNOTATION.sub("", _HTML_COMMENT.sub("", text))
 
 
 @dataclass(frozen=True, slots=True)

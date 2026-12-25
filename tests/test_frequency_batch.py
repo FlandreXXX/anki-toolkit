@@ -52,6 +52,7 @@ def test_fields(field, status):
         ("<ruby>日本<rt>にほん</rt></ruby>", "日本"),
         ("<ruby>日本<rp>(</rp><rt>にほん</rt><rp>)</rp></ruby>", "日本"),
         ("<ruby>日本<rt><rp>(</rp>にほん<rp>)</rp></rt></ruby>", "日本"),
+        ("<ruby>日本<rt><!-- </ruby> -->にほん</rt></ruby>", "日本"),
         ("<RUBY class=x><RB>日本</RB><RT lang=ja>にほん</RT></RUBY>", "日本"),
         ("<ruby><rb>日本</rb><rt>にほん</rt></ruby>", "日本"),
         ("<ruby>日本<ruby>漢字<rt>かんじ</rt></ruby><rt>にほん</rt></ruby>", "日本漢字"),
