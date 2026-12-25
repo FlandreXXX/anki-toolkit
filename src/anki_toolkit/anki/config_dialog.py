@@ -5,12 +5,13 @@ import logging
 import os
 import re
 from collections.abc import Callable
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from contextlib import suppress
 from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import asdict
 from functools import partial
+from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -27,12 +28,12 @@ from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.diagnostics import operation as trace_operation
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
-from anki_toolkit.dictionaries import DictionaryError
+from anki_toolkit.dictionaries import DictionaryError, ErrorKind
 from anki_toolkit.dictionaries.model import Operation, Progress
 
-from . import card_pitch, dictionary_directory
+from . import batch, card_pitch, dictionary_directory, morphology, resolution
 from .lifetime import lifetime
-from .localization import host_locale, localize, translate
+from .localization import host_locale, label, localize, translate
 from .ui_model import UiModel, segmentation, source_id
 
 _aqt = import_module("aqt")
@@ -44,6 +45,8 @@ _LOG = logging.getLogger(__name__)
 _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
+_WAIT = "Дождитесь завершения текущей операции."
+_BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
     "sources": "sources",
     "entries": "entries",
@@ -51,6 +54,9 @@ _BACKGROUND = {
     "personalExample": "entries",
     "existing": "entry",
     "analyze": "analysis",
+    "frequency": "analysis",
+    "morphology": "component",
+    "installMorphology": "mutation",
     "priority": "mutation",
     "saveEntry": "mutation",
     "removeEntry": "mutation",
@@ -221,6 +227,7 @@ def register(module: str) -> None:
             if config is None:
                 return
             active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
+            active.setWindowModality(_qt.Qt.WindowModality.WindowModal)
         try:
             active.exec()
         finally:
@@ -251,6 +258,49 @@ def _failure(error: Exception) -> dict[str, Any]:
     }
 
 
+def _note_types() -> dict[str, Any]:
+    mw = _aqt.mw
+    col = mw.col
+    collection = sha256(f"{mw.pm.profileFolder()}|{col.crt}".encode()).hexdigest()
+    types = []
+    for model in col.models.all():
+        fields = [(field.get("id"), field["name"]) for field in model["flds"]]
+        schema = sha256(json.dumps(fields).encode()).hexdigest()
+        types.append(
+            {
+                "model": str(model["id"]),
+                "name": model["name"],
+                "schema": schema,
+                "fields": [name for _, name in fields],
+            }
+        )
+    return {"collection": collection, "types": types}
+
+
+def _validate_rules(old: Config, new: Config) -> None:
+    if old.frequency.rules == new.frequency.rules:
+        return
+    context = _note_types()
+    scope = context["collection"]
+    if [r for r in old.frequency.rules if r.collection != scope] != [
+        r for r in new.frequency.rules if r.collection != scope
+    ]:
+        raise ValueError("Нельзя менять правила другой коллекции.")
+    models = {m["model"]: m for m in context["types"]}
+    for rule in new.frequency.rules:
+        if rule in old.frequency.rules:
+            continue
+        model = models.get(rule.model)
+        if (
+            not model
+            or rule.name != model["name"]
+            or rule.schema != model["schema"]
+            or (rule.context and rule.context not in model["fields"])
+            or not {rule.source, *rule.targets} <= set(model["fields"])
+        ):
+            raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
+
+
 class ConfigDialog(_qt.QDialog):
     def __init__(
         self,
@@ -267,12 +317,15 @@ class ConfigDialog(_qt.QDialog):
         self.claim_check = claim_check
         self.locale = host_locale()
         self.model = UiModel(path)
+        self.plan: batch.Plan | None = None
         self.window_id = uuid4().hex
         self.jobs: dict[int, tuple[str, Event]] = {}
         self.last_id = 0
         self.alive = True
         self.ready = False
-        self.import_confirmation: tuple[int, Future[bool]] | None = None
+        self.import_confirmation: tuple[int, bool, Future[bool]] | None = None
+        self.blocked_windows: list[Any] = []
+        self.pending_fill: int | None = None
 
         self.setWindowTitle("Anki Toolkit")
         self.setMinimumSize(430, 390)
@@ -318,6 +371,19 @@ class ConfigDialog(_qt.QDialog):
             )
         for _, cancelled in self.jobs.values():
             cancelled.set()
+        if self.pending_fill is not None:
+            rid = self.pending_fill
+            self.pending_fill = None
+            if rid in self.jobs:
+                failed: Future[Any] = Future()
+                failed.set_exception(
+                    DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
+                )
+                self._finish_job(rid, failed)
+            else:
+                self._unblock_windows()
+        if not self._busy("scan") and not self._busy("fill"):
+            self._forget()
         self._dismiss_import()
         self.web.cleanup()
         super().done(result)
@@ -336,35 +402,42 @@ class ConfigDialog(_qt.QDialog):
         self.done(0)
         return None
 
+    def _trace_request(self, rid: int, action: str) -> None:
+        if trace := active_trace.get():
+            trace.event(
+                "bridge",
+                "request",
+                source="anki",
+                window=self.window_id,
+                rid=rid,
+                action=action
+                if action in _BACKGROUND
+                or action in _BATCH
+                or action
+                in {
+                    "initialize",
+                    "noteTypes",
+                    "saveConfig",
+                    "segment",
+                    "claimCheck",
+                    "openDirectory",
+                    "importDecision",
+                    "cancel",
+                    "close",
+                    "import",
+                }
+                else "unknown",
+            )
+
     def _dispatch(self, command: str) -> dict[str, Any] | None:
         if not self.alive or not command.startswith(_PREFIX):
             return None
         try:
             rid, action, args = _request(command, self.last_id)
             self.last_id = rid
-            if trace := active_trace.get():
-                trace.event(
-                    "bridge",
-                    "request",
-                    source="anki",
-                    window=self.window_id,
-                    rid=rid,
-                    action=action
-                    if action in _BACKGROUND
-                    or action
-                    in {
-                        "initialize",
-                        "saveConfig",
-                        "segment",
-                        "claimCheck",
-                        "openDirectory",
-                        "importDecision",
-                        "cancel",
-                        "close",
-                        "import",
-                    }
-                    else "unknown",
-                )
+            self._trace_request(rid, action)
+            if action in _BATCH:
+                return self._batch(rid, action, args)
             if action in _BACKGROUND:
                 self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
                 return None
@@ -374,9 +447,11 @@ class ConfigDialog(_qt.QDialog):
                 identifier = source_id(args["id"]) if "id" in args else None
                 selected, _ = _qt.QFileDialog.getOpenFileName(
                     self,
-                    translate("Выберите архив словаря или XML JMdict", self.locale),
+                    translate("Выберите архив словаря, XML JMdict или частотный TSV", self.locale),
                     "",
-                    translate("Словари (*.zip *.xml *.gz *.jmdict);;Все файлы (*)", self.locale),
+                    translate(
+                        "Словари (*.zip *.xml *.gz *.jmdict *.tsv);;Все файлы (*)", self.locale
+                    ),
                 )
                 if selected:
                     self._start(
@@ -389,6 +464,157 @@ class ConfigDialog(_qt.QDialog):
             return {"ok": True, "value": self._local(action, args)}
         except Exception as error:
             return self._localized(_failure(error))
+
+    def _forget(self) -> None:
+        if self.plan:
+            self.plan.close()
+            self.plan = None
+
+    def _check_plan(self, plan: batch.Plan) -> None:
+        mw = _aqt.mw
+        if not self.alive or mw.col is not plan.col:
+            raise ValueError(batch.STALE)
+        stored = Config.from_mapping(mw.addonManager.getConfig(self.addon) or {})
+        if stored.frequency != plan.config or stored.dictionaries != self.config.dictionaries:
+            raise ValueError(batch.STALE)
+        plan.validate(_note_types())
+
+    def _scan(self, plan: batch.Plan, op: Operation) -> Any:
+        taskman = _aqt.mw.taskman
+
+        def run(fn: Callable, *args: Any) -> Any:
+            done: Future[Any] = Future()
+
+            def read() -> Any:
+                op.check()
+                self._check_plan(plan)
+                return fn(*args)
+
+            def submit() -> None:
+                try:
+                    taskman.run_in_background(read, done.set_result, uses_collection=True)
+                except Exception as exc:
+                    done.set_exception(exc)
+
+            taskman.run_on_main(submit)
+            while not done.done():
+                op.check()
+                wait([done], timeout=0.1)
+            return done.result().result()
+
+        with morphology.series(self.model.service, op) as analyzer:
+            summary = plan.scan(analyzer, op, run)
+        run(op.check)
+        self._sources_current(plan)
+        return summary
+
+    def _sources_current(self, plan: batch.Plan) -> None:
+        if self.model.service.frequency_generations() != plan.generations:
+            raise ValueError(batch.STALE)
+
+    def _fill(self, plan: batch.Plan, op: Operation) -> Any:
+        def check() -> None:
+            self._check_plan(plan)
+            self._sources_current(plan)
+
+        with self.model.service.frequency_snapshot() as view:
+            if view.generations() != plan.generations or not morphology.installed():
+                raise ValueError(batch.STALE)
+            return plan.fill(op, check, translate("Заполнение частотности", self.locale))
+
+    def _review(self, plan: batch.Plan, args: dict, op: Operation) -> dict:
+        def check():
+            self._check_plan(plan)
+            self._sources_current(plan)
+
+        check()
+        with morphology.series(self.model.service, op) as analyzer:
+            if (
+                analyzer.view.generations() != plan.generations
+                or analyzer.revisions != plan.revisions
+            ):
+                raise ValueError(batch.STALE)
+            if "actions" in args:
+                return resolution.apply(
+                    plan,
+                    analyzer,
+                    args["actions"],
+                    op,
+                    check,
+                    translate("Заполнение частотности", self.locale),
+                )
+            return resolution.page(plan, analyzer, args["after"], args["category"], op, check=check)
+
+    def _edit_note(self, plan: batch.Plan, nid: int) -> None:
+        if not self.alive or self.plan is not plan:
+            return
+        try:
+            try:
+                self._check_plan(plan)
+                resolution.row_for(plan, nid)
+            except ValueError:
+                _utils.showWarning(translate(batch.STALE, self.locale), parent=self)
+                return
+            note = plan.col.get_note(nid)
+            card = next(iter(note.cards()), None)
+            _aqt.dialogs.open("Browser", _aqt.mw, card=card, search=(f"nid:{nid}",))
+        except Exception:
+            _LOG.exception("Не удалось открыть заметку %s в Anki Browser.", nid)
+            _utils.showWarning(label("reviewOpenFailed", self.locale), parent=self)
+
+    def _review_mode(self, current: batch.Plan, action: str, args: dict[str, Any]) -> str:
+        if current.state == "scanning":
+            raise ValueError(batch.STALE)
+        expected = {
+            "reviewEdit": ({"id", "note"}, False),
+            "reviewPage": ({"id", "after", "category"}, False),
+            "reviewApply": ({"id", "actions", "confirmed"}, True),
+        }
+        entry = expected.get(action)
+        if entry is None:
+            raise ValueError(batch.STALE)
+        keys, confirmed = entry
+        if set(args) != keys or (confirmed and args.get("confirmed") is not True):
+            raise ValueError(batch.STALE)
+        if action == "reviewEdit":
+            resolution.row_for(current, args["note"])
+        return action
+
+    @staticmethod
+    def _fill_allowed(current: batch.Plan, action: str, args: dict[str, Any]) -> bool:
+        return (
+            action == "fill"
+            and set(args) == {"id", "confirmed"}
+            and args["confirmed"] is True
+            and current.valid
+        )
+
+    def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
+        if any(self._busy(group) for group in ("mutation", "scan", "fill")):
+            raise ValueError(_WAIT)
+        if action == "scan" and not args:
+            self._forget()
+            plan = batch.Plan(_aqt.mw.col, self.config.frequency, _note_types())
+            self.plan = plan
+            self._start(rid, "scan", lambda op: self._scan(plan, op))
+            return None
+        current = self.plan
+        if not current or args.get("id") != current.id:
+            raise ValueError(batch.STALE)
+        if action.startswith("review"):
+            mode = self._review_mode(current, action, args)
+            if mode == "reviewEdit":
+                _qt.QTimer.singleShot(0, partial(self._edit_note, current, args["note"]))
+                return {"ok": True, "value": None}
+            self._start(rid, "fill", lambda op: self._review(current, args, op))
+            return None
+        if action == "batchPage" and args.keys() <= {"id", "after", "limit"}:
+            return {"ok": True, "value": current.page(args.get("after", 0), args.get("limit", 50))}
+        if not self._fill_allowed(current, action, args):
+            raise ValueError(batch.STALE)
+        current.valid = False
+        self._start(rid, "fill", lambda op: self._fill(current, op))
+        return None
 
     def _localized(self, reply: dict[str, Any]) -> dict[str, Any]:
         """Перевести копию ответа: исходный остаётся резервом при сбое проекции."""
@@ -410,6 +636,8 @@ class ConfigDialog(_qt.QDialog):
                     "version": __version__,
                     "directory": str(self.path),
                 }
+            case "noteTypes":
+                return _note_types()
             case "saveConfig":
                 return self._save_config(args)
             case "segment":
@@ -433,20 +661,25 @@ class ConfigDialog(_qt.QDialog):
                 raise ValueError("Неизвестная операция.")
 
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._busy("scan") or self._busy("fill"):
+            raise ValueError(_WAIT)
         data = args.get("config")
         if not isinstance(data, dict):
             raise ValueError("Не переданы параметры конфигурации.")
         config = Config.from_mapping(data)
+        _validate_rules(self.config, config)
         if config.dictionaries.data_dir != self.config.dictionaries.data_dir:
             raise ValueError("Каталог словарей нельзя менять из черновика оформления.")
         manager = _aqt.mw.addonManager
         # DownloaderInstaller включает progress до фонового чтения meta.json.
         if _aqt.mw.progress.busy():
-            raise ValueError("Дождитесь завершения текущей операции.")
+            raise ValueError(_WAIT)
         manager.writeConfig(self.addon, config.to_mapping())
         confirmed = Config.from_mapping(manager.getConfig(self.addon) or {})
         if confirmed != config:
             raise ValueError("Anki не подтвердила сохранение параметров.")
+        if self.config.frequency != confirmed.frequency:
+            self._forget()
         self.config = confirmed
         return confirmed.to_mapping()
 
@@ -455,7 +688,7 @@ class ConfigDialog(_qt.QDialog):
         pending = self.import_confirmation
         if type(rid) is not int or type(answer) is not bool:
             raise ValueError("Недопустимое подтверждение импорта.")
-        if pending is None or pending[0] != rid:
+        if pending is None or pending[0] != rid or pending[1] is not args.get("origin", False):
             raise ValueError("Нет ожидающего подтверждения импорта.")
         self._dismiss_import(answer)
 
@@ -465,10 +698,18 @@ class ConfigDialog(_qt.QDialog):
             raise ValueError("Недопустимый идентификатор отмены.")
         if item := self.jobs.get(rid):
             item[1].set()
-            if trace := active_trace.get():
+            trace = active_trace.get()
+            if trace:
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
+            if item[0] == "fill" and self.pending_fill == rid:
+                self.pending_fill = None
+                failed: Future[Any] = Future()
+                failed.set_exception(
+                    DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
+                )
+                self._finish(rid, item[1], trace, failed)
 
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())
@@ -489,7 +730,11 @@ class ConfigDialog(_qt.QDialog):
     def _start(self, rid: int, group: str, execute: Callable[[Operation], Any]) -> None:
         # Частые запросы чтения применяются на странице только при совпадении их номера.
         if group in {"mutation", "updates"} and self._busy(group):
-            raise ValueError("Дождитесь завершения текущей операции.")
+            raise ValueError(_WAIT)
+        if group == "mutation":
+            if self._busy("scan") or self._busy("fill"):
+                raise ValueError(_WAIT)
+            self._forget()
         cancelled = Event()
         self.jobs[rid] = (group, cancelled)
         trace = active_trace.get()
@@ -501,6 +746,10 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
+            if group == "fill":
+                if self.pending_fill == rid:
+                    self.pending_fill = None
+                self._unblock_windows()
             if trace:
                 trace.event(
                     "bridge",
@@ -512,12 +761,111 @@ class ConfigDialog(_qt.QDialog):
                 )
             raise
 
+    @staticmethod
+    def _note_editors() -> list[Any]:
+        editors: list[Any] = []
+        try:
+            dialogs = getattr(_aqt, "dialogs", None)
+            get_instance = getattr(dialogs, "getInstance", None)
+            if not callable(get_instance):
+                return editors
+            for name in ("Browser", "NewEditCurrent", "EditCurrent"):
+                editor = getattr(get_instance(name), "editor", None)
+                if editor is not None and all(editor is not seen for seen in editors):
+                    editors.append(editor)
+        except Exception:
+            return editors
+        return editors
+
+    def _block_windows(self) -> None:
+        # Смена windowModality у видимого окна не обновляет модальный стек Qt,
+        # поэтому остальные окна закрываются на время записи явно.
+        ancestors = {self}
+        parent = self.parentWidget()
+        while parent is not None:
+            ancestors.add(parent)
+            parent = parent.parentWidget()
+        for window in _qt.QApplication.topLevelWidgets():
+            if window in ancestors or not window.isVisible() or not window.isEnabled():
+                continue
+            owner = window
+            while owner is not None and owner is not self:
+                owner = owner.parentWidget()
+            if owner is self:
+                continue
+            window.setEnabled(False)
+            self.blocked_windows.append(window)
+
+    def _unblock_windows(self) -> None:
+        windows, self.blocked_windows = self.blocked_windows, []
+        for window in windows:
+            with suppress(RuntimeError):
+                window.setEnabled(True)
+
+    @staticmethod
+    def _editor_has_note(editor: Any) -> bool:
+        return editor is not None and (
+            getattr(editor, "note", None) is not None or getattr(editor, "nid", None) is not None
+        )
+
+    def _resume_fill(
+        self,
+        rid: int,
+        run: Callable[[], None],
+        cancelled: Event,
+        trace: Trace | None,
+    ) -> None:
+        if self.pending_fill != rid:
+            return
+        if cancelled.is_set() or rid not in self.jobs:
+            self.pending_fill = None
+            self._unblock_windows()
+            return
+        self.pending_fill = None
+        try:
+            run()
+        except Exception as error:
+            failed: Future[Any] = Future()
+            failed.set_exception(error)
+            self._finish(rid, cancelled, trace, failed)
+
+    def _submit_fill(
+        self,
+        rid: int,
+        editors: list[Any],
+        run: Callable[[], None],
+        cancelled: Event,
+        trace: Trace | None,
+    ) -> None:
+        waiting = set(range(len(editors)))
+
+        def resume(index: int) -> Callable[[], None]:
+            def saved() -> None:
+                if self.pending_fill != rid or index not in waiting:
+                    return
+                waiting.remove(index)
+                if not waiting:
+                    self._resume_fill(rid, run, cancelled, trace)
+
+            return saved
+
+        try:
+            self.pending_fill = rid
+            for index, editor in enumerate(editors):
+                editor.call_after_note_saved(resume(index))
+        except Exception:
+            if self.pending_fill == rid:
+                self.pending_fill = None
+            _LOG.exception("Не удалось сохранить правки редактора перед записью.")
+            raise
+
     def _submit(
         self, rid: int, execute: Callable[[Operation], Any], cancelled: Event, trace: Trace | None
     ) -> None:
         taskman = _aqt.mw.taskman
         progress = self._progress_callback(rid)
         request = f"{self.window_id}/{rid}" if trace else ""
+        group = self.jobs[rid][0]
 
         def work() -> Any:
             with (
@@ -528,14 +876,59 @@ class ConfigDialog(_qt.QDialog):
                     return None
                 return execute(Operation(progress, cancelled.is_set))
 
-        taskman.run_in_background(
-            partial(copy_context().run, work),
-            partial(self._finish, rid, cancelled, trace),
-            uses_collection=False,
-        )
+        def run() -> None:
+            taskman.run_in_background(
+                partial(copy_context().run, work),
+                partial(self._finish, rid, cancelled, trace),
+                uses_collection=group == "fill",
+            )
+
+        if group != "fill":
+            run()
+            return
+        # Запись монопольна: незавершённые правки открытых редакторов ложатся
+        # в коллекцию раньше неё, а ввод в другие окна закрыт до конца задания.
+        self._block_windows()
+        editors = [editor for editor in self._note_editors() if self._editor_has_note(editor)]
+        if editors:
+            self._submit_fill(rid, editors, run, cancelled, trace)
+        else:
+            run()
+
+    def _reload_note_editors(self) -> None:
+        # Новый редактор Anki не перечитывает заметку по operation_did_execute.
+        for editor in self._note_editors():
+            reload_note = getattr(editor, "reload_note", None)
+            if callable(reload_note) and self._editor_has_note(editor):
+                try:
+                    reload_note()
+                except Exception:
+                    _LOG.exception(
+                        "Не удалось перечитать заметку %s в редакторе %s.",
+                        getattr(getattr(editor, "note", None), "id", None)
+                        or getattr(editor, "nid", None),
+                        type(editor).__name__,
+                    )
+
+    def _finish_job(self, rid: int, task: Future[Any]) -> None:
+        job = self.jobs.pop(rid, None)
+        if getattr(self, "pending_fill", None) == rid:
+            self.pending_fill = None
+        try:
+            if job and job[0] in {"scan", "fill"} and self.plan:
+                plan = self.plan
+                if plan.changes is not None and _aqt.mw.col is plan.col:
+                    import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
+                    plan.changes = None
+                    self._reload_note_editors()
+                if not self.alive or (job[0] == "scan" and task.exception()):
+                    self._forget()
+        finally:
+            if job and job[0] == "fill":
+                self._unblock_windows()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
-        self.jobs.pop(rid, None)
+        self._finish_job(rid, task)
         if lifetime.stopped.is_set():
             if trace:
                 trace.event(
@@ -567,21 +960,21 @@ class ConfigDialog(_qt.QDialog):
 
     def _dismiss_import(self, answer: bool = False) -> None:
         if self.import_confirmation is not None:
-            _, pending = self.import_confirmation
+            _, _, pending = self.import_confirmation
             self.import_confirmation = None
             pending.set_result(answer)
 
     def _import(self, rid: int, path: Path, identifier: str | None, operation: Operation) -> Any:
-        def confirm(replacement: str) -> bool:
+        def confirm(source: str, *, origin: bool = False) -> bool:
             pending: Future[bool] = Future()
 
             def ask() -> None:
                 if not self.alive or (operation.cancelled and operation.cancelled()):
                     pending.set_result(False)
                     return
-                self.import_confirmation = rid, pending
+                self.import_confirmation = rid, origin, pending
                 try:
-                    self._send("confirmImport", {"id": rid, "source": replacement})
+                    self._send("confirmImport", {"id": rid, "source": source, "origin": origin})
                 except Exception as error:
                     self.import_confirmation = None
                     pending.set_exception(error)
@@ -590,7 +983,11 @@ class ConfigDialog(_qt.QDialog):
             return _answer(pending, operation)
 
         result = self.model.service.import_archive(
-            path, source_id=identifier, confirm_replace=confirm, operation=operation
+            path,
+            source_id=identifier,
+            confirm_replace=confirm,
+            confirm_origin=lambda: confirm(path.name, origin=True),
+            operation=operation,
         )
         self.model.invalidate_entries()
         return asdict(result)

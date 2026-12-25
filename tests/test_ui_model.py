@@ -117,6 +117,7 @@ def test_long_stored_entry_is_valid_on_all_ui_paths(tmp_path: Path) -> None:
         ("removeSource", {"id": "\ud800"}, "символы"),
         ("priority", {"order": "user"}, "порядок"),
         ("update", {"id": "user", "replace": 1}, "режим"),
+        ("install", {"id": "tatoeba-jpn", "expected": "bad"}, "версия"),
         ("entries", {"page": True, "refresh": False, "query": ""}, "страница"),
         ("removeEntry", {"entry": {}}, "написание"),
         ("saveEntry", {"entry": {"term": "語", "reading": "ご", "positions": [True]}}, "позицию"),
@@ -134,3 +135,36 @@ def test_invalid_bridge_arguments_preserve_entries(
     assert (
         model.run("existing", {"term": "語", "reading": "ゴ"}, operation)["entry"]["term"] == "語"
     )
+
+
+def test_frequency_query_accepts_exact_sublemma(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from contextlib import contextmanager
+    from dataclasses import dataclass
+
+    from anki_toolkit.anki import morphology
+
+    @dataclass
+    class Result:
+        status: str
+
+    seen = []
+
+    class Analyzer:
+        def analyze(self, request):
+            seen.append(request)
+            return Result("complete")
+
+    @contextmanager
+    def series(_service, _operation):
+        yield Analyzer()
+
+    monkeypatch.setattr(morphology, "series", series)
+    model = UiModel(tmp_path)
+    result = model.run("frequency", {"text": "記憶", "exact_sublemma": True}, Operation())
+    assert result == {"status": "complete"}
+    assert [(request.exact_sublemma, request.lemma) for request in seen] == [(True, None)]
+    result = model.run("frequency", {"text": "記憶", "lemma": "記憶"}, Operation())
+    assert result == {"status": "complete"}
+    assert (seen[-1].exact_sublemma, seen[-1].lemma) == (False, "記憶")
+    with pytest.raises(ValueError):
+        model.run("frequency", {"text": "記憶", "unknown": True}, Operation())

@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anki_toolkit.core.config import DictionariesConfig
-from anki_toolkit.core.text import normalize_kana_width, reading_key, term_key
+from anki_toolkit.core.text import normalize_kana_width
 
 from .arguments import local_path
 
 if TYPE_CHECKING:
     from anki_toolkit.dictionaries import DictionaryService
+    from anki_toolkit.dictionaries.user import UserEntry
 
 EXIT_NOT_FOUND = 3
 EXIT_UNAVAILABLE = 4
@@ -42,12 +43,19 @@ match_payload = partial(
 def _source_arguments(command: argparse.ArgumentParser, name: str) -> None:
     if name == "import":
         command.add_argument("archive", type=Path, metavar="ARCHIVE")
-        command.add_argument("--id", metavar="ID", help="устойчивый ID источника")
+        command.add_argument(
+            "--id",
+            metavar="ID",
+            help="устойчивый ID источника; tatoeba-jpn подтверждает японскую выгрузку Tatoeba",
+        )
         command.add_argument("--replace", action="store_true", help="подтвердить замену данных")
     elif name == "verify":
         target = command.add_mutually_exclusive_group(required=True)
         target.add_argument("--archive", type=Path, metavar="ARCHIVE", help="локальный файл")
         target.add_argument("--id", metavar="ID", help="установленный источник")
+    elif name == "frequency":
+        command.add_argument("--term", required=True, help="лемма или последовательность")
+        command.add_argument("--unit", choices=("word", "expression"), default="word")
     elif name == "lookup":
         command.add_argument("--term", required=True, metavar="TERM", help="написание")
         command.add_argument("--reading", required=True, metavar="READING", help="чтение")
@@ -72,9 +80,10 @@ def add_commands(
     for name, description in (
         ("catalog", "показать каталог источников"),
         ("list", "показать установленные источники"),
-        ("import", "проверить и импортировать локальный архив или XML JMdict"),
+        ("import", "проверить и импортировать архив, XML JMdict или частотный TSV"),
         ("install", "скачать и установить источник из каталога"),
         ("verify", "проверить исходный файл или установленный словарь"),
+        ("frequency", "найти частотные наблюдения по корпусам"),
         ("lookup", "найти акценты по написанию и чтению"),
         ("check-updates", "проверить наличие новых публикаций"),
         ("update", "применить проверенную публикацию"),
@@ -110,11 +119,24 @@ def add_commands(
             command.add_argument("--semantics", required=True, choices=("legacy", "current"))
         elif action != "list":
             command.add_argument("term", metavar="НАПИСАНИЕ")
-            command.add_argument("reading", metavar="ЧТЕНИЕ")
-        if action in {"add", "edit", "preview"}:
+            command.add_argument("reading", metavar="ЧТЕНИЕ", nargs="?", default="")
+            command.add_argument("--unit", choices=("word", "expression"), default="word")
             command.add_argument(
+                "--pos", help="часть речи; для edit/remove — часть речи исходной записи"
+            )
+            command.add_argument(
+                "--sublemma",
+                help="подтип леммы; для edit/remove — подтип исходной записи",
+            )
+        if action in {"add", "edit", "preview"}:
+            score = command.add_mutually_exclusive_group()
+            score.add_argument("--frequency", type=int)
+            accent = command.add_mutually_exclusive_group()
+            if action == "edit":
+                score.add_argument("--clear-frequency", action="store_true")
+                accent.add_argument("--clear-accent", action="store_true")
+            accent.add_argument(
                 "--position",
-                required=True,
                 action="append",
                 metavar="H/L",
                 help="тон каждой моры, с дополнительным следующим тоном, или позиция падения",
@@ -122,6 +144,14 @@ def add_commands(
         if action == "edit":
             command.add_argument("--term", dest="new_term", metavar="НАПИСАНИЕ")
             command.add_argument("--reading", dest="new_reading", metavar="ЧТЕНИЕ")
+            pos = command.add_mutually_exclusive_group()
+            pos.add_argument("--new-pos", dest="new_pos", metavar="ЧАСТЬ_РЕЧИ")
+            pos.add_argument("--clear-pos", action="store_true", help="удалить часть речи")
+            sublemma = command.add_mutually_exclusive_group()
+            sublemma.add_argument("--new-sublemma", dest="new_sublemma", metavar="ПОДТИП")
+            sublemma.add_argument(
+                "--clear-sublemma", action="store_true", help="удалить подтип леммы"
+            )
 
 
 def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict[str, Any]]:
@@ -150,6 +180,13 @@ def run(args: argparse.Namespace, config: DictionariesConfig) -> tuple[int, dict
                         "archive": _public(service.verify_archive(args.archive)),
                     }
                 return 0, {"valid": True, "installation": _public(service.verify(args.id))}
+            case "frequency":
+                results = service.lookup_frequency(args.term, unit=args.unit)
+                return 0, {
+                    "term": args.term,
+                    "unit": args.unit,
+                    "results": [_public(item) for item in results],
+                }
             case "lookup":
                 found = service.lookup(args.term, args.reading)
                 code = {
@@ -201,37 +238,104 @@ def _user_command(
         return 0, {"status": "identified", "sha256": args.sha256, "semantics": args.semantics}
     previous = None
     if action in {"edit", "remove"}:
-        key = term_key(args.term), reading_key(args.reading)
-        previous = next((item for item in service.user_entries() if item.key == key), None)
+        previous = _previous_entry(args, service)
         if previous is None:
             return EXIT_NOT_FOUND, {"status": "not_found"}
         if action == "remove":
             service.remove_user_entry(previous)
             return 0, {"status": "removed", "entry": asdict(previous)}
-    positions = tuple(
-        int(item) if re.fullmatch(r"\d{1,9}", item, re.ASCII) else item for item in args.position
-    )
+    draft = _user_draft(args, previous)
     if action == "preview":
-        from anki_toolkit.dictionaries import DictionaryError, ErrorKind
-        from anki_toolkit.dictionaries.user import validated
-        from anki_toolkit.modules.pitch_accent import interpret, segment_morae
-
-        try:
-            draft = validated(args.term, args.reading, positions)
-        except ValueError as error:
-            raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
-        morae = segment_morae(normalize_kana_width(draft.reading))
-        return 0, {
-            "morae": [asdict(mora) for mora in morae],
-            "contours": [asdict(interpret(item, len(morae))) for item in draft.positions],
-        }
-    entry = service.save_user_entry(
-        args.new_term if action == "edit" and args.new_term is not None else args.term,
-        args.new_reading if action == "edit" and args.new_reading is not None else args.reading,
-        positions,
-        previous=previous,
-    )
+        return 0, _user_preview(draft)
+    entry = service.save_user_entries((draft,), previous=previous)[0]
     return 0, {"status": "saved", "entry": asdict(entry)}
+
+
+def _previous_entry(args: argparse.Namespace, service: "DictionaryService") -> "UserEntry | None":
+    from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+    from anki_toolkit.dictionaries.user import UserEntry
+
+    key = UserEntry(args.term, args.reading, (), None, args.unit, args.pos, args.sublemma).key
+    candidates = [item for item in service.user_entries() if item.key == key]
+    if args.pos is not None:
+        exact = [item for item in candidates if item.pos == args.pos]
+        if exact:
+            candidates = exact
+    if len(candidates) > 1:
+        raise DictionaryError(
+            ErrorKind.CONFLICT, "Найдено несколько личных записей; уточните часть речи."
+        )
+    return candidates[0] if candidates else None
+
+
+def _user_draft(args: argparse.Namespace, previous: "UserEntry | None") -> "UserEntry":
+    from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+    from anki_toolkit.dictionaries.user import validated
+
+    term, reading, positions, frequency = _draft_values(args, previous)
+    clear_refinements = args.user_command == "edit" and frequency is None
+    pos, sublemma = _draft_refinements(args, previous)
+    if clear_refinements:
+        if args.user_command == "edit" and (
+            args.new_pos is not None or args.new_sublemma is not None
+        ):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Уточнения требуют частотности.")
+        pos = sublemma = None
+    try:
+        return validated(
+            term,
+            reading,
+            positions,
+            frequency,
+            args.unit,
+            pos,
+            sublemma,
+        )
+    except ValueError as error:
+        raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+
+
+def _draft_refinements(
+    args: argparse.Namespace, previous: "UserEntry | None"
+) -> tuple[str | None, str | None]:
+    if previous is None:
+        return args.pos, args.sublemma
+    pos = previous.pos if args.new_pos is None else args.new_pos
+    sublemma = previous.sublemma if args.new_sublemma is None else args.new_sublemma
+    if args.clear_pos:
+        pos = None
+    if args.clear_sublemma:
+        sublemma = None
+    return pos, sublemma
+
+
+def _draft_values(
+    args: argparse.Namespace, previous: "UserEntry | None"
+) -> tuple[str, str, tuple[int | str, ...], int | None]:
+    positions = tuple(
+        int(item) if re.fullmatch(r"\d{1,9}", item, re.ASCII) else item
+        for item in (args.position or [])
+    )
+    frequency = args.frequency
+    if previous:
+        if not positions and not args.clear_accent:
+            positions = previous.positions
+        if frequency is None and not args.clear_frequency:
+            frequency = previous.frequency
+    term = args.new_term if previous and args.new_term is not None else args.term
+    reading = args.new_reading if previous and args.new_reading is not None else args.reading
+    return term, reading, positions, frequency
+
+
+def _user_preview(draft: "UserEntry") -> dict[str, Any]:
+    from anki_toolkit.modules.pitch_accent import interpret, segment_morae
+
+    morae = segment_morae(normalize_kana_width(draft.reading)) if draft.positions else ()
+    return {
+        "entry": asdict(draft),
+        "morae": [asdict(mora) for mora in morae],
+        "contours": [asdict(interpret(item, len(morae))) for item in draft.positions],
+    }
 
 
 def error_code(kind: str | None) -> int:

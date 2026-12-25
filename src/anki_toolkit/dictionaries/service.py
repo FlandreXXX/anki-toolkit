@@ -3,8 +3,8 @@
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass, replace
+from contextlib import ExitStack, closing, contextmanager, nullcontext
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
@@ -14,9 +14,10 @@ from tempfile import TemporaryFile
 from typing import IO, Any, Literal, Protocol
 from uuid import uuid4
 
+from anki_toolkit.core.errors import Message
 from anki_toolkit.core.text import term_key
 
-from . import jmdict, storage, user
+from . import frequency, jmdict, storage, user
 from .archive import (
     CHUNK,
     MAX_ARCHIVE,
@@ -70,9 +71,13 @@ _SHA = re.compile(r"[a-fA-F0-9]{64}")
 _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
 _HAS_SOURCES_SQL = "SELECT 1 FROM main.sources LIMIT 1"
+_REBUILD_REQUIRED = "Требуется перестроить поисковый индекс."
 _CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
+_FREQUENCY_IDS = {*frequency.CORPORA}
+_RESERVED_IDS = {*_CATALOG, user.SOURCE.id, *_FREQUENCY_IDS}
+_TATOEBA_ID = "tatoeba-jpn"
 
-type _Record = Record | LexicalEntry
+type _Record = Record | LexicalEntry | frequency.FrequencyRecord
 
 
 class _Archive(Protocol):
@@ -89,6 +94,24 @@ class _Archive(Protocol):
     ) -> ArchiveReport: ...
 
 
+def _header(stream: IO[bytes]) -> bytes:
+    stream.seek(0)
+    header = b""
+    chunk = stream.read(CHUNK).removeprefix(b"\xef\xbb\xbf")
+    while chunk and not (header := chunk.lstrip()):
+        chunk = stream.read(CHUNK)
+    stream.seek(0)
+    return header
+
+
+def _confirmed_origin(decision: bool | Callable[[], bool]) -> bool:
+    if not callable(decision):
+        return decision
+    if not decision():
+        raise DictionaryError(ErrorKind.CANCELLED, "Импорт словаря отменён.")
+    return True
+
+
 @contextmanager
 def _open_source(
     stream: IO[bytes],
@@ -96,16 +119,20 @@ def _open_source(
     format: SourceFormat | None = None,
     *,
     user_contours: user.ContourSemantics | None = None,
+    confirm_tatoeba: bool | Callable[[], bool] = False,
 ) -> Iterator[_Archive]:
     stream.seek(0)
     header = b""
     if format is None:
-        chunk = stream.read(CHUNK).removeprefix(b"\xef\xbb\xbf")
-        while chunk and not (header := chunk.lstrip()):
-            chunk = stream.read(CHUNK)
-    stream.seek(0)
+        header = _header(stream)
     if format == "user":
         yield user.UserArchive(stream, operation, user_contours or "unknown")
+    elif format == "ninjal" or header.startswith(b"rank\t"):
+        yield frequency.FrequencyArchive(stream, operation, False)
+    elif format == "tatoeba" or re.match(rb"\d+\tjpn\t", header):
+        yield frequency.FrequencyArchive(
+            stream, operation, True, confirmed_tatoeba=_confirmed_origin(confirm_tatoeba)
+        )
     elif format == "jmdict" or (format is None and header.startswith((b"<", b"\x1f\x8b"))):
         yield jmdict.JMdictArchive(stream, operation)
     else:
@@ -143,12 +170,16 @@ def _consistent(source: Source, index: ArchiveIndex) -> None:
     """Сверить сохранённый источник с исходными данными."""
     if source.title != index.title or source.format != index.format:
         raise _mismatch("Название или формат источника расходятся с исходными данными.")
+    if source.format in ("ninjal", "tatoeba"):
+        if all(source != corpus.source for corpus in frequency.CORPORA.values()):
+            raise _mismatch("Метаданные корпуса расходятся с источником.")
+        return
     if source.format == "jmdict":
         if source != _lexical_source(source.id):
             raise _mismatch("Метаданные источника расходятся с описанием JMdict.")
         return
     if source.format == "user":
-        if source != user.SOURCE:
+        if source not in (user.SOURCE, user.LEGACY_SOURCE):
             raise _mismatch("Метаданные пользовательского словаря расходятся с источником.")
         return
     if source.channel == "github_release" or source.id == _KANJIUM.id:
@@ -191,10 +222,38 @@ def _lexical_source(source_id: str) -> Source:
     return replace(jmdict.CATALOG, id=_id(source_id), channel="local", index_url=None)
 
 
-def _source(archive: _Archive, source_id: str | None) -> Source:
+def _check_reserved(source_id: str, *, allow_legacy: bool) -> None:
+    if source_id in _RESERVED_IDS and not (allow_legacy and source_id in _FREQUENCY_IDS):
+        raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
+
+
+def _frequency_source(archive: frequency.FrequencyArchive, source_id: str | None) -> Source:
+    if archive.source is None:
+        raise DictionaryError(
+            ErrorKind.INVALID_INPUT,
+            "Подтвердите происхождение: укажите ID tatoeba-jpn для японской выгрузки Tatoeba.",
+        )
+    if source_id is not None and source_id != archive.source.id:
+        raise DictionaryError(
+            ErrorKind.INVALID_INPUT,
+            Message(
+                "Импорт отклонён. Выбран источник «{selected}», а файл содержит данные "
+                "«{actual}». Выберите файл нужного корпуса или смените источник.",
+                {"selected": source_id, "actual": archive.source.id},
+            ),
+        )
+    return archive.source
+
+
+def _source(archive: _Archive, source_id: str | None, *, allow_reserved: bool = False) -> Source:
     index = archive.index
+    if isinstance(archive, frequency.FrequencyArchive):
+        return _frequency_source(archive, source_id)
     if index.format == "jmdict":
-        return _lexical_source(jmdict.CATALOG.id if source_id is None else source_id)
+        resolved = jmdict.CATALOG.id if source_id is None else source_id
+        if resolved != jmdict.CATALOG.id:
+            _check_reserved(resolved, allow_legacy=allow_reserved)
+        return _lexical_source(resolved)
     _channel(index)
     if source_id in {None, _KANJIUM.id} and archive.digest == _KANJIUM_INITIAL[2]:
         return _KANJIUM
@@ -205,8 +264,7 @@ def _source(archive: _Archive, source_id: str | None) -> Source:
             if index_url is not None
             else "local-" + archive.digest[:32]
         )
-    if _id(source_id) in {*_CATALOG, user.SOURCE.id}:
-        raise DictionaryError(ErrorKind.CONFLICT, "ID источника зарезервирован.", source_id)
+    _check_reserved(_id(source_id), allow_legacy=allow_reserved)
     return Source(
         source_id,
         index.title,
@@ -247,12 +305,16 @@ class _IndexComparison:
         rows: sqlite3.Cursor,
         source_id: str,
         pitch_keys: Callable[[str, str], tuple[str, str]],
+        *,
+        frequency_keys: sqlite3.Cursor | None = None,
     ) -> None:
         self.rows = rows
         self.source_id = source_id
         self.pitch_keys = pitch_keys
+        self.frequency_keys = frequency_keys
         self.ordinal = 0
         self.pending: tuple[Any, ...] | None = None
+        self.pending_key: tuple[Any, ...] | None = None
 
     def next_row(self) -> tuple[Any, ...] | None:
         if self.pending is not None:
@@ -261,8 +323,29 @@ class _IndexComparison:
         row = next(self.rows, None)
         return tuple(row) if row is not None else None
 
+    def next_key_row(self) -> tuple[Any, ...] | None:
+        if self.frequency_keys is None:
+            return None
+        if self.pending_key is not None:
+            row, self.pending_key = self.pending_key, None
+            return row
+        row = next(self.frequency_keys, None)
+        return tuple(row) if row is not None else None
+
+    def _compare_frequency(self, record: frequency.FrequencyRecord) -> bool:
+        keys = []
+        while (row := self.next_key_row()) is not None and row[0] == self.ordinal:
+            keys.append(row[1])
+        self.pending_key = row
+        return self.next_row() == (self.ordinal, record.document) and tuple(keys) == record.keys
+
+    def has_extra(self) -> bool:
+        return self.next_row() is not None or self.next_key_row() is not None
+
     def compare(self, record: _Record) -> None:
-        if isinstance(record, dict):
+        if isinstance(record, frequency.FrequencyRecord):
+            matches = self._compare_frequency(record)
+        elif isinstance(record, dict):
             document = storage.json_text(record)
             expected = tuple(
                 (self.ordinal, document, key, 1) for key in sorted(spelling_keys(record))
@@ -289,6 +372,167 @@ class _IndexComparison:
         self.ordinal += 1
 
 
+def _observations(
+    db: sqlite3.Connection,
+    corpus: frequency.Corpus,
+    item: Installation | None,
+    key: str,
+    expression: bool,
+    summary: tuple[tuple[str, int], ...] | None = None,
+) -> frequency.FrequencyResult:
+    if item is None:
+        return frequency.FrequencyResult(corpus, "unavailable")
+    archive = item.archive
+    _consistent(item.source, archive.index)
+    entries = ()
+    status: frequency.Status = "unsupported_unit"
+    source_id = item.source.id
+    if expression and corpus.unit == "substring" and len(key) >= 2:
+        sentences = storage.frequency_documents(db, source_id, key[:2])
+        entries = (frequency.expression(key, sentences, archive.statistics.records_imported),)
+        status = "match"
+    elif not expression and corpus.unit == "UniDic-SUW":
+        groups = summary
+        if groups is None:
+            document = next(storage.frequency_documents(db, source_id, ""), None)
+            if document is None:
+                raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
+            groups = frequency.parse_summary(document)
+        entries = tuple(
+            frequency.lemmas(
+                storage.frequency_documents(db, source_id, key),
+                groups,
+            )
+        )
+        status = "match" if entries else "not_listed"
+    return frequency.FrequencyResult(
+        corpus, status, archive.index.revision, archive.sha256, entries
+    )
+
+
+def _unconfirmed_tatoeba(installation: Installation) -> bool:
+    return (
+        installation.source.id == _TATOEBA_ID
+        and installation.source.format == "tatoeba"
+        and not installation.origin_confirmed
+    )
+
+
+def _require_confirmed(installation: Installation) -> None:
+    if not _unconfirmed_tatoeba(installation):
+        return
+    raise DictionaryError(
+        ErrorKind.METADATA_MISMATCH,
+        "Происхождение Tatoeba не подтверждено. Импортируйте снимок заново с ID tatoeba-jpn.",
+        installation.source.id,
+    )
+
+
+def _usable_frequency(installation: Installation) -> bool:
+    return installation.source.format in ("ninjal", "tatoeba") and not _unconfirmed_tatoeba(
+        installation
+    )
+
+
+@dataclass(slots=True)
+class FrequencySnapshot:
+    _db: sqlite3.Connection | None
+    sources: dict[str, Installation]
+    _stack: ExitStack | None = None
+    personal: tuple[user.UserEntry, ...] = ()
+    _summaries: dict[str, tuple[tuple[str, int], ...] | None] = field(default_factory=dict)
+
+    _closed: bool = False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._stack is not None:
+            self._stack.close()
+            self._stack = None
+
+    def check_active(self) -> None:
+        if self._closed:
+            raise DictionaryError(ErrorKind.CONFLICT, "Снимок словарей уже закрыт.")
+
+    def generations(self) -> dict[str, str]:
+        self.check_active()
+        if self._db is None:
+            return {}
+        return {
+            s.installation.source.id: s.token
+            for s in storage.installations(self._db)
+            if s.installation.source.id in self.sources
+        }
+
+    def words(self, term: str) -> Iterator[frequency.FrequencyResult]:
+        self.check_active()
+        for name, corpus in frequency.CORPORA.items():
+            self.check_active()
+            if corpus.unit != "UniDic-SUW":
+                continue
+            item = self.sources.get(name)
+            if self._db is None or item is None or not _usable_frequency(item):
+                yield frequency.FrequencyResult(corpus, "unavailable")
+                continue
+            if name not in self._summaries:
+                document = next(storage.frequency_documents(self._db, name, ""), None)
+                self._summaries[name] = (
+                    None if document is None else frequency.parse_summary(document)
+                )
+            summary = self._summaries[name]
+            if summary is None:
+                raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
+            yield _observations(
+                self._db,
+                corpus,
+                item,
+                term_key(term),
+                False,
+                summary,
+            )
+        self.check_active()
+
+    @property
+    def has_jmdict(self) -> bool:
+        self.check_active()
+        return any(i.source.format == "jmdict" for i in self.sources.values())
+
+    def lexical(self, term: str) -> Iterator[LexicalEntry]:
+        self.check_active()
+        if self._db is not None and self.has_jmdict:
+            matches = storage.lexical_matches(self._db, term_key(term))
+            while True:
+                self.check_active()
+                try:
+                    _, entry = next(matches)
+                except StopIteration:
+                    return
+                yield entry
+
+    def sentences(self) -> Iterator[str]:
+        self.check_active()
+        item = self.sources.get(_TATOEBA_ID)
+        if self._db is None or item is None or not _usable_frequency(item):
+            return
+        _consistent(item.source, item.archive.index)
+        count = 0
+        rows = storage.frequency_rows(self._db, _TATOEBA_ID)
+        while True:
+            self.check_active()
+            row = next(rows, None)
+            if row is None:
+                break
+            _ordinal, text = row
+            if not isinstance(text, str) or not usable_text(text):
+                raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Повреждено предложение.")
+            count += 1
+            yield text
+        if count != item.archive.statistics.records_imported:
+            raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Неполный индекс предложений.")
+
+
 class DictionaryService:
     """Локальный сервис, не открывающий хранилище и сеть при создании."""
 
@@ -298,7 +542,7 @@ class DictionaryService:
 
     @staticmethod
     def catalog() -> tuple[Source, ...]:
-        return tuple(_CATALOG.values())
+        return (*_CATALOG.values(), *(c.source for c in frequency.CORPORA.values()))
 
     def list(self) -> tuple[Installation, ...]:
         with self._storage.connect() as db:
@@ -370,13 +614,23 @@ class DictionaryService:
         source_id: str | None = None,
         replace_existing: bool = False,
         confirm_replace: Callable[[str], bool] | None = None,
+        confirm_origin: Callable[[], bool] | None = None,
         operation: Operation = _DEFAULT_OPERATION,
     ) -> ImportResult:
         # Токены снимаются до чтения ZIP: при автоматическом ID он станет известен только
         # после разбора index.json, и поздний снимок узаконил бы конкурентную публикацию.
         expected = self._tokens()
-        with stage_file(path, operation) as stream, _open_source(stream, operation) as archive:
-            source = _source(archive, source_id)
+        with (
+            stage_file(path, operation) as stream,
+            _open_source(
+                stream,
+                operation,
+                confirm_tatoeba=confirm_origin
+                if source_id is None and confirm_origin is not None
+                else source_id == _TATOEBA_ID,
+            ) as archive,
+        ):
+            source = _source(archive, source_id, allow_reserved=source_id in expected)
             if source.id in expected and confirm_replace is not None:
                 if not confirm_replace(source.id):
                     raise DictionaryError(ErrorKind.CANCELLED, "Импорт словаря отменён.")
@@ -390,6 +644,86 @@ class DictionaryService:
                 allow_change=replace_existing,
                 operation=operation,
             )
+
+    @contextmanager
+    def frequency_snapshot(self) -> Iterator[FrequencySnapshot]:
+        with ExitStack() as stack:
+            try:
+                view = stack.enter_context(self.pitch_snapshot())
+            except DictionaryError as error:
+                if error.kind != ErrorKind.STORAGE_MISSING:
+                    raise
+                empty = FrequencySnapshot(None, {})
+                try:
+                    yield empty
+                finally:
+                    empty.close()
+                return
+            items = {
+                i.installation.source.id: i.installation
+                for i in storage.installations(view._db)
+                if i.installation.source.format in ("jmdict", "ninjal", "tatoeba")
+            }
+            personal = ()
+            current = storage.find(view._db, user.SOURCE.id)
+            if current is not None:
+                with self._verified_archive(view._db, current, _DEFAULT_OPERATION) as archive:
+                    if not isinstance(archive, user.UserArchive):
+                        raise DictionaryError(
+                            ErrorKind.CONFLICT, "ID user занят другим источником."
+                        )
+                    self._match_report(current, archive.scan())
+                    personal = tuple(e for e in archive.entries if e.frequency is not None)
+                    items[user.SOURCE.id] = current.installation
+            snapshot = FrequencySnapshot(view._db, items, stack.pop_all(), personal)
+            try:
+                yield snapshot
+            finally:
+                snapshot.close()
+
+    def lookup_frequency(
+        self, term: str, *, unit: Literal["word", "expression"] = "word"
+    ) -> tuple[frequency.FrequencyResult, ...]:
+        if not usable_text(term) or unit not in ("word", "expression"):
+            raise DictionaryError(ErrorKind.INVALID_INPUT, "Укажите текст и единицу поиска.")
+        key = term_key(term)
+        try:
+            with self._storage.connect() as db:
+                index = self._storage.attach(db)
+                with storage.transaction(db, index=index):
+                    storage.check_markers(db)
+                    installed = {
+                        i.installation.source.id: i.installation
+                        for i in storage.installations(db)
+                        if _usable_frequency(i.installation)
+                    }
+                    return tuple(
+                        _observations(db, corpus, installed.get(name), key, unit == "expression")
+                        for name, corpus in frequency.CORPORA.items()
+                    )
+        except DictionaryError as error:
+            if error.kind != ErrorKind.STORAGE_MISSING:
+                raise
+            return tuple(
+                frequency.FrequencyResult(c, "unavailable") for c in frequency.CORPORA.values()
+            )
+
+    def frequency_generations(self) -> dict[str, str]:
+        try:
+            with self._storage.connect() as db:
+                installed = {
+                    item.installation.source.id: item.token
+                    for item in storage.installations(db)
+                    if item.installation.source.format in ("jmdict", "ninjal", "tatoeba")
+                }
+                current = storage.find(db, user.SOURCE.id)
+                if current is not None:
+                    installed[user.SOURCE.id] = current.token
+                return installed
+        except DictionaryError as error:
+            if error.kind == ErrorKind.STORAGE_MISSING:
+                return {}
+            raise
 
     def _tokens(self) -> dict[str, str]:
         try:
@@ -425,6 +759,8 @@ class DictionaryService:
     ) -> ImportResult:
         operation.check()
         with self._storage.connect(create=True) as db, self._index_for_publish(db):
+            if isinstance(archive, frequency.FrequencyArchive):
+                storage.activate_frequency_index(db)
             current = storage.find(db, source.id)
             if (current.token if current else None) != expected:
                 raise DictionaryError(
@@ -452,6 +788,7 @@ class DictionaryService:
                 datetime.now(UTC).isoformat(),
                 priority,
                 "installed",
+                origin_confirmed=source.id == _TATOEBA_ID and source.format == "tatoeba",
             )
             storage.save(db, current, token, installation, stream, operation)
             operation.check()
@@ -472,17 +809,23 @@ class DictionaryService:
             raise DictionaryError(
                 ErrorKind.CONFLICT, "ID уже занят источником другого формата.", source.id
             )
+        legacy_tatoeba = _unconfirmed_tatoeba(current.installation)
         if (
             old.archive.sha256 == digest
             and old.publication == publication
             and current.user_contours in (None, "current")
         ):
+            if legacy_tatoeba:
+                return None
             try:
                 return self._unchanged(db, current, operation)
             except DictionaryError as error:
-                # Повреждённая сохранённая копия не выдаётся за unchanged: без
-                # --replace это отказ, с ним исходный ZIP восстанавливает копию.
-                if error.kind != ErrorKind.ARCHIVE_CORRUPT or not allow_change:
+                # Отсутствующая или повреждённая сохранённая копия не выдаётся за
+                # unchanged: без --replace это отказ, с ним исходный ZIP восстанавливает копию.
+                if (
+                    error.kind not in (ErrorKind.ARCHIVE_CORRUPT, ErrorKind.ARCHIVE_MISSING)
+                    or not allow_change
+                ):
                     raise
         elif not allow_change:
             raise DictionaryError(
@@ -496,9 +839,7 @@ class DictionaryService:
         self, db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> ImportResult:
         if storage.markers(db).get(current.installation.source.id) != current.token:
-            raise DictionaryError(
-                ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
-            )
+            raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
         with self._verified_archive(db, current, operation):
             return ImportResult("unchanged", current.installation)
 
@@ -546,10 +887,14 @@ class DictionaryService:
         operation: Operation,
         phase: Literal["import", "rebuild"],
     ) -> ArchiveReport:
+        if isinstance(archive, frequency.FrequencyArchive):
+            storage.activate_frequency_index(db)
         writer = storage.IndexWriter(db, source_id, token)
 
         def consume(record: _Record) -> None:
-            if isinstance(record, dict):
+            if isinstance(record, frequency.FrequencyRecord):
+                writer.add_frequency(record.document, record.keys)
+            elif isinstance(record, dict):
                 writer.add_lexical(record)
             else:
                 writer.add(record)
@@ -586,8 +931,8 @@ class DictionaryService:
     @contextmanager
     def pitch_snapshot(self, *, timeout: float = storage.BUSY_TIMEOUT) -> Iterator[PitchSnapshot]:
         """Связать поколение и все поиски запроса с одной читающей транзакцией."""
-        state = self._storage.file_state(storage.ARCHIVES_NAME)
         with self._storage.connect(timeout=timeout) as db:
+            state = self._storage.file_state(storage.ARCHIVES_NAME)
             index = storage.index_name(db)
             index_state = self._storage.file_state(index)
             has_sources = db.execute(_HAS_SOURCES_SQL).fetchone() is not None
@@ -671,7 +1016,11 @@ class DictionaryService:
         *,
         previous: user.UserEntry | None = None,
     ) -> user.UserEntry:
-        draft = user.UserEntry(term, reading, positions)
+        draft = (
+            replace(previous, term=term, reading=reading, positions=positions)
+            if previous
+            else user.UserEntry(term, reading, positions)
+        )
         return self.save_user_entries((draft,), previous=previous)[0]
 
     def save_user_entries(
@@ -680,7 +1029,8 @@ class DictionaryService:
         *,
         previous: user.UserEntry | None = None,
         expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None = None,
-        replacements: frozenset[tuple[str, str]] = frozenset(),
+        replacements: frozenset[tuple[str, ...]] = frozenset(),
+        allow_legacy_duplicates: bool = False,
     ) -> tuple[user.UserEntry, ...]:
         """Сохранить набор записей одной публикацией; при правке заменить одну пару."""
         additions = _validated_drafts(drafts)
@@ -691,20 +1041,15 @@ class DictionaryService:
         current, entries = self.user_entries_snapshot()
         if expected is not None and (current, entries) != expected:
             raise DictionaryError(ErrorKind.CONFLICT, "Снимок изменился.")
-        indexed = {item.key: item for item in entries}
-        if replacements and (expected is None or previous is not None):
-            raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
-        if not replacements <= indexed.keys() & {item.key for item in additions}:
-            raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
-        for key in replacements:
-            del indexed[key]
-        if previous is not None and indexed.pop(previous.key, None) != previous:
-            raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
-        for entry in additions:
-            if entry.key in indexed:
-                raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
-            indexed[entry.key] = entry
-        self._save_user_entries(current, tuple(indexed.values()))
+        merged = _merge_user_entries(
+            entries,
+            additions,
+            previous,
+            replacements,
+            expected,
+            allow_legacy_duplicates=allow_legacy_duplicates,
+        )
+        self._save_user_entries(current, tuple(merged))
         return additions
 
     def remove_user_entry(self, entry: user.UserEntry) -> None:
@@ -716,12 +1061,14 @@ class DictionaryService:
     def _save_user_entries(
         self, current: storage.Stored | None, entries: tuple[user.UserEntry, ...]
     ) -> None:
-        with BytesIO(storage.json_text([asdict(item) for item in entries]).encode("utf-8")) as raw:
+        document = user.archive_document(entries)
+        source = user.LEGACY_SOURCE if isinstance(document, list) else user.SOURCE
+        with BytesIO(storage.json_text(document).encode("utf-8")) as raw:
             archive = user.UserArchive(raw, _DEFAULT_OPERATION, "current")
             self._publish(
                 raw,
                 archive,
-                user.SOURCE,
+                source,
                 current.token if current else None,
                 publication=None,
                 allow_change=True,
@@ -749,6 +1096,7 @@ class DictionaryService:
                     except sqlite3.Error as error:
                         raise storage.failure(error) from error
                     db.execute("DELETE FROM main.sources WHERE id = ?", (source_id,))
+                    storage.downgrade_frequency_index(db)
                     return current.installation
             except DictionaryError as error:
                 if error.kind not in _INDEX_FAILURES | {ErrorKind.STORAGE_UNAVAILABLE}:
@@ -778,11 +1126,16 @@ class DictionaryService:
         db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> Iterator[_Archive]:
         expected = current.installation.archive
+        _require_confirmed(current.installation)
         try:
             with (
                 storage.archive_copy(db, current, operation) as stream,
                 _open_source(
-                    stream, operation, expected.index.format, user_contours=current.user_contours
+                    stream,
+                    operation,
+                    expected.index.format,
+                    user_contours=current.user_contours,
+                    confirm_tatoeba=current.installation.origin_confirmed,
                 ) as archive,
             ):
                 if archive.digest != expected.sha256:
@@ -809,25 +1162,34 @@ class DictionaryService:
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
                 current = storage.require(db, source_id)
+                _require_confirmed(current.installation)
                 storage.verify_index(db, current)
                 version = storage.index_version(db)
                 lexical = current.installation.source.format == "jmdict"
-                if lexical and version == 1:
-                    raise DictionaryError(
-                        ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
-                    )
+                corpus = current.installation.source.format in ("ninjal", "tatoeba")
+                if (lexical and version == 1) or (corpus and version < 4):
+                    raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
                 pitch_keys = storage.legacy_keys if version == 1 else storage.keys
-                cursor = (
-                    storage.lexical_rows(db, source_id)
-                    if lexical
-                    else storage.pitch_rows(db, source_id)
-                )
-                with closing(cursor) as rows:
-                    comparison = _IndexComparison(rows, source_id, pitch_keys)
+                if corpus:
+                    cursor = storage.frequency_rows(db, source_id)
+                    key_cursor: sqlite3.Cursor | None = storage.frequency_keys(db, source_id)
+                elif lexical:
+                    cursor = storage.lexical_rows(db, source_id)
+                    key_cursor = None
+                else:
+                    cursor = storage.pitch_rows(db, source_id)
+                    key_cursor = None
+                with (
+                    closing(cursor) as rows,
+                    closing(key_cursor) if key_cursor is not None else nullcontext(),
+                ):
+                    comparison = _IndexComparison(
+                        rows, source_id, pitch_keys, frequency_keys=key_cursor
+                    )
                     with self._verified_archive(db, current, operation) as archive:
                         operation.report(Progress("verify", 0))
                         report = archive.scan(comparison.compare, phase="verify")
-                    if comparison.next_row() is not None:
+                    if comparison.has_extra():
                         raise DictionaryError(ErrorKind.INDEX_MISMATCH, "В индексе лишние записи.")
                 self._match_report(current, report)
                 return current.installation
@@ -877,6 +1239,9 @@ class DictionaryService:
                 storage.prepare_index(db)
                 others = (row for row in storage.installations(db) if row.key != current.key)
                 for row in chain((current,), others):
+                    if row.key != current.key and _unconfirmed_tatoeba(row.installation):
+                        storage.mark_source(db, row.installation.source.id, row.token)
+                        continue
                     self._reindex(db, row, operation)
                 db.execute(
                     "UPDATE main.settings SET index_file = ? WHERE singleton = 1", (new_name,)
@@ -924,8 +1289,57 @@ class DictionaryService:
                 ErrorKind.STORAGE_UNAVAILABLE, "Не удалось сохранить ответ."
             ) from error
 
-    def install(self, source_id: str, *, operation: Operation = _DEFAULT_OPERATION) -> ImportResult:
+    def _install_corpus(
+        self,
+        source_id: str,
+        operation: Operation,
+        replace_existing: bool,
+        expected_sha256: str | None,
+    ) -> ImportResult:
+        current = self._snapshot(source_id, allow_missing=True)
+        if expected_sha256 is not None and (
+            current is None or current.installation.archive.sha256 != expected_sha256
+        ):
+            raise DictionaryError(
+                ErrorKind.CONFLICT,
+                "Установленный корпус изменился. Подтвердите замену заново.",
+                source_id,
+            )
+        if (
+            current
+            and current.installation.source.format != frequency.CORPORA[source_id].source.format
+        ):
+            raise DictionaryError(ErrorKind.CONFLICT, "ID корпуса занят другим словарём.")
+        url = frequency.DOWNLOADS[source_id][0]
+        with TemporaryFile("w+b") as compressed, TemporaryFile("w+b") as stream:
+            self._transport.fetch(url, compressed, 96 * 1024**2, operation)
+            frequency.unpack(source_id, compressed, stream, operation)
+            sentences = source_id == _TATOEBA_ID
+            archive = frequency.FrequencyArchive(
+                stream, operation, sentences, confirmed_tatoeba=sentences
+            )
+            source = _frequency_source(archive, source_id)
+            return self._publish(
+                stream,
+                archive,
+                source,
+                current.token if current else None,
+                publication=None,
+                allow_change=replace_existing,
+                operation=operation,
+            )
+
+    def install(
+        self,
+        source_id: str,
+        *,
+        operation: Operation = _DEFAULT_OPERATION,
+        replace_existing: bool = False,
+        expected_sha256: str | None = None,
+    ) -> ImportResult:
         _id(source_id)
+        if source_id in frequency.CORPORA:
+            return self._install_corpus(source_id, operation, replace_existing, expected_sha256)
         if (source := _CATALOG.get(source_id)) is None:
             raise DictionaryError(
                 ErrorKind.UNKNOWN_SOURCE, "Источник отсутствует в каталоге.", source_id
@@ -1026,7 +1440,9 @@ class DictionaryService:
                     return self._publish(
                         output,
                         archive,
-                        _source(archive, source.id) if source.channel == "yomitan" else source,
+                        _source(archive, source.id, allow_reserved=current is not None)
+                        if source.channel == "yomitan"
+                        else source,
                         current.token if current else None,
                         publication=release.publication,
                         allow_change=allow_change,
@@ -1275,6 +1691,42 @@ def _github_release(source: Source, document: object) -> _Release:
 
 def _validated_drafts(drafts: Iterable[user.UserEntry]) -> tuple[user.UserEntry, ...]:
     try:
-        return tuple(user.validated(draft.term, draft.reading, draft.positions) for draft in drafts)
+        return tuple(user.validated(**asdict(draft)) for draft in drafts)
     except ValueError as error:
         raise DictionaryError(ErrorKind.INVALID_INPUT, str(error)) from error
+
+
+def _merge_user_entries(
+    entries: tuple[user.UserEntry, ...],
+    additions: tuple[user.UserEntry, ...],
+    previous: user.UserEntry | None,
+    replacements: frozenset[tuple[str, ...]],
+    expected: tuple[storage.Stored | None, tuple[user.UserEntry, ...]] | None,
+    *,
+    allow_legacy_duplicates: bool = False,
+) -> list[user.UserEntry]:
+    if replacements and (expected is None or previous is not None):
+        raise DictionaryError(ErrorKind.CONFLICT, "Для замены нужен исходный снимок.")
+    replaceable = {user.stored_key(item) for item in entries}
+    if not replacements <= replaceable:
+        raise DictionaryError(ErrorKind.CONFLICT, "Замена не соответствует снимку.")
+    merged = [item for item in entries if user.stored_key(item) not in replacements]
+    previous_key = previous.key if previous is not None else None
+    if previous is not None:
+        matches = [index for index, item in enumerate(merged) if item == previous]
+        if len(matches) != 1:
+            raise DictionaryError(ErrorKind.CONFLICT, "Редактируемая запись изменилась.")
+        del merged[matches[0]]
+    keys = {item.key for item in merged}
+    for entry in additions:
+        if entry.key in keys and not allow_legacy_duplicates and entry.key != previous_key:
+            raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
+        merged.append(entry)
+        keys.add(entry.key)
+    try:
+        user.check_accents(tuple(merged))
+    except ValueError as error:
+        raise DictionaryError(ErrorKind.CONFLICT, str(error)) from error
+    if len({user.stored_key(item) for item in merged}) != len(merged):
+        raise DictionaryError(ErrorKind.CONFLICT, "Такая пара уже есть в словаре.")
+    return merged

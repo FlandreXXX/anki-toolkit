@@ -1,9 +1,23 @@
+import { discardReviewDrafts } from './review.svelte';
 import { t } from './lib/i18n';
+import type { FrequencyAction } from './frequencyQueue';
+import type { Decision } from './resolution';
 export type Theme = 'inherit' | 'light' | 'dark';
 export type Tone = 'H' | 'L';
 export type Position = number | string;
 
+export type NoteType = { model: string; name: string; schema: string; fields: string[] };
+export type Collection = { collection: string; types: NoteType[] };
+export type Rule = Omit<NoteType, 'fields'> & { collection: string; source: string; context?: string | null; targets: string[]; prefix: string | null };
+export type Identity = { unit: 'word' | 'expression'; origin: string; lemma: string; reading: string | null; pos: string | null; sublemma: string | null };
+export type Frequency = {
+  status: string; normalized: string; unit: string; score: number | null; preliminary: number | null;
+  identity: Identity | null; candidates: Identity[]; profile: { version: string }; reference: string;
+  evidence: { source: string; status: string; count: number | null; tokens: number | null }[];
+  revisions: Record<string, [string,string]>;
+};
 export type Config = {
+  frequency: { rules: Rule[]; overwrite: boolean };
   schema_version: number;
   pitch_accent: { enabled: boolean };
   appearance: { theme: Theme };
@@ -17,7 +31,7 @@ export type Config = {
     font_scale: number;
   };
 };
-export type Entry = { term: string; reading: string; positions: Position[] };
+export type Entry = { term: string; reading: string; positions: Position[]; frequency?: number | null; unit?: string; pos?: string | null; sublemma?: string | null };
 export type Contour = { tones: Tone[]; following_tone: Tone | null };
 export type EntryView = { entry: Entry; morae: string[]; contours: Contour[] };
 export type EntryPage = {
@@ -28,7 +42,7 @@ export type Initial = {
   version: string; directory: string;
 };
 export type Diagnostic = {
-  message: string; kind: string; dictionary_kind?: string;
+  message: string; kind: string; location?: string | null; dictionary_kind?: string;
 };
 export type Variant = {
   source: string; revision: string; contour: Contour | null; diagnostic: Diagnostic | null;
@@ -43,9 +57,10 @@ export type Analysis = {
   candidates: { reading: string; decision: string }[];
 };
 export type Source = {
-  id: string; title: string; channel: string; capabilities: string[];
+  id: string; title: string; channel: string; capabilities: ('pitch' | 'readings' | 'meanings' | 'frequency')[];
   origin: string | null; license: string | null; attribution: string | null;
-  format: number | 'user' | 'jmdict'; state: string; revision: string | null;
+  format: 3 | 'user' | 'jmdict' | 'ninjal' | 'tatoeba'; state: string; revision: string | null;
+  file?: string | null; edition?: string | null;
   issue: string | null; issueMessage: string | null;
   archive: { sha256: string; size: number } | null;
 };
@@ -54,22 +69,68 @@ export type Update = {
   source_id: string; status: 'available' | 'current' | 'unsupported' | 'unknown';
   external_revision: string | null; error: Diagnostic | null;
 };
-export type Phase = 'download' | 'validate' | 'import' | 'verify' | 'rebuild';
-export type Unit = 'bytes' | 'banks' | 'records';
+export type Phase = 'download' | 'validate' | 'import' | 'verify' | 'rebuild' | 'scan' | 'fill';
+export type Unit = 'bytes' | 'banks' | 'records' | 'notes';
 export type Progress = {
   id: number; phase: Phase; completed: number; total: number | null; unit: Unit;
 };
 
 type NoArgs = Record<string, never>;
+export type BatchCountKey =
+  | 'total' | 'ready' | 'written' | 'writtenAssignments' | 'assignments' | 'replacements'
+  | 'same' | 'protected' | 'ambiguous' | 'preliminary' | 'missing' | 'empty' | 'invalid'
+  | 'error' | 'stale' | 'review' | 'kept' | 'skipped' | 'unsafe';
+export type BatchCounts = Partial<Record<BatchCountKey, number>>;
+export type BatchState = 'scanning' | 'scanned' | 'filled' | 'failed' | 'cancelled';
+export type Batch = {
+  id: string; valid: boolean; state: BatchState; counts: BatchCounts;
+};
+export type ProjectionData = { source_digest: string; fields: string[]; tags: string[] };
+export type BatchRule = {
+  collection: string; model: string; name: string; schema: string; source: string;
+  targets: string[]; prefix: string | null;
+};
+export type BatchAnalysisResult = {
+  status: string; reason?: string | null; normalized?: string; unit?: string;
+  candidates?: Identity[]; identity?: Identity | null; preliminary?: number | null;
+  score?: number | null; request?: string;
+};
+export type BatchNoteResult = {
+  id: number; rule: BatchRule; current: ProjectionData; result: BatchAnalysisResult;
+  outcome: string;
+};
+export type Conflict = {
+  id: number; category: 'ambiguous' | 'missing' | 'protected' | 'preliminary'; status: string;
+  source: string; overwrite: boolean;
+  fields: {name: string; value: string; filled: boolean}[]; prefix: string | null; tags: string[];
+  choices: {id: string; identity: Identity | null; meanings: string[]; score: number | null; preliminary: number | null}[];
+};
+export type BatchPage = Batch & {
+  revisions: Record<string, [string, string]>;
+  generations: Record<string, string>;
+  overwrite: boolean;
+  rows: BatchNoteResult[];
+};
 type Contract = {
+  reviewPage: [{id:string; after:number; category:string}, {summary:Batch; cases:Conflict[]; matched:number; jmdict:boolean; stale:number[]; next:number|null}];
+  reviewEdit: [{id:string; note:number}, null];
+  reviewApply: [{id:string; confirmed:true; actions:Decision<FrequencyAction>[]},
+    {summary:Batch; finished:Record<string,string>; state:string}];
+  scan: [NoArgs, Batch];
+  fill: [{ id: string; confirmed: true }, Batch];
+  batchPage: [{ id: string; after?: number; limit?: number }, BatchPage];
   initialize: [NoArgs, Initial];
+  noteTypes: [NoArgs, Collection];
+  morphology: [NoArgs, boolean];
+  installMorphology: [NoArgs, null];
+  frequency: [{ text: string; unit: string; reading: string | null; pos: string | null; sublemma: string | null; lemma?: string | null; exact_sublemma?: boolean }, Frequency];
   saveConfig: [{ config: Config }, Config];
   segment: [{ reading: string }, { morae: string[] }];
   claimCheck: [NoArgs, boolean];
   close: [NoArgs, null];
   openDirectory: [NoArgs, null];
   cancel: [{ id: number }, null];
-  importDecision: [{ id: number; confirmed: boolean }, null];
+  importDecision: [{ id: number; confirmed: boolean; origin: boolean }, null];
   import: [{ id?: string }, object | null];
   sources: [NoArgs, Sources];
   entries: [{ query: string; page: number; refresh: boolean }, EntryPage];
@@ -81,7 +142,7 @@ type Contract = {
   analyze: [{ query: string }, Analysis];
   priority: [{ order: string[] }, string[]];
   check: [{ id?: string }, Update[]];
-  install: [{ id: string }, object];
+  install: [{ id: string; replace?: boolean; expected?: string | null }, object];
   verify: [{ id: string }, object];
   rebuild: [{ id: string }, object];
   removeSource: [{ id: string }, object];
@@ -101,6 +162,8 @@ export class BridgeError extends Error {
 }
 
 let sequence = 0;
+let savedFrequency: string | null = null;
+export const MAX_COMMAND = 256_000;
 const pending = new Map<number, (reply: Reply) => void>();
 window.addEventListener('anki-toolkit:reply', (event) => {
   const reply = (event as CustomEvent<Reply & { id: number }>).detail;
@@ -117,14 +180,32 @@ export async function connect() {
   if (!native || !host.pycmd) throw new BridgeError({ kind: 'host_missing', message: t('connectFailed') });
 }
 
+export function requestFits(action: string, args: object): boolean {
+  const request = { id: Number.MAX_SAFE_INTEGER, action, args };
+  return ('anki-toolkit:' + JSON.stringify(request)).length <= MAX_COMMAND;
+}
+
 export function start<K extends keyof Contract>(action: K, args: Contract[K][0]) {
   const id = ++sequence;
   const result = new Promise<Contract[K][1]>((resolve, reject) => {
     const receive = (reply: Reply | null) => {
       if (!reply || !pending.delete(id)) return;
-      if (reply.ok) resolve(reply.value as Contract[K][1]);
-      else reject(new BridgeError(reply.error));
+      if (reply.ok) {
+        if (action === 'initialize') {
+          savedFrequency = JSON.stringify((reply.value as Initial).config.frequency);
+        } else if (action === 'saveConfig') {
+          savedFrequency = JSON.stringify((reply.value as Config).frequency);
+        }
+        resolve(reply.value as Contract[K][1]);
+      } else reject(new BridgeError(reply.error));
     };
+    const mutation = ['installMorphology','saveEntry','removeEntry','priority','install','verify','rebuild','removeSource','update','import'].includes(action);
+    const frequencyChanged = action === 'saveConfig'
+      && (savedFrequency === null || JSON.stringify((args as {config: Config}).config.frequency) !== savedFrequency);
+    if ((mutation || frequencyChanged) && !discardReviewDrafts(() => window.confirm(t('reviewDiscard')))) {
+      reject(new BridgeError({kind:'cancelled', message:t('cancelled')}));
+      return;
+    }
     pending.set(id, receive);
     const request = { id, action, args };
     try {

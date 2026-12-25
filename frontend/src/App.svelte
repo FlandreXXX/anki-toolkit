@@ -10,7 +10,7 @@
     Palette,
     RotateCcw,
     Search,
-    Waves,
+    Waves, Wrench,
   } from '@lucide/svelte';
   import AnalysisPanel, { type AnalysisForm } from './Analysis.svelte';
   import { AnalysisQuery } from './analysis-query.svelte';
@@ -18,6 +18,8 @@
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
   import Editor from './Editor.svelte';
+  import { closeDescription, review } from './review.svelte';
+  import Tools from './Tools.svelte';
   import Words from './Words.svelte';
   import {
     BridgeError, call, connect, message, start,
@@ -27,7 +29,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { cn, validHex } from '$lib/utils';
 
-  type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'about';
+  type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
   type SourceAction = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
 
   const pages = [
@@ -35,8 +37,10 @@
     { id: 'dictionaries', title: t('dictionaries'), icon: BookOpen },
     { id: 'words', title: t('words'), icon: Waves },
     { id: 'analysis', title: t('analysis'), icon: Search },
+    { id: 'tools', title: t('tools'), icon: Wrench },
   ] as const;
   const stages: Record<Phase, string> = {
+    scan: t('scanNotes'), fill: t('fillNotes'),
     download: t('download'), validate: t('validate'), import: t('index'),
     verify: t('verify'), rebuild: t('reindex'),
   };
@@ -49,7 +53,8 @@
   let notice = $state('');
   let saving = $state(false);
   let confirmation = $state<'close' | 'discard-settings' | 'reset' | null>(null);
-  let importReplacement = $state<{ id: number; source: string } | null>(null);
+  type ImportPrompt = { id: number; source: string; origin: boolean };
+  let importPrompt = $state<ImportPrompt | null>(null);
   let content = $state<HTMLElement>();
   let sourceData = $state<Sources | null>(null);
   let updates = $state<Record<string, Update>>({});
@@ -65,6 +70,8 @@
   let editorDirty = $state(false);
   let editorSaving = $state(false);
   let dictionaryRevision = $state(0);
+  let frequencyRevision = $state(0);
+  let savedFrequency = '';
   let sourceRequest = $state(0);
   let checkRequest = 0;
   let closing = $state(false);
@@ -96,6 +103,7 @@
         initial = value;
         config = structuredClone(value.config);
         saved = JSON.stringify(value.config);
+        savedFrequency = JSON.stringify(value.config.frequency);
         await tick();
       } catch (reason) {
         error = message(reason);
@@ -110,9 +118,9 @@
       const item = (event as CustomEvent<Progress>).detail;
       if (item.id === operation?.id) progress = item;
     }
-    function onReplacement(event: Event) {
-      const replacement = (event as CustomEvent<{ id: number; source: string }>).detail;
-      if (replacement.id === operation?.id && !closing) importReplacement = replacement;
+    function onImportPrompt(event: Event) {
+      const prompt = (event as CustomEvent<ImportPrompt>).detail;
+      if (prompt.id === operation?.id && !closing) importPrompt = prompt;
     }
     function onKeydown(event: KeyboardEvent) {
       if (event.key === 'Escape' && (event.isComposing || event.keyCode === 229)) {
@@ -123,7 +131,7 @@
     window.addEventListener('keydown', onKeydown, true);
     window.addEventListener('anki-toolkit:closeRequested', requestClose);
     window.addEventListener('anki-toolkit:progress', onProgress);
-    window.addEventListener('anki-toolkit:confirmImport', onReplacement);
+    window.addEventListener('anki-toolkit:confirmImport', onImportPrompt);
     return () => {
       window.removeEventListener('anki-toolkit:theme', onTheme);
       analysis.clear();
@@ -131,7 +139,7 @@
       window.removeEventListener('keydown', onKeydown, true);
       window.removeEventListener('anki-toolkit:closeRequested', requestClose);
       window.removeEventListener('anki-toolkit:progress', onProgress);
-      window.removeEventListener('anki-toolkit:confirmImport', onReplacement);
+      window.removeEventListener('anki-toolkit:confirmImport', onImportPrompt);
     };
   });
 
@@ -142,7 +150,7 @@
     if (focus) void tick().then(() => { if (content) { content.scrollTop = 0; content.focus(); } });
   }
 
-  async function reloadSources(automatic = false) {
+  async function reloadSources(automatic = false, keepError = false) {
     const request = ++sourceRequest;
     const check = checkRequest;
     try {
@@ -155,7 +163,7 @@
         && data.sources.some((item) => item.revision && item.channel !== 'local')
         && await call('claimCheck', {}) && canCheck()) void checkUpdates();
     } catch (reason) {
-      if (request === sourceRequest && check === checkRequest && current === 'dictionaries') error = message(reason);
+      if (request === sourceRequest && check === checkRequest && current === 'dictionaries' && !keepError) error = message(reason);
     }
   }
 
@@ -166,6 +174,11 @@
     try {
       const requested = $state.snapshot(config);
       const stored = await call('saveConfig', { config: requested });
+      const storedFrequency = JSON.stringify(stored.frequency);
+      if (storedFrequency !== savedFrequency) {
+        savedFrequency = storedFrequency;
+        frequencyRevision++;
+      }
       saved = JSON.stringify(stored);
       if (JSON.stringify(config) === JSON.stringify(requested)) config = stored;
       notice = t('saved');
@@ -181,6 +194,7 @@
     config = {
       ...$state.snapshot(initial.defaults),
       appearance: config.appearance,
+      frequency: config.frequency,
       dictionaries: { ...initial.defaults.dictionaries, data_dir: config.dictionaries.data_dir },
     };
     error = notice = '';
@@ -189,7 +203,7 @@
   function requestClose() {
     if (saving || editorSaving || closing) return;
     if (document.querySelector('[role="alertdialog"]')) return;
-    if (dirty || editorDirty || operation) confirmation = 'close';
+    if (dirty || editorDirty || operation || Object.keys(review.drafts).length) confirmation = 'close';
     else void call('close', {});
   }
 
@@ -239,7 +253,7 @@
   async function cancelOperation(id: number) {
     try {
       await call('cancel', { id });
-      if (importReplacement?.id === id) importReplacement = null;
+      if (importPrompt?.id === id) importPrompt = null;
     } catch (reason) {
       closing = false;
       error = message(reason);
@@ -248,7 +262,7 @@
 
   function finishOperation(id: number) {
     if (operation?.id !== id) return;
-    if (importReplacement?.id === id) importReplacement = null;
+    if (importPrompt?.id === id) importPrompt = null;
     operation = progress = null;
     if (closing) void call('close', {});
   }
@@ -277,15 +291,26 @@
     } catch (reason) {
       if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
       else error = message(reason);
+      finishOperation(task.id);
+      if (!closing) await reloadSources(true, true);
     } finally {
       finishOperation(task.id);
     }
   }
 
-  function sourceAction(action: SourceAction, id: string, replace = false) {
+  async function runMutation<T>(
+    label: string, task: { id: number; result: Promise<T> }, cancellable: boolean,
+    success: (value: T) => string | null = () => t('applied'),
+  ) {
+    // Любая мутация хоста сбрасывает его план до выполнения, даже при ошибке.
+    frequencyRevision++;
+    await runOperation(label, task, cancellable, success);
+  }
+
+  function sourceAction(action: SourceAction, id: string, replace = false, expected: string | null = null) {
     if (operation) return;
     if (action === 'update') {
-      void runOperation(t('updating'), start('update', { id, replace }), true, (value) => {
+      void runMutation(t('updating'), start('update', { id, replace }), true, (value) => {
         if (value.result) {
           delete updates[id];
           return t('updated');
@@ -303,7 +328,7 @@
       rebuild: [t('rebuilding'), t('rebuilt')],
       removeSource: [t('removing'), t('removed')],
     } as const;
-    void runOperation(labels[action][0], start(action, { id }), action !== 'removeSource', () => {
+    void runMutation(labels[action][0], start(action, action === 'install' && replace ? { id, replace, expected } : { id }), action !== 'removeSource', () => {
       if (action === 'removeSource' || action === 'install') delete updates[id];
       return labels[action][1];
     });
@@ -320,6 +345,7 @@
       if (current === 'dictionaries' && !closing) await reloadSources();
     } finally {
       finishOperation(task.id);
+      frequencyRevision++;
     }
   }
 
@@ -427,7 +453,7 @@
               previous={editor.previous}
               returnTo={editor.returnTo}
               onDirty={(value) => editorDirty = value}
-              onSaving={(value) => editorSaving = value}
+              onSaving={(value) => { editorSaving = value; if (!value) frequencyRevision++; }}
               onDone={(written) => written ? completeEditor(true) : leaveEditor()}
             />
           {:else if current === 'appearance'}
@@ -439,10 +465,10 @@
               checkBusy={checking !== null}
               onAction={sourceAction} onCheck={(id) => void checkUpdates(id)}
               onOrder={(order) => {
-                if (!operation) void runOperation(t('changingPriority'), start('priority', { order }), false);
+                if (!operation) void runMutation(t('changingPriority'), start('priority', { order }), false);
               }}
               onImport={(id) => {
-                if (!operation) void runOperation(t('importing'), start('import', id ? { id } : {}),
+                if (!operation) void runMutation(t('importing'), start('import', id ? { id } : {}),
                   true, (value) => {
                     if (value) { updates = {}; return t('imported'); }
                     notice = t('importCancelled');
@@ -451,11 +477,13 @@
               }}
               onWords={() => navigate('words')} />
             {#if !sourceData && error}
-              <Button variant="outline" onclick={() => void reloadSources(true)}>{t('retry')}</Button>
+              <Button variant="outline" onclick={() => { error = ''; void reloadSources(true); }}>{t('retry')}</Button>
             {/if}
           {:else if current === 'words'}
             <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
               {dictionaryRevision} busy={Boolean(operation)} onEdit={openEditor} onRemove={removeEntry} />
+          {:else if current === 'tools'}
+            <Tools bind:config {dictionaryRevision} {frequencyRevision} {dirty} {runOperation} busy={Boolean(operation)} onInstall={() => runMutation(t('morphInstall'), start('installMorphology', {}), true)} />
           {:else if current === 'analysis'}
             <AnalysisPanel bind:form={analysisForm} {contourStyle} {analysis} onEdit={openEditor} />
           {:else}
@@ -539,14 +567,12 @@
 {/if}
 
 {#if confirmation === 'close'}
-  <Confirm title={t('closeTitle')} label={t('close')}
+  <Confirm title={t('closeTitle')} label={t(operation ? 'close' : 'closeDiscard')} cancel={t('closeContinue')}
     description={operation
       ? operation.cancellable
         ? t('closePending')
         : t('closeBusy')
-      : editorDirty
-        ? t('loseEntry')
-        : t('loseChanges')} onAnswer={handleConfirmation} />
+      : closeDescription(Object.keys(review.drafts).length > 0, editorDirty, dirty)} onAnswer={handleConfirmation} />
 {:else if confirmation === 'discard-settings'}
   <Confirm title={t('discardTitle')} label={t('discard')}
     description={t('discardBody')}
@@ -555,19 +581,22 @@
   <Confirm title={t('resetTitle')} label={t('defaults')}
     description={t('resetBody')}
     onAnswer={handleConfirmation} />
-{:else if importReplacement}
-  <Confirm title={t('replaceTitle')} label={t('replace')}
-    description={t('replaceBody', { source: importReplacement.source })}
-    onAnswer={async (confirmed) => {
-      const id = importReplacement?.id;
-      if (id === undefined) return;
-      try {
-        await call('importDecision', { id, confirmed });
-        if (importReplacement?.id === id) importReplacement = null;
-      } catch (reason) {
-        if (importReplacement?.id === id) error = message(reason);
-      }
-    }} />
+{:else if importPrompt}
+  {#key importPrompt}
+    <Confirm title={importPrompt.origin ? 'Tatoeba' : t('replaceTitle')} label={t(importPrompt.origin ? 'confirmOrigin' : 'replace')}
+      description={t(importPrompt.origin ? 'tatoebaBody' : 'replaceBody', { source: importPrompt.source })}
+      onAnswer={async (confirmed) => {
+        const prompt = importPrompt;
+        if (!prompt) return;
+        const { id } = prompt;
+        try {
+          await call('importDecision', { id, confirmed, origin: prompt.origin });
+          if (importPrompt === prompt) importPrompt = null;
+        } catch (reason) {
+          if (importPrompt === prompt) error = message(reason);
+        }
+      }} />
+  {/key}
 {/if}
 
 <style>

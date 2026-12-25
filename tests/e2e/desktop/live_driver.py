@@ -47,6 +47,48 @@ def _note(step: str) -> None:
     RESULT.with_suffix(".progress").write_text(step, "utf8")
 
 
+def _memory() -> dict[str, int]:
+    if sys.platform != "win32":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    counters = Counters()
+    counters.cb = ctypes.sizeof(counters)
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi = ctypes.windll.psapi
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(Counters),
+        wintypes.DWORD,
+    ]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    process = kernel32.GetCurrentProcess()
+    if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+        return {}
+    return {
+        "working_set": counters.WorkingSetSize,
+        "peak_working_set": counters.PeakWorkingSetSize,
+        "private": counters.PrivateUsage,
+    }
+
+
 def _click_install(web, source: str) -> str:
     script = (
         "(function(){"
@@ -461,6 +503,795 @@ def _exercise(dialog, current, worker_errors: list[dict]):
     }
 
 
+def _batch_contract(dialog, snapshot):
+    col = aqt.mw.col
+    original = dialog.config.to_mapping()
+    config = dialog.config.to_mapping()
+    basic = next(m for m in col.models.all() if not m["type"] and len(m["tmpls"]) == 1)
+    reverse = next(m for m in col.models.all() if len(m["tmpls"]) == 2 and len(m["flds"]) == 2)
+    optional = next(m for m in col.models.all() if len(m["tmpls"]) == 2 and len(m["flds"]) == 3)
+    custom = col.models.copy(basic, add=False)
+    col.models.add_field(custom, col.models.new_field("頻度"))
+    col.models.add(custom)
+    context = dialog._local("noteTypes", {})
+    rules = []
+    for model, targets, prefix in (
+        (custom, [1, 2], None),
+        (reverse, [], "F"),
+        (optional, [2], None),
+    ):
+        item = next(m for m in context["types"] if m["model"] == str(model["id"]))
+        fields = item["fields"]
+        rules.append(
+            dict(
+                collection=context["collection"],
+                model=item["model"],
+                schema=item["schema"],
+                name=item["name"],
+                source=fields[0],
+                targets=[fields[i] for i in targets],
+                prefix=prefix,
+            )
+        )
+    config["frequency"] = dict(rules=rules, overwrite=True)
+    dialog._local("saveConfig", {"config": config})
+    service = dialog.model.service
+    validated = import_module("anki_toolkit.dictionaries.user").validated
+    zero = validated("学校", "", (), 0)
+    service.save_user_entries([zero])
+    notes = []
+    for model, term, target in (
+        (custom, "学校", "<br>"),
+        (reverse, "食べた", "ответ"),
+        (optional, "記憶", "ответ"),
+        (custom, "今日", ""),
+        (custom, "食べた", ""),
+        (custom, "記憶", ""),
+    ):
+        note = col.new_note(model)
+        note.fields[:2] = [term, target]
+        note.tags = ["F::1", "F::2", "F::3::4", "F::101", "контроль"]
+        col.add_note(note, col.decks.id("Проверка") if model is reverse else 1)
+        notes.append(note)
+    assert len(notes[1].card_ids()) == 2
+    before = snapshot()
+    dialog._batch(-1, "scan", {})
+    _wait_until(lambda: -1 not in dialog.jobs, 120)
+    plan = dialog.plan
+    assert snapshot() == before and plan.valid
+    assert plan.counts["ambiguous"] == plan.counts["protected"] == 1
+    assert len(plan.page()["rows"]) == 6
+    notes[-2].fields[1] = "правка"
+    col.update_note(notes[-2])
+    col.remove_notes([notes[-1].id])
+    before = snapshot()
+    dialog._batch(-2, "fill", dict(id=plan.id, confirmed=True))
+    _wait_until(lambda: -2 not in dialog.jobs, 30)
+    assert plan.counts["written"] == plan.counts["stale"] == 2
+    assert col.get_note(notes[0].id).fields[1:] == ["0", "0"]
+    assert set(col.get_note(notes[1].id).tags) == {"F::94", "F::3::4", "F::101", "контроль"}
+    assert snapshot()[1:] == before[1:]
+    col.undo()
+    assert snapshot() == before
+    for _ in range(260):
+        extra = col.new_note(custom)
+        extra.fields[0] = "学校"
+        col.add_note(extra, 1)
+    original_rows = snapshot()
+    dialog._batch(-3, "scan", {})
+    _wait_until(lambda: -3 not in dialog.jobs, 120)
+    plan = dialog.plan
+    assert plan.valid
+    update = col.update_notes
+
+    def stop_after_commit(batch):
+        changes = update(batch)
+        dialog.jobs[-4][1].set()
+        return changes
+
+    with patch.object(col, "update_notes", stop_after_commit):
+        dialog._batch(-4, "fill", dict(id=plan.id, confirmed=True))
+        _wait_until(lambda: -4 not in dialog.jobs)
+    assert plan.state == "cancelled" and plan.counts["written"] == 128
+    assert snapshot() != original_rows
+    col.undo()
+    assert snapshot() == original_rows
+
+    cloze = next(m for m in col.models.all() if m["type"] == 1)
+    custom_cloze = col.models.copy(cloze, add=False)
+    custom_cloze["name"] = "Cloze frequency"
+    col.models.add_field(custom_cloze, col.models.new_field("Word"))
+    col.models.add(custom_cloze)
+    context = dialog._local("noteTypes", {})
+    item = next(m for m in context["types"] if m["model"] == str(custom_cloze["id"]))
+    fields = item["fields"]
+    cloze_rule = dict(
+        collection=context["collection"],
+        model=item["model"],
+        schema=item["schema"],
+        name=item["name"],
+        source=fields[2],
+        targets=[fields[1]],
+        prefix="F",
+    )
+    cloze_config = dialog.config.to_mapping()
+    cloze_config["frequency"] = dict(rules=[cloze_rule], overwrite=True)
+    dialog._local("saveConfig", {"config": cloze_config})
+    cloze_notes = []
+    for text, word, extra, tags in (
+        ("A {{c1::x}} B {{c2::y}}", "学校", "старое", ["F::1"]),
+        ("C {{c1::z}} D {{c2::w}}", "学校", "старое", []),
+    ):
+        note = col.new_note(custom_cloze)
+        note[fields[0]] = text
+        note[fields[1]] = extra
+        note[fields[2]] = word
+        note.tags = tags
+        col.add_note(note, 1)
+        cloze_notes.append(note)
+    second = col.get_note(cloze_notes[1].id)
+    removed = next(card for card in second.cards() if card.ord == 1)
+    col.remove_cards_and_orphaned_notes([removed.id])
+    assert len(col.get_note(cloze_notes[1].id).cards()) == 1
+    before = snapshot()
+    dialog._batch(-5, "scan", {})
+    _wait_until(lambda: -5 not in dialog.jobs, 120)
+    plan = dialog.plan
+    assert plan.valid and plan.counts["ready"] == 1 and plan.counts["protected"] == 1
+    assert snapshot() == before
+    cards_before = (
+        col.db.all("select * from cards order by id"),
+        col.db.all("select * from revlog order by id"),
+    )
+    dialog._batch(-6, "fill", dict(id=plan.id, confirmed=True))
+    _wait_until(lambda: -6 not in dialog.jobs, 30)
+    assert plan.counts["written"] == 1
+    assert col.get_note(cloze_notes[0].id)[fields[1]] == "0"
+    assert set(col.get_note(cloze_notes[0].id).tags) == {"F::0"}
+    assert col.get_note(cloze_notes[1].id)[fields[1]] == "старое"
+    assert len(col.get_note(cloze_notes[1].id).cards()) == 1
+    assert (
+        col.db.all("select * from cards order by id"),
+        col.db.all("select * from revlog order by id"),
+    ) == cards_before
+    col.undo()
+    assert snapshot() == before
+    col.remove_notes([note.id for note in cloze_notes])
+    col.models.remove(custom_cloze["id"])
+
+    dialog._local("saveConfig", {"config": original})
+    service.remove_user_entry(zero)
+    dialog.model.invalidate_entries()
+    col.remove_notes([n.id for n in notes[:-1]])
+    col.models.remove(custom["id"])
+
+
+def _review_contract(dialog, snapshot, js, click, wait, frame):
+    col = aqt.mw.col
+    original = dialog.config.to_mapping()
+    basic = next(m for m in col.models.all() if not m["type"] and len(m["tmpls"]) == 1)
+    model = col.models.copy(basic, add=False)
+    col.models.add_field(model, col.models.new_field("頻度"))
+    col.models.add(model)
+    context = dialog._local("noteTypes", {})
+    item = next(m for m in context["types"] if m["model"] == str(model["id"]))
+    first, second, third = item["fields"]
+    config = dialog.config.to_mapping()
+    config["frequency"] = dict(
+        overwrite=False,
+        rules=[
+            dict(
+                collection=context["collection"],
+                model=item["model"],
+                schema=item["schema"],
+                name=item["name"],
+                source=first,
+                context=second,
+                targets=[third],
+                prefix="F",
+            )
+        ],
+    )
+    dialog._local("saveConfig", {"config": config})
+    notes = []
+    for term, detail, old in [
+        ("今日", "<b>Нынешние времена</b>", ""),
+        ("今日", "Сегодня", ""),
+        ("人気", "Следы присутствия", ""),
+        ("記憶", "Память", "42"),
+    ]:
+        note = col.new_note(model)
+        note.fields[:] = [term, detail, old]
+        note.tags = ["F::1::2", "контроль"]
+        col.add_note(note, 1)
+        notes.append(note)
+    before = snapshot()
+    click("[data-scan]")
+    wait("!!document.querySelector('[data-batch=scanned]')", 120)
+    assert not dialog.plan.valid and dialog.plan.counts["review"] == 4
+    click("[data-review]")
+    wait("document.querySelectorAll('[data-case]').length===4", 60)
+    assert snapshot() == before
+    frame("conflicts", "[data-resolution]")
+    initial = dialog.size()
+    dialog.resize(650, 520)
+    frame("compact-review", "[data-resolution]")
+    dialog.resize(initial)
+
+    def browser():
+        return aqt.dialogs.getInstance("Browser")
+
+    def selected():
+        current = browser()
+        return list(current.selected_cards()) if current else []
+
+    click("[data-case] [data-edit]")
+    _wait_until(
+        lambda: selected() == [notes[0].card_ids()[0]],
+        15,
+    )
+    first_browser = browser()
+    assert first_browser
+    click(f'[data-case="{notes[1].id}"] [data-edit]')
+    _wait_until(
+        lambda: browser() is first_browser and selected() == [notes[1].card_ids()[0]],
+        15,
+    )
+    first_browser.close()
+    _wait_until(lambda: browser() is None, 15)
+    selector = f'[data-case="{notes[0].id}"]'
+    radios = selector + " input[type=radio]"
+    assert not js(f"document.querySelector('{selector}').innerText.includes('Нынешние времена')")
+    assert js(f"document.querySelectorAll('{radios}').length===2")
+    values = js(
+        f"Array.from(document.querySelectorAll('{radios}'),e=>Number(e.parentNode.lastElementChild.innerText))"
+    )
+    assert min(values) < max(values)
+    js(f"document.querySelectorAll('{radios}')[{values.index(min(values))}].click()")
+    frame("chosen-review", selector)
+    frame("preliminary-review", f'[data-case="{notes[2].id}"]')
+    protected = f'[data-case="{notes[3].id}"]'
+    click(protected + " input[type=radio]")
+    frame("protected-review", protected)
+    click(protected + " input[type=checkbox]")
+    click("[data-save-decisions]")
+    frame("confirm-review", "[data-resolution]")
+    assert snapshot() == before
+    click("[data-apply]")
+    wait("document.querySelectorAll('[data-case]').length===2", 60)
+    frame("applied-review", "[data-resolution]")
+    chosen = col.get_note(notes[0].id)
+    assert chosen[third] == str(min(values)) and f"F::{min(values)}" in chosen.tags
+    assert "F::1::2" in chosen.tags and chosen[second] == notes[0][second]
+    assert not col.get_note(notes[1].id)[third]
+    assert col.get_note(notes[3].id)[third] != "42"
+    js("document.querySelectorAll('[data-skip]').forEach(e=>e.click())")
+    click("[data-save-decisions]")
+    click("[data-apply]")
+    wait("!document.querySelector('[data-case]') && !!document.querySelector('[data-back]')")
+    assert dialog.plan.counts["review"] == 0
+    frame("empty-review", "[data-resolution]")
+    assert snapshot()[1:] == before[1:]
+    click("[data-back]")
+    wait("!document.querySelector('[data-resolution]')")
+    col.undo()
+    assert snapshot() == before
+    col.remove_notes([n.id for n in notes])
+    col.models.remove(model["id"])
+    dialog._local("saveConfig", {"config": original})
+
+
+def _measure_queries(words: list[str], recurring: tuple[str, ...], size: int) -> list[str]:
+    if not words:
+        raise ValueError("Корпус BCCWJ не содержит слов для замера частотности.")
+    return [words[i % len(words)] if i % 3 else recurring[i % len(recurring)] for i in range(size)]
+
+
+def _batch_measure(dialog, rule, click, wait):
+    sizes = json.loads(os.environ.get("TOOLKIT_BATCH_SIZES", "[]"))
+    if not sizes:
+        return
+    col = aqt.mw.col
+    model = col.models.get(int(rule.model))
+    add = import_module("anki.collection").AddNoteRequest
+    module = import_module("anki_toolkit.anki.batch")
+    frequency = import_module("anki_toolkit.modules.frequency")
+    path = Path(json.loads(os.environ["TOOLKIT_CORPORA"])["bccwj-suw"])
+    with path.open(encoding="utf8") as stream:
+        next(stream)
+        words = list(dict.fromkeys(line.split("\t", 3)[2] for line in stream))
+    times = {}
+
+    def timed(fn, key):
+        def measure(*args, **kwargs):
+            start = time.monotonic()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                times[key] = times.get(key, 0) + time.monotonic() - start
+
+        return measure
+
+    beat = qt.QElapsedTimer()
+    pulse = QTimer()
+
+    def sample():
+        times["qt_ms"] = max(times.get("qt_ms", 0), beat.restart())
+
+    pulse.timeout.connect(sample)
+    for size in sizes:
+        times.clear()
+        recurring = (
+            "食べた",
+            "今日",
+            "記憶",
+            "学校",
+            "雪が降る",
+            "雨が降る",
+            "本を読む",
+            "東京に行く",
+        )
+        queries = _measure_queries(words, recurring, size)
+        for offset in range(0, size, 250):
+            requests = []
+            for term in queries[offset : offset + 250]:
+                note = col.new_note(model)
+                note[rule.source] = term
+                requests.append(add(note, 1))
+            col.add_notes(requests)
+            qt.QApplication.processEvents()
+        ids = col.db.list("select id from notes where mid=?", int(rule.model))
+        assert len(ids) == size
+        memory = {"notes_created": _memory()}
+        if size >= 5000:
+            click("[data-scan]")
+            wait("!!document.querySelector('main .operation button')")
+            click("main .operation button")
+            _wait_until(lambda: not dialog._busy("scan"), 20)
+            assert not dialog.plan
+        for iteration in range(2):
+            times.clear()
+            beat.start()
+            pulse.start(50)
+            start = time.monotonic()
+            with (
+                patch.object(module.Plan, "read", timed(module.Plan.read, "read")),
+                patch.object(module.Plan, "record", timed(module.Plan.record, "plan")),
+                patch.object(
+                    frequency.Analyzer, "__init__", timed(frequency.Analyzer.__init__, "init")
+                ),
+                patch.object(
+                    frequency.Positions, "__init__", timed(frequency.Positions.__init__, "index")
+                ),
+                patch.object(
+                    frequency.Analyzer, "analyze", timed(frequency.Analyzer.analyze, "analyze")
+                ),
+            ):
+                memory["before_scan"] = _memory()
+                click("[data-scan]")
+                wait("!!document.querySelector('[data-batch=scanned]')", 1800)
+            memory["after_scan"] = _memory()
+            times["scan"] = time.monotonic() - start
+            plan = dialog.plan
+            assert plan is not None and plan.counts["total"] == size
+            review = import_module("anki_toolkit.anki.resolution")
+            web = dialog.web
+            manual_written = False
+            with (
+                patch.object(review, "page", timed(review.page, "page_backend")),
+                patch.object(review, "apply", timed(review.apply, "apply_backend")),
+            ):
+                for turn in range(3):
+                    if not plan.counts.get("review"):
+                        break
+                    if not _evaluate(
+                        web,
+                        "Boolean(document.querySelector('[data-review]') "
+                        "&& !document.querySelector('[data-review]').disabled)",
+                    ):
+                        break
+                    start = time.monotonic()
+                    click("[data-review]")
+                    estimated = min(8, plan.counts["review"])
+                    wait(
+                        f"document.querySelectorAll('[data-case]').length==={estimated}",
+                        60,
+                    )
+                    times[f"open_{turn}"] = time.monotonic() - start
+                    memory[f"open_{turn}"] = _memory()
+                    if not turn:
+                        if plan.counts["review"] > 8:
+                            start = time.monotonic()
+                            click("[data-next]")
+                            next_count = min(8, plan.counts["review"] - 8)
+                            wait(
+                                f"document.querySelectorAll('[data-case]').length==={next_count} "
+                                "&& !document.querySelector('[data-resolution] select').disabled",
+                                60,
+                            )
+                            times["page"] = time.monotonic() - start
+                        start = time.monotonic()
+                        _evaluate(
+                            web,
+                            """(()=>{const e=document.querySelector('[data-resolution] select');
+                        e.value='ambiguous';
+                        e.dispatchEvent(new Event('change',{bubbles:true}))})()""",
+                        )
+                        wait("!document.querySelector('[data-resolution] select').disabled", 60)
+                        times["filter"] = time.monotonic() - start
+                        picked = _evaluate(
+                            web,
+                            """(()=>{let picked=0; document.querySelectorAll('[data-case]').forEach(
+                            e=>{const input=e.querySelector('label:has(.text-success) input');
+                            if(input){input.click(); picked++}}); return picked})()""",
+                        )
+                        if picked and _evaluate(
+                            web,
+                            "Boolean(document.querySelector('[data-save-decisions]') "
+                            "&& !document.querySelector('[data-save-decisions]').disabled)",
+                        ):
+                            click("[data-save-decisions]")
+                            start = time.monotonic()
+                            click("[data-apply]")
+                            wait(
+                                "!!document.querySelector('[data-review-result]') "
+                                "&& !!document.querySelector('[data-back]')",
+                                90,
+                            )
+                            times["apply"] = time.monotonic() - start
+                            times["decisions"] = plan.counts["written"]
+                            manual_written = bool(plan.counts["written"])
+                    start = time.monotonic()
+                    click("[data-back]")
+                    wait("!document.querySelector('[data-resolution]')")
+                    times[f"close_{turn}"] = time.monotonic() - start
+                    memory[f"close_{turn}"] = _memory()
+            filled = _evaluate(
+                web,
+                "Boolean(document.querySelector('[data-fill]') "
+                "&& !document.querySelector('[data-fill]').disabled)",
+            )
+            if filled:
+                start = time.monotonic()
+                click("[data-fill]")
+                click("[data-confirm-fill]")
+                wait("!!document.querySelector('[data-batch=filled]')", 600)
+                memory["after_fill"] = _memory()
+                times["fill"] = time.monotonic() - start
+            pulse.stop()
+            assert plan.counts["written"] > 0
+            if filled:
+                start = time.monotonic()
+                col.undo()
+                memory["after_undo"] = _memory()
+                times["undo"] = time.monotonic() - start
+            if manual_written:
+                col.undo()
+            assert not col.db.scalar(
+                "select count(*) from notes where mid=? and tags!=''", int(rule.model)
+            )
+            with RESULT.with_suffix(".ndjson").open("a", encoding="utf8") as output:
+                print(
+                    json.dumps(
+                        dict(
+                            size=size,
+                            iteration=iteration,
+                            unique=len(set(queries)),
+                            counts=dict(plan.counts),
+                            times=times,
+                            revisions=plan.revisions,
+                            memory=dict(memory),
+                        )
+                    ),
+                    file=output,
+                )
+        col.remove_notes(ids)
+        with RESULT.with_suffix(".ndjson").open("a", encoding="utf8") as output:
+            print(
+                json.dumps(dict(size=size, iteration="cleanup", memory=_memory())),
+                file=output,
+            )
+
+
+def _frequency(dialog) -> dict:
+    web = dialog.web
+    col = aqt.mw.col
+
+    def snapshot():
+        return (
+            col.db.all("select id,flds,tags from notes"),
+            col.db.all("select * from templates"),
+            col.db.all("select * from cards"),
+            col.db.all("select * from revlog"),
+        )
+
+    if not col.note_count():
+        # Контрольная заметка не должна попадать в тип, по которому идёт замер.
+        model = next(m for m in col.models.all() if m["type"] == 1)
+        note = col.new_note(model)
+        note.fields[0] = "今日"
+        note.tags = ["контроль"]
+        col.add_note(note, 1)
+    before = snapshot()
+    assert before[0]
+
+    def js(code):
+        return _evaluate(web, code)
+
+    def wait(code, seconds=25):
+        _note(code)
+        _wait_until(lambda: js(code), seconds)
+
+    def click(selector):
+        node = f"document.querySelector({json.dumps(selector)})"
+        wait(f"Boolean({node} && !{node}.disabled)")
+        js(f"{node}.click()")
+
+    def frame(name, selector="main"):
+        js(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block:'center'}})")
+        loop = qt.QEventLoop()
+        QTimer.singleShot(400, loop.quit)
+        loop.exec()
+        assert js(
+            "document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1"
+        )
+        assert dialog.grab().save(str(RESULT.with_name(RESULT.stem + "-" + name + ".png")))
+
+    def fill(selector, value):
+        js(f"""(()=>{{const e=document.querySelector({json.dumps(selector)});
+        e.value={json.dumps(value)};e.dispatchEvent(new Event('input',{{bubbles:true}}))}})()""")
+
+    def check(text, status):
+        fill("main form input", text)
+        click("main form button[type=submit]")
+        wait(f"!!document.querySelector('[data-frequency={status}]')", 120)
+        frame(status + "-" + text, "[data-frequency]")
+        return js("document.querySelector('[data-frequency] strong:nth-of-type(1)').innerText")
+
+    click("[data-section=dictionaries]")
+    wait("!!document.querySelector('[data-source=tatoeba-jpn]')")
+    frame("sources", "[data-source=cejc-suw]")
+    times = {}
+    if PHASE in ("frequency", "network"):
+        for key, path in json.loads(os.environ["TOOLKIT_CORPORA"]).items():
+            assert js(f"!!document.querySelector('[data-install={key}]')")
+            start = time.monotonic()
+            if PHASE == "network":
+                click(f"[data-install={key}]")
+                click("[role=alertdialog] button:last-child")
+                wait(
+                    f"!!document.querySelector('[data-source={key}] [data-state=installed]')"
+                    " || !!document.querySelector('main [role=alert]')",
+                    220,
+                )
+                assert js(
+                    f"!!document.querySelector('[data-source={key}] [data-state=installed]')"
+                ), js("document.querySelector('main').innerText")
+                times[key] = time.monotonic() - start
+                continue
+            with patch.object(qt.QFileDialog, "getOpenFileName", return_value=(path, "")):
+                click("[data-import]")
+                if key == "tatoeba-jpn":
+                    wait("!!document.querySelector('[role=alertdialog]')")
+                    frame("origin", "[role=alertdialog]")
+                    click("[role=alertdialog] button:last-child")
+                frame("import-" + key)
+                wait(f"!!document.querySelector('[data-source={key}] [data-state=installed]')", 200)
+            times[key] = time.monotonic() - start
+        frame("installed", "[data-source=cejc-suw]")
+        for source in ("cejc-suw", "tatoeba-jpn"):
+            details = f"[data-source={source}] details"
+            click(details + " summary")
+            frame(source + "-details", details)
+            click(details + " summary")
+    click("[data-section=tools]")
+    wait("!!document.querySelector('main section button:not(:disabled)')")
+    if PHASE == "restart":
+        dialog.resize(650, 520)
+    frame("tools")
+    if (
+        PHASE in ("frequency", "network")
+        and not import_module("anki_toolkit.anki.morphology").installed()
+    ):
+        start = time.monotonic()
+        click("main section:last-child button")
+        frame("sudachi")
+        wait("!!document.querySelector('main form input, [role=alert]')", 160)
+        assert js("!!document.querySelector('main form input')"), js("document.body.innerText")
+        times["sudachi"] = time.monotonic() - start
+    wait("!!document.querySelector('main form input')")
+    if PHASE in ("frequency", "network") and not dialog.config.frequency.rules:
+        click("main section:first-of-type button")
+        wait("!!document.querySelector('[role=alertdialog] select option:nth-child(2)')")
+
+        def select(index):
+            js(f"""(()=>{{const e=document.querySelectorAll('[role=alertdialog] select')[{index}];
+            e.selectedIndex=1;e.dispatchEvent(new Event('change',{{bubbles:true}}))}})()""")
+
+        basic = next(m for m in col.models.all() if m["type"] == 0 and len(m["tmpls"]) == 1)
+        js(
+            "(()=>{const e=document.querySelectorAll('[role=alertdialog] select')[0];"
+            f"e.value={json.dumps(str(basic['id']))};"
+            "e.dispatchEvent(new Event('change',{bubbles:true}))})()"
+        )
+        wait("!document.querySelectorAll('[role=alertdialog] select')[1].disabled")
+        select(1)
+        click("fieldset input:not(:disabled)")
+        frame("rule", "[role=alertdialog]")
+        click("[role=alertdialog] input[type=checkbox]")
+        click("[role=alertdialog] fieldset + label input")
+        frame("advanced", "[role=alertdialog]")
+        click("[role=alertdialog] button:last-child")
+        click("main section:first-of-type input[type=checkbox]")
+        click(".footer-actions button:nth-child(3)")
+        _wait_until(lambda: dialog.config.frequency.rules)
+    assert dialog.config.frequency.overwrite
+    assert len(dialog.config.frequency.rules) == 1
+    wait("document.querySelector('[data-scan]')?.disabled===false")
+    assert js("document.querySelector('[data-fill]').disabled")
+    if PHASE == "frequency":
+        rule = dialog.config.frequency.rules[0]
+        model = col.models.get(int(rule.model))
+        sample = col.new_note(model)
+        sample[rule.source] = "<b>記憶</b>"
+        sample.tags = ["контроль"]
+        col.add_note(sample, 1)
+        original = snapshot()
+        click("[data-scan]")
+        wait("!!document.querySelector('[data-batch=scanned]')", 120)
+        assert snapshot() == original
+        frame("batch", "[data-batch]")
+        click("[data-fill]")
+        click("[data-confirm-fill]")
+        wait("!!document.querySelector('[data-batch=filled]')")
+        assert dialog.plan.counts["written"] == 1
+        updated = col.get_note(sample.id)
+        assert all(updated[f] == "76" for f in rule.targets)
+        assert f"{rule.prefix}::76" in updated.tags
+        assert updated[rule.source] == sample[rule.source]
+        assert snapshot()[1:] == original[1:]
+        click("[data-scan]")
+        wait("!!document.querySelector('[data-batch=scanned]')", 120)
+        assert js("document.querySelector('[data-fill]').disabled")
+        col.undo()
+        assert snapshot() == original
+        col.remove_notes([sample.id])
+        _batch_contract(dialog, snapshot)
+        _review_contract(dialog, snapshot, js, click, wait, frame)
+        _batch_measure(dialog, rule, click, wait)
+        assert snapshot() == before
+    assert check("記憶", "complete") == "記憶"
+    assert js("document.querySelector('[data-frequency] strong + span')!==null")
+    assert js("document.querySelector('[data-frequency]').innerText.includes('76')")
+    click("[data-frequency] summary")
+    frame("details", "[data-frequency]")
+    assert check("食べた", "complete") == "食べる"
+    assert js("document.querySelector('[data-frequency]').innerText.includes('94')")
+    check("今日", "ambiguous")
+    click("[data-frequency] button")
+    wait("!!document.querySelector('[data-frequency=complete]')")
+    frame("chosen", "[data-frequency]")
+    frame("refine-word", "main form")
+    check("雪が降る", "preliminary")
+    assert js("document.querySelector('main form select').value") == "auto"
+    js("""(()=>{const e=document.querySelector('main form select');e.value='expression';
+        e.dispatchEvent(new Event('change',{bubbles:true}))})()""")
+    frame("refine-expression", "main form")
+    js("""(()=>{const e=document.querySelector('main form select');e.value='auto';
+        e.dispatchEvent(new Event('change',{bubbles:true}))})()""")
+    click("main form summary")
+    check("。", "unresolved")
+    click("[data-section=words]")
+    wait("!!document.querySelector('[data-testid=word-count]')")
+    if PHASE != "restart":
+        click("main header button")
+        wait("!!document.querySelector('form input[type=number]')")
+        fill("form input[lang=ja]", "学校")
+        fill("form input[type=number]", "0")
+        frame("edit-zero", "form")
+        click("form button[type=submit]")
+    wait("!!document.querySelector('tbody tr, main [role=alert]')", 60)
+    assert js("!!document.querySelector('tbody tr')"), js(
+        "document.querySelector('main').innerText"
+    )
+    frame("personal-list", "tbody tr")
+    assert js("document.querySelector('tbody tr').innerText.includes('学校')")
+    click("[data-section=tools]")
+    wait("!!document.querySelector('main form input')")
+    check("学校", "personal")
+    assert js(
+        "document.querySelector('[data-frequency] strong + span')"
+        ".previousElementSibling.innerText==='0'"
+    )
+    if PHASE == "restart":
+        click("[data-section=words]")
+        click("tbody tr button:first-child")
+        wait("!!document.querySelector('form input[type=number]')")
+        fill("form input[type=number]", "28")
+        click("form button[type=submit]")
+        wait("document.querySelector('tbody tr')?.innerText.includes('28')")
+        click("tbody tr button:last-child")
+        click("[role=menuitem]")
+        click("[role=alertdialog] button:last-child")
+        wait("document.querySelector('[data-testid=word-count]')?.dataset.total==='0'")
+        click("[data-section=tools]")
+        wait("!!document.querySelector('main form input')")
+        check("学校", "complete")
+        assert js("document.querySelector('[data-frequency]').innerText.includes('91')")
+        click("article button:first-child")
+        wait("!!document.querySelector('[role=alertdialog] fieldset')")
+        click("[role=alertdialog] label:has(+ fieldset) input")
+        wait("!document.querySelector('[role=alertdialog] fieldset')")
+        fill("[role=alertdialog] input:not([type=checkbox])", "Неверный тег")
+        wait("document.querySelector('[role=alertdialog] button:last-child').disabled")
+        frame("invalid", "[role=alertdialog]")
+        fill("[role=alertdialog] input:not([type=checkbox])", "頻度")
+        frame("tag-preview", "[role=alertdialog]")
+        click("[role=alertdialog] button:last-child")
+        click(".footer-actions button:nth-child(3)")
+        _wait_until(lambda: dialog.config.frequency.rules[0].prefix == "頻度")
+        assert not dialog.config.frequency.rules[0].targets
+        frame("tag-only", "article")
+        click("article button:last-child")
+        click(".footer-actions button:nth-child(3)")
+        _wait_until(lambda: not dialog.config.frequency.rules)
+        click("[data-section=dictionaries]")
+        row = "[data-source=cejc-suw]"
+
+        def menu(number):
+            click(row + " button[aria-haspopup=menu]")
+            click(f"[role=menuitem]:nth-child({number})")
+
+        def done():
+            wait("!!document.querySelector('main .notice:not(.operation)')", 120)
+            assert not js("!!document.querySelector('main [role=alert]')")
+
+        menu(2)
+        done()
+        menu(3)
+        done()
+        menu(1)
+        frame("replace", "[role=alertdialog]")
+        click("[role=alertdialog] button:last-child")
+        click("main .operation button")
+        done()
+        wrong = json.loads(os.environ["TOOLKIT_CORPORA"])["bccwj-suw"]
+        with patch.object(qt.QFileDialog, "getOpenFileName", return_value=(wrong, "")):
+            click(".advanced-import summary")
+            fill(".advanced-import input", "cejc-suw")
+            click(".advanced-import button")
+            wait("!!document.querySelector('main [role=alert]')")
+        frame("error", "main [role=alert]")
+        for key in ("bccwj-suw", "cejc-suw"):
+            assert js(f"document.querySelector('main [role=alert]').innerText.includes('{key}')")
+        paths = json.loads(os.environ["TOOLKIT_CORPORA"])
+        with patch.object(
+            qt.QFileDialog, "getOpenFileName", return_value=(paths["tatoeba-jpn"], "")
+        ):
+            click("[data-import]")
+            click("[role=alertdialog] button:last-child")
+            wait("document.querySelector('[role=alertdialog]')?.innerText.includes('tatoeba-jpn')")
+            frame("local-replace", "[role=alertdialog]")
+            click("[role=alertdialog] button:first-child")
+            done()
+        menu(2)
+        done()
+        menu(5)
+        frame("remove", "[role=alertdialog]")
+        click("[role=alertdialog] button:last-child")
+        wait("!!document.querySelector('[data-install=cejc-suw]')")
+        click("[data-section=tools]")
+        wait("!!document.querySelector('main form input')")
+        check("記憶", "incomplete")
+    assert snapshot() == before
+    return {
+        "seconds": times,
+        "python": sys.version,
+        "anki": _version("aqt"),
+        "rules": len(dialog.config.frequency.rules),
+    }
+
+
 def _run(worker_errors: list[dict]) -> dict:
     _note("run-start")
     manager = aqt.mw.addonManager
@@ -548,7 +1379,10 @@ def _run(worker_errors: list[dict]) -> dict:
                     widget.done(0)
             return
         try:
-            holder.update(_run_dialog(dialog, worker_errors))
+            if PHASE in ("frequency", "restart", "network"):
+                holder.update(_frequency(dialog))
+            else:
+                holder.update(_run_dialog(dialog, worker_errors))
         except BaseException as error:
             failures.append(error)
         finally:
@@ -575,7 +1409,7 @@ def start() -> None:
     try:
         if PHASE == "install":
             result.update(_install_candidate())
-        elif PHASE == "run":
+        elif PHASE in ("run", "frequency", "restart", "network"):
             result.update(_run(worker_errors))
         else:
             raise ValueError(f"Неизвестный этап: {PHASE}")

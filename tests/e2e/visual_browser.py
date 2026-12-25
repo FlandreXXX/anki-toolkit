@@ -131,6 +131,31 @@ class Transport:
                 case "saveConfig":
                     self.config = Config.from_mapping(args["config"])
                     value = self.config.to_mapping()
+                case "noteTypes":
+                    value = {
+                        "collection": "test",
+                        "types": [
+                            {
+                                "name": "基本",
+                                "model": "1",
+                                "schema": "test",
+                                "fields": ["表", "裏", "補足"],
+                            },
+                            {
+                                "name": "Словарь",
+                                "model": "2",
+                                "schema": "test-2",
+                                "fields": ["Слово", "Частотность", "Заметка"],
+                            },
+                        ],
+                    }
+                case "morphology":
+                    value = True
+                case "frequency":
+                    from anki_toolkit.modules.frequency import Analyzer, Request
+
+                    with self.model.service.frequency_snapshot() as snapshot:
+                        value = asdict(Analyzer(snapshot).analyze(Request(**args)))
                 case "claimCheck":
                     value = False
                 case "segment":

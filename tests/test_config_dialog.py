@@ -16,6 +16,8 @@ import pytest
 from anki_toolkit import default_config
 from anki_toolkit.anki.ui_model import UiModel
 from anki_toolkit.core.diagnostics import Trace
+from anki_toolkit.dictionaries import DictionaryError, ErrorKind
+from anki_toolkit.dictionaries.model import Operation
 
 
 @pytest.fixture
@@ -34,6 +36,9 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         def done(self, result: int) -> None:
             self.result = result
 
+        def parentWidget(self) -> Any:
+            return getattr(self, "parent", None)
+
     monkeypatch.setattr(qt, "QDialog", Dialog, raising=False)
     spec = spec_from_file_location(
         "anki_toolkit.anki.config_dialog",
@@ -44,6 +49,66 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class _Window:
+    def __init__(self, *, visible: bool = True, enabled: bool = True) -> None:
+        self.visible = visible
+        self.enabled = enabled
+        self.parent: _Window | None = None
+        self.editor: Any = None
+
+    def isVisible(self) -> bool:
+        return self.visible
+
+    def isEnabled(self) -> bool:
+        return self.enabled
+
+    def setEnabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+
+    def parentWidget(self) -> "_Window | None":
+        return self.parent
+
+
+def _top_level(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *windows: Any) -> None:
+    monkeypatch.setattr(
+        module._qt,
+        "QApplication",
+        SimpleNamespace(topLevelWidgets=lambda: list(windows)),
+        raising=False,
+    )
+
+
+def _pending_fill(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, rid: int
+) -> tuple[Any, _Window, _Window, list[Callable[[], None]], Any]:
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.import_confirmation = None
+    dialog.blocked_windows = []
+    dialog.pending_fill = None
+    callbacks: list[Callable[[], None]] = []
+    editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    browser = _Window()
+    browser.editor = editor
+    other = _Window()
+    _top_level(monkeypatch, module, browser, other)
+    dialogs = SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._start(rid, "fill", lambda op: None)
+    assert not browser.enabled
+    assert not other.enabled
+    assert dialog.pending_fill == rid
+    assert len(callbacks) == 1
+    return dialog, browser, other, callbacks, taskman
 
 
 def test_native_language_and_theme_lifetime(
@@ -74,9 +139,9 @@ def test_native_language_and_theme_lifetime(
     assert result == {"ok": True, "value": None}
     picker.getOpenFileName.assert_called_once_with(
         dialog,
-        "选择词典压缩包或 JMdict XML 文件",
+        "选择词典压缩包、JMdict XML 或词频 TSV 文件",
         "",
-        "词典 (*.zip *.xml *.gz *.jmdict);;所有文件 (*)",
+        "词典 (*.zip *.xml *.gz *.jmdict *.tsv);;所有文件 (*)",
     )
     dialog.done(0)
     dialog.done(1)
@@ -235,6 +300,7 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
     replies: list[tuple[str, dict]] = []
     dialog._send = lambda event, data: replies.append((event, data))
     dialog.model = model
+    dialog.plan = None
     dialog.alive = True
     dialog.locale = "ru"
     dialog.jobs = {}
@@ -296,6 +362,26 @@ def test_import_job_resolves_only_its_own_confirmation_and_reports_commit(
         assert not dialog._busy("mutation")
         assert model.service.verify("jmdict").archive.sha256 != original
 
+        archive = tmp_path / "jpn.tsv"
+        archive.write_text("1\tjpn\t雪が降る。\n", encoding="utf-8")
+        model.service.import_archive(archive, source_id="tatoeba-jpn")
+        archive.write_text("2\tjpn\t雨が降る。\n", encoding="utf-8")
+        dialog._start(4, "mutation", lambda op: dialog._import(4, archive, None, op))
+        try:
+            origin = dispatch_until("confirmImport", 4)
+            assert origin == {"id": 4, "source": "jpn.tsv", "origin": True}
+            replies.clear()
+            decision = {"id": 4, "confirmed": True, "origin": True}
+            dialog._local("importDecision", decision)
+            replacement = dispatch_until("confirmImport", 4)
+            assert replacement == {"id": 4, "source": "tatoeba-jpn", "origin": False}
+            with pytest.raises(ValueError, match="Нет ожидающего подтверждения"):
+                dialog._local("importDecision", decision)
+            dialog._local("importDecision", {**decision, "origin": False})
+            assert dispatch_until("reply", 4)["ok"]
+        finally:
+            dialog._local("cancel", {"id": 4})
+
 
 def test_register_card_assets_and_live_config(
     dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -325,6 +411,12 @@ def test_register_card_assets_and_live_config(
     assert links == ["link"]
     timer = Mock()
     monkeypatch.setattr(dialog_module._qt, "QTimer", timer, raising=False)
+    monkeypatch.setattr(
+        dialog_module._qt,
+        "Qt",
+        SimpleNamespace(WindowModality=SimpleNamespace(WindowModal=0)),
+        raising=False,
+    )
     callback = toolbar.create_link.call_args.args[2]
     callback()
     timer.singleShot.assert_called_once_with(0, manager.setConfigAction.call_args.args[1])
@@ -354,6 +446,7 @@ def test_register_card_assets_and_live_config(
     dialog.assert_called_once()
     dialog.return_value.raise_.assert_called_once()
     dialog.return_value.activateWindow.assert_called_once()
+    dialog.return_value.setWindowModality.assert_called_once_with(0)
     dialog.return_value.exec.assert_called_once()
     dialog.return_value.deleteLater.assert_called_once()
     claim = dialog.call_args.args[-1]
@@ -476,6 +569,7 @@ def test_retired_window_closes_without_dispatch(dialog_module, monkeypatch, even
 def test_save_waits_for_background_install(dialog_module, monkeypatch):
     dialog = object.__new__(dialog_module.ConfigDialog)
     dialog.addon = "123"
+    dialog.jobs = {}
     dialog.config = default_config()
     data = dialog.config.to_mapping()
     data["display"]["padding"] = 13.0
@@ -490,3 +584,882 @@ def test_save_waits_for_background_install(dialog_module, monkeypatch):
     assert dialog._local("saveConfig", {"config": data}) == data
     mw.addonManager.writeConfig.assert_called_once_with("123", data)
     assert dialog.config.to_mapping() == data
+
+
+def test_import_tatoeba_uses_explicit_source_choice_from_window(
+    dialog_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "jpn.tsv"
+    path.write_bytes("1\tjpn\t雪が降る。\n".encode())
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.alive = True
+    dialog.last_id = 0
+    dialog.jobs = {}
+    dialog.locale = "ru"
+    dialog.model = UiModel(tmp_path / "data")
+
+    def decline(event: str, data: dict) -> None:
+        assert event == "confirmImport"
+        assert data == {"id": 1, "source": path.name, "origin": True}
+        dialog._local("importDecision", {"id": 1, "origin": True, "confirmed": False})
+
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "mw",
+        SimpleNamespace(taskman=SimpleNamespace(run_on_main=lambda callback: callback())),
+        raising=False,
+    )
+    dialog._send = decline
+    with pytest.raises(DictionaryError) as failure:
+        dialog._import(1, path, None, Operation())
+    assert failure.value.kind == ErrorKind.CANCELLED
+
+    picker = SimpleNamespace(getOpenFileName=lambda *args: (str(path), ""))
+    monkeypatch.setattr(dialog_module._qt, "QFileDialog", picker, raising=False)
+    started: dict[str, Any] = {}
+    dialog._start = lambda rid, group, execute: started.update(execute=execute)
+    assert (
+        dialog._dispatch('anki-toolkit:{"id":2,"action":"import","args":{"id":"tatoeba-jpn"}}')
+        is None
+    )
+    result = started["execute"](Operation())
+    source = result["installation"]["source"]
+    assert source["id"] == "tatoeba-jpn"
+    assert source["origin"] == "https://tatoeba.org/en/downloads"
+    assert source["license"] == "CC BY 2.0 FR"
+    assert source["attribution"] == "Tatoeba contributors"
+    assert dialog.model.service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+
+
+def test_note_types_and_rule_validation_use_the_active_collection(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    model = {
+        "id": 10,
+        "name": "Японский",
+        "flds": [
+            {"id": 101, "name": "Слово"},
+            {"id": 102, "name": "Чтение"},
+            {"id": 103, "name": "Частотность"},
+        ],
+    }
+    mw = SimpleNamespace(
+        col=SimpleNamespace(crt=123, models=SimpleNamespace(all=lambda: [model])),
+        pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
+    )
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    context = module._note_types()
+    (note_type,) = context["types"]
+    assert context == module._note_types()
+    assert note_type["model"] == "10"
+    assert note_type["fields"] == ["Слово", "Чтение", "Частотность"]
+    scope = context["collection"]
+    raw = {
+        "collection": scope,
+        "model": "10",
+        "name": "Японский",
+        "schema": note_type["schema"],
+        "source": "Слово",
+        "targets": ["Частотность"],
+        "prefix": "Частотность",
+    }
+    old = default_config()
+    saved = module.Config.from_mapping({"frequency": {"rules": [raw], "overwrite": True}})
+    module._validate_rules(old, saved)
+    module._validate_rules(saved, old)
+    unknown_rule = module.Config.from_mapping({"frequency": {"rules": [raw | {"model": "99"}]}})
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, unknown_rule)
+    foreign = module.Config.from_mapping(
+        {"frequency": {"rules": [raw | {"collection": "other-profile"}]}}
+    )
+    with pytest.raises(ValueError, match="другой коллекции"):
+        module._validate_rules(old, foreign)
+    renamed = module.Config.from_mapping({"frequency": {"rules": [raw | {"name": "Старое имя"}]}})
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, renamed)
+    model["flds"] = [{"id": 101, "name": "Слово"}, {"id": 103, "name": "Частотность"}]
+    with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
+        module._validate_rules(old, saved)
+    module._validate_rules(saved, old)
+
+
+def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    from anki_toolkit.dictionaries.user import validated
+    from anki_toolkit.modules.frequency import Analyzer
+
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.locale = "ru"
+    dialog.addon = "demo"
+    dialog.alive = True
+    dialog.model = UiModel(tmp_path)
+    service = dialog.model.service
+    service.save_user_entries([validated("学校", "", (), 0)])
+    mw = Mock()
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    mw.col.crt = 1
+    model = dict(
+        id=1, name="Тест", type=0, req=[[0, "any", [0]]], flds=[dict(name="表"), dict(name="裏")]
+    )
+    mw.col.models.all.return_value = [model]
+    mw.col.models.get.return_value = model
+    context = module._note_types()
+    rule = dict(
+        collection=context["collection"],
+        model="1",
+        name="Тест",
+        schema=context["types"][0]["schema"],
+        source="表",
+        targets=["裏"],
+        prefix=None,
+    )
+    dialog.config = module.Config.from_mapping({"frequency": {"rules": [rule]}})
+    mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
+    mw.col.db.first.return_value = (2, 2)
+    rows = [(1, "", "学校", ""), (2, "", "学校", "0")]
+
+    def db_all(query, *_args):
+        if "FROM cards" in query:
+            return [(1, 0), (2, 0)]
+        if "FROM notes WHERE id IN" in query:
+            return [(1, "学校\x1f", ""), (2, "学校\x1f0", "")]
+        return rows
+
+    mw.col.db.all.side_effect = db_all
+    mw.taskman.run_on_main.side_effect = lambda fn: fn()
+
+    def schedule(fn, callback, *, uses_collection):
+        assert uses_collection
+        future = Future()
+        future.set_result(fn())
+        callback(future)
+
+    mw.taskman.run_in_background.side_effect = schedule
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=str))
+    monkeypatch.setattr(module.morphology, "installed", lambda: True)
+    dialog._start = lambda rid, group, fn: fn(Operation())
+    with service.frequency_snapshot() as view:
+        monkeypatch.setattr(module.morphology, "series", lambda *_: nullcontext(Analyzer(view)))
+        dialog._batch(1, "scan", {})
+    plan = dialog.plan
+    assert plan is not None
+    page = dialog._batch(2, "batchPage", {"id": plan.id})["value"]
+    assert page["counts"]["ready"] == page["counts"]["same"] == 1
+    assert page["rows"][0]["result"]["score"] == 0
+    mw.col.update_notes.assert_not_called()
+    args = {"id": plan.id, "confirmed": True}
+    for bad in (args | {"id": "other"}, args | {"score": 90}, args | {"confirmed": 1}):
+        with pytest.raises(ValueError):
+            dialog._batch(3, "fill", bad)
+    dialog.jobs[5] = ("mutation", Event())
+    with pytest.raises(ValueError):
+        dialog._batch(6, "scan", {})
+    dialog.jobs.clear()
+    mw.addonManager.getConfig.return_value = default_config().to_mapping()
+    with pytest.raises(ValueError):
+        dialog._check_plan(plan)
+    mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
+    service.save_user_entries([validated("記憶", "", (), 12)])
+    with pytest.raises(ValueError):
+        dialog._batch(7, "fill", args)
+    assert not plan.valid
+    mw.col.update_notes.assert_not_called()
+    dialog._forget()
+
+
+def test_batch_review_modes_and_dispatch(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.id = "plan"
+    plan.state = "scanning"
+    dialog.plan = plan
+    dialog.jobs = {}
+    dialog._start = Mock()
+    row_for = Mock()
+    monkeypatch.setattr(module.resolution, "row_for", row_for)
+    with pytest.raises(ValueError):
+        dialog._batch(1, "reviewPage", {"id": "plan", "after": 0, "category": ""})
+    plan.state = "scanned"
+    for action, args in (
+        ("reviewUnknown", {}),
+        ("reviewEdit", {"id": "plan"}),
+        ("reviewPage", {"id": "plan", "after": 0, "category": "", "extra": 1}),
+        ("reviewApply", {"id": "plan", "actions": [], "confirmed": False}),
+    ):
+        with pytest.raises(ValueError):
+            dialog._batch(1, action, args)
+    dialog._batch(2, "reviewPage", {"id": "plan", "after": 0, "category": "ambiguous"})
+    assert dialog._start.call_args.args[:2] == (2, "fill")
+    dialog._start.reset_mock()
+    scheduled = []
+    monkeypatch.setattr(
+        module._qt,
+        "QTimer",
+        SimpleNamespace(singleShot=lambda _ms, fn: scheduled.append(fn)),
+        raising=False,
+    )
+    dialog._edit_note = Mock()
+    assert dialog._batch(3, "reviewEdit", {"id": "plan", "note": 9}) == {
+        "ok": True,
+        "value": None,
+    }
+    assert row_for.call_args.args == (plan, 9)
+    assert len(scheduled) == 1
+    scheduled[0]()
+    dialog._edit_note.assert_called_once_with(plan, 9)
+    dialog._batch(4, "reviewApply", {"id": "plan", "actions": [{"a": 1}], "confirmed": True})
+    assert dialog._start.call_args.args[:2] == (4, "fill")
+
+
+def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
+    from contextlib import nullcontext
+
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.generations = {"dict": "1"}
+    plan.revisions = {"bccwj": ("1", "2")}
+    dialog.plan = plan
+    dialog.model = SimpleNamespace(service=Mock())
+    dialog.locale = "ru"
+    dialog.alive = True
+    check = Mock()
+    sources = Mock()
+    dialog._check_plan = check
+    dialog._sources_current = sources
+    view = SimpleNamespace(generations=lambda: {"dict": "1"})
+    analyzer = SimpleNamespace(view=view, revisions={"bccwj": ("1", "2")})
+    op = Operation()
+    calls = []
+
+    def page(*args, **kwargs):
+        calls.append(("page", args))
+        kwargs["check"]()
+        return {"cases": []}
+
+    def apply(*args):
+        calls.append(("apply", args))
+        return {"finished": {}, "state": "done"}
+
+    monkeypatch.setattr(module.resolution, "page", page)
+    monkeypatch.setattr(
+        module.resolution,
+        "apply",
+        apply,
+    )
+    monkeypatch.setattr(module.morphology, "series", lambda *_: nullcontext(analyzer))
+    assert dialog._review(plan, {"id": "plan", "after": 0, "category": "ambiguous"}, op) == {
+        "cases": []
+    }
+    assert check.call_count == 2
+    assert sources.call_count == 2
+    name, args = calls[0]
+    assert name == "page"
+    assert args[0] is plan
+    assert args[1] is analyzer
+    assert args[2:] == (0, "ambiguous", op)
+    check.reset_mock()
+    sources.reset_mock()
+    assert dialog._review(plan, {"id": "plan", "actions": []}, op) == {
+        "finished": {},
+        "state": "done",
+    }
+    assert check.call_count == 1
+    assert sources.call_count == 1
+    name, args = calls[1]
+    assert name == "apply"
+    assert args[0] is plan
+    assert args[1] is analyzer
+    assert args[2] == []
+    assert callable(args[4])
+    for broken in (
+        SimpleNamespace(
+            view=SimpleNamespace(generations=lambda: {"dict": "other"}),
+            revisions=analyzer.revisions,
+        ),
+        SimpleNamespace(view=view, revisions={"bccwj": ("1", "other")}),
+    ):
+        monkeypatch.setattr(
+            module.morphology, "series", lambda *_args, value=broken: nullcontext(value)
+        )
+        with pytest.raises(ValueError, match="Данные изменились"):
+            dialog._review(plan, {"id": "plan", "after": 0, "category": ""}, op)
+
+
+def test_edit_note_opens_browser_on_card(dialog_module, monkeypatch, caplog):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    card = SimpleNamespace(id=77)
+    note = SimpleNamespace(cards=lambda: [card])
+    plan.col.get_note.return_value = note
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.locale = "ru"
+    dialog._check_plan = Mock()
+    row_for = Mock()
+    monkeypatch.setattr(module.resolution, "row_for", row_for)
+    warning = Mock()
+    monkeypatch.setattr(module._utils, "showWarning", warning, raising=False)
+    dialogs = SimpleNamespace(open=Mock())
+    mw = Mock()
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    stale = module.translate(module.batch.STALE, "ru")
+    failed = "Не удалось открыть заметку в Anki Browser."
+    dialog.alive = False
+    dialog._edit_note(plan, 1)
+    dialogs.open.assert_not_called()
+    dialog.alive = True
+    dialog._edit_note(Mock(), 1)
+    dialogs.open.assert_not_called()
+    dialog._check_plan.assert_not_called()
+    dialog._check_plan.side_effect = ValueError("stale")
+    dialog._edit_note(plan, 1)
+    warning.assert_called_once_with(stale, parent=dialog)
+    dialogs.open.assert_not_called()
+    dialog._check_plan.side_effect = None
+    warning.reset_mock()
+    row_for.side_effect = ValueError("stale")
+    dialog._edit_note(plan, 1)
+    warning.assert_called_once_with(stale, parent=dialog)
+    dialogs.open.assert_not_called()
+    row_for.side_effect = None
+    warning.reset_mock()
+    dialog._edit_note(plan, 5)
+    row_for.assert_called_with(plan, 5)
+    plan.col.get_note.assert_called_with(5)
+    dialogs.open.assert_called_once_with("Browser", mw, card=card, search=("nid:5",))
+    warning.assert_not_called()
+    dialogs.open.reset_mock()
+    plan.col.get_note.side_effect = RuntimeError("boom")
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"):
+        dialog._edit_note(plan, 5)
+    warning.assert_called_once_with(failed, parent=dialog)
+    dialogs.open.assert_not_called()
+    assert any(record.exc_info for record in caplog.records)
+    assert "Traceback" in caplog.text
+    assert "RuntimeError: boom" in caplog.text
+
+
+def test_finish_job_closes_finished_undo_change(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {5: ("fill", Event())}
+    dialog.pending_fill = None
+    window = _Window(enabled=False)
+    dialog.blocked_windows = [window]
+    mw = SimpleNamespace(col=plan.col)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    operations = SimpleNamespace(on_op_finished=Mock())
+    monkeypatch.setitem(sys.modules, "aqt.operations", operations)
+    done: Future = Future()
+    done.set_result("ok")
+    change = plan.changes
+    dialog._finish_job(5, done)
+    assert plan.changes is None
+    operations.on_op_finished.assert_called_once_with(mw, change, None)
+    assert window.enabled
+    assert not dialog.blocked_windows
+
+
+def test_write_flushes_browser_and_blocks_other_windows(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    cancelled = Event()
+    dialog.jobs = {7: ("fill", cancelled)}
+    dialog.import_confirmation = None
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    main = _Window()
+    dialog.parent = main
+    callbacks = []
+    editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    browser = _Window()
+    browser.editor = editor
+    other = _Window()
+    hidden = _Window(visible=False)
+    disabled = _Window(enabled=False)
+    _top_level(monkeypatch, module, main, browser, other, hidden, disabled)
+    dialogs = SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._submit(7, lambda op: None, cancelled, None)
+    assert not browser.enabled
+    assert not other.enabled
+    assert main.enabled
+    assert hidden.enabled
+    assert not disabled.enabled
+    assert dialog.blocked_windows == [browser, other]
+    assert len(callbacks) == 1
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert taskman.run_in_background.call_args.kwargs["uses_collection"] is True
+    assert not browser.enabled
+    assert dialog._local("cancel", {"id": 7}) is None
+    assert not browser.enabled
+    assert not other.enabled
+    assert 7 in dialog.jobs
+    done: Future = Future()
+    done.set_result(None)
+    dialog._finish(7, cancelled, None, done)
+    assert browser.enabled
+    assert other.enabled
+    assert main.enabled
+    assert hidden.enabled
+    assert not disabled.enabled
+    assert not dialog.blocked_windows
+    dialog._send.assert_called_once()
+
+
+def test_write_without_browser_submits_immediately(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    cancelled = Event()
+    dialog.jobs = {8: ("fill", cancelled)}
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    browser = _Window()
+    _top_level(monkeypatch, module, browser)
+    dialogs = SimpleNamespace(getInstance=lambda name: None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    dialog._submit(8, lambda op: None, cancelled, None)
+    assert not browser.enabled
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result(None)
+    dialog._finish(8, cancelled, None, done)
+    assert browser.enabled
+    assert not dialog.blocked_windows
+
+
+def test_write_failure_never_starts_and_restores_windows(dialog_module, monkeypatch, caplog):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    callbacks = []
+
+    def fail_save(callback: Callable[[], None]) -> None:
+        callbacks.append(callback)
+        raise RuntimeError("сбой сохранения")
+
+    editor = SimpleNamespace(note=object(), call_after_note_saved=fail_save)
+    browser = _Window()
+    browser.editor = editor
+    _top_level(monkeypatch, module, browser)
+    dialogs = SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None)
+    monkeypatch.setattr(module._aqt, "dialogs", dialogs, raising=False)
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    dialog._send = Mock()
+    with (
+        caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"),
+        pytest.raises(RuntimeError, match="сбой сохранения"),
+    ):
+        dialog._start(10, "fill", lambda op: None)
+    assert not dialog.jobs
+    assert browser.enabled
+    assert not dialog.blocked_windows
+    taskman.run_in_background.assert_not_called()
+    assert "Не удалось сохранить правки редактора перед записью." in caplog.text
+    assert any(record.exc_info for record in caplog.records)
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+
+
+def test_cancel_before_resume_unblocks_and_ignores_late_callback(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 11)
+    assert dialog._local("cancel", {"id": 11}) is None
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    dialog._send.assert_called_once()
+    event, reply = dialog._send.call_args.args
+    assert event == "reply"
+    assert reply["id"] == 11
+    assert reply["ok"] is False
+    assert reply["error"]["kind"] == "cancelled"
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    assert browser.enabled
+    assert other.enabled
+    assert dialog._send.call_count == 1
+
+
+def test_done_with_pending_resume_unblocks_and_ignores_late_callback(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 12)
+    hooks = SimpleNamespace(theme_did_change=[dialog._theme_changed])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    dialog.web = Mock()
+    dialog.done(0)
+    assert not dialog.alive
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    assert browser.enabled
+
+
+def test_done_keeps_windows_blocked_until_running_write_finishes(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 13)
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert not browser.enabled
+    assert dialog.pending_fill is None
+    hooks = SimpleNamespace(theme_did_change=[dialog._theme_changed])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    dialog.web = Mock()
+    dialog.done(0)
+    assert not dialog.alive
+    assert not browser.enabled
+    assert not other.enabled
+    assert dialog.blocked_windows == [browser, other]
+    assert 13 in dialog.jobs
+    finish = taskman.run_in_background.call_args.args[1]
+    done: Future = Future()
+    done.set_result(None)
+    finish(done)
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert not dialog.jobs
+
+
+def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {9: ("fill", Event())}
+    dialog.pending_fill = None
+    window = _Window(enabled=False)
+    dialog.blocked_windows = [window]
+    mw = SimpleNamespace(col=plan.col)
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    reload_note = Mock()
+    browser = SimpleNamespace(editor=SimpleNamespace(note=object(), reload_note=reload_note))
+    no_note_reload = Mock()
+    missing_note = SimpleNamespace(editor=SimpleNamespace(reload_note=no_note_reload))
+    legacy = SimpleNamespace(editor=SimpleNamespace(note=object()))
+    instances = {
+        "Browser": browser,
+        "NewEditCurrent": missing_note,
+        "EditCurrent": legacy,
+    }
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(9, done)
+    reload_note.assert_called_once_with()
+    no_note_reload.assert_not_called()
+    assert window.enabled
+    assert not dialog.blocked_windows
+
+
+@pytest.mark.parametrize("failure", [False, True])
+@pytest.mark.parametrize("current", ["NewEditCurrent", "EditCurrent"])
+def test_finish_job_reloads_all_editors_and_logs_one_failure(
+    dialog_module, monkeypatch, caplog, current, failure
+):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {9: ("fill", Event())}
+    dialog.pending_fill = None
+    window = _Window(enabled=False)
+    dialog.blocked_windows = [window]
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(col=plan.col), raising=False)
+    browser_reload = Mock(side_effect=RuntimeError("сбой перечитывания") if failure else None)
+    browser = SimpleNamespace(
+        editor=SimpleNamespace(note=SimpleNamespace(id=41), reload_note=browser_reload)
+    )
+    second_reload = Mock()
+    second_editor = (
+        SimpleNamespace(note=SimpleNamespace(id=41), reload_note=second_reload)
+        if current == "EditCurrent"
+        else SimpleNamespace(nid=41, reload_note=second_reload)
+    )
+    second = SimpleNamespace(editor=second_editor)
+    instances = {"Browser": browser, current: second}
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    done: Future = Future()
+    done.set_result("ok")
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"):
+        dialog._finish_job(9, done)
+    browser_reload.assert_called_once_with()
+    second_reload.assert_called_once_with()
+    assert plan.changes is None
+    assert window.enabled
+    assert not dialog.blocked_windows
+    errors = [record for record in caplog.records if record.levelname == "ERROR"]
+    if failure:
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+        assert "Не удалось перечитать заметку 41 в редакторе " in errors[0].getMessage()
+        assert "RuntimeError: сбой перечитывания" in caplog.text
+    else:
+        assert not errors
+
+
+def _fill_dialog_with_plan(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, plan: Any = None
+) -> tuple[Any, SimpleNamespace]:
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = plan
+    dialog.jobs = {}
+    dialog.import_confirmation = None
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(
+        module._aqt,
+        "mw",
+        SimpleNamespace(taskman=taskman, col=getattr(plan, "col", None)),
+        raising=False,
+    )
+    dialog._send = Mock()
+    return dialog, taskman
+
+
+def test_new_edit_current_saves_before_fill_and_reloads_after(dialog_module, monkeypatch):
+    module = dialog_module
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch, plan)
+    callbacks: list[Callable[[], None]] = []
+    reload_note = Mock()
+    current = _Window()
+    current.editor = SimpleNamespace(
+        nid=1,
+        call_after_note_saved=callbacks.append,
+        reload_note=reload_note,
+    )
+    _top_level(monkeypatch, module, current)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: current if name == "NewEditCurrent" else None),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    dialog._start(20, "fill", lambda op: None)
+    assert not current.enabled
+    assert dialog.pending_fill == 20
+    assert len(callbacks) == 1
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(20, done)
+    reload_note.assert_called_once_with()
+    assert current.enabled
+    assert not dialog.blocked_windows
+
+
+def test_write_waits_for_browser_and_new_edit_current_then_reloads_both(dialog_module, monkeypatch):
+    module = dialog_module
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch, plan)
+    browser_callbacks: list[Callable[[], None]] = []
+    current_callbacks: list[Callable[[], None]] = []
+    browser_reload = Mock()
+    current_reload = Mock()
+    browser = _Window()
+    browser.editor = SimpleNamespace(
+        note=object(),
+        call_after_note_saved=browser_callbacks.append,
+        reload_note=browser_reload,
+    )
+    current = _Window()
+    current.editor = SimpleNamespace(
+        nid=2,
+        call_after_note_saved=current_callbacks.append,
+        reload_note=current_reload,
+    )
+    _top_level(monkeypatch, module, browser, current)
+    instances = {"Browser": browser, "NewEditCurrent": current}
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    dialog._start(21, "fill", lambda op: None)
+    assert not browser.enabled
+    assert not current.enabled
+    assert len(browser_callbacks) == 1
+    assert len(current_callbacks) == 1
+    browser_callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    current_callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(21, done)
+    browser_reload.assert_called_once_with()
+    current_reload.assert_called_once_with()
+    assert browser.enabled
+    assert current.enabled
+
+
+@pytest.mark.parametrize("mode", ["error", "cancel"])
+def test_new_edit_current_failure_or_cancel_never_starts_worker(
+    dialog_module, monkeypatch, caplog, mode
+):
+    module = dialog_module
+    rid = 23 if mode == "cancel" else 22
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch)
+    browser_callbacks: list[Callable[[], None]] = []
+    current_callbacks: list[Callable[[], None]] = []
+    browser = _Window()
+    browser.editor = SimpleNamespace(note=object(), call_after_note_saved=browser_callbacks.append)
+    current = _Window()
+
+    def save_or_fail(callback: Callable[[], None]) -> None:
+        current_callbacks.append(callback)
+        if mode == "error":
+            raise RuntimeError("сбой сохранения")
+
+    current.editor = SimpleNamespace(note=object(), call_after_note_saved=save_or_fail)
+    _top_level(monkeypatch, module, browser, current)
+    instances = {"Browser": browser, "NewEditCurrent": current}
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    if mode == "error":
+        with (
+            caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"),
+            pytest.raises(RuntimeError, match="сбой сохранения"),
+        ):
+            dialog._start(rid, "fill", lambda op: None)
+        assert not dialog.jobs
+        assert dialog.pending_fill is None
+        assert browser.enabled
+        assert current.enabled
+        assert not dialog.blocked_windows
+        taskman.run_in_background.assert_not_called()
+        assert len(browser_callbacks) == 1
+        browser_callbacks[0]()
+        current_callbacks[0]()
+        taskman.run_in_background.assert_not_called()
+        assert "Не удалось сохранить правки редактора перед записью." in caplog.text
+    else:
+        dialog._start(rid, "fill", lambda op: None)
+        assert dialog.pending_fill == rid
+        assert len(browser_callbacks) == 1
+        assert len(current_callbacks) == 1
+        browser_callbacks[0]()
+        taskman.run_in_background.assert_not_called()
+        assert dialog._local("cancel", {"id": rid}) is None
+        assert not dialog.jobs
+        assert dialog.pending_fill is None
+        assert browser.enabled
+        assert current.enabled
+        assert not dialog.blocked_windows
+        taskman.run_in_background.assert_not_called()
+        current_callbacks[0]()
+        browser_callbacks[0]()
+        taskman.run_in_background.assert_not_called()
+        event, reply = dialog._send.call_args.args
+        assert event == "reply"
+        assert reply["id"] == rid
+        assert reply["error"]["kind"] == "cancelled"
+
+
+def test_legacy_edit_current_saves_before_write_and_unblocks(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch)
+    callbacks: list[Callable[[], None]] = []
+    legacy = _Window()
+    legacy.editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    _top_level(monkeypatch, module, legacy)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: legacy if name == "EditCurrent" else None),
+        raising=False,
+    )
+    dialog._start(24, "fill", lambda op: None)
+    assert not legacy.enabled
+    assert dialog.pending_fill == 24
+    assert len(callbacks) == 1
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(24, done)
+    assert legacy.enabled
+    assert not dialog.blocked_windows

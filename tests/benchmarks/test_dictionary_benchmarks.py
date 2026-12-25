@@ -1,19 +1,158 @@
 """Измерения словарных операций, пригодные и для исходной версии пакета."""
 
 import gc
+import os
+import platform
+import subprocess
 import tracemalloc
 from hashlib import file_digest, sha256
 from pathlib import Path
 from shutil import copytree
+from time import perf_counter
 from zipfile import ZipFile
 
 import pytest
 from pytest_benchmark.fixture import BenchmarkFixture
 
-from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService, Operation
 from anki_toolkit.dictionaries import archive as parser
 from anki_toolkit.dictionaries.model import ImportResult, Installation
 from tests.dictionary_fixtures import archive, index, pitch
+
+
+@pytest.mark.parametrize(("key", "index"), [("bccwj-suw", 0), ("cejc-suw", 1), ("tatoeba-jpn", 2)])
+def test_frequency_lifecycle(
+    benchmark: BenchmarkFixture, tmp_path: Path, pytestconfig: pytest.Config, key: str, index: int
+):
+    paths = pytestconfig.getoption("--frequency-corpora")
+    if not paths:
+        pytest.skip("Не заданы полные TSV.")
+    path = paths[index]
+    service = DictionaryService(tmp_path)
+    marks: dict[str, float] = {}
+    started = perf_counter()
+
+    def progress(event):
+        marks.setdefault(event.phase, perf_counter() - started)
+
+    result = benchmark.pedantic(
+        service.import_archive,
+        args=(path,),
+        kwargs={"source_id": key, "operation": Operation(progress=progress)},
+        rounds=1,
+    )
+    assert result.status == "installed"
+    marks["installed"] = perf_counter() - started
+    service.verify(key)
+    marks["verified"] = perf_counter() - started
+    service.rebuild(key)
+    marks["rebuilt"] = perf_counter() - started
+    assert service.verify(key).archive == result.installation.archive
+    benchmark.extra_info.update(
+        marks=marks,
+        sha256=result.installation.archive.sha256,
+        size=path.stat().st_size,
+        disk=sum(f.stat().st_size for f in tmp_path.iterdir() if f.is_file()),
+    )
+
+
+def _working_set() -> tuple[int, int] | None:
+    if platform.system() == "Windows":
+        pid = os.getpid()
+        data = subprocess.check_output(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                f"$p=Get-Process -Id {pid}; $p.WorkingSet64; $p.PeakWorkingSet64",
+            ],
+            text=True,
+        )
+        current, peak = map(int, data.split())
+        return current, peak
+    status = Path("/proc/self/status")
+    if status.exists():
+        values = {
+            line.split(":")[0]: int(line.split()[1]) * 1024
+            for line in status.read_text().splitlines()
+            if line.startswith(("VmRSS:", "VmHWM:"))
+        }
+        return values["VmRSS"], values["VmHWM"]
+    return None
+
+
+def test_frequency_words(benchmark: BenchmarkFixture, pytestconfig: pytest.Config):
+    store = pytestconfig.getoption("--frequency-store")
+    paths = pytestconfig.getoption("--frequency-corpora")
+    if not store or not paths:
+        pytest.skip("Не заданы полные таблицы и тестовое хранилище.")
+    from anki_toolkit.modules.frequency import Analyzer, Request
+    from tests.frequency_calibration import series_digest
+
+    with DictionaryService(store).frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        with paths[0].open(encoding="utf8") as stream:
+            next(stream)
+            words: dict[str, Request] = {}
+            for line in stream:
+                word = line.split("\t", 3)[2]
+                if word and word not in words and len(analyzer.tokenizer.tokenize(word)) == 1:
+                    words[word] = Request(word)
+                if len(words) == 5000:
+                    break
+        assert len(words) == 5000
+        checksum = benchmark.pedantic(series_digest, args=(analyzer, words.values()), rounds=3)
+        assert analyzer.positions is None
+        benchmark.extra_info.update(count=len(words), digest=checksum, revisions=analyzer.revisions)
+
+
+def test_frequency_series(benchmark: BenchmarkFixture, pytestconfig: pytest.Config):
+    store = pytestconfig.getoption("--frequency-store")
+    if not store:
+        pytest.skip("Не задано тестовое хранилище.")
+    from anki_toolkit.anki.ui_model import UiModel
+    from anki_toolkit.modules.frequency import Analyzer, Request
+
+    memory = {"start": _working_set()}
+    model = UiModel(store)
+    times = {}
+    begin = perf_counter()
+    assert model.sources()["sources"]
+    times["sources"] = perf_counter() - begin
+    with model.service.frequency_snapshot() as view:
+        times["snapshot"] = perf_counter() - begin
+        analyzer = Analyzer(view)
+        times["init"] = perf_counter() - begin
+        assert analyzer.analyze(Request("記憶")).score == 76
+        times["word"] = perf_counter() - begin
+        assert analyzer.analyze(Request("雪が降る")).status == "preliminary"
+        times["expression"] = perf_counter() - begin
+        requests = [Request(q) for q in ("記憶", "雪が降る", "食べた", "今日")]
+
+        memory["first"] = _working_set()
+
+        def series(analyzer):
+            return [analyzer.analyze(q).status for _ in range(512) for q in requests]
+
+        statuses = benchmark.pedantic(series, args=(analyzer,), rounds=3)
+        assert len(statuses) == 2048
+        times["series"] = perf_counter() - begin
+        memory["series"] = _working_set()
+        another = Analyzer(view, Operation(cancelled=lambda: True))
+        times["repeat_init"] = perf_counter() - begin
+        with pytest.raises(DictionaryError):
+            another.analyze(requests[0])
+        times["cancel"] = perf_counter() - begin
+        memory["cancel"] = _working_set()
+        benchmark.extra_info.update(
+            revisions=analyzer.revisions, host=platform.platform(), machine=platform.machine()
+        )
+    del analyzer, another
+    gc.collect()
+    times["closed"] = perf_counter() - begin
+    memory["closed"] = _working_set()
+    benchmark.extra_info.update(times=times, memory=memory)
+
 
 _KANJIUM_LOOKUP_SHA256 = "f89db29fd2cdec90fe6965d4ef1d92bfb59e201fc7b2f7b39f49a6cda2e99871"
 

@@ -9,9 +9,9 @@
 
 **English** · [Русский](docs/i18n/README.ru.md) · [简体中文](docs/i18n/README.zh-CN.md)
 
-**Japanese pitch accent add-on for Anki Desktop.**
+**Japanese pitch accent and frequency add-on for Anki Desktop.**
 
-Look up readings and pitch accents for Japanese words, customize pitch accent graphs, and add your own dictionary entries.
+Look up readings and pitch accents for Japanese words, estimate vocabulary frequency from local corpora, customize pitch accent graphs, and add your own dictionary entries.
 
 Use these features in the Anki Desktop add-on's configuration window. Enter a [pitch accent query](docs/pitch-accent.md#тональный-акцент-на-карточке-anki-desktop) in an ordinary field. With rendering enabled, the query must fill the entire field. For an ordinary `{{Field}}` substitution or a `text:` filter substitution such as `{{text:Field}}`, Toolkit shows the resolved reading and adds a contour when an accent is available. The template controls placement.
 
@@ -46,7 +46,7 @@ Use these features in the Anki Desktop add-on's configuration window. Enter a [p
 </picture>
 </p>
 
-<p align="center"><sub>Word lookup: reading, mora-by-mora pitch contour, and data source. Anki Toolkit 0.16.4 in Anki Desktop; the image follows the selected GitHub theme.</sub></p>
+<p align="center"><sub>Word lookup: reading, mora-by-mora pitch contour, and data source. Anki Toolkit in Anki Desktop; the image follows the selected GitHub theme.</sub></p>
 
 <a name="возможности"></a>
 
@@ -65,6 +65,10 @@ Use these features in the Anki Desktop add-on's configuration window. Enter a [p
 <p align="center"><strong>ま is high; ゆ and げ are low.</strong></p>
 
 In the add-on window's automatic mode, enter a spelling without braces, such as `眉毛`. To enter a complete query with braces, switch to raw query mode and enter `{眉毛}` or an exact spelling–reading pair such as `まゆげ{眉毛}`. Anki Toolkit identifies available readings and displays pitch accent variants as color-coded, mora-by-mora graphs. Each result identifies its dictionary source. You can specify a reading when the spelling is ambiguous.
+
+### Japanese vocabulary frequency
+
+Estimate how common Japanese words and expressions are on a 0–100 scale. Written BCCWJ1 SUW 1.0 and spoken CEJC 2022.09 provide word scores; Tatoeba sentences give a preliminary estimate for expressions. In Tools → Word frequency, use Manual check with optional refinements, set rules for note types, scan and fill fields and tags, and review ambiguous or preliminary cases manually. You can store a personal 0–100 score in the user dictionary. Install the corpora in Dictionaries and Sudachi from the add-on window; neither is required for pitch accent. See the [frequency dictionaries guide](docs/i18n/en/frequency.md) and the [frequency analysis guide](docs/i18n/en/frequency-analysis.md).
 
 <a name="дополнительные-возможности"></a>
 
@@ -123,16 +127,16 @@ The screenshots show the interface in English and follow the selected GitHub the
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/en/dictionaries-dark.png">
-  <img src="docs/assets/readme/screenshots/en/dictionaries-light.png" width="760" alt="Dictionaries window: Kanjium, JMdict, and User Dictionary with installation status and an open actions menu">
+  <img src="docs/assets/readme/screenshots/en/dictionaries-light.png" width="760" alt="Dictionaries window: JMdict and the frequency corpora BCCWJ1 SUW, CEJC SUW, and Tatoeba with installation status and details controls">
 </picture>
 </p>
 
-The dictionary manager shows each source's installation status, including the user dictionary. Dictionary operations take effect immediately, and the custom entry editor lets you add and edit your own entries.
+The dictionary manager shows each source's installation status, including the frequency corpora and the user dictionary. Dictionary operations take effect immediately, and the custom entry editor lets you add and edit your own entries.
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screenshots/en/editor-dark.png">
-  <img src="docs/assets/readme/screenshots/en/editor-light.png" width="760" alt="Entry editor: spelling 客, reading きゃく, two pitch contour patterns, and controls to add a pattern, cancel, and save">
+  <img src="docs/assets/readme/screenshots/en/editor-light.png" width="760" alt="Custom entry editor: spelling 猫, reading ねこ, frequency 65, unit Word, one pitch contour pattern, and controls to add a pattern, cancel, and save the entry">
 </picture>
 </p>
 
@@ -151,6 +155,7 @@ The minimum supported Anki Desktop version and the primary tested stable version
 1. Download the `.ankiaddon` and `SHA256SUMS` from a compatible [GitHub release](https://github.com/FlandreXXX/anki-toolkit/releases), verify the archive against the checksum, and install it using the [installation and update guide](docs/i18n/en/installation.md#installation-and-updates).
 2. Start Anki and click **Anki Toolkit** next to Sync; you can also open the same configuration window via Tools → Add-ons: select Anki Toolkit and click Config. Install Kanjium and JMdict in Dictionaries.
 3. Open **Word Analysis**, switch to **Raw query**, and enter `まゆげ{眉毛}` to see the reading, pitch contour, and source.
+4. For frequency, install BCCWJ1 SUW and CEJC SUW in Dictionaries (and Tatoeba for expressions), then install Sudachi in Tools → Word frequency. After that, Manual check, note type rules, and manual review after scanning are available.
 
 Prefer the terminal? [Installation and your first CLI lookup](docs/i18n/en/installation.md#first-cli-analysis) · [CLI reference](docs/i18n/en/cli.md).
 
@@ -163,7 +168,7 @@ Anki Toolkit is an extensible toolkit for Anki. Japanese pitch accent is its fir
 | Available now | Not yet implemented |
 | --- | --- |
 | Anki Desktop configuration window, automatic field rendering, ready-to-install `.ankiaddon` packaging with standard Anki installation and updates, standalone CLI, and shared local core | Mobile support |
-| Reading and pitch accent analysis, appearance settings, dictionaries, and custom entries | Import and export of custom entries |
+| Reading and pitch accent analysis, corpus-based frequency of words and expressions, rules and batch note processing, manual review, appearance settings, dictionaries, and custom entries | Import and export of personal entries in the Anki window (available in the CLI) |
 
 The core and CLI are tested in CI on Windows and Linux. Release checks exercise installation and updates on both active platforms; native acceptance for macOS arm64 is temporarily disabled because of GitHub Actions runner instability, and re-enabling it requires a separate owner decision. Check the [GitHub releases](https://github.com/FlandreXXX/anki-toolkit/releases) for an available package; live AnkiWeb delivery has not been confirmed. A separate Linux environment tests card rendering. Compatibility with a particular Anki version depends on its bundled Python and Qt versions. The core requires Python 3.13 or later. An internet connection is required to download dictionaries and check for updates.
 
@@ -171,7 +176,7 @@ The core and CLI are tested in CI on Windows and Linux. Release checks exercise 
 
 ## Documentation
 
-The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first; translations may lag behind. This overview was reviewed against the [current Russian product overview](docs/i18n/README.ru.md) and the [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/5149c6277ea9cf54b19c9bbe4a4aa64fd62c2e59/docs/i18n/README.ru.md). See the [language policy](AGENTS.md#language-and-style) and the [English user guides](docs/i18n/en/README.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
+The guides below are available in English unless marked otherwise. The Russian originals are authoritative and receive updates first; translations may lag behind. This overview was reviewed against the [current Russian product overview](docs/i18n/README.ru.md) and the [Russian source at the reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/a923f0881ac227c6d1e862ef8a519793a8a6ac56/docs/i18n/README.ru.md). See the [language policy](AGENTS.md#language-and-style) and the [English user guides](docs/i18n/en/README.md). The contributor guide is available in English, Russian, and Simplified Chinese. Technical guides marked Russian are not yet available in English.
 
 | For users | For developers |
 | --- | --- |
@@ -179,6 +184,7 @@ The guides below are available in English unless marked otherwise. The Russian o
 | [Installation](docs/i18n/en/installation.md) · [CLI](docs/i18n/en/cli.md) | [Contributing](CONTRIBUTING.md) |
 | [Configuration](docs/i18n/en/configuration.md) · [Dictionaries](docs/i18n/en/dictionaries.md) | [E2E testing (Russian)](docs/pitch-accent-testing.md) · [Visual testing (Russian)](docs/visual-testing.md) |
 | [Pitch accent](docs/i18n/en/pitch-accent.md) · [Custom entries](docs/i18n/en/user-entries.md) | [Report an issue](https://github.com/FlandreXXX/anki-toolkit/issues) · [Security policy](SECURITY.md) |
+| [Frequency dictionaries](docs/i18n/en/frequency.md) · [Frequency analysis](docs/i18n/en/frequency-analysis.md) | |
 
 <a name="лицензия"></a>
 

@@ -1,7 +1,6 @@
 """Контракты локальной словарной подсистемы."""
 
 import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -11,6 +10,7 @@ if TYPE_CHECKING:
     from anki_toolkit.modules.pitch_accent.tones import ContourSemantics
 
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
+_UNUSABLE_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
 class ErrorKind(StrEnum):
@@ -46,17 +46,15 @@ class DictionaryError(Exception):
 
 
 def usable_text(value: str) -> bool:
-    return bool(value.strip()) and all(
-        unicodedata.category(char) not in {"Cc", "Cs"} for char in value
-    )
+    return bool(value.strip()) and _UNUSABLE_TEXT.search(value) is None
 
 
 @dataclass(frozen=True, slots=True)
 class Progress:
-    phase: Literal["download", "validate", "import", "verify", "rebuild"]
+    phase: Literal["download", "validate", "import", "verify", "rebuild", "scan", "fill"]
     completed: int
     total: int | None = None
-    unit: Literal["bytes", "banks", "records"] = "banks"
+    unit: Literal["bytes", "banks", "records", "notes"] = "banks"
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,8 +81,8 @@ class Pitch(TypedDict, total=False):
 
 
 type Tag = tuple[str, str, int | float, str, int | float]
-type SourceFormat = Literal[3, "jmdict", "user"]
-type Capability = Literal["pitch", "readings", "meanings"]
+type SourceFormat = Literal[3, "jmdict", "user", "ninjal", "tatoeba"]
+type Capability = Literal["pitch", "readings", "meanings", "frequency"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +150,7 @@ class Installation:
         "installed", "archive_missing", "index_missing", "index_mismatch", "index_unavailable"
     ]
     issue: ErrorKind | None = None
+    origin_confirmed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -715,6 +715,62 @@ def test_confirmed_replacement_wins_over_preflight_and_old_check(
     expect(row).not_to_contain_text("Проверяем обновления…")
 
 
+def test_failed_corpus_replacement_reloads_sources(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    page, transport = visual_page
+    corpus = tmp_path / "jpn.tsv"
+    corpus.write_text("1\tjpn\t雪が降る。\n", encoding="utf8")
+    transport.model.service.import_archive(corpus, source_id="tatoeba-jpn")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.sourceCalls = 0;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'sources') window.sourceCalls++;
+        return send(request, receive);
+      };
+    }""")
+    row = page.locator(".source-row").filter(has_text="Tatoeba 日本語")
+    row.get_by_role("button", name="Действия: Tatoeba 日本語").click()
+    page.get_by_role("menuitem", name="Скачать и установить").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Скачать и установить").click()
+    page.wait_for_function("window.sourceCalls >= 1")
+    expect(page.get_by_text("Истекло время загрузки.")).to_be_visible()
+
+
+def test_failed_install_keeps_primary_error_when_sources_fail(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    page, transport = visual_page
+    corpus = tmp_path / "jpn.tsv"
+    corpus.write_text("1\tjpn\t雪が降る。\n", encoding="utf8")
+    transport.model.service.import_archive(corpus, source_id="tatoeba-jpn")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Словари").click()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      let failed = false;
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'install') failed = true;
+        if (request.action === 'sources' && failed) {
+          receive({ok: false, error: {kind: 'unexpected', message: 'Источники недоступны'}});
+          return;
+        }
+        return send(request, receive);
+      };
+    }""")
+    row = page.locator(".source-row").filter(has_text="Tatoeba 日本語")
+    row.get_by_role("button", name="Действия: Tatoeba 日本語").click()
+    page.get_by_role("menuitem", name="Скачать и установить").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Скачать и установить").click()
+    expect(page.get_by_text("Истекло время загрузки.")).to_be_visible()
+    expect(page.get_by_text("Источники недоступны")).to_have_count(0)
+
+
 def test_late_automatic_claim_does_not_start_a_check(
     visual_page: tuple[Page, Transport], tmp_path: Path
 ) -> None:
@@ -1655,6 +1711,286 @@ def component_page(browser: Browser, components: str) -> Iterator[Page]:
         assert not errors
 
 
+def test_text_resolution(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution')")
+    save = page.locator("[data-save-decisions]")
+    expect(save).to_be_disabled()
+    expect(page.locator("[data-edit]")).to_have_count(2)
+    expect(page.locator("[data-edit]").first).to_have_text("Open note")
+    expect(page.locator("[data-resolution]")).not_to_contain_text("Context")
+    page.locator("[data-edit]").first.click()
+    assert page.evaluate("window.edited") == 1
+    page.get_by_role("radio", name="colour").first.check()
+    page.evaluate("window.blockFits = true")
+    page.get_by_role("radio", name="color").first.click()
+    expect(page.get_by_role("radio", name="color").first).not_to_be_checked()
+    expect(page.get_by_role("radio", name="colour").first).to_be_checked()
+    page.get_by_role("button", name="Skip", exact=True).last.click()
+    expect(page.get_by_role("alert")).to_contain_text("Too many decisions")
+    expect(page.locator("progress")).to_have_attribute("value", "1")
+    page.evaluate("window.blockFits = false")
+    page.get_by_role("button", name="Skip", exact=True).last.click()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(page.locator("progress")).to_have_attribute("value", "2")
+    save.click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Ready to apply: 2")
+    expect(panel).to_contain_text("To skip: 1")
+    expect(panel).to_contain_text("Remaining in queue: 3")
+    page.locator("[data-apply]").click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    save.click()
+    page.locator("[data-apply]").click()
+    expect(save).to_be_disabled()
+    assert page.evaluate("window.decisions") == [
+        dict(id=1, action="choose", option="colour"),
+        dict(id=2, action="skip"),
+    ]
+
+
+def test_resolution_focuses_loaded_cases(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution', 50)")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    expect(page.locator("[data-resolution] [tabindex='-1']")).to_be_focused()
+
+
+def test_resolution_ignores_escape_while_loading(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution', {holdLoad: true})")
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_be_visible()
+    cancel = page.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_visible()
+    expect(page.locator("[data-case]")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(panel).to_be_visible()
+    expect(cancel).to_be_visible()
+    expect(page.locator("[data-case]")).to_have_count(0)
+    page.evaluate("window.resolutionHold.load()")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    expect(cancel).to_have_count(0)
+    expect(page.locator("[data-resolution] [tabindex='-1']")).to_be_focused()
+
+
+def test_resolution_ignores_escape_while_applying(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("window.attempt = true")
+    page.evaluate("components.show('resolution', {holdApply: true})")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    page.get_by_role("radio", name="colour").first.check()
+    page.locator("[data-save-decisions]").click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Ready to apply: 1")
+    page.locator("[data-apply]").click()
+    cancel = page.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(panel).to_be_visible()
+    expect(cancel).to_be_visible()
+    assert page.evaluate("window.decisions") is None
+    page.evaluate("window.resolutionHold.apply()")
+    page.wait_for_function("window.decisions?.length === 1")
+    expect(page.locator("[data-save-decisions]")).to_be_disabled()
+    expect(cancel).to_have_count(0)
+    expect(page.locator("[data-case]")).to_have_count(2)
+
+
+def test_resolution_reloads_after_edit_and_discards_stale_draft(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution', {staleAfterEdit: true})")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    # Первичный фокус и обычный клик без редактирования не перезагружают очередь.
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.locator("[data-case='1'] input[type=radio]").first.check()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    assert page.evaluate("window.loadCount") == 1
+    expect(page.locator("[data-save-decisions]")).to_be_enabled()
+    page.locator("[data-case='1'] [data-edit]").click()
+    assert page.evaluate("window.edited") == 1
+    assert page.evaluate("window.loadCount") == 1
+    expect(page.locator("[data-save-decisions]")).to_be_enabled()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.wait_for_function("window.loadCount === 2")
+    expect(page.locator("[data-resolution]")).to_contain_text(
+        "Changed notes were removed from the queue."
+    )
+    expect(page.locator("[data-save-decisions]")).to_be_disabled()
+
+
+def test_resolution_discards_stale_cases_when_refocus_load_fails(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution')")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    page.locator("[data-case='1'] input[type=radio]").first.check()
+    page.locator("[data-case='1'] [data-edit]").click()
+    assert page.evaluate("window.edited") == 1
+    # Сбой загрузки: запись счётчика в тестовой очереди выбрасывает ошибку.
+    page.evaluate("""() => {
+      let count = window.loadCount;
+      window.failResolutionLoad = true;
+      Object.defineProperty(window, 'loadCount', {
+        configurable: true,
+        get() { return count; },
+        set(value) {
+          if (window.failResolutionLoad) throw new Error('queue refresh failed');
+          count = value;
+        },
+      });
+    }""")
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(page.get_by_role("alert")).to_contain_text("Could not complete the operation.")
+    expect(page.locator("[data-case]")).to_have_count(0)
+    expect(page.locator("[data-save-decisions]")).to_be_disabled()
+    assert page.evaluate("window.decisions") is None
+    page.evaluate("window.failResolutionLoad = false")
+    page.get_by_role("button", name="Retry").click()
+    expect(page.locator("[data-case]")).to_have_count(2)
+    expect(page.locator("[data-save-decisions]")).to_be_enabled()
+    page.evaluate("window.attempt = true")
+    page.locator("[data-save-decisions]").click()
+    page.locator("[data-apply]").click()
+    page.wait_for_function("window.decisions?.length === 1")
+    assert page.evaluate("window.decisions") == [dict(id=1, option="color", action="choose")]
+
+
+def _open_frequency_review(page: Page, transport: Transport, rows: int) -> None:
+    transport.config = _batch_rule_config()
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate(
+        """rows => heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{review:rows,total:rows,ambiguous:rows}}})""",
+        rows,
+    )
+    expect(page.locator("[data-review]")).to_be_enabled()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.reviewHeld = [];
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'reviewPage' || request.action === 'reviewApply') {
+          window.reviewHeld.push({ request, receive });
+        } else send(request, receive);
+      };
+    }""")
+    page.locator("[data-review]").click()
+    page.wait_for_function("window.reviewHeld.length === 1")
+
+
+def test_frequency_review_rebuilds_queue_and_keeps_session(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    _open_frequency_review(page, transport, 16)
+    page.evaluate("""() => {
+      const cases = Array.from({length: 16}, (_, i) => i + 1).map(id => ({
+        id, category: 'ambiguous', status: 'ambiguous', source: '語' + id,
+        fields: [], prefix: null, tags: [], overwrite: false,
+        choices: [{id: 'c' + id, identity: null, meanings: [], score: 10, preliminary: null}],
+      }));
+      window.reviewHeld[0].receive({ok: true, value: {
+        cases, next: null, stale: [],
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 16, total: 16}},
+        jmdict: true, matched: 16,
+      }});
+    }""")
+    expect(page.locator("[data-case]")).to_have_count(16)
+    for case_id in range(1, 8):
+        page.locator(f"[data-case='{case_id}'] [data-skip]").click()
+    page.locator("[data-save-decisions]").click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Останется в очереди 9")
+    page.locator("[data-apply]").click()
+    page.wait_for_function("window.reviewHeld.length === 2")
+    finished = {str(case_id): "skipped" for case_id in range(1, 8)}
+    page.evaluate(
+        """finished => window.reviewHeld[1].receive({ok: true, value: {
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 9, total: 16}},
+        finished, state: 'done',
+      }})""",
+        finished,
+    )
+    page.wait_for_function("window.reviewHeld.length === 3")
+    page.evaluate("""() => {
+      const cases = Array.from({length: 9}, (_, i) => i + 8).map(id => ({
+        id, category: 'ambiguous', status: 'ambiguous', source: '語' + id,
+        fields: [], prefix: null, tags: [], overwrite: false,
+        choices: [{id: 'c' + id, identity: null, meanings: [], score: 10, preliminary: null}],
+      }));
+      window.reviewHeld[2].receive({ok: true, value: {
+        cases, next: null, stale: [],
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 9, total: 16}},
+        jmdict: true, matched: 9,
+      }});
+    }""")
+    expect(page.locator("[data-case]")).to_have_count(9)
+    expect(page.locator("[data-case='1']")).to_have_count(0)
+    page.locator("[data-case='8'] [data-skip]").click()
+    page.locator("[data-save-decisions]").click()
+    expect(panel).to_contain_text("Останется в очереди 8")
+    assert page.evaluate("window.reviewHeld.map(item => item.request.args.id)") == [
+        "plan",
+        "plan",
+        "plan",
+    ]
+
+
+def test_frequency_review_empty_stale_page_keeps_next_case(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    _open_frequency_review(page, transport, 9)
+    page.evaluate("""() => {
+      const stale = [1,2,3,4,5,6,7,8];
+      window.reviewHeld[0].receive({ok: true, value: {
+        cases: [], next: 9, stale,
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 1, total: 9}},
+        jmdict: true, matched: 1,
+      }});
+    }""")
+    page.wait_for_function("window.reviewHeld.length === 2")
+    assert page.evaluate("window.reviewHeld[1].request.args") == {
+        "id": "plan",
+        "after": 0,
+        "category": "",
+    }
+    page.evaluate("""() => {
+      window.reviewHeld[1].receive({ok: true, value: {
+        cases: [{id: 9, category: 'ambiguous', status: 'ambiguous', source: '語9',
+          fields: [], prefix: null, tags: [], overwrite: false,
+          choices: [{id: 'c9', identity: null, meanings: [], score: 10, preliminary: null}]}],
+        next: null, stale: [],
+        summary: {id: 'plan', valid: true, state: 'scanned', counts: {review: 1, total: 9}},
+        jmdict: true, matched: 1,
+      }});
+    }""")
+    expect(page.locator("[data-case='9']")).to_be_visible()
+
+
+def test_text_resolution_keeps_existing_value(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution')")
+    page.get_by_role("button", name="Keep existing values").click()
+    expect(page.locator("[data-case='1']").get_by_role("status")).to_have_text(
+        "Existing values will be kept"
+    )
+    page.locator("[data-save-decisions]").click()
+    panel = page.locator("[data-resolution]")
+    expect(panel).to_contain_text("Ready to apply: 1")
+    expect(panel).to_contain_text("To skip: 0")
+    expect(panel).to_contain_text("Remaining in queue: 4")
+    page.locator("[data-apply]").click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    page.locator("[data-save-decisions]").click()
+    page.locator("[data-apply]").click()
+    page.wait_for_function("window.decisions?.length === 1")
+    assert page.evaluate("window.decisions") == [dict(id=1, action="keep")]
+
+
 def test_analysis_clear_discards_pending_error(component_page: Page) -> None:
     page = component_page
     page.evaluate("components.show('analysis')")
@@ -1729,3 +2065,719 @@ def test_editor_ignores_stale_segmentation(component_page: Page) -> None:
     expect(submit).to_be_enabled()
     expect(reading).to_have_value("ごい")
     expect(page.get_by_text("Ошибка чтения")).to_be_visible()
+
+
+def test_editor_removing_last_variant_with_empty_reading_clears_morae(
+    component_page: Page,
+) -> None:
+    page = component_page
+    page.evaluate("components.show('editor')")
+    inputs = page.locator("input")
+    term, reading, frequency = inputs.nth(0), inputs.nth(1), inputs.nth(2)
+    term.fill("語")
+    reading.fill("ごい")
+    page.evaluate("requests[0].receive({ok:true,value:{morae:['ご','い']}})")
+    variant = page.locator("[data-variant]")
+    expect(variant).to_have_count(1)
+    variant.locator(".tone-point[data-tone=L]").first.click()
+    variant.locator(".tone-point[data-tone=H]").last.click()
+    reading.fill("")
+    expect(page.get_by_text("Enter a reading.", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Delete pattern", exact=True).click()
+    expect(variant).to_have_count(0)
+    expect(page.get_by_text("Enter a reading.", exact=True)).to_have_count(0)
+    expect(page.get_by_text("Enter a reading to set the pitch of each mora.")).to_be_visible()
+    frequency.fill("50")
+    page.get_by_role("button", name="Save entry", exact=True).click()
+    page.wait_for_function(
+        "requests.some(item => item.request.action === 'saveEntry')", timeout=3000
+    )
+    saved = page.evaluate(
+        "requests.find(item => item.request.action === 'saveEntry').request.args.entry"
+    )
+    assert saved["term"] == "語"
+    assert saved["reading"] == ""
+    assert saved["positions"] == []
+    assert saved["frequency"] == 50
+
+
+def test_editor_back_label_returns_to_tools(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('editor', { returnTo: 'tools' })")
+    expect(page.get_by_role("button", name="Tools", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="My Words", exact=True)).to_have_count(0)
+
+
+def test_manual_candidate_without_sublemma_sends_exact_identity(
+    component_page: Page,
+) -> None:
+    page = component_page
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("端")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: '端', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし', pos: '名詞',
+            sublemma: null},
+          {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし', pos: '名詞',
+            sublemma: 'A'},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }""")
+    candidates = page.locator("[data-frequency] button")
+    expect(candidates).to_have_count(2)
+    candidates.first.click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "端",
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+        "lemma": "端",
+        "exact_sublemma": True,
+    }
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: '端', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("[data-frequency]")).to_have_attribute("data-frequency", "complete")
+    expect(page.locator("[data-frequency] [data-score] strong")).to_have_text("100")
+
+
+def test_manual_candidate_lemma_replaces_and_clears_on_text_change(
+    component_page: Page,
+) -> None:
+    page = component_page
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("はし")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    ambiguous = """() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: 'はし', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし', pos: '名詞',
+            sublemma: null},
+          {unit: 'word', origin: 'lexical', lemma: '箸', reading: 'はし', pos: '名詞',
+            sublemma: null},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }"""
+    page.evaluate(ambiguous)
+    candidates = page.locator("[data-frequency] button")
+    expect(candidates).to_have_count(2)
+    candidates.nth(1).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    assert field.input_value() == "はし"
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "はし",
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+        "lemma": "箸",
+        "exact_sublemma": True,
+    }
+    page.evaluate(ambiguous)
+    expect(page.locator("progress")).to_have_count(0)
+    expect(candidates).to_have_count(2)
+    candidates.first.click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    assert (
+        page.evaluate(
+            "requests.filter(item => item.request.action === 'frequency').at(-1).request.args.lemma"
+        )
+        == "橋"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: 'はし', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("progress")).to_have_count(0)
+    field.fill("橋")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 4"
+    )
+    args = page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    )
+    assert "lemma" not in args
+    assert args == {
+        "text": "橋",
+        "unit": "auto",
+        "reading": None,
+        "pos": None,
+        "sublemma": None,
+    }
+
+
+def test_manual_expression_unit_omits_candidate_lemma(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("はし")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: 'はし', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし', pos: '名詞',
+            sublemma: null},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }""")
+    page.locator("[data-frequency] button").click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: 'はし', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '橋', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("progress")).to_have_count(0)
+    page.locator("form select").select_option("expression")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    args = page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    )
+    assert "lemma" not in args
+    assert "exact_sublemma" not in args
+    assert args["unit"] == "expression"
+
+
+def _manual_select_hidden_candidate(page: Page) -> None:
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("はし")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: 'はし', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし', pos: '名詞',
+            sublemma: null},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }""")
+    candidate = page.locator("[data-frequency] button")
+    expect(candidate).to_have_count(1)
+    candidate.click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "はし",
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+        "lemma": "端",
+        "exact_sublemma": True,
+    }
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: 'はし', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("progress")).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "field", "expected"),
+    [
+        ("Reading", "はし!", "reading", "はし!"),
+        ("Part of speech", "動詞", "pos", "動詞"),
+        ("Sublemma", "A", "sublemma", "A"),
+    ],
+)
+def test_manual_refinement_edit_clears_hidden_candidate_filters(
+    component_page: Page,
+    label: str,
+    value: str,
+    field: str,
+    expected: str,
+) -> None:
+    page = component_page
+    _manual_select_hidden_candidate(page)
+    page.get_by_label(label, exact=True).fill(value)
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    args = page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    )
+    assert "lemma" not in args
+    assert "exact_sublemma" not in args
+    assert args[field] == expected
+
+
+def test_manual_unit_change_clears_hidden_candidate_filters(
+    component_page: Page,
+) -> None:
+    page = component_page
+    _manual_select_hidden_candidate(page)
+    page.locator("form select").select_option("auto")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "はし",
+        "unit": "auto",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+    }
+
+
+def test_frequency_rules_validate_persist_and_do_not_duplicate(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    page.get_by_role("button", name="Добавить").click()
+    dialog = page.get_by_role("alertdialog")
+    selects = dialog.locator("select")
+    selects.nth(0).select_option("1")
+    selects.nth(1).select_option("表")
+    dialog.get_by_role("checkbox", name="裏").check()
+    expect(dialog.get_by_text("78", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Сохранить").click()
+    expect(dialog).to_have_count(0)
+
+    page.get_by_role("button", name="Добавить").click()
+    dialog = page.get_by_role("alertdialog")
+    selects = dialog.locator("select")
+    assert selects.nth(0).locator('option[value="1"]').is_disabled()
+    selects.nth(0).select_option("2")
+    selects.nth(1).select_option("Слово")
+    dialog.get_by_role("checkbox", name="Частотность").check()
+    dialog.get_by_label("Расширенный режим").check()
+    dialog.get_by_label("Записывать в поля заметки").uncheck()
+    dialog.get_by_label("Добавлять тег").check()
+    dialog.get_by_label("Префикс тега").fill("Частота\u200b")
+    expect(dialog.get_by_role("button", name="Сохранить")).to_be_disabled()
+    expect(dialog).to_be_visible()
+    dialog.get_by_label("Префикс тега").fill("a:b")
+    expect(dialog.get_by_role("button", name="Сохранить")).to_be_disabled()
+    expect(dialog).to_be_visible()
+    dialog.get_by_label("Префикс тега").fill("Частотность")
+    expect(dialog.get_by_role("button", name="Сохранить")).to_be_enabled()
+    expect(dialog.get_by_text("Частотность::78", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Сохранить").click()
+
+    expect(page.get_by_role("button", name="Сканировать")).to_be_disabled()
+    expect(page.get_by_role("button", name="Заполнить", exact=True)).to_be_disabled()
+    page.get_by_role("button", name="Добавить").click()
+    dialog = page.get_by_role("alertdialog")
+    assert dialog.locator("select").nth(0).locator('option[value="1"]').is_disabled()
+    assert dialog.locator("select").nth(0).locator('option[value="2"]').is_disabled()
+    dialog.get_by_role("button", name="Отмена").click()
+
+    page.get_by_label("Переопределять существующие значения").check()
+    page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
+    expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
+    assert transport.config.frequency.overwrite is True
+    assert [
+        (rule.model, rule.source, rule.targets, rule.prefix)
+        for rule in transport.config.frequency.rules
+    ] == [
+        ("1", "表", ("裏",), None),
+        ("2", "Слово", (), "Частотность"),
+    ]
+
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    cards = page.locator("main section article")
+    expect(cards).to_have_count(2)
+    expect(cards.first.locator("dd")).to_have_text(["表", "裏", "Поле контекста не выбрано"])
+    expect(cards.last.locator("dt")).to_have_text(["Исходное поле", "Контекст", "Тег"])
+    expect(cards.last.locator("dd")).to_have_text(
+        ["Слово", "Поле контекста не выбрано", "Частотность::…"]
+    )
+    cards.first.get_by_role("button", name="Удалить").click()
+    page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
+    expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
+    assert [rule.model for rule in transport.config.frequency.rules] == ["2"]
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:2,total:5,replacements:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 5")
+    page.locator("[data-fill]").click()
+    expect(dialog).to_contain_text("пропущено — 3")
+    expect(dialog).to_contain_text("значений — 1")
+    dialog.get_by_role("button", name="Отмена").click()
+    delay_bridge(page, "fill")
+    page.locator("[data-fill]").click()
+    page.locator("[data-confirm-fill]").click()
+    assert page.evaluate("heldRequests[0].request.args") == {"id": "plan", "confirmed": True}
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:false,
+        state:"cancelled",counts:{ready:1,total:5,written:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Изменено 1")
+    expect(page.locator("[data-fill]")).to_be_disabled()
+
+
+def _batch_rule_config() -> Config:
+    return Config.from_mapping(
+        {
+            "frequency": {
+                "rules": [
+                    {
+                        "collection": "test",
+                        "model": "1",
+                        "name": "基本",
+                        "schema": "test",
+                        "source": "表",
+                        "targets": ["裏"],
+                        "prefix": None,
+                    }
+                ],
+                "overwrite": False,
+            }
+        }
+    )
+
+
+def test_batch_report_survives_navigation_and_draft_changes(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    nav = page.get_by_role("navigation")
+    nav.get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    nav.get_by_role("button", name="О дополнении").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:1,total:3,replacements:0}}})""")
+    expect(page.locator(".operation")).to_have_count(0)
+    nav.get_by_role("button", name="Инструменты").click()
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    delay_bridge(page, "fill")
+    page.locator("[data-fill]").click()
+    page.locator("[data-confirm-fill]").click()
+    page.get_by_label("Переопределять существующие значения").check()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:false,
+        state:"cancelled",counts:{ready:0,total:3,written:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Изменено 1")
+    expect(page.locator("[data-fill]")).to_be_disabled()
+
+
+def test_confirmed_frequency_save_invalidates_batch_plan(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:1,total:3,replacements:0}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-fill]")).to_be_enabled()
+    overwrite = page.get_by_label("Переопределять существующие значения")
+    save = page.locator(".footer-actions").get_by_role("button", name="Сохранить")
+    overwrite.check()
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-fill]")).to_be_disabled()
+    save.click()
+    expect(save).to_have_count(0)
+    expect(page.locator("[data-batch]")).to_have_count(0)
+    overwrite.uncheck()
+    save.click()
+    expect(save).to_have_count(0)
+    expect(page.locator("[data-batch]")).to_have_count(0)
+    expect(page.locator("[data-fill]")).to_be_disabled()
+    assert transport.config.frequency.overwrite is False
+
+
+def test_failed_mutation_clears_local_batch_plan(
+    visual_page: tuple[Page, Transport],
+    tmp_path: Path,
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    fixture = archive(tmp_path / "fixture.zip", dictionary_index("1"), [pitch(0)])
+    transport.model.service.import_archive(fixture, source_id="fixture")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    nav = page.get_by_role("navigation")
+    nav.get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:1,total:3,review:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-review]")).to_be_enabled()
+    nav.get_by_role("button", name="Словари").click()
+    delay_bridge(page, "verify")
+    page.locator('[data-source="fixture"]').get_by_role(
+        "button", name="Проверить", exact=True
+    ).click()
+    page.wait_for_function("window.heldRequests.length === 1")
+    assert page.evaluate("window.heldRequests[0].request.action") == "verify"
+    page.evaluate(
+        """heldRequests[0].receive({ok:false,error:{kind:"storage",message:"Сбой проверки"}})"""
+    )
+    expect(page.locator(".notice.error")).to_contain_text("Сбой проверки")
+    nav.get_by_role("button", name="Инструменты").click()
+    expect(page.locator("[data-batch]")).to_have_count(0)
+    expect(page.locator("[data-review]")).to_have_count(0)
+    expect(page.locator("[data-fill]")).to_be_disabled()
+
+
+def test_late_failed_mutation_reload_does_not_discard_new_scan(
+    visual_page: tuple[Page, Transport],
+    tmp_path: Path,
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    fixture = archive(tmp_path / "fixture.zip", dictionary_index("1"), [pitch(0)])
+    transport.model.service.import_archive(fixture, source_id="fixture")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    nav = page.get_by_role("navigation")
+    nav.get_by_role("button", name="Словари").click()
+    row = page.locator('[data-source="fixture"]')
+    expect(row).to_be_visible()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.heldRequests = [];
+      window.heldSources = [];
+      window.releaseSource = index => new Promise(resolve => {
+        const item = window.heldSources[index];
+        send(item.request, reply => {
+          item.receive(reply);
+          resolve();
+        });
+      });
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'verify' || request.action === 'scan') {
+          window.heldRequests.push({ request, receive });
+        } else if (request.action === 'sources') {
+          window.heldSources.push({ request, receive });
+        } else send(request, receive);
+      };
+    }""")
+    row.get_by_role("button", name="Проверить", exact=True).click()
+    page.wait_for_function("window.heldRequests.length === 1")
+    assert page.evaluate("window.heldRequests[0].request.action") == "verify"
+    page.evaluate("""() => window.heldRequests[0].receive({
+      ok: false, error: {kind: 'storage', message: 'Сбой проверки'}
+    })""")
+    expect(page.locator(".notice.error")).to_contain_text("Сбой проверки")
+    page.wait_for_function("window.heldSources.length === 1")
+    nav.get_by_role("button", name="Инструменты").click()
+    page.locator("[data-scan]").click()
+    page.wait_for_function("window.heldRequests.length === 2")
+    assert page.evaluate("window.heldRequests[1].request.action") == "scan"
+    page.evaluate("""() => window.heldRequests[1].receive({ok: true, value: {
+      id: 'plan', valid: true, state: 'scanned', counts: {ready: 1, total: 3, replacements: 0}
+    }})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    page.evaluate("window.releaseSource(0)")
+    page.wait_for_function("window.heldSources.length === 2")
+    page.evaluate("window.releaseSource(1)")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-fill]")).to_be_enabled()
+
+
+def test_manual_frequency_uses_real_analysis_and_personal_override(
+    visual_page: tuple[Page, Transport], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anki_toolkit.dictionaries.user import validated
+    from tests.test_frequency_analysis import install
+
+    page, transport = visual_page
+    install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    transport.model.service.import_archive(tmp_path / "bccwj-suw.tsv")
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    transport.model.service.import_archive(tmp_path / "cejc-suw.tsv")
+    transport.model.service.save_user_entries([validated("学校", "", (), 0)])
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    field = page.get_by_role("textbox", name="Слово или выражение")
+    submit = page.get_by_role("button", name="Проверить", exact=True)
+    article = page.locator("[data-frequency]")
+
+    field.fill("食べた")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "complete")
+    expect(article.locator("[data-score] strong")).to_have_text("80")
+    expect(article).to_contain_text("По данным BCCWJ и CEJC")
+    expect(article.get_by_text("Редкое", exact=True)).to_be_visible()
+    expect(article.get_by_text("Частое", exact=True)).to_be_visible()
+
+    field.fill("端")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "ambiguous")
+    expect(article.locator("[data-score] strong")).to_have_count(0)
+    candidates = article.locator("button")
+    assert candidates.count() >= 2
+    article.get_by_role("button", name=re.compile(r"^端 · はし ·")).click()
+    expect(article).to_have_attribute("data-frequency", "complete")
+
+    field.fill("雪が降る")
+    expect(page.locator("main form select")).to_have_value("auto")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "unavailable")
+    for mode, value in (("word", 0), ("expression", 91)):
+        transport.model.service.save_user_entries([validated("雪が降る", "", (), value, mode)])
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "ambiguous")
+    expect(candidates).to_have_count(2)
+    article.get_by_role("button", name=re.compile("Выражение")).click()
+    expect(article.locator("[data-score] strong")).to_have_text("91")
+    field.dispatch_event("compositionstart")
+    field.fill("学校")
+    expect(submit).to_be_disabled()
+    field.dispatch_event("compositionend")
+    expect(page.locator("main form select")).to_have_value("auto")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "personal")
+    expect(article.locator("[data-score] strong")).to_have_text("0")
+    expect(article).to_contain_text("Из моих слов")
+
+    field.fill("猫")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "not_listed")
+    expect(article.locator("[data-score] strong")).to_have_count(0)
+
+    field.fill("。")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "unresolved")
+    expect(article.get_by_text("Слово", exact=True)).to_have_count(0)
+    transport.model.service.remove("cejc-suw")
+    field.fill("食べた")
+    submit.click()
+    expect(article).to_have_attribute("data-frequency", "incomplete")
+    expect(article).to_contain_text("CEJC недоступен")
+    expect(article.locator("[data-score] strong")).to_have_count(0)
+
+
+def test_frequency_only_entry_create_edit_and_list(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    from anki_toolkit.dictionaries.user import validated
+
+    page, transport = visual_page
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    page.get_by_role("button", name="Добавить слово").first.click()
+    page.locator("form input[lang=ja]").first.fill("学校")
+    page.locator("form input[type=number]").fill("0")
+    page.get_by_role("button", name="Сохранить запись").click()
+    row = page.locator("tbody tr").filter(has_text="学校")
+    expect(row).to_be_visible()
+    expect(row.locator("td").nth(1)).to_contain_text("Акцент не задан")
+    expect(row.locator("td").nth(2)).to_have_text("0")
+    entry = transport.model.service.user_entries()[0]
+    assert (entry.term, entry.reading, entry.positions, entry.frequency) == ("学校", "", (), 0)
+
+    row.get_by_role("button").first.click()
+    page.locator("form input[type=number]").fill("28")
+    page.get_by_role("button", name="Сохранить запись").click()
+    expect(page.locator("tbody tr").filter(has_text="学校").locator("td").nth(2)).to_have_text("28")
+    entry = transport.model.service.user_entries()[0]
+    assert entry.frequency == 28
+    assert entry.positions == ()
+
+    transport.model.service.save_user_entries(
+        [
+            validated("眉毛", "まゆげ", ("HLL",)),
+            validated("客", "きゃく", (1,), 50),
+            validated("猫", "ねこ", (), 10),
+        ]
+    )
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
+    expect(page.locator("tbody tr")).to_have_count(4)
+    expect(page.locator("tbody tr").filter(has_text="眉毛").locator("td").nth(2)).to_have_text("—")
+    expect(page.locator("tbody tr").filter(has_text="客").locator("td").nth(2)).to_have_text("50")
+    reading = page.locator("tbody tr").filter(has_text="猫").locator("td").nth(1)
+    expect(reading.locator('span[lang="ja"]')).to_have_text("ねこ")
+    expect(reading.locator('span[lang="ja"] .text-meta')).to_have_count(0)
+    expect(reading.locator(".text-meta")).to_have_text("Акцент не задан")

@@ -13,6 +13,13 @@ from anki_toolkit import __version__
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("pitch-accent-benchmarks")
+    group.addoption(
+        "--frequency-corpora",
+        type=Path,
+        nargs=3,
+        help="BCCWJ, CEJC и подтверждённая японская выгрузка Tatoeba.",
+    )
+    group.addoption("--frequency-store", type=Path, help="Хранилище для чтения в замере.")
     group.addoption("--pitch-benchmark-archive", type=Path, help="Локальный ZIP реального словаря.")
     group.addoption(
         "--pitch-benchmark-deck",

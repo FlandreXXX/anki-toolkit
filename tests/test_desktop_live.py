@@ -30,6 +30,208 @@ def load_live():
 live = load_live()
 
 
+def test_frequency_session_rejects_unknown_phase(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Неизвестный этап"):
+        live.frequency_session(
+            tmp_path / "Anki.exe",
+            tmp_path / "base",
+            tmp_path / "candidate",
+            tmp_path,
+            "other",
+            {},
+        )
+
+
+def test_frequency_session_launches_selected_anki(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = tmp_path / "candidate.ankiaddon"
+    candidate.write_bytes(b"candidate")
+    base = tmp_path / "base"
+    base.mkdir()
+    output = tmp_path / "output"
+    output.mkdir()
+    executable = tmp_path / "Anki.exe"
+    calls: list[tuple[Path, Path, str, Path]] = []
+
+    monkeypatch.setattr(
+        live,
+        "_accept_module",
+        lambda: SimpleNamespace(profile_argument=lambda *args, **kwargs: None, NAME="live"),
+    )
+    monkeypatch.setattr(live.shutil, "copyfile", lambda *args: None)
+
+    def launch(exe, launch_base, profile, env, result, timeout, capture):
+        calls.append((exe, launch_base, profile, result))
+        result.write_text(json.dumps({"ok": True}), encoding="utf8")
+        return {"exit_code": 0, "result": {"ok": True}, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(live, "_launch", launch)
+    result = live.frequency_session(
+        executable, base, candidate, output, "install", {}, "ru_RU", "dark"
+    )
+    assert result == {"ok": True}
+    assert calls == [(executable, base, "live", output / "install-ru_RU-dark.json")]
+
+
+@pytest.mark.parametrize(
+    ("launch", "expected_result"),
+    [
+        (
+            {
+                "exit_code": 0,
+                "result": {"ok": False, "parse_error": "JSONDecodeError: Expecting value"},
+                "stdout": "",
+                "stderr": "ошибка разбора",
+            },
+            '{"ok": false, "parse_error": "JSONDecodeError: Expecting value"}',
+        ),
+        (
+            {"exit_code": 1, "result": {"ok": True}, "stdout": "", "stderr": "сбой запуска"},
+            '{"ok": true}',
+        ),
+        (
+            {"exit_code": 0, "result": None, "stdout": "", "stderr": "нет отчёта"},
+            "null",
+        ),
+    ],
+    ids=["невалидный-json", "ненулевой-код", "нет-отчёта"],
+)
+def test_frequency_session_failure_reports_result_and_stderr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launch: dict,
+    expected_result: str,
+) -> None:
+    candidate = tmp_path / "candidate.ankiaddon"
+    candidate.write_bytes(b"candidate")
+    base = tmp_path / "base"
+    base.mkdir()
+    output = tmp_path / "output"
+    output.mkdir()
+    monkeypatch.setattr(
+        live,
+        "_accept_module",
+        lambda: SimpleNamespace(profile_argument=lambda *args, **kwargs: None, NAME="live"),
+    )
+    monkeypatch.setattr(live.shutil, "copyfile", lambda *args: None)
+    monkeypatch.setattr(live, "_launch", lambda *args: launch)
+
+    with pytest.raises(AssertionError) as failure:
+        live.frequency_session(
+            tmp_path / "Anki.exe",
+            base,
+            candidate,
+            output,
+            "install",
+            {},
+            "ru_RU",
+            "dark",
+        )
+    message = str(failure.value)
+    assert "частотная приёмка" in message
+    assert expected_result in message
+    assert launch["stderr"] in message
+
+
+@pytest.mark.parametrize("custom_timeout", [None, 45.0])
+def test_frequency_session_timeout_reaches_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, custom_timeout: float | None
+) -> None:
+    candidate = tmp_path / "candidate.ankiaddon"
+    candidate.write_bytes(b"candidate")
+    base = tmp_path / "base"
+    base.mkdir()
+    output = tmp_path / "output"
+    output.mkdir()
+    executable = tmp_path / "Anki.exe"
+    monkeypatch.setattr(
+        live,
+        "_accept_module",
+        lambda: SimpleNamespace(profile_argument=lambda *args, **kwargs: None, NAME="live"),
+    )
+    monkeypatch.setattr(live.shutil, "copyfile", lambda *args: None)
+    limits: list[float] = []
+
+    def launch(exe, launch_base, profile, env, result, limit, capture):
+        limits.append(limit)
+        result.write_text(json.dumps({"ok": True}), encoding="utf8")
+        return {"exit_code": 0, "result": {"ok": True}, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(live, "_launch", launch)
+    inputs = {name: tmp_path / f"{name}.tsv" for name in ("bccwj-suw", "cejc-suw", "tatoeba-jpn")}
+
+    def run(phase: str, batch_sizes: tuple[int, ...] = ()) -> None:
+        kwargs = {} if custom_timeout is None else {"timeout": custom_timeout}
+        live.frequency_session(
+            executable,
+            base,
+            candidate,
+            output,
+            phase,
+            {} if phase == "install" else inputs,
+            "ru_RU",
+            "dark",
+            batch_sizes,
+            **kwargs,
+        )
+
+    timeout = 600.0 if custom_timeout is None else custom_timeout
+    run("install")
+    run("frequency", (10,))
+    run("restart")
+    run("frequency")
+    assert limits == [timeout, timeout * 12, timeout, timeout]
+
+
+def test_live_main_frequency_forwards_timeout_to_every_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _configure_live_main(monkeypatch, tmp_path, lambda **kwargs: {"ok": True})
+    corpora = [tmp_path / f"{name}.tsv" for name in ("bccwj", "cejc", "tatoeba")]
+    for path in corpora:
+        path.write_text("", encoding="utf8")
+    calls: list[tuple[tuple, dict]] = []
+
+    def record(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"ok": True}
+
+    monkeypatch.setattr(live, "frequency_session", record)
+    code = live.main(
+        [
+            str(folder),
+            "--frequency",
+            "--corpora",
+            *map(str, corpora),
+            "--batch-sizes",
+            "12",
+            "34",
+            "--network",
+            "--timeout",
+            "42.5",
+            "--workdir",
+            str(tmp_path / "work"),
+            "--output",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 0
+    assert [call[0][4] for call in calls] == [
+        "install",
+        "frequency",
+        "restart",
+        "install",
+        "network",
+    ]
+    assert all(call[1] == {"timeout": 42.5} for call in calls)
+    assert calls[1][0][8] == (12, 34)
+    assert calls[0][0][8] == ()
+    assert calls[2][0][8] == ()
+    assert len(calls[3][0]) == 8
+    assert len(calls[4][0]) == 8
+
+
 def load_live_driver(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     package_name = "desktop_live_driver_test"
     package = ModuleType(package_name)
@@ -645,3 +847,36 @@ def test_live_tls_waits_use_production_connection_path(
     monkeypatch.setattr(network, "_wrap_tls_socket", track)
     driver._verify_tls_waits(network)
     assert wrapped == [True, True]
+
+
+def test_live_driver_measure_queries_cycles_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, _ = load_live_driver(monkeypatch, tmp_path)
+    assert driver._measure_queries(["а", "б"], ("x",), 7) == [
+        "x",
+        "б",
+        "а",
+        "x",
+        "а",
+        "б",
+        "x",
+    ]
+    assert driver._measure_queries(["а"], ("x", "y"), 8) == [
+        "x",
+        "а",
+        "а",
+        "y",
+        "а",
+        "а",
+        "x",
+        "а",
+    ]
+
+
+def test_live_driver_measure_queries_rejects_empty_corpus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, _ = load_live_driver(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="не содержит слов"):
+        driver._measure_queries([], ("x",), 3)

@@ -56,6 +56,16 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _accept_module():
+    if __package__:
+        return import_module(f"{__package__}.accept")
+    sys.path.insert(0, str(DESKTOP))
+    try:
+        return import_module("accept")
+    finally:
+        sys.path.remove(str(DESKTOP))
+
+
 def _find_anki(explicit: str | None) -> Path:
     if explicit:
         path = Path(explicit)
@@ -311,6 +321,66 @@ def _launch(
         "stdout": (capture / "stdout.txt").read_text("utf8", errors="replace")[-4000:],
         "stderr": (capture / "stderr.txt").read_text("utf8", errors="replace")[-4000:],
     }
+
+
+def frequency_session(
+    executable: Path,
+    base: Path,
+    candidate: Path,
+    output: Path,
+    phase: str,
+    inputs: dict[str, Path],
+    locale: str = "ru_RU",
+    theme: str = "dark",
+    batch_sizes: tuple[int, ...] = (),
+    timeout: float = 600,
+) -> dict:
+    """Изолированная локальная приёмка с подтверждёнными пользователем TSV."""
+    if phase not in ("install", "frequency", "restart", "network"):
+        raise ValueError("Неизвестный этап приёмки.")
+    accept = _accept_module()
+    marker = base / ".frequency-test"
+    if phase == "install":
+        if any(base.iterdir()):
+            raise ValueError("Для установки требуется пустой каталог.")
+        marker.write_text(_sha256(candidate), encoding="ascii")
+    elif marker.read_text(encoding="ascii") != _sha256(candidate):
+        raise ValueError("Профиль не соответствует проверяемой сборке.")
+    if phase != "install" and set(inputs) != {"bccwj-suw", "cejc-suw", "tatoeba-jpn"}:
+        raise ValueError("Для проверки нужны три источника.")
+    accept.profile_argument(
+        sys.executable, base, create=phase == "install", locale=locale, theme=theme
+    )
+    addon = base / "addons21" / "atk_live"
+    addon.mkdir(exist_ok=True, parents=True)
+    shutil.copyfile(DESKTOP / "live_driver.py", addon / "__init__.py")
+    shutil.copyfile(DESKTOP / "web_helpers.py", addon / "web_helpers.py")
+    report = output / f"{phase}-{locale}-{theme}.json"
+    report.unlink(missing_ok=True)
+    temp = base / "tmp"
+    temp.mkdir(exist_ok=True)
+    env = dict(
+        os.environ,
+        ANKI_SINGLE_INSTANCE_KEY=uuid4().hex,
+        TOOLKIT_ARCHIVE=str(candidate),
+        TOOLKIT_RESULT=str(report),
+        TOOLKIT_PHASE=phase,
+        TOOLKIT_BATCH_SIZES=json.dumps(batch_sizes),
+        TOOLKIT_CORPORA=json.dumps({k: str(v) for k, v in inputs.items()}),
+        TEMP=str(temp),
+        TMP=str(temp),
+        TMPDIR=str(temp),
+    )
+    launch = _launch(
+        executable,
+        base,
+        accept.NAME,
+        env,
+        report,
+        timeout * 12 if batch_sizes else timeout,
+        output / f"capture-{phase}",
+    )
+    return _assert_ok(launch, "частотная приёмка")
 
 
 def _verify_installed_files(archive: Path, folder: Path) -> None:
@@ -585,7 +655,7 @@ def _run_mode(
             shutil.rmtree(work, ignore_errors=True)
 
 
-def _assert_ok(launch: dict, phase: str) -> None:
+def _assert_ok(launch: dict, phase: str) -> dict:
     result = launch.get("result")
     if launch.get("exit_code") != 0 or not isinstance(result, dict) or not result.get("ok"):
         raise AssertionError(
@@ -593,6 +663,7 @@ def _assert_ok(launch: dict, phase: str) -> None:
             f"result={json.dumps(result, ensure_ascii=False)[:1500]}, "
             f"stderr={launch.get('stderr', '')[-1000:]}"
         )
+    return result
 
 
 class _Parser(argparse.ArgumentParser):
@@ -641,6 +712,42 @@ def main(argv: list[str] | None = None) -> int:
         "--keep-workdir", action="store_true", help="сохранить временный профиль после успеха"
     )
     parser.add_argument("--upstream-proxy", help="внешний HTTP CONNECT-прокси без аутентификации")
+    parser.add_argument(
+        "--frequency",
+        action="store_true",
+        help="выполнить частотную приёмку в изолированном Anki",
+    )
+    parser.add_argument(
+        "--corpora",
+        type=Path,
+        nargs=3,
+        metavar=("BCCWJ", "CEJC", "TATOEBA"),
+        help="проверенные TSV BCCWJ1, CEJC и японской выгрузки Tatoeba",
+    )
+    parser.add_argument(
+        "--network",
+        action="store_true",
+        help="в частотной приёмке дополнительно скачать корпуса с официальных серверов",
+    )
+    parser.add_argument(
+        "--locale",
+        choices=("ru_RU", "en_US", "zh_CN"),
+        default="ru_RU",
+        help="язык интерфейса для частотной приёмки",
+    )
+    parser.add_argument(
+        "--theme",
+        choices=("light", "dark"),
+        default="dark",
+        help="тема Anki для частотной приёмки",
+    )
+    parser.add_argument(
+        "--batch-sizes",
+        nargs="+",
+        type=int,
+        default=[],
+        help="Объёмы замеров в изолированной частотной приёмке",
+    )
     args = parser.parse_args(argv)
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("argument --timeout:")
@@ -670,6 +777,94 @@ def main(argv: list[str] | None = None) -> int:
     workroot = _work_directory(args.workdir)
     output.mkdir(parents=True)
     workroot.mkdir(parents=True, exist_ok=True)
+    if args.frequency:
+        if not args.corpora:
+            parser.error("argument --frequency: укажите --corpora BCCWJ CEJC TATOEBA")
+        paths = [path.resolve() for path in args.corpora]
+        if any(not path.is_file() for path in paths):
+            parser.error("argument --corpora: файл не найден")
+        inputs: dict[str, Path] = {}
+        for key, path in zip(("bccwj-suw", "cejc-suw", "tatoeba-jpn"), paths, strict=True):
+            inputs[key] = path
+        bases: list[Path] = []
+        succeeded = False
+        try:
+            local = workroot / ("frequency-" + uuid4().hex[:12])
+            local.mkdir(parents=True)
+            bases.append(local)
+            local_out = output / "local"
+            local_out.mkdir()
+            for phase in ("install", "frequency", "restart"):
+                result = frequency_session(
+                    executable,
+                    local,
+                    candidate,
+                    local_out,
+                    phase,
+                    {} if phase == "install" else inputs,
+                    args.locale,
+                    args.theme,
+                    tuple(args.batch_sizes) if phase == "frequency" else (),
+                    timeout=args.timeout,
+                )
+                print(
+                    json.dumps(
+                        {"phase": phase, "ok": True, "result": result},
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+            if args.network:
+                network = workroot / ("frequency-network-" + uuid4().hex[:12])
+                network.mkdir(parents=True)
+                bases.append(network)
+                network_out = output / "network"
+                network_out.mkdir()
+                frequency_session(
+                    executable,
+                    network,
+                    candidate,
+                    network_out,
+                    "install",
+                    {},
+                    args.locale,
+                    args.theme,
+                    timeout=args.timeout,
+                )
+                result = frequency_session(
+                    executable,
+                    network,
+                    candidate,
+                    network_out,
+                    "network",
+                    inputs,
+                    args.locale,
+                    args.theme,
+                    timeout=args.timeout,
+                )
+                print(
+                    json.dumps(
+                        {"phase": "network", "ok": True, "result": result},
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+            print(json.dumps({"mode": "frequency", "ok": True, "output": str(output)}))
+            succeeded = True
+            return 0
+        except Exception as error:
+            print(
+                json.dumps(
+                    {"mode": "frequency", "ok": False, "error": f"{type(error).__name__}: {error}"},
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            return 1
+        finally:
+            if succeeded and not args.keep_workdir:
+                for base in bases:
+                    shutil.rmtree(base, ignore_errors=True)
     modes = ("direct", "proxy") if args.mode == "both" else (args.mode,)
     candidate_sha = _sha256(candidate)
     with ZipFile(candidate) as archive:
