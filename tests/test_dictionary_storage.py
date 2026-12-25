@@ -42,6 +42,11 @@ def _index_rows(root: Path, sql: str) -> list[tuple[object, ...]]:
         return list(db.execute(sql))
 
 
+def _index_version(root: Path) -> int:
+    with closing(sqlite3.connect(root / _active_index(root))) as db:
+        return db.execute("PRAGMA user_version").fetchone()[0]
+
+
 def test_search_priority_and_addressed_removal(tmp_path: Path) -> None:
     data = tmp_path / "данные и словари"
     service = DictionaryService(data)
@@ -195,6 +200,107 @@ def test_removes_source_when_index_is_unavailable(tmp_path: Path, damage: str) -
     assert service.priority() == ("two",)
     assert service.rebuild("two").status == "rebuilt"
     assert [row.source_id for row in service.lookup("文句", "もんく").matches] == ["two"]
+
+
+def test_legacy_catalog_keeps_compatible_index_version(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="demo")
+    assert _index_version(root) == 3
+    service.import_archive(jmdict_file(tmp_path / "j.xml"))
+    service.save_user_entry("雨", "あめ", (1,))
+    assert _index_version(root) == 3
+    assert _index_rows(
+        root,
+        "SELECT COUNT(*) FROM indexed.sqlite_schema "
+        "WHERE type = 'table' AND name IN ('frequencies', 'frequency_keys')",
+    ) == [(2,)]
+    assert _index_rows(root, "SELECT COUNT(*) FROM indexed.frequencies") == [(0,)]
+    for source_id in ("demo", "jmdict", "user"):
+        assert service.verify(source_id).state == "installed"
+    assert service.lookup("文句", "もんく").status == "match"
+    assert service.lookup_readings("雨").status == "found"
+    assert service.rebuild("demo").status == "rebuilt"
+    assert _index_version(root) == 3
+    assert service.verify("jmdict").state == "installed"
+
+
+def test_old_v3_without_frequency_tables_upgrades_only_for_frequency_source(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="demo")
+    with closing(sqlite3.connect(root / _active_index(root), autocommit=True)) as db:
+        db.executescript(
+            "DROP TABLE frequency_keys; DROP TABLE frequencies; PRAGMA user_version = 3;"
+        )
+    assert _index_version(root) == 3
+    service.save_user_entry("雨", "あめ", (1,))
+    assert _index_version(root) == 3
+    assert _index_rows(
+        root,
+        "SELECT COUNT(*) FROM indexed.sqlite_schema "
+        "WHERE type = 'table' AND name IN ('frequencies', 'frequency_keys')",
+    ) == [(0,)]
+    assert service.verify("demo").state == "installed"
+    assert service.verify("user").state == "installed"
+    assert service.rebuild("user").status == "rebuilt"
+    assert _index_version(root) == 3
+
+    sentences = tmp_path / "jpn.tsv"
+    sentences.write_text("1\tjpn\t雪が降る。\n", encoding="utf-8")
+    installed = service.import_archive(sentences, source_id="tatoeba-jpn").installation
+    assert _index_version(root) == 4
+    assert _index_rows(
+        root,
+        "SELECT COUNT(*) FROM indexed.sqlite_schema "
+        "WHERE type = 'table' AND name IN ('frequencies', 'frequency_keys')",
+    ) == [(2,)]
+    assert service.verify("tatoeba-jpn").state == "installed"
+    result = next(
+        item
+        for item in service.lookup_frequency("雪が降る", unit="expression")
+        if item.corpus.source.id == "tatoeba-jpn"
+    )
+    assert (result.status, len(result.entries)) == ("match", 1)
+    assert DictionaryService(root).verify("tatoeba-jpn").archive == installed.archive
+    assert service.rebuild("tatoeba-jpn").status == "rebuilt"
+    assert _index_version(root) == 4
+
+    service.remove("tatoeba-jpn")
+    assert _index_version(root) == 3
+    assert service.verify("demo").state == "installed"
+    assert service.verify("user").state == "installed"
+    assert service.lookup("文句", "もんく").status == "match"
+    assert service.rebuild("demo").status == "rebuilt"
+    assert _index_version(root) == 3
+
+
+def test_cancelled_frequency_import_keeps_compatible_index_version(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    service = DictionaryService(root)
+    service.import_archive(archive(tmp_path / "a.zip", index("A"), [pitch(0)]), source_id="demo")
+    sentences = tmp_path / "jpn.tsv"
+    sentences.write_text("1\tjpn\t雪が降る。\n", encoding="utf-8")
+    cancelled = False
+
+    def progress(event: Progress) -> None:
+        nonlocal cancelled
+        if event.phase == "import":
+            cancelled = True
+
+    with pytest.raises(DictionaryError) as error:
+        service.import_archive(
+            sentences,
+            source_id="tatoeba-jpn",
+            operation=Operation(progress=progress, cancelled=lambda: cancelled),
+        )
+    assert error.value.kind == ErrorKind.CANCELLED
+    assert _index_version(root) == 3
+    assert [item.source.id for item in service.list()] == ["demo"]
+    assert service.lookup("文句", "もんく").status == "match"
+    assert service.verify("demo").state == "installed"
 
 
 def test_recovers_physically_corrupt_index_from_verified_archives(tmp_path: Path) -> None:

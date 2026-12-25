@@ -27,8 +27,14 @@ class Request:
     reading: str | None = None
     pos: str | None = None
     sublemma: str | None = None
+    exact_sublemma: bool = False
 
     def __post_init__(self):
+        if type(self.exact_sublemma) is not bool:
+            raise DictionaryError(
+                ErrorKind.INVALID_INPUT,
+                "Проверьте текст, чтение, часть речи, подтип и тип запроса.",
+            )
         if isinstance(self.pos, str) and len(self.pos) > 512:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT,
@@ -233,7 +239,9 @@ def _matches(candidate: Identity, request: Request) -> bool:
         return False
     if request.pos and not _pos_matches(candidate.pos, request.pos):
         return False
-    return request.sublemma is None or candidate.sublemma == request.sublemma
+    if request.exact_sublemma or request.sublemma is not None:
+        return candidate.sublemma == request.sublemma
+    return True
 
 
 def _evidence(source: str, status: str, entry: FrequencyEntry | None, weight: float) -> Evidence:
@@ -854,7 +862,7 @@ class Analyzer:
 
     def _expression_result(self, result: Result, key: str, parts: list, automatic: bool) -> Result:
         request = result.request
-        if request.reading or request.pos or request.sublemma:
+        if request.reading or request.pos or request.sublemma or request.exact_sublemma:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Чтение, часть речи и подтип применимы к словам."
             )
@@ -919,7 +927,9 @@ class Analyzer:
             return False
         if request.pos and (not identity.pos or not _pos_compatible(identity.pos, request.pos)):
             return False
-        if request.sublemma is not None and identity.sublemma != request.sublemma:
+        if (
+            request.exact_sublemma or request.sublemma is not None
+        ) and identity.sublemma != request.sublemma:
             return False
         if not options:
             return True
@@ -928,7 +938,11 @@ class Analyzer:
             for i in options
             if (not identity.reading or i.reading == identity.reading)
             and (not identity.pos or _pos_matches(i.pos, identity.pos))
-            and (not identity.sublemma or i.sublemma == identity.sublemma)
+            and (
+                i.sublemma == identity.sublemma
+                if request.exact_sublemma
+                else not identity.sublemma or i.sublemma == identity.sublemma
+            )
         ]
         return applicable == selected and len(applicable) == 1
 

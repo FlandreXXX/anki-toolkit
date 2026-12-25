@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from anki_toolkit.anki import resolution
-from anki_toolkit.anki.batch import SIZE, Plan, decide, evaluate, project
+from anki_toolkit.anki.batch import SIZE, Plan, decide, evaluate, has_value, project
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.modules.frequency import Identity, Result
@@ -180,6 +180,46 @@ def test_failed_first_batch_rolls_back_empty_undo_entry(plan):
     assert plan.state == "failed"
 
 
+def test_fill_reports_written_notes_when_plan_confirmation_fails(plan, monkeypatch, caplog):
+    def fail(*_args):
+        raise RuntimeError("План недоступен")
+
+    monkeypatch.setattr(plan, "transition", fail)
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.batch"):
+        result = plan.fill(Operation(), lambda: None, "Частотность")
+    assert result["state"] == "failed"
+    assert result["counts"]["written"] == SIZE
+    assert result["counts"]["ready"] == 3
+    assert result["counts"]["writtenAssignments"] == 3 * SIZE
+    assert "Заполнение частотности прервано" in caplog.text
+    assert any(record.exc_info for record in caplog.records)
+    plan.col.merge_undo_entries.assert_called_once()
+
+
+def test_fill_models_second_batch_backend_error_clearing_undo(plan, caplog):
+    calls = 0
+
+    def update_notes(_notes):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            status = plan.col.undo_status.return_value
+            status.undo = status.redo = None
+            status.last_step = 0
+            raise RuntimeError("Сбой транзакции Anki")
+        return Mock()
+
+    plan.col.update_notes.side_effect = update_notes
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.batch"):
+        result = plan.fill(Operation(), lambda: None, "Частотность")
+    assert result["state"] == "failed"
+    assert result["counts"]["written"] == SIZE
+    assert result["counts"]["ready"] == 3
+    plan.col.undo.assert_not_called()
+    assert plan.page()["rows"][0]["outcome"] == "written"
+    assert any(record.exc_info for record in caplog.records)
+
+
 def test_invalid_rules():
     for rule in (
         replace(RULE, schema="old"),
@@ -227,6 +267,63 @@ def test_risky_cards_checks_requirement_fields_and_missing_cards():
         assert plan.risky_cards(rule, [1]) == {1}
     finally:
         plan.close()
+
+
+@pytest.mark.parametrize(
+    ("qfmt", "targets", "values", "expected"),
+    [
+        ("{{A}}{{#B}}{{C}}{{/B}}", ("B",), {"A": "", "B": "", "C": "x"}, {1}),
+        ("{{A}}{{#B}}{{C}}{{/B}}", ("B",), {"A": "", "B": "", "C": ""}, set()),
+        ("{{A}}{{#B}}{{C}}{{/B}}", ("B",), {"A": "", "B": "", "C": "&nbsp;"}, {1}),
+        ("{{A}}{{#B}}{{C}}{{/B}}", ("B",), {"A": "", "B": "", "C": "<p></p>"}, {1}),
+        ("{{A}}{{#B}}{{C}}{{/B}}", ("B",), {"A": "&nbsp;", "B": "", "C": ""}, {1}),
+        ("{{#B}}{{C}}{{/B}}", ("B",), {"B": "", "C": "&nbsp;"}, {1}),
+        ("{{#B}}{{C}}{{/B}}", ("B",), {"B": "", "C": "<p></p>"}, {1}),
+        ("{{#B}}{{C}}{{/B}}", ("B",), {"B": "", "C": "<div></div>"}, set()),
+        ("{{#B}}{{C}}{{/B}}", ("B",), {"B": "", "C": "<br>"}, set()),
+        ("{{#B}}{{C}}{{/B}}", ("B",), {"B": "", "C": "<span></span>"}, {1}),
+        ("{{#A}}{{#B}}{{C}}{{/B}}{{/A}}", ("C",), {"A": "x", "B": "<p></p>", "C": ""}, {1}),
+        ("{{#A}}{{#B}}{{C}}{{/B}}{{/A}}", ("C",), {"A": "x", "B": "", "C": ""}, set()),
+        ("{{^B}}{{A}}{{/B}}", ("B",), {"A": "x", "B": ""}, set()),
+        ("{{^B}}{{A}}{{/B}}", ("C",), {"A": "x", "B": ""}, {1}),
+        ("{{^B}}{{A}}{{/B}}", ("C",), {"A": "x", "B": "&nbsp;"}, set()),
+    ],
+)
+def test_risky_cards_uses_anki_template_conditions_and_emptiness(qfmt, targets, values, expected):
+    fields = ["Src", "A", "B", "C"]
+    indexes = {name: index for index, name in enumerate(fields)}
+    rule = replace(RULE, source="Src", targets=targets, prefix=None)
+    context = {
+        "collection": "demo",
+        "types": [dict(model="1", name=rule.name, schema="schema", fields=fields)],
+    }
+    model = {
+        "id": 1,
+        "type": 0,
+        "tmpls": [
+            {"ord": 0, "qfmt": "{{Src}}"},
+            {"ord": 1, "qfmt": qfmt},
+        ],
+    }
+    col = Mock()
+    col.models.get.return_value = model
+
+    def all_(query, *args):
+        if "FROM cards" in query:
+            return [(1, 0)]
+        if "FROM notes" in query:
+            count = query.count("field_at_index")
+            row = {indexes[name]: value for name, value in values.items()}
+            return [(1, *(row.get(index, "") for index in args[:count]))]
+        raise AssertionError(query)
+
+    col.db.all.side_effect = all_
+    plan = Plan(col, FrequencyConfig((rule,)), context)
+    try:
+        assert plan.risky_cards(rule, [1]) == expected
+    finally:
+        plan.close()
+    assert has_value("<p></p>") is False
 
 
 def test_risky_cards_checks_cloze_markers_without_full_fields():
@@ -579,6 +676,48 @@ def test_review_apply_keeps_written_notes_on_undo_failure(plan, queue, caplog):
     assert result["finished"] == {500: "written"}
     assert plan.counts["written"] == 1
     assert any(record.exc_info for record in caplog.records)
+
+
+def test_review_apply_reports_written_notes_when_plan_confirmation_fails(
+    plan, queue, monkeypatch, caplog
+):
+    page = resolution.page(plan, Mock(), 0, "", Operation())
+    row = next(case for case in page["cases"] if case["id"] == 500)
+    action = {
+        "id": 500,
+        "option": row["choices"][0]["id"],
+        "action": "manual",
+        "value": 12,
+        "replace": False,
+    }
+
+    def fail(*_args):
+        raise RuntimeError("План недоступен")
+
+    monkeypatch.setattr(plan, "transition", fail)
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.resolution"):
+        result = resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+    assert result["state"] == "failed"
+    assert result["finished"] == {500: "written"}
+    assert result["summary"]["counts"]["written"] == 1
+    assert queue[500]["A"] == "12"
+    assert any(record.exc_info for record in caplog.records)
+
+
+def test_review_apply_write_error_before_commit_is_not_reported_as_written(plan, queue):
+    page = resolution.page(plan, Mock(), 0, "", Operation())
+    row = next(case for case in page["cases"] if case["id"] == 500)
+    action = {
+        "id": 500,
+        "option": row["choices"][0]["id"],
+        "action": "manual",
+        "value": 12,
+        "replace": False,
+    }
+    plan.col.update_notes.side_effect = RuntimeError("Сбой Anki")
+    with pytest.raises(RuntimeError, match="Сбой Anki"):
+        resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+    assert plan.counts["written"] == 0
 
 
 def test_context_config_compatibility():

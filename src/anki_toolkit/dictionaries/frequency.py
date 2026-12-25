@@ -3,6 +3,7 @@
 import bz2
 import json
 import math
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -103,8 +104,8 @@ DOWNLOADS = {
 
 def unpack(source_id: str, compressed: IO[bytes], output: IO[bytes], operation: Operation) -> None:
     compressed.seek(0)
-    try:
-        with ExitStack() as stack:
+    with ExitStack() as stack:
+        try:
             if source_id == "tatoeba-jpn":
                 stream = stack.enter_context(bz2.BZ2File(compressed))
             else:
@@ -115,14 +116,26 @@ def unpack(source_id: str, compressed: IO[bytes], output: IO[bytes], operation: 
                 if len(names) != 1:
                     raise _invalid()
                 stream = stack.enter_context(archive.open(names[0]))
-            while chunk := stream.read(256 * 1024):
-                operation.check()
+        except (BadZipFile, EOFError, OSError, RuntimeError, zlib.error) as error:
+            raise _invalid() from error
+        while True:
+            try:
+                chunk = stream.read(256 * 1024)
+            except (BadZipFile, EOFError, OSError, RuntimeError, zlib.error) as error:
+                raise _invalid() from error
+            if not chunk:
+                break
+            operation.check()
+            try:
                 if output.tell() + len(chunk) > 64 * 1024**2:
                     raise _invalid()
                 output.write(chunk)
+            except OSError as error:
+                raise _unwritable() from error
+        try:
             output.seek(0)
-    except (BadZipFile, EOFError, OSError, RuntimeError) as error:
-        raise _invalid() from error
+        except OSError as error:
+            raise _unwritable() from error
 
 
 # Только полные таблицы этих редакций имеют проверенные разметку и базу PMW.
@@ -176,6 +189,10 @@ _CORRUPT_FREQUENCY = "Повреждены данные частотного и�
 
 def _invalid() -> DictionaryError:
     return DictionaryError(ErrorKind.INVALID_ARCHIVE, "Неизвестная редакция или неверный TSV.")
+
+
+def _unwritable() -> DictionaryError:
+    return DictionaryError(ErrorKind.STORAGE_UNAVAILABLE, "Не удалось сохранить частотный TSV.")
 
 
 def _optional_int(value: str) -> int | None:
@@ -354,7 +371,7 @@ class FrequencyArchive:
         return ArchiveReport(self.index, self.digest, self.size, self.size, 1, stats, ())
 
 
-def _stored_groups(data: str) -> list[tuple[str, int]]:
+def parse_summary(data: str) -> tuple[tuple[str, int], ...]:
     try:
         groups = json.loads(data)
         if not isinstance(groups, list) or any(
@@ -366,7 +383,7 @@ def _stored_groups(data: str) -> list[tuple[str, int]]:
             for group in groups
         ):
             raise ValueError("Некорректная сводка частот.")
-        return [(group[0], group[1]) for group in groups]
+        return tuple((group[0], group[1]) for group in groups)
     except (ValueError, TypeError, RecursionError) as error:
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, _CORRUPT_FREQUENCY) from error
 
@@ -386,7 +403,7 @@ def _stored_observation(group: str, total: int, value: object) -> Observation:
     return Observation(group, count, total, pmw if total else None, rank)
 
 
-def _stored_entry(document: str, groups: list[tuple[str, int]]) -> FrequencyEntry:
+def _stored_entry(document: str, groups: tuple[tuple[str, int], ...]) -> FrequencyEntry:
     try:
         metadata, values = json.loads(document)
         if (
@@ -414,11 +431,9 @@ def _stored_entry(document: str, groups: list[tuple[str, int]]) -> FrequencyEntr
         raise DictionaryError(ErrorKind.METADATA_MISMATCH, _CORRUPT_FREQUENCY) from error
 
 
-def lemmas(documents: Iterator[str], summary: Iterator[str]) -> Iterator[FrequencyEntry]:
-    data = next(summary, None)
-    if data is None:
-        raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс.")
-    groups = _stored_groups(data)
+def lemmas(
+    documents: Iterator[str], groups: tuple[tuple[str, int], ...]
+) -> Iterator[FrequencyEntry]:
     for document in documents:
         yield _stored_entry(document, groups)
 

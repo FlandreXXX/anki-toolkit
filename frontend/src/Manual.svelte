@@ -18,6 +18,7 @@
   let sublemma = $state('');
   let composing = $state(false);
   let refine = $state(false);
+  let exactSublemma = false;
   let pending = $state(0);
   let result = $state<Frequency>();
   const score = $derived(result?.score ?? result?.preliminary);
@@ -53,7 +54,8 @@
     if (composing || pending || busy || !text.trim()) return;
     cancel();
     const filter = (value: string) => unit === 'expression' ? null : value.trim() || null;
-    const task = start('frequency', { text: text.trim(), unit, reading: filter(reading), pos: filter(pos), sublemma: filter(sublemma) });
+    const task = start('frequency', { text: text.trim(), unit, reading: filter(reading), pos: filter(pos), sublemma: filter(sublemma),
+      ...(exactSublemma && unit !== 'expression' ? { exact_sublemma: true } : {}) });
     pending = task.id;
     try {
       const answer = await task.result;
@@ -76,6 +78,7 @@
     reading = candidate.reading ?? '';
     pos = candidate.pos ?? '';
     sublemma = candidate.sublemma ?? '';
+    exactSublemma = candidate.sublemma === null;
     unit = candidate.unit;
     refine = true;
     void check();
@@ -83,6 +86,7 @@
 
   function change() {
     unit = explicitUnit;
+    exactSublemma = false;
     if (reading || pos || sublemma) {
       reading = '';
       pos = '';

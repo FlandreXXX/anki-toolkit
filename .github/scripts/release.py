@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from markdown_subset import HEADING, parse
+from markdown_subset import HEADING, HTML, parse
 from package_addon import checksum, files, verify, version
 
 REPO = "FlandreXXX/anki-toolkit"
@@ -88,15 +88,18 @@ _CURATED_END = "<!-- release-notes:end -->"
 
 
 def curated_notes(lines, previous):
-    if previous is None:
-        return None
+    found = None
     started = None
     body = []
     for line in lines:
+        if line.kind != HTML or line.context:
+            if started is not None:
+                body.append(line.source)
+            continue
         source = line.source.strip()
         match = _CURATED_START.fullmatch(source)
         if match:
-            if started is not None:
+            if started is not None or found is not None:
                 raise ValueError("Повторный блок release notes")
             started = match.group(1)
             continue
@@ -106,12 +109,22 @@ def curated_notes(lines, previous):
             content = "\n".join(body).strip()
             if not content:
                 raise ValueError("Пустой блок release notes")
-            return content if semver(started) == previous else None
+            found = (started, content)
+            started = None
+            body = []
+            continue
         if started is not None:
             body.append(line.source)
     if started is not None:
         raise ValueError("Незавершённый блок release notes")
-    return None
+    if found is None:
+        return None
+    version, content = found
+    if previous is None:
+        return None
+    if semver(version) != previous:
+        raise ValueError("Блок release notes не соответствует предыдущему выпуску")
+    return content
 
 
 def notes(text, tag, previous):

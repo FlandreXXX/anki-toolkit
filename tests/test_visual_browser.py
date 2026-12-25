@@ -1758,33 +1758,43 @@ def test_resolution_focuses_loaded_cases(component_page: Page) -> None:
 
 def test_resolution_ignores_escape_while_loading(component_page: Page) -> None:
     page = component_page
-    page.evaluate("components.show('resolution', 300)")
+    page.evaluate("components.show('resolution', {holdLoad: true})")
     panel = page.locator("[data-resolution]")
     expect(panel).to_be_visible()
+    cancel = page.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_visible()
+    expect(page.locator("[data-case]")).to_have_count(0)
     page.keyboard.press("Escape")
-    page.wait_for_timeout(50)
     expect(panel).to_be_visible()
-    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    expect(cancel).to_be_visible()
+    expect(page.locator("[data-case]")).to_have_count(0)
+    page.evaluate("window.resolutionHold.load()")
     expect(page.locator("[data-case]")).to_have_count(2)
+    expect(cancel).to_have_count(0)
+    expect(page.locator("[data-resolution] [tabindex='-1']")).to_be_focused()
 
 
 def test_resolution_ignores_escape_while_applying(component_page: Page) -> None:
     page = component_page
     page.evaluate("window.attempt = true")
-    page.evaluate("components.show('resolution', 0, 300)")
+    page.evaluate("components.show('resolution', {holdApply: true})")
     expect(page.locator("[data-case]")).to_have_count(2)
     page.get_by_role("radio", name="colour").first.check()
     page.locator("[data-save-decisions]").click()
     panel = page.locator("[data-resolution]")
     expect(panel).to_contain_text("Ready to apply: 1")
     page.locator("[data-apply]").click()
-    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    cancel = page.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_visible()
     page.keyboard.press("Escape")
-    page.wait_for_timeout(50)
     expect(panel).to_be_visible()
-    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    expect(cancel).to_be_visible()
+    assert page.evaluate("window.decisions") is None
+    page.evaluate("window.resolutionHold.apply()")
     page.wait_for_function("window.decisions?.length === 1")
     expect(page.locator("[data-save-decisions]")).to_be_disabled()
+    expect(cancel).to_have_count(0)
+    expect(page.locator("[data-case]")).to_have_count(2)
 
 
 def _open_frequency_review(page: Page, transport: Transport, rows: int) -> None:
@@ -1999,6 +2009,97 @@ def test_editor_ignores_stale_segmentation(component_page: Page) -> None:
     expect(page.get_by_text("Ошибка чтения")).to_be_visible()
 
 
+def test_editor_removing_last_variant_with_empty_reading_clears_morae(
+    component_page: Page,
+) -> None:
+    page = component_page
+    page.evaluate("components.show('editor')")
+    inputs = page.locator("input")
+    term, reading, frequency = inputs.nth(0), inputs.nth(1), inputs.nth(2)
+    term.fill("語")
+    reading.fill("ごい")
+    page.evaluate("requests[0].receive({ok:true,value:{morae:['ご','い']}})")
+    variant = page.locator("[data-variant]")
+    expect(variant).to_have_count(1)
+    variant.locator(".tone-point[data-tone=L]").first.click()
+    variant.locator(".tone-point[data-tone=H]").last.click()
+    reading.fill("")
+    expect(page.get_by_text("Enter a reading.", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Delete pattern", exact=True).click()
+    expect(variant).to_have_count(0)
+    expect(page.get_by_text("Enter a reading.", exact=True)).to_have_count(0)
+    expect(page.get_by_text("Enter a reading to set the pitch of each mora.")).to_be_visible()
+    frequency.fill("50")
+    page.get_by_role("button", name="Save entry", exact=True).click()
+    page.wait_for_function(
+        "requests.some(item => item.request.action === 'saveEntry')", timeout=3000
+    )
+    saved = page.evaluate(
+        "requests.find(item => item.request.action === 'saveEntry').request.args.entry"
+    )
+    assert saved["term"] == "語"
+    assert saved["reading"] == ""
+    assert saved["positions"] == []
+    assert saved["frequency"] == 50
+
+
+def test_manual_candidate_without_sublemma_sends_exact_identity(
+    component_page: Page,
+) -> None:
+    page = component_page
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("端")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: '端', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし', pos: '名詞',
+            sublemma: null},
+          {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし', pos: '名詞',
+            sublemma: 'A'},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }""")
+    candidates = page.locator("[data-frequency] button")
+    expect(candidates).to_have_count(2)
+    candidates.first.click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "端",
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+        "exact_sublemma": True,
+    }
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: '端', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("[data-frequency]")).to_have_attribute("data-frequency", "complete")
+    expect(page.locator("[data-frequency] [data-score] strong")).to_have_text("100")
+
+
 def test_frequency_rules_validate_persist_and_do_not_duplicate(
     visual_page: tuple[Page, Transport],
 ) -> None:
@@ -2164,6 +2265,41 @@ def test_confirmed_frequency_save_invalidates_batch_plan(
     expect(page.locator("[data-batch]")).to_have_count(0)
     expect(page.locator("[data-fill]")).to_be_disabled()
     assert transport.config.frequency.overwrite is False
+
+
+def test_failed_mutation_clears_local_batch_plan(
+    visual_page: tuple[Page, Transport],
+    tmp_path: Path,
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    fixture = archive(tmp_path / "fixture.zip", dictionary_index("1"), [pitch(0)])
+    transport.model.service.import_archive(fixture, source_id="fixture")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    nav = page.get_by_role("navigation")
+    nav.get_by_role("button", name="Инструменты").click()
+    delay_bridge(page, "scan")
+    page.locator("[data-scan]").click()
+    page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
+        state:"scanned",counts:{ready:1,total:3,review:1}}})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-review]")).to_be_enabled()
+    nav.get_by_role("button", name="Словари").click()
+    delay_bridge(page, "verify")
+    page.locator('[data-source="fixture"]').get_by_role(
+        "button", name="Проверить", exact=True
+    ).click()
+    page.wait_for_function("window.heldRequests.length === 1")
+    assert page.evaluate("window.heldRequests[0].request.action") == "verify"
+    page.evaluate(
+        """heldRequests[0].receive({ok:false,error:{kind:"storage",message:"Сбой проверки"}})"""
+    )
+    expect(page.locator(".notice.error")).to_contain_text("Сбой проверки")
+    nav.get_by_role("button", name="Инструменты").click()
+    expect(page.locator("[data-batch]")).to_have_count(0)
+    expect(page.locator("[data-review]")).to_have_count(0)
+    expect(page.locator("[data-fill]")).to_be_disabled()
 
 
 def test_manual_frequency_uses_real_analysis_and_personal_override(

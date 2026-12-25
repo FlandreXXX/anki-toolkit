@@ -123,7 +123,7 @@ type Contract = {
   noteTypes: [NoArgs, Collection];
   morphology: [NoArgs, boolean];
   installMorphology: [NoArgs, null];
-  frequency: [{ text: string; unit: string; reading: string | null; pos: string | null; sublemma: string | null }, Frequency];
+  frequency: [{ text: string; unit: string; reading: string | null; pos: string | null; sublemma: string | null; exact_sublemma?: boolean }, Frequency];
   saveConfig: [{ config: Config }, Config];
   segment: [{ reading: string }, { morae: string[] }];
   claimCheck: [NoArgs, boolean];

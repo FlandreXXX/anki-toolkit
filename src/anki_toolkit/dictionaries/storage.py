@@ -38,6 +38,7 @@ from .user import SOURCE as USER_SOURCE
 
 SCHEMA_VERSION = 1
 _INDEX_VERSION = 4
+_COMPATIBLE_INDEX_VERSION = 3
 BUSY_TIMEOUT = 2.0
 ARCHIVES_NAME = "archives.sqlite3"
 INDEX_NAME = "index.sqlite3"
@@ -75,13 +76,13 @@ _INDEX_SCHEMA = (
        ) WITHOUT ROWID""",
 )
 _FREQUENCY_SCHEMA = (
-    """CREATE TABLE indexed.frequencies (
+    """CREATE TABLE IF NOT EXISTS indexed.frequencies (
         id INTEGER PRIMARY KEY, source TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
         ordinal INTEGER NOT NULL, document TEXT NOT NULL, UNIQUE(source, ordinal))""",
-    """CREATE TABLE indexed.frequency_keys (
+    """CREATE TABLE IF NOT EXISTS indexed.frequency_keys (
         entry INTEGER NOT NULL REFERENCES frequencies(id) ON DELETE CASCADE,
         key TEXT NOT NULL, PRIMARY KEY(entry, key)) WITHOUT ROWID""",
-    "CREATE INDEX indexed.frequency_lookup ON frequency_keys(key)",
+    "CREATE INDEX IF NOT EXISTS indexed.frequency_lookup ON frequency_keys(key)",
 )
 _LEXICAL_SCHEMA = (
     """CREATE TABLE indexed.lexical_entries (
@@ -126,7 +127,7 @@ _SCHEMA_QUERIES: dict[_SchemaName, _SchemaQueries] = {
         application_id="PRAGMA indexed.application_id",
         has_objects="SELECT 1 FROM indexed.sqlite_schema LIMIT 1",
         set_application_id=f"PRAGMA indexed.application_id = {_APPLICATION_ID}",
-        set_user_version=f"PRAGMA indexed.user_version = {_INDEX_VERSION}",
+        set_user_version=f"PRAGMA indexed.user_version = {_COMPATIBLE_INDEX_VERSION}",
         journal_mode="PRAGMA indexed.journal_mode",
         set_synchronous="PRAGMA indexed.synchronous = EXTRA",
     ),
@@ -183,9 +184,11 @@ def _check_schema(
             raise DictionaryError(
                 ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
             )
-        if version in (1, 3):
+        if version == 1:
             if write:
-                _upgrade_legacy_index(db, version)
+                _upgrade_legacy_index(db)
+            return
+        if version in (_COMPATIBLE_INDEX_VERSION, _INDEX_VERSION):
             return
     expected = _INDEX_VERSION if schema == "indexed" else SCHEMA_VERSION
     if version != expected or application != _APPLICATION_ID:
@@ -210,14 +213,36 @@ def _initialize_schema(
     db.execute(queries.set_user_version)
 
 
-def _upgrade_legacy_index(db: sqlite3.Connection, version: int) -> None:
-    if version == 1:
-        for statement in _LEXICAL_SCHEMA:
-            db.execute(statement)
-        db.create_function("normalized_term", 1, term_key, deterministic=True)
-        db.execute("UPDATE indexed.entries SET term_key = normalized_term(term_key)")
+def _upgrade_legacy_index(db: sqlite3.Connection) -> None:
+    for statement in _LEXICAL_SCHEMA:
+        db.execute(statement)
+    db.create_function("normalized_term", 1, term_key, deterministic=True)
+    db.execute("UPDATE indexed.entries SET term_key = normalized_term(term_key)")
+    db.execute(_SCHEMA_QUERIES["indexed"].set_user_version)
+
+
+def activate_frequency_index(db: sqlite3.Connection) -> None:
+    """Перевести индекс на версию 4 перед записью частотных данных."""
     for statement in _FREQUENCY_SCHEMA:
         db.execute(statement)
+    db.execute(f"PRAGMA indexed.user_version = {_INDEX_VERSION}")
+
+
+def downgrade_frequency_index(db: sqlite3.Connection) -> None:
+    """Вернуть совместимую версию 3, если частотных данных и источников не осталось."""
+    if (
+        db.execute(
+            "SELECT 1 FROM indexed.sqlite_schema WHERE type = 'table' AND name = 'frequencies'"
+        ).fetchone()
+        is None
+        or db.execute("SELECT 1 FROM indexed.frequencies LIMIT 1").fetchone() is not None
+        or db.execute(
+            "SELECT 1 FROM main.sources WHERE json_valid(manifest) "
+            "AND json_extract(manifest, '$.source.format') IN ('ninjal', 'tatoeba') LIMIT 1"
+        ).fetchone()
+        is not None
+    ):
+        return
     db.execute(_SCHEMA_QUERIES["indexed"].set_user_version)
 
 
@@ -1038,6 +1063,7 @@ def _valid_gloss(value: object) -> bool:
     return (
         isinstance(value, dict)
         and isinstance(value.get("text"), str)
+        and isinstance(value.get("language"), str)
         and value.get("language") in {"eng", "jpn"}
         and "type" in value
         and (value.get("type") is None or isinstance(value.get("type"), str))

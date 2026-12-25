@@ -1,7 +1,7 @@
 """Проверка и сохранение редактируемых записей в общем словарном хранилище."""
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import IO, Literal
 
 from anki_toolkit.core.errors import Message
@@ -37,6 +37,8 @@ SOURCE = Source(
     format="user",
     capabilities=("pitch", "readings", "frequency"),
 )
+
+LEGACY_SOURCE = replace(SOURCE, capabilities=("pitch", "readings"))
 
 
 @dataclass(frozen=True, slots=True)

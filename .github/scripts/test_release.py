@@ -83,29 +83,62 @@ class Publication(unittest.TestCase):
 ### Ограничения
 
 - Известное ограничение"""
-        text = (
-            "## [Unreleased]\n"
-            "<!-- release-notes:start from=v0.1.0 -->\n"
-            f"{curated}\n"
-            "<!-- release-notes:end -->\n"
-            "## [0.2.0]\n"
-            "### Исправлено\n"
-            "- Промежуточное исправление\n"
-            "## [0.1.0]\n"
-            "- Старый выпуск"
+        block = f"<!-- release-notes:start from=v0.1.0 -->\n{curated}\n<!-- release-notes:end -->\n"
+        tail = (
+            "## [0.2.0]\n### Исправлено\n- Промежуточное исправление\n## [0.1.0]\n- Старый выпуск"
         )
+        text = "## [Unreleased]\n" + block + tail
         self.assertEqual(release.notes(text, "v0.2.0", (0, 1, 0)), curated)
         self.assertEqual(
-            release.notes(text, "v0.2.0", None),
+            release.notes(text.replace(block, ""), "v0.2.0", None),
             "- Старый выпуск\n\n### Исправлено\n\n- Промежуточное исправление",
         )
+        with self.assertRaisesRegex(ValueError, "не соответствует предыдущему выпуску"):
+            release.notes(text, "v0.2.0", (0, 2, 0))
+        end = "<!-- release-notes:end -->\n"
+        second = "<!-- release-notes:start from=v0.1.0 -->\n- Ещё\n" + end
         for broken in (
-            text.replace("<!-- release-notes:end -->\n", ""),
-            text.replace("<!-- release-notes:start from=v0.1.0 -->\n", ""),
+            text.replace(block, block.removesuffix(end)),
+            text.replace(block, block.removeprefix("<!-- release-notes:start from=v0.1.0 -->\n")),
             text.replace(curated, ""),
             text.replace("from=v0.1.0", "from=bad"),
+            "## [Unreleased]\n" + block + end + tail,
+            "## [Unreleased]\n" + block + second + tail,
         ):
             with self.assertRaises(ValueError):
+                release.notes(broken, "v0.2.0", (0, 1, 0))
+
+    def test_notes_curated_block_respects_markdown_structure(self):
+        curated = """### Исправлено
+
+- Итог
+
+```md
+<!-- release-notes:end -->
+<!-- release-notes:start from=v0.1.0 -->
+```
+
+    <!-- release-notes:end -->"""
+        prefix = """## [Unreleased]
+```md
+<!-- release-notes:start from=v0.1.0 -->
+<!-- release-notes:end -->
+```
+"""
+        block = f"<!-- release-notes:start from=v0.1.0 -->\n{curated}\n<!-- release-notes:end -->\n"
+        tail = "## [0.2.0]\n- Исправление\n## [0.1.0]\n- Старый выпуск"
+        text = prefix + block + tail
+        self.assertEqual(release.notes(text, "v0.2.0", (0, 1, 0)), curated)
+        second = "<!-- release-notes:start from=v0.1.0 -->\n- Повтор\n<!-- release-notes:end -->\n"
+        for broken, message in (
+            (prefix + block + second + tail, "Повторный блок"),
+            (prefix + block + "<!-- release-notes:end -->\n" + tail, "Завершение без начала"),
+            (
+                prefix + block.removesuffix("<!-- release-notes:end -->\n") + tail,
+                "Незавершённый блок",
+            ),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 release.notes(broken, "v0.2.0", (0, 1, 0))
 
     def test_id(self):

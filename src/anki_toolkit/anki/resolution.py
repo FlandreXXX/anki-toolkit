@@ -14,7 +14,7 @@ from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.dictionaries.lexical import facts
 from anki_toolkit.dictionaries.model import Progress
 
-from .batch import SIZE, STALE, Plan, Projection, decide, has_value
+from .batch import SIZE, STALE, Plan, Projection, WriteConfirmationError, decide, has_value
 
 CATEGORIES = ("ambiguous", "preliminary", "missing", "protected")
 _LOG = logging.getLogger(__name__)
@@ -336,13 +336,8 @@ def _write_batch(
                 {n.id: validated[n.id][1] for n in notes},
                 {r[0]: r[-1] for r in rows},
             )
-        except Exception:
-            placeholders = ",".join("?" for _ in notes)
-            written = plan.db.execute(
-                f"SELECT id FROM notes WHERE id IN ({placeholders}) AND outcome='written'",
-                [n.id for n in notes],
-            ).fetchall()
-            finished.update(dict.fromkeys((row[0] for row in written), "written"))
+        except WriteConfirmationError as exc:
+            finished.update(dict.fromkeys(exc.written, "written"))
             raise
         finished.update({n.id: "written" for n in notes})
     for nid, outcome in outcomes.items():

@@ -238,7 +238,11 @@ def _load(root: Path) -> None:
 def analyze(
     service: DictionaryService, args: dict[str, Any], operation: Operation
 ) -> dict[str, Any]:
-    if not {"text"} <= args.keys() <= {"text", "unit", "reading", "pos", "sublemma"}:
+    if (
+        not {"text"}
+        <= args.keys()
+        <= {"text", "unit", "reading", "pos", "sublemma", "exact_sublemma"}
+    ):
         raise ValueError("Проверьте параметры запроса.")
     with series(service, operation) as analyzer:
         from anki_toolkit.modules.frequency import Request

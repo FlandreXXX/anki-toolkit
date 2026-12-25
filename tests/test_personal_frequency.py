@@ -685,6 +685,101 @@ def test_personal_archive_keeps_legacy_format_when_possible(tmp_path: Path):
     assert versioned["version"] == 2
 
 
+def _user_source_capabilities(store: Path) -> list[str]:
+    with sqlite3.connect(store / "archives.sqlite3") as db:
+        raw = db.execute("SELECT manifest FROM sources WHERE id = 'user'").fetchone()[0]
+    return json.loads(raw)["source"]["capabilities"]
+
+
+def test_legacy_personal_archive_publishes_legacy_manifest(tmp_path: Path):
+    store = tmp_path / "data"
+    service = DictionaryService(store)
+    legacy = validated("雨", "あめ", (1,))
+    service.save_user_entries([legacy])
+    with sqlite3.connect(store / "archives.sqlite3") as db:
+        raw = db.execute("SELECT manifest FROM sources WHERE id = 'user'").fetchone()[0]
+        manifest = json.loads(raw)
+    assert manifest["source"] == {
+        "id": "user",
+        "title": "Пользовательский словарь",
+        "origin": None,
+        "license": None,
+        "channel": "local",
+        "index_url": None,
+        "asset": None,
+        "format": "user",
+        "attribution": None,
+        "capabilities": ["pitch", "readings"],
+    }
+    assert manifest["user_contours"] == "current"
+    assert service.verify("user") == service.list()[0]
+
+    service.remove_user_entry(legacy)
+    assert _user_source_capabilities(store) == ["pitch", "readings"]
+    assert service.user_entries() == ()
+
+
+def test_personal_manifest_transitions_with_archive_format(tmp_path: Path):
+    store = tmp_path / "data"
+    service = DictionaryService(store)
+    legacy = validated("雨", "あめ", (1,))
+    service.save_user_entries([legacy])
+    assert _user_source_capabilities(store) == ["pitch", "readings"]
+
+    modern = validated("学校", "がっこう", (0,), 28)
+    service.save_user_entries([modern])
+    assert _user_source_capabilities(store) == ["pitch", "readings", "frequency"]
+    with sqlite3.connect(store / "archives.sqlite3") as db:
+        document = json.loads(db.execute("SELECT data FROM archives").fetchone()[0])
+    assert document["version"] == 2
+    assert service.user_entries() == (legacy, modern)
+    assert service.verify("user").state == "installed"
+
+    converted = service.save_user_entries(
+        [UserEntry(modern.term, modern.reading, (0,))], previous=modern
+    )[0]
+    assert converted.frequency is None
+    assert _user_source_capabilities(store) == ["pitch", "readings"]
+    with sqlite3.connect(store / "archives.sqlite3") as db:
+        document = json.loads(db.execute("SELECT data FROM archives").fetchone()[0])
+    assert document == [
+        {"term": "雨", "reading": "あめ", "positions": [1]},
+        {"term": "学校", "reading": "がっこう", "positions": [0]},
+    ]
+    assert service.user_entries() == (legacy, converted)
+    reopened = DictionaryService(store)
+    assert reopened.verify("user").state == "installed"
+    assert reopened.user_entries() == (legacy, converted)
+
+
+@pytest.mark.parametrize(
+    "capabilities",
+    (["pitch", "readings"], ["pitch", "readings", "frequency"]),
+)
+def test_new_reader_accepts_both_user_manifests(tmp_path: Path, capabilities: list[str]):
+    store = tmp_path / "data"
+    service = DictionaryService(store)
+    legacy = validated("雨", "あめ", (1,))
+    service.save_user_entries([legacy])
+    with sqlite3.connect(store / "archives.sqlite3") as db:
+        raw = db.execute("SELECT manifest FROM sources WHERE id = 'user'").fetchone()[0]
+        manifest = json.loads(raw)
+        manifest["source"]["capabilities"] = capabilities
+        db.execute(
+            "UPDATE sources SET manifest = ? WHERE id = 'user'",
+            (json.dumps(manifest, ensure_ascii=False),),
+        )
+    reopened = DictionaryService(store)
+    (installed,) = reopened.list()
+    assert installed.source.id == "user"
+    assert installed.source.capabilities == ("pitch", "readings", "frequency")
+    assert reopened.verify("user").state == "installed"
+    snapshot = reopened.user_entries_snapshot()
+    assert snapshot[1] == (legacy,)
+    assert reopened.user_entries_snapshot(snapshot) == snapshot
+    assert reopened.lookup("雨", "あめ").matches[0].source_id == "user"
+
+
 def test_zip_member():
     data = BytesIO()
     with ZipFile(data, "w") as archive:

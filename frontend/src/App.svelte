@@ -298,10 +298,22 @@
     }
   }
 
+  async function runMutation<T>(
+    label: string, task: { id: number; result: Promise<T> }, cancellable: boolean,
+    success: (value: T) => string | null = () => t('applied'),
+  ) {
+    try {
+      await runOperation(label, task, cancellable, success);
+    } finally {
+      // Любая мутация хоста сбрасывает его план до выполнения, даже при ошибке.
+      frequencyRevision++;
+    }
+  }
+
   function sourceAction(action: SourceAction, id: string, replace = false, expected: string | null = null) {
     if (operation) return;
     if (action === 'update') {
-      void runOperation(t('updating'), start('update', { id, replace }), true, (value) => {
+      void runMutation(t('updating'), start('update', { id, replace }), true, (value) => {
         if (value.result) {
           delete updates[id];
           return t('updated');
@@ -319,7 +331,7 @@
       rebuild: [t('rebuilding'), t('rebuilt')],
       removeSource: [t('removing'), t('removed')],
     } as const;
-    void runOperation(labels[action][0], start(action, action === 'install' && replace ? { id, replace, expected } : { id }), action !== 'removeSource', () => {
+    void runMutation(labels[action][0], start(action, action === 'install' && replace ? { id, replace, expected } : { id }), action !== 'removeSource', () => {
       if (action === 'removeSource' || action === 'install') delete updates[id];
       return labels[action][1];
     });
@@ -336,6 +348,7 @@
       if (current === 'dictionaries' && !closing) await reloadSources();
     } finally {
       finishOperation(task.id);
+      frequencyRevision++;
     }
   }
 
@@ -443,7 +456,7 @@
               previous={editor.previous}
               returnTo={editor.returnTo}
               onDirty={(value) => editorDirty = value}
-              onSaving={(value) => editorSaving = value}
+              onSaving={(value) => { editorSaving = value; if (!value) frequencyRevision++; }}
               onDone={(written) => written ? completeEditor(true) : leaveEditor()}
             />
           {:else if current === 'appearance'}
@@ -455,10 +468,10 @@
               checkBusy={checking !== null}
               onAction={sourceAction} onCheck={(id) => void checkUpdates(id)}
               onOrder={(order) => {
-                if (!operation) void runOperation(t('changingPriority'), start('priority', { order }), false);
+                if (!operation) void runMutation(t('changingPriority'), start('priority', { order }), false);
               }}
               onImport={(id) => {
-                if (!operation) void runOperation(t('importing'), start('import', id ? { id } : {}),
+                if (!operation) void runMutation(t('importing'), start('import', id ? { id } : {}),
                   true, (value) => {
                     if (value) { updates = {}; return t('imported'); }
                     notice = t('importCancelled');
@@ -473,7 +486,7 @@
             <Words {contourStyle} enabled={config.pitch_accent.enabled} bind:query bind:page
               {dictionaryRevision} busy={Boolean(operation)} onEdit={openEditor} onRemove={removeEntry} />
           {:else if current === 'tools'}
-            <Tools bind:config {dictionaryRevision} {frequencyRevision} {dirty} {runOperation} busy={Boolean(operation)} onInstall={() => runOperation(t('morphInstall'), start('installMorphology', {}), true)} />
+            <Tools bind:config {dictionaryRevision} {frequencyRevision} {dirty} {runOperation} busy={Boolean(operation)} onInstall={() => runMutation(t('morphInstall'), start('installMorphology', {}), true)} />
           {:else if current === 'analysis'}
             <AnalysisPanel bind:form={analysisForm} {contourStyle} {analysis} onEdit={openEditor} />
           {:else}

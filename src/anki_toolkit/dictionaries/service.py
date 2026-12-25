@@ -178,7 +178,7 @@ def _consistent(source: Source, index: ArchiveIndex) -> None:
             raise _mismatch("Метаданные источника расходятся с описанием JMdict.")
         return
     if source.format == "user":
-        if source != user.SOURCE:
+        if source not in (user.SOURCE, user.LEGACY_SOURCE):
             raise _mismatch("Метаданные пользовательского словаря расходятся с источником.")
         return
     if source.channel == "github_release" or source.id == _KANJIUM.id:
@@ -377,7 +377,7 @@ def _observations(
     item: Installation | None,
     key: str,
     expression: bool,
-    summary: str | None = None,
+    summary: tuple[tuple[str, int], ...] | None = None,
 ) -> frequency.FrequencyResult:
     if item is None:
         return frequency.FrequencyResult(corpus, "unavailable")
@@ -391,15 +391,18 @@ def _observations(
         entries = (frequency.expression(key, sentences, archive.statistics.records_imported),)
         status = "match"
     elif not expression and corpus.unit == "UniDic-SUW":
-        totals = (
-            iter((summary,))
-            if summary is not None
-            else storage.frequency_documents(db, source_id, "")
-        )
+        groups = summary
+        if groups is None:
+            document = next(storage.frequency_documents(db, source_id, ""), None)
+            if document is None:
+                raise DictionaryError(
+                    ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
+                )
+            groups = frequency.parse_summary(document)
         entries = tuple(
             frequency.lemmas(
                 storage.frequency_documents(db, source_id, key),
-                totals,
+                groups,
             )
         )
         status = "match" if entries else "not_listed"
@@ -416,6 +419,16 @@ def _unconfirmed_tatoeba(installation: Installation) -> bool:
     )
 
 
+def _require_confirmed(installation: Installation) -> None:
+    if not _unconfirmed_tatoeba(installation):
+        return
+    raise DictionaryError(
+        ErrorKind.METADATA_MISMATCH,
+        "Происхождение Tatoeba не подтверждено. Импортируйте снимок заново с ID tatoeba-jpn.",
+        installation.source.id,
+    )
+
+
 def _usable_frequency(installation: Installation) -> bool:
     return installation.source.format in ("ninjal", "tatoeba") and not _unconfirmed_tatoeba(
         installation
@@ -428,7 +441,7 @@ class FrequencySnapshot:
     sources: dict[str, Installation]
     _stack: ExitStack | None = None
     personal: tuple[user.UserEntry, ...] = ()
-    _summaries: dict[str, str | None] = field(default_factory=dict)
+    _summaries: dict[str, tuple[tuple[str, int], ...] | None] = field(default_factory=dict)
 
     _closed: bool = False
 
@@ -460,21 +473,28 @@ class FrequencySnapshot:
             self.check_active()
             if corpus.unit != "UniDic-SUW":
                 continue
-            if self._db is None:
+            item = self.sources.get(name)
+            if self._db is None or item is None:
                 yield frequency.FrequencyResult(corpus, "unavailable")
-            else:
-                if name not in self._summaries:
-                    self._summaries[name] = next(
-                        storage.frequency_documents(self._db, name, ""), None
-                    )
-                yield _observations(
-                    self._db,
-                    corpus,
-                    self.sources.get(name),
-                    term_key(term),
-                    False,
-                    self._summaries[name],
+                continue
+            if name not in self._summaries:
+                document = next(storage.frequency_documents(self._db, name, ""), None)
+                self._summaries[name] = (
+                    None if document is None else frequency.parse_summary(document)
                 )
+            summary = self._summaries[name]
+            if summary is None:
+                raise DictionaryError(
+                    ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
+                )
+            yield _observations(
+                self._db,
+                corpus,
+                item,
+                term_key(term),
+                False,
+                summary,
+            )
         self.check_active()
 
     @property
@@ -742,6 +762,8 @@ class DictionaryService:
     ) -> ImportResult:
         operation.check()
         with self._storage.connect(create=True) as db, self._index_for_publish(db):
+            if isinstance(archive, frequency.FrequencyArchive):
+                storage.activate_frequency_index(db)
             current = storage.find(db, source.id)
             if (current.token if current else None) != expected:
                 raise DictionaryError(
@@ -867,6 +889,8 @@ class DictionaryService:
         operation: Operation,
         phase: Literal["import", "rebuild"],
     ) -> ArchiveReport:
+        if isinstance(archive, frequency.FrequencyArchive):
+            storage.activate_frequency_index(db)
         writer = storage.IndexWriter(db, source_id, token)
 
         def consume(record: _Record) -> None:
@@ -909,8 +933,8 @@ class DictionaryService:
     @contextmanager
     def pitch_snapshot(self, *, timeout: float = storage.BUSY_TIMEOUT) -> Iterator[PitchSnapshot]:
         """Связать поколение и все поиски запроса с одной читающей транзакцией."""
-        state = self._storage.file_state(storage.ARCHIVES_NAME)
         with self._storage.connect(timeout=timeout) as db:
+            state = self._storage.file_state(storage.ARCHIVES_NAME)
             index = storage.index_name(db)
             index_state = self._storage.file_state(index)
             has_sources = db.execute(_HAS_SOURCES_SQL).fetchone() is not None
@@ -1040,12 +1064,13 @@ class DictionaryService:
         self, current: storage.Stored | None, entries: tuple[user.UserEntry, ...]
     ) -> None:
         document = user.archive_document(entries)
+        source = user.LEGACY_SOURCE if isinstance(document, list) else user.SOURCE
         with BytesIO(storage.json_text(document).encode("utf-8")) as raw:
             archive = user.UserArchive(raw, _DEFAULT_OPERATION, "current")
             self._publish(
                 raw,
                 archive,
-                user.SOURCE,
+                source,
                 current.token if current else None,
                 publication=None,
                 allow_change=True,
@@ -1073,6 +1098,7 @@ class DictionaryService:
                     except sqlite3.Error as error:
                         raise storage.failure(error) from error
                     db.execute("DELETE FROM main.sources WHERE id = ?", (source_id,))
+                    storage.downgrade_frequency_index(db)
                     return current.installation
             except DictionaryError as error:
                 if error.kind not in _INDEX_FAILURES | {ErrorKind.STORAGE_UNAVAILABLE}:
@@ -1102,13 +1128,7 @@ class DictionaryService:
         db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> Iterator[_Archive]:
         expected = current.installation.archive
-        if _unconfirmed_tatoeba(current.installation):
-            raise DictionaryError(
-                ErrorKind.METADATA_MISMATCH,
-                "Происхождение Tatoeba не подтверждено. "
-                "Импортируйте снимок заново с ID tatoeba-jpn.",
-                current.installation.source.id,
-            )
+        _require_confirmed(current.installation)
         try:
             with (
                 storage.archive_copy(db, current, operation) as stream,
@@ -1144,6 +1164,7 @@ class DictionaryService:
             index = self._storage.attach(db)
             with storage.transaction(db, index=index):
                 current = storage.require(db, source_id)
+                _require_confirmed(current.installation)
                 storage.verify_index(db, current)
                 version = storage.index_version(db)
                 lexical = current.installation.source.format == "jmdict"

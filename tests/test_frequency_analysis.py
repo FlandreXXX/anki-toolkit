@@ -10,12 +10,18 @@ import pytest
 
 import anki_toolkit.modules.frequency as frequency_module
 from anki_toolkit.cli.main import main
-from anki_toolkit.dictionaries import DictionaryError, DictionaryService, Operation, frequency
+from anki_toolkit.dictionaries import (
+    DictionaryError,
+    DictionaryService,
+    Operation,
+    frequency,
+    storage,
+)
 from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
 from anki_toolkit.modules.frequency import Analyzer, Identity, Request
 from anki_toolkit.modules.frequency.model import Profile, Sample, calculate, points
 
-from .dictionary_fixtures import jmdict_file
+from .dictionary_fixtures import archive, index, jmdict_file, pitch
 
 
 def test_scale():
@@ -299,6 +305,70 @@ def test_sublemma_refinement(
     assert report["status"] == "complete"
     assert report["score"] == 100
     assert report["identity"]["sublemma"] == "A"
+
+
+def test_exact_sublemma_identity_and_personal_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typing import Any
+
+    from anki_toolkit.dictionaries.user import validated
+
+    written = (
+        "1\tハシ\t端\t名詞\t\t和\t100\t\t1\t100\t\n"
+        "2\tハシ\t端\t名詞\tA\t和\t100\t\t2\t100\t\n"
+        "3\t\t\t\t\t\t800\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tハシ\t端\t名詞\t\t和\t101\t\t1\t101\t\n"
+        "2\tハシ\t端\t名詞\tA\t和\t101\t\t2\t101\t\n"
+        "3\t\t\t\t\t\t799\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        absent = analyzer.analyze(Request("端", reading="はし", sublemma=None, exact_sublemma=True))
+        assert absent.status == "complete"
+        assert absent.score == 100
+        assert absent.identity
+        assert absent.identity.sublemma is None
+        named = analyzer.analyze(Request("端", reading="はし", sublemma="A", exact_sublemma=True))
+        assert named.status == "complete"
+        assert named.score == 100
+        assert named.identity
+        assert named.identity.sublemma == "A"
+        legacy = analyzer.analyze(Request("端", reading="はし", sublemma=None))
+        assert legacy.status == "ambiguous"
+        assert legacy.score is None
+        assert {candidate.sublemma for candidate in legacy.candidates} == {None, "A"}
+        with pytest.raises(DictionaryError) as error:
+            analyzer.analyze(Request("端", unit="expression", exact_sublemma=True))
+        assert error.value.kind == "invalid_input"
+    service.save_user_entries(
+        [
+            validated("端", "はし", (), 42),
+            validated("端", "はし", (), 24, sublemma="A"),
+        ]
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        absent = analyzer.analyze(Request("端", reading="はし", sublemma=None, exact_sublemma=True))
+        assert (absent.status, absent.score) == ("personal", 42)
+        assert absent.identity
+        assert absent.identity.sublemma is None
+        named = analyzer.analyze(Request("端", reading="はし", sublemma="A", exact_sublemma=True))
+        assert (named.status, named.score) == ("personal", 24)
+        assert named.identity
+        assert named.identity.sublemma == "A"
+        legacy = analyzer.analyze(Request("端", reading="はし", sublemma=None))
+        assert legacy.status == "ambiguous"
+        assert legacy.score is None
+    for exact in (0, 1, "true", None):
+        value: Any = exact
+        with pytest.raises(DictionaryError) as error:
+            Request("端", exact_sublemma=value)
+        assert error.value.kind == "invalid_input"
 
 
 def test_equivalent_variants_aggregate_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -988,6 +1058,102 @@ def test_corrupt_nested_lexical_entry_is_typed(
         with pytest.raises(DictionaryError) as error:
             analyzer.analyze(request)
         assert error.value.kind == "metadata_mismatch"
+
+
+@pytest.mark.parametrize("language", [[], {}])
+def test_unhashable_lexical_gloss_language_is_metadata_mismatch(
+    tmp_path: Path, language: object
+) -> None:
+    service = DictionaryService(tmp_path / "data")
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>91</ent_seq><k_ele><keb>綺麗</keb></k_ele>"
+            "<r_ele><reb>きれい</reb></r_ele><sense><gloss>красивый</gloss></sense></entry>",
+        )
+    )
+    data = tmp_path / "data"
+    with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
+        document = db.execute("SELECT document FROM lexical_entries").fetchone()[0]
+        entry = json.loads(document)
+        entry["senses"][0]["glosses"][0]["language"] = language
+        db.execute(
+            "UPDATE lexical_entries SET document = ?",
+            (json.dumps(entry, ensure_ascii=False),),
+        )
+    with pytest.raises(DictionaryError) as error:
+        service.lookup_readings("綺麗")
+    assert error.value.kind == "metadata_mismatch"
+    with service.frequency_snapshot() as view:
+        with pytest.raises(DictionaryError) as error:
+            list(view.lexical("綺麗"))
+        assert error.value.kind == "metadata_mismatch"
+
+
+def test_snapshot_parses_corpus_summary_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    parsed: list[str] = []
+    original = frequency.parse_summary
+
+    def counting(document: str) -> tuple[tuple[str, int], ...]:
+        parsed.append(document)
+        return original(document)
+
+    monkeypatch.setattr(frequency, "parse_summary", counting)
+    with service.frequency_snapshot() as view:
+        assert len(list(view.words("食べる"))) == 2
+        assert len(list(view.words("端"))) == 2
+    assert len(parsed) == 2
+
+
+def test_snapshot_caches_missing_summary_without_requery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    data = tmp_path / "data"
+    with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
+        db.execute("DELETE FROM frequency_keys WHERE key = ''")
+    calls: list[str] = []
+    original = storage.frequency_documents
+
+    def counting(db, source_id, key):
+        if key == "":
+            calls.append(source_id)
+        return original(db, source_id, key)
+
+    monkeypatch.setattr(storage, "frequency_documents", counting)
+    with service.frequency_snapshot() as view:
+        for _ in range(2):
+            with pytest.raises(DictionaryError) as error:
+                list(view.words("食べる"))
+            assert error.value.kind == "index_mismatch"
+    assert calls == ["bccwj-suw"]
+
+
+def test_old_index_without_frequency_tables_reports_unavailable(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    service = DictionaryService(data)
+    service.import_archive(
+        archive(tmp_path / "pitch.zip", index("A"), [pitch(0)]), source_id="example"
+    )
+    with closing(sqlite3.connect(data / INDEX_NAME, autocommit=True)) as db:
+        db.executescript(
+            "DROP TABLE frequency_keys; DROP TABLE frequencies; PRAGMA user_version=3;"
+        )
+    with service.frequency_snapshot() as view:
+        results = list(view.words("文句"))
+        assert [(item.corpus.source.id, item.status) for item in results] == [
+            ("bccwj-suw", "unavailable"),
+            ("cejc-suw", "unavailable"),
+        ]
+    with closing(sqlite3.connect(data / INDEX_NAME)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "frequencies" not in tables
+        assert "frequency_keys" not in tables
 
 
 def test_morphology_init_error_is_typed(

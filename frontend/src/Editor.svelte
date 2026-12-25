@@ -113,6 +113,16 @@
     }
   }
 
+  function remove(id: number) {
+    rows = rows.filter((item) => item.id !== id);
+    if (!rows.length && !reading.trim()) {
+      morae = [];
+      acceptedReading = '';
+      readingError = '';
+      pendingMorae = null;
+    }
+  }
+
   function move(index: number, offset: number) {
     const ordered = rows.slice();
     [ordered[index], ordered[index + offset]] = [ordered[index + offset], ordered[index]];
@@ -242,7 +252,7 @@
             <Button type="button" variant="ghost" size="icon-sm" aria-label={t('lowerVariant')} title={t('lowerVariant')}
               onclick={() => move(index, 1)} disabled={index === rows.length - 1 || busy}><ArrowDown size={14} /></Button>
             <Button type="button" variant="ghost" size="icon-sm" aria-label={t('deleteVariant')} title={t('deleteVariant')}
-              onclick={() => rows = rows.filter((item) => item.id !== row.id)} disabled={busy}><Trash2 size={14} /></Button>
+              onclick={() => remove(row.id)} disabled={busy}><Trash2 size={14} /></Button>
           </div>
         </header>
 

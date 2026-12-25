@@ -1,10 +1,13 @@
 """Частоты в общем жизненном цикле словарей."""
 
+import io
 import json
 import sqlite3
+import struct
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -34,6 +37,94 @@ def sentences(tmp_path: Path) -> Path:
         "1\tjpn\t雪が降る。雪が降る。\n3\tjpn\t雪が舞う。\n4\tjpn\tあああ\n5\tjpn\t雨\n".encode()
     )
     return path
+
+
+def _corrupt_frequency_zip() -> bytes:
+    output = io.BytesIO()
+    member = "dir/" + frequency.DOWNLOADS["cejc-suw"][1]
+    with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr(member, bytes(range(256)) * 64)
+    data = bytearray(output.getvalue())
+    local = data.find(b"PK\x03\x04")
+    name_length = struct.unpack_from("<H", data, local + 26)[0]
+    extra_length = struct.unpack_from("<H", data, local + 28)[0]
+    start = local + 30 + name_length + extra_length
+    for offset in range(start + 4, start + 30):
+        data[offset] ^= 0xFF
+    return bytes(data)
+
+
+def test_corrupt_frequency_deflate_is_invalid_archive_without_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data = _corrupt_frequency_zip()
+
+    class Transport:
+        def fetch(self, url, target, limit, operation):
+            operation.check()
+            assert url == frequency.DOWNLOADS["cejc-suw"][0]
+            target.write(data)
+
+    published = False
+
+    def publish(*args, **kwargs):
+        nonlocal published
+        published = True
+        pytest.fail("_publish не должен вызываться")
+
+    monkeypatch.setattr(DictionaryService, "_publish", publish)
+    service = DictionaryService(tmp_path / "service-data", _transport=Transport())
+    with pytest.raises(DictionaryError) as error:
+        service.install("cejc-suw")
+    assert error.value.kind == ErrorKind.INVALID_ARCHIVE
+    assert not published
+    assert not (tmp_path / "service-data" / ARCHIVES_NAME).exists()
+
+    from anki_toolkit.dictionaries import service as dictionary_service
+
+    cli_data = tmp_path / "cli-data"
+    monkeypatch.setattr(dictionary_service, "PublicTransport", lambda: Transport())
+    capsys.readouterr()
+    assert main(["dictionary", "install", "cejc-suw", "--data-dir", str(cli_data), "--json"]) == 5
+    assert json.loads(capsys.readouterr().out)["error"]["kind"] == "invalid_archive"
+    assert not (cli_data / ARCHIVES_NAME).exists()
+
+
+def test_unpack_separates_write_failure_from_corrupt_archive() -> None:
+    valid = io.BytesIO()
+    with ZipFile(valid, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("dir/" + frequency.DOWNLOADS["cejc-suw"][1], b"rank\tlForm\tlemma\n")
+    payload = valid.getvalue()
+
+    class FailingOutput(io.BytesIO):
+        def write(self, data: object) -> int:
+            raise OSError("диск заполнен")
+
+    with pytest.raises(DictionaryError) as error:
+        frequency.unpack("cejc-suw", io.BytesIO(payload), FailingOutput(), Operation())
+    assert error.value.kind == ErrorKind.STORAGE_UNAVAILABLE
+    assert isinstance(error.value.__cause__, OSError)
+
+    with pytest.raises(DictionaryError) as error:
+        frequency.unpack(
+            "cejc-suw", io.BytesIO(_corrupt_frequency_zip()), io.BytesIO(), Operation()
+        )
+    assert error.value.kind == ErrorKind.INVALID_ARCHIVE
+
+    with pytest.raises(DictionaryError) as error:
+        frequency.unpack(
+            "cejc-suw", io.BytesIO(payload), io.BytesIO(), Operation(cancelled=lambda: True)
+        )
+    assert error.value.kind == ErrorKind.CANCELLED
+
+    class BrokenOutput(io.BytesIO):
+        def write(self, data: object) -> int:
+            raise ValueError("другая ошибка")
+
+    with pytest.raises(ValueError, match="другая"):
+        frequency.unpack("cejc-suw", io.BytesIO(payload), BrokenOutput(), Operation())
 
 
 def _stored_frequency(value: object) -> str:

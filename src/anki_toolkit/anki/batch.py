@@ -21,7 +21,11 @@ from anki_toolkit.dictionaries.model import Progress
 SIZE = 128
 STALE = "Данные изменились. Выполните сканирование заново."
 _EMPTY = re.compile(r"(?:\s|&nbsp;|<br\s*/?>|</?(?:div|p)>)*", re.I)
+_CARD_EMPTY = re.compile(r"(?:[ \t\n\r\f\v]|</?(?:br|div) ?/?>)*", re.I)
 _CLOZE = re.compile(r"\{\{c([0-9,]+)::")
+_COMMENT_START = "<!--"
+_COMMENT_END = "-->"
+_ALT_HANDLEBAR = "{{=<% %>=}}"
 _LOG = logging.getLogger(__name__)
 
 
@@ -29,18 +33,121 @@ def has_value(value: str) -> bool:
     return _EMPTY.fullmatch(value) is None
 
 
-def _condition_names(template: str) -> list[str]:
-    names = []
-    for marker in ("{{#", "{{^"):
-        start = 0
-        while (position := template.find(marker, start)) != -1:
-            end = template.find("}}", position + len(marker))
-            if end == -1:
-                break
-            raw = template[position + len(marker) : end]
-            names.append(raw.split(":", 1)[0].strip())
-            start = end + 2
-    return names
+@dataclass(frozen=True, slots=True)
+class _Conditional:
+    index: int
+    negated: bool
+    children: tuple["_Node", ...]
+
+
+_Node = int | _Conditional
+
+
+@dataclass(frozen=True, slots=True)
+class _Template:
+    nodes: tuple[_Node, ...]
+    indexes: frozenset[int]
+
+
+def _template_tokens(template: str) -> list[tuple[str, str]]:
+    start, end = "{{", "}}"
+    stripped = template.lstrip()
+    if stripped.startswith(_ALT_HANDLEBAR):
+        template = stripped
+        while template.startswith(_ALT_HANDLEBAR):
+            template = template[len(_ALT_HANDLEBAR) :]
+        start, end = "<%", "%>"
+    tokens: list[tuple[str, str]] = []
+    text_start = index = 0
+    while index < len(template):
+        if template.startswith(start, index):
+            close = template.find(end, index + len(start))
+            if close != -1:
+                if index > text_start:
+                    tokens.append(("text", template[text_start:index]))
+                raw = template[index + len(start) : close]
+                value = raw.lstrip("{").strip()
+                if len(value) < 2:
+                    tokens.append(("replacement", value))
+                elif value[0] == "#":
+                    tokens.append(("open", value[1:].lstrip()))
+                elif value[0] == "/":
+                    tokens.append(("close", value[1:].lstrip()))
+                elif value[0] == "^":
+                    tokens.append(("negated", value[1:].lstrip()))
+                else:
+                    tokens.append(("replacement", value))
+                index = text_start = close + len(end)
+                continue
+        elif template.startswith(_COMMENT_START, index):
+            close = template.find(_COMMENT_END, index + len(_COMMENT_START))
+            if close != -1:
+                if index > text_start:
+                    tokens.append(("text", template[text_start:index]))
+                index = text_start = close + len(_COMMENT_END)
+                continue
+        index += 1
+    if text_start < len(template):
+        tokens.append(("text", template[text_start:]))
+    return tokens
+
+
+def _parse_template(template: str, fields: dict[str, int]) -> _Template | None:
+    tokens = _template_tokens(template)
+    indexes: set[int] = set()
+
+    def parse_nodes(position: int, open_key: str | None) -> tuple[tuple[_Node, ...], int] | None:
+        nodes: list[_Node] = []
+        while position < len(tokens):
+            kind, value = tokens[position]
+            position += 1
+            if kind == "text":
+                continue
+            if kind == "close":
+                if open_key is None or value != open_key:
+                    return None
+                return tuple(nodes), position
+            if kind == "replacement":
+                key = value.rsplit(":", 1)[-1]
+                index = fields.get(key)
+                if index is None:
+                    return None
+                indexes.add(index)
+                nodes.append(index)
+                continue
+            children = parse_nodes(position, value)
+            if children is None:
+                return None
+            nested, position = children
+            index = fields.get(value)
+            if index is None:
+                return None
+            indexes.add(index)
+            nodes.append(_Conditional(index, kind == "negated", nested))
+        if open_key is not None:
+            return None
+        return tuple(nodes), position
+
+    parsed = parse_nodes(0, None)
+    if parsed is None or parsed[1] != len(tokens):
+        return None
+    return _Template(parsed[0], frozenset(indexes))
+
+
+def _template_empty(nodes: tuple[_Node, ...], nonempty: set[int]) -> bool:
+    for node in nodes:
+        if isinstance(node, int):
+            if node in nonempty:
+                return False
+            continue
+        if node.negated:
+            if node.index in nonempty:
+                continue
+        elif node.index not in nonempty:
+            continue
+        if not _template_empty(node.children, nonempty):
+            return False
+    return True
 
 
 def _cloze_reference(content: str) -> str | None:
@@ -153,6 +260,14 @@ class BatchPage(BatchSummary):
     generations: dict[str, str]
     overwrite: bool
     rows: list[BatchNoteResult]
+
+
+class WriteConfirmationError(Exception):
+    """Anki записал заметки, но подтверждение исхода в плане не завершилось."""
+
+    def __init__(self, written: tuple[int, ...], cause: Exception):
+        super().__init__(str(cause))
+        self.written = written
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,31 +456,21 @@ class Plan:
     @staticmethod
     def _template_requirements(
         model: dict[str, Any], fields: list[str]
-    ) -> list[tuple[int, tuple[str, set[int]] | None]]:
-        names = {name.casefold() for name in fields}
-        requirements = {int(item[0]): item for item in model.get("req", [])}
+    ) -> list[tuple[int, _Template | None]]:
+        names = {name: index for index, name in enumerate(fields)}
         result = []
         for index, template in enumerate(model.get("tmpls", [])):
             ordinal = int(template.get("ord", index))
-            conditions = _condition_names(template.get("qfmt", ""))
-            special = any(raw.casefold() not in names for raw in conditions)
-            requirement = requirements.get(ordinal)
-            if (
-                special
-                or requirement is None
-                or requirement[1] not in ("any", "all")
-                or not requirement[2]
-            ):
-                result.append((ordinal, None))
-                continue
-            result.append((ordinal, (requirement[1], {int(index) for index in requirement[2]})))
+            qfmt = template.get("qfmt")
+            parsed = _parse_template(qfmt, names) if isinstance(qfmt, str) else None
+            result.append((ordinal, parsed))
         return result
 
     @staticmethod
     def _missing_requirements(
-        requirements: list[tuple[int, tuple[str, set[int]] | None]],
+        requirements: list[tuple[int, _Template | None]],
         present: dict[int, set[int]],
-    ) -> dict[int, list[tuple[str, set[int]] | None]]:
+    ) -> dict[int, list[_Template | None]]:
         return {
             nid: [req for ordinal, req in requirements if ordinal not in ords]
             for nid, ords in present.items()
@@ -373,7 +478,7 @@ class Plan:
 
     @staticmethod
     def _uncertain(
-        missing: dict[int, list[tuple[str, set[int]] | None]],
+        missing: dict[int, list[_Template | None]],
         present: dict[int, set[int]],
     ) -> set[int]:
         return {
@@ -384,7 +489,7 @@ class Plan:
 
     @staticmethod
     def _certain(
-        missing: dict[int, list[tuple[str, set[int]] | None]],
+        missing: dict[int, list[_Template | None]],
         risky: set[int],
     ) -> set[int]:
         return {
@@ -396,29 +501,28 @@ class Plan:
     @staticmethod
     def _required_indexes(
         candidates: set[int],
-        missing: dict[int, list[tuple[str, set[int]] | None]],
+        missing: dict[int, list[_Template | None]],
         targets: set[int],
-        fields: list[str],
     ) -> list[int]:
-        needed: set[int] = set()
-        for nid in candidates:
-            for item in missing[nid]:
-                if item is None:
-                    continue
-                _, required = item
-                needed.update(
-                    index for index in required if index not in targets and index < len(fields)
-                )
-        return sorted(needed)
+        return sorted(
+            {
+                index
+                for nid in candidates
+                for template in missing[nid]
+                if template is not None
+                for index in template.indexes
+                if index not in targets
+            }
+        )
 
     @staticmethod
-    def _renders(item: tuple[str, set[int]], row: dict[int, str], targets: set[int]) -> bool:
-        kind, required = item
-        checks = [
-            not _EMPTY.fullmatch("0" if index in targets else row.get(index, ""))
-            for index in required
-        ]
-        return all(checks) if kind == "all" else any(checks)
+    def _renders(template: _Template, row: dict[int, str], targets: set[int]) -> bool:
+        nonempty = {
+            index
+            for index in template.indexes
+            if index in targets or _CARD_EMPTY.fullmatch(row.get(index, "")) is None
+        }
+        return not _template_empty(template.nodes, nonempty)
 
     def _standard_risky(
         self,
@@ -433,12 +537,13 @@ class Plan:
         candidates = self._certain(missing, risky)
         if not candidates:
             return risky
-        needed = self._required_indexes(candidates, missing, targets, fields)
+        needed = self._required_indexes(candidates, missing, targets)
         values = self._field_values(candidates, needed)
         for nid in candidates:
             row = values.get(nid)
             if row is not None and any(
-                item is not None and self._renders(item, row, targets) for item in missing[nid]
+                template is not None and self._renders(template, row, targets)
+                for template in missing[nid]
             ):
                 risky.add(nid)
         return risky
@@ -675,6 +780,9 @@ class Plan:
 
     def transition(self, nid: int, outcome: str, old: str):
         self.db.execute("UPDATE notes SET outcome=?,review=NULL WHERE id=?", (outcome, nid))
+        self._count_transition(outcome, old)
+
+    def _count_transition(self, outcome: str, old: str):
         self.counts[old] -= 1
         self.counts[outcome] += 1
         if old != "ready":
@@ -699,12 +807,27 @@ class Plan:
             if first and self.col.undo_status().last_step == target:
                 self.changes = self.col.undo()
             raise
+        written = tuple(note.id for note in notes)
+        confirmed: set[int] = set()
+        failure: Exception | None = None
         try:
             for note in notes:
                 self.transition(note.id, "written", previous[note.id] if previous else "ready")
+                confirmed.add(note.id)
                 self.counts["writtenAssignments"] += amounts[note.id]
-        finally:
+        except Exception as exc:
+            failure = exc
+        try:
             self.changes = self.col.merge_undo_entries(target)
+        except Exception as exc:
+            if failure is None:
+                failure = exc
+        if failure is not None:
+            for note in notes:
+                if note.id not in confirmed:
+                    self._count_transition("written", previous[note.id] if previous else "ready")
+                    self.counts["writtenAssignments"] += amounts[note.id]
+            raise WriteConfirmationError(written, failure) from failure
         return cast(int, target)
 
     def _interrupted(self, error: Exception) -> None:
