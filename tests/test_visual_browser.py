@@ -1819,6 +1819,42 @@ def test_resolution_reloads_after_edit_and_discards_stale_draft(component_page: 
     expect(page.locator("[data-save-decisions]")).to_be_disabled()
 
 
+def test_resolution_discards_stale_cases_when_refocus_load_fails(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution')")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    page.locator("[data-case='1'] input[type=radio]").first.check()
+    page.locator("[data-case='1'] [data-edit]").click()
+    assert page.evaluate("window.edited") == 1
+    # Сбой загрузки: запись счётчика в тестовой очереди выбрасывает ошибку.
+    page.evaluate("""() => {
+      let count = window.loadCount;
+      window.failResolutionLoad = true;
+      Object.defineProperty(window, 'loadCount', {
+        configurable: true,
+        get() { return count; },
+        set(value) {
+          if (window.failResolutionLoad) throw new Error('queue refresh failed');
+          count = value;
+        },
+      });
+    }""")
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(page.get_by_role("alert")).to_contain_text("Could not complete the operation.")
+    expect(page.locator("[data-case]")).to_have_count(0)
+    expect(page.locator("[data-save-decisions]")).to_be_disabled()
+    assert page.evaluate("window.decisions") is None
+    page.evaluate("window.failResolutionLoad = false")
+    page.get_by_role("button", name="Retry").click()
+    expect(page.locator("[data-case]")).to_have_count(2)
+    expect(page.locator("[data-save-decisions]")).to_be_enabled()
+    page.evaluate("window.attempt = true")
+    page.locator("[data-save-decisions]").click()
+    page.locator("[data-apply]").click()
+    page.wait_for_function("window.decisions?.length === 1")
+    assert page.evaluate("window.decisions") == [dict(id=1, option="color", action="choose")]
+
+
 def _open_frequency_review(page: Page, transport: Transport, rows: int) -> None:
     transport.config = _batch_rule_config()
     page.reload()

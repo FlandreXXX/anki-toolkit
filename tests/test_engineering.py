@@ -527,6 +527,102 @@ def test_transfer_counts_addition_alongside_logical_replacement(
     }
 
 
+@pytest.mark.parametrize(
+    ("extra", "additions"),
+    [
+        ([], 0),
+        (
+            [
+                {
+                    "term": "猫",
+                    "reading": "ねこ",
+                    "positions": [],
+                    "frequency": 50,
+                    "unit": "word",
+                    "pos": "名詞",
+                    "sublemma": None,
+                }
+            ],
+            1,
+        ),
+    ],
+)
+def test_transfer_plan_counts_overlapping_replacement_claims(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra: list[dict[str, object]],
+    additions: int,
+) -> None:
+    db = tmp_path / "data"
+    service = DictionaryService(db)
+    accented = validated("走る", "はしる", (1,), 42, pos="verb")
+    plain = validated("走る", "はしる", (), 87, pos="動詞")
+    service._save_user_entries(None, (accented, plain))
+    path = tmp_path / "incoming.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "semantics": "current",
+                "entries": [
+                    {
+                        "term": "走る",
+                        "reading": "はしる",
+                        "positions": [],
+                        "frequency": 50,
+                        "unit": "word",
+                        "pos": "глагол",
+                        "sublemma": None,
+                    },
+                    {
+                        "term": "走る",
+                        "reading": "はしる",
+                        "positions": [1],
+                        "frequency": 60,
+                        "unit": "word",
+                        "pos": "名詞",
+                        "sublemma": None,
+                    },
+                    *extra,
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    args = [
+        "dictionary",
+        "user",
+        "import",
+        "--input",
+        str(path),
+        "--data-dir",
+        str(db),
+        "--json",
+        "--replace",
+        "走る",
+        "はしる",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["add"] == additions
+    assert report["replace"] == 2
+    assert report["conflict_count"] == 0
+    assert report["applied"] is False
+    assert main([*args, "--apply"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["add"] == additions
+    assert report["replace"] == 2
+    assert report["applied"] is True
+    expected = {
+        validated("走る", "はしる", (), 50, pos="глагол"),
+        validated("走る", "はしる", (1,), 60, pos="名詞"),
+    }
+    if extra:
+        expected.add(validated("猫", "ねこ", (), 50, pos="名詞"))
+    assert set(service.user_entries()) == expected
+
+
 def test_transfer_counts_accent_collision_without_addition(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

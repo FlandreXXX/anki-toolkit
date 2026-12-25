@@ -181,6 +181,43 @@ def _existing_indexes(
     return by_key, by_stored, accents
 
 
+def _reassign(
+    owners: dict[tuple[str, ...], int],
+    via: dict[int, tuple[int, tuple[str, ...]]],
+    left: int,
+    edge: tuple[str, ...],
+    root: int,
+) -> None:
+    while True:
+        owners[edge] = left
+        if left == root:
+            return
+        left, edge = via[left]
+
+
+def _augment(
+    claims: list[set[tuple[str, ...]]],
+    available: set[tuple[str, ...]],
+    owners: dict[tuple[str, ...], int],
+    root: int,
+) -> bool:
+    via: dict[int, tuple[int, tuple[str, ...]]] = {}
+    seen = {root}
+    pending = [root]
+    while pending:
+        index = pending.pop()
+        for key in claims[index] & available:
+            owner = owners.get(key)
+            if owner is None:
+                _reassign(owners, via, index, key, root)
+                return True
+            if owner not in seen:
+                seen.add(owner)
+                via[owner] = (index, key)
+                pending.append(owner)
+    return False
+
+
 def _addition_count(
     claims: list[set[tuple[str, ...]]],
     removed: set[tuple[str, ...]],
@@ -190,11 +227,11 @@ def _addition_count(
     available = removed - {
         stored_key(entry) for _, entry in unchanged if stored_key(entry) in removed
     }
+    # Каждое изменение заменяет не более одного ключа: ищем максимальное паросочетание.
+    owners: dict[tuple[str, ...], int] = {}
     additions = 0
-    for claimed in claims:
-        if claimed & available:
-            available -= claimed
-        else:
+    for root in range(len(claims)):
+        if not _augment(claims, available, owners, root):
             additions += 1
     return additions
 

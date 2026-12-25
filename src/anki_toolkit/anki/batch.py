@@ -25,7 +25,10 @@ _EMPTY = re.compile(r"(?:\s|&nbsp;|<br\s*/?>|</?(?:div|p)>)*", re.I)
 _CARD_EMPTY = re.compile(r"(?:[ \t\n\r\f\v]|</?(?:br|div) ?/?>)*", re.I)
 _CLOZE = re.compile(r"\{\{c([0-9,]+)::")
 # ponytail: regex не разбирает незакрытые rt/rp; заменить на HTMLParser при необходимости.
-_RUBY_ANNOTATION = re.compile(r"<(rt|rp)\b[^>]*>.*?</\1\s*>", re.I | re.S)
+# Тело аннотации не пересекает границы ruby/rb/rt/rtc: незакрытый rt не вырежет базу.
+_RUBY_ANNOTATION = re.compile(
+    r"<(rt|rp)\b[^>]*>(?:(?!</?(?:ruby|rb|rt|rtc)\b).)*?</\1\s*>", re.I | re.S
+)
 _COMMENT_START = "<!--"
 _COMMENT_END = "-->"
 _ALT_HANDLEBAR = "{{=<% %>=}}"

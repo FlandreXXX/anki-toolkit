@@ -1207,6 +1207,61 @@ def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
     assert not dialog.blocked_windows
 
 
+@pytest.mark.parametrize("failure", [False, True])
+@pytest.mark.parametrize("current", ["NewEditCurrent", "EditCurrent"])
+def test_finish_job_reloads_all_editors_and_logs_one_failure(
+    dialog_module, monkeypatch, caplog, current, failure
+):
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.jobs = {9: ("fill", Event())}
+    dialog.pending_fill = None
+    window = _Window(enabled=False)
+    dialog.blocked_windows = [window]
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(col=plan.col), raising=False)
+    browser_reload = Mock(side_effect=RuntimeError("сбой перечитывания") if failure else None)
+    browser = SimpleNamespace(
+        editor=SimpleNamespace(note=SimpleNamespace(id=41), reload_note=browser_reload)
+    )
+    second_reload = Mock()
+    second_editor = (
+        SimpleNamespace(note=SimpleNamespace(id=41), reload_note=second_reload)
+        if current == "EditCurrent"
+        else SimpleNamespace(nid=41, reload_note=second_reload)
+    )
+    second = SimpleNamespace(editor=second_editor)
+    instances = {"Browser": browser, current: second}
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    done: Future = Future()
+    done.set_result("ok")
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"):
+        dialog._finish_job(9, done)
+    browser_reload.assert_called_once_with()
+    second_reload.assert_called_once_with()
+    assert plan.changes is None
+    assert window.enabled
+    assert not dialog.blocked_windows
+    errors = [record for record in caplog.records if record.levelname == "ERROR"]
+    if failure:
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+        assert "Не удалось перечитать заметку 41 в редакторе " in errors[0].getMessage()
+        assert "RuntimeError: сбой перечитывания" in caplog.text
+    else:
+        assert not errors
+
+
 def _fill_dialog_with_plan(
     module: ModuleType, monkeypatch: pytest.MonkeyPatch, plan: Any = None
 ) -> tuple[Any, SimpleNamespace]:

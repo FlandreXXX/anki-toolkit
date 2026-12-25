@@ -51,12 +51,14 @@ def test_fields(field, status):
         ("<b>日本</b>", "日本"),
         ("<ruby>日本<rt>にほん</rt></ruby>", "日本"),
         ("<ruby>日本<rp>(</rp><rt>にほん</rt><rp>)</rp></ruby>", "日本"),
+        ("<ruby>日本<rt><rp>(</rp>にほん<rp>)</rp></rt></ruby>", "日本"),
         ("<RUBY class=x><RB>日本</RB><RT lang=ja>にほん</RT></RUBY>", "日本"),
         ("<ruby><rb>日本</rb><rt>にほん</rt></ruby>", "日本"),
         ("<ruby>日本<ruby>漢字<rt>かんじ</rt></ruby><rt>にほん</rt></ruby>", "日本漢字"),
         ("<ruby>明日<rt>あす</rt><rt>あした</rt></ruby>", "明日"),
         ("<ruby>日本</ruby>", "日本"),
         ("日本<rt>にほん</rt>語", "日本語"),
+        ("<ruby>漢<rt>かん</ruby>字<ruby>字<rt>じ</rt></ruby>", "漢かん字字"),
     ],
 )
 def test_scan_rows_strips_ruby_annotations_before_html(plan, source, expected):

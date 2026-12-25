@@ -92,7 +92,7 @@
       await tick();
       if (!alive || session!==queue.session) return;
       list.focus();
-    } catch (reason) { loadFailed=true; error=message(reason); }
+    } catch (reason) { cases=[]; loadFailed=true; error=message(reason); }
     finally { busy=false; }
   }
 
@@ -122,7 +122,7 @@
   }
 
   async function save() {
-    if (busy || !ready.length) return;
+    if (busy || loadFailed || !ready.length) return;
     const actions=ready.flatMap(d=>d.decision===undefined ? [] : [d.decision]);
     if (!queue.fits(actions)) {
       confirming=false;
@@ -283,7 +283,7 @@
       {:else}
         {#if total}<p class="text-meta mr-auto">{t('reviewStats',{chosen:chosen.length,skipped,left:total-ready.length})}</p>{/if}
         <Button variant="outline" data-back onclick={close}>{t('close')}</Button>
-        {#if total}<Button data-save-decisions disabled={!ready.length} onclick={()=>{error=''; confirming=true}}>{t('reviewSave')}</Button>{/if}
+        {#if total}<Button data-save-decisions disabled={!ready.length || loadFailed} onclick={()=>{error=''; confirming=true}}>{t('reviewSave')}</Button>{/if}
       {/if}
     </footer>
   </AlertDialogContent>

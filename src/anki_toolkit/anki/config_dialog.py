@@ -896,12 +896,19 @@ class ConfigDialog(_qt.QDialog):
             run()
 
     def _reload_note_editors(self) -> None:
-        with suppress(Exception):
-            # Новый редактор Anki не перечитывает заметку по operation_did_execute.
-            for editor in self._note_editors():
-                reload_note = getattr(editor, "reload_note", None)
-                if callable(reload_note) and self._editor_has_note(editor):
+        # Новый редактор Anki не перечитывает заметку по operation_did_execute.
+        for editor in self._note_editors():
+            reload_note = getattr(editor, "reload_note", None)
+            if callable(reload_note) and self._editor_has_note(editor):
+                try:
                     reload_note()
+                except Exception:
+                    _LOG.exception(
+                        "Не удалось перечитать заметку %s в редакторе %s.",
+                        getattr(getattr(editor, "note", None), "id", None)
+                        or getattr(editor, "nid", None),
+                        type(editor).__name__,
+                    )
 
     def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
