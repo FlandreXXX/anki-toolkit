@@ -240,6 +240,30 @@ def _matches(candidate: Identity, request: Request) -> bool:
     return True
 
 
+def _request_matches_identity(identity: Identity, request: Request) -> bool:
+    if request.lemma is not None and term_key(request.lemma) != term_key(identity.lemma):
+        return False
+    if request.reading and reading_key(request.reading) != identity.reading:
+        return False
+    if request.pos and not (identity.pos and _pos_compatible(identity.pos, request.pos)):
+        return False
+    if request.exact_sublemma or request.sublemma is not None:
+        return identity.sublemma == request.sublemma
+    return True
+
+
+def _candidate_applicable(candidate: Identity, identity: Identity, request: Request) -> bool:
+    if request.lemma is not None and term_key(candidate.lemma) != term_key(request.lemma):
+        return False
+    if identity.reading and candidate.reading != identity.reading:
+        return False
+    if identity.pos and not _pos_matches(candidate.pos, identity.pos):
+        return False
+    if request.exact_sublemma:
+        return candidate.sublemma == identity.sublemma
+    return not identity.sublemma or candidate.sublemma == identity.sublemma
+
+
 def _evidence(source: str, status: str, entry: FrequencyEntry | None, weight: float) -> Evidence:
     item = Evidence(source, status, "UniDic-SUW", weight)
     if entry is None:
@@ -927,29 +951,12 @@ class Analyzer:
         options: tuple[Identity, ...],
         selected: list[Identity],
     ) -> bool:
-        if request.lemma is not None and term_key(request.lemma) != term_key(identity.lemma):
-            return False
-        if request.reading and reading_key(request.reading) != identity.reading:
-            return False
-        if request.pos and (not identity.pos or not _pos_compatible(identity.pos, request.pos)):
-            return False
-        if (
-            request.exact_sublemma or request.sublemma is not None
-        ) and identity.sublemma != request.sublemma:
+        if not _request_matches_identity(identity, request):
             return False
         if not options:
             return True
         applicable = [
-            i
-            for i in options
-            if (request.lemma is None or term_key(i.lemma) == term_key(request.lemma))
-            and (not identity.reading or i.reading == identity.reading)
-            and (not identity.pos or _pos_matches(i.pos, identity.pos))
-            and (
-                i.sublemma == identity.sublemma
-                if request.exact_sublemma
-                else not identity.sublemma or i.sublemma == identity.sublemma
-            )
+            option for option in options if _candidate_applicable(option, identity, request)
         ]
         return applicable == selected and len(applicable) == 1
 
