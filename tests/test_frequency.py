@@ -520,7 +520,8 @@ def test_legacy_jmdict_with_reserved_frequency_id_yields_unavailable_corpus(
         assert not view._summaries
         assert view.has_jmdict
         entries = list(view.lexical("表記"))
-    assert entries and entries[0]["spellings"][0]["text"] == "表記"
+    assert entries
+    assert entries[0]["spellings"][0]["text"] == "表記"
 
 
 def test_frequency_verify_reads_document_once_and_checks_all_keys(tmp_path: Path) -> None:
