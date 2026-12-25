@@ -24,7 +24,7 @@
 
   const backLabels: Record<string, string> = {
     words: t('words'), analysis: t('analysis'), dictionaries: t('dictionaries'),
-    appearance: t('appearance'), about: t('about'),
+    appearance: t('appearance'), about: t('about'), tools: t('tools'),
   };
 
   const starting = untrack(() => initial);

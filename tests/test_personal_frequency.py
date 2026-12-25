@@ -310,6 +310,51 @@ def test_broad_personal_record_does_not_duplicate_ambiguous_options(tmp_path, mo
         assert all(item["score"] != 99 for item in choices)
 
 
+def test_personal_sublemma_priority_without_corpora(tmp_path: Path) -> None:
+    service = DictionaryService(tmp_path)
+    service.save_user_entries(
+        [
+            validated("食べる", "たべる", (), 0, sublemma="A"),
+            validated("端", "はし", (), 11, sublemma="A"),
+        ]
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for request in (
+            Request("食べる", unit="word", sublemma="A"),
+            Request("食べる", reading="たべる", sublemma="A"),
+            Request("食べる", sublemma="A", exact_sublemma=True),
+        ):
+            result = analyzer.analyze(request)
+            assert (result.status, result.score, result.reference, result.automatic) == (
+                "personal",
+                0,
+                "user",
+                False,
+            )
+            assert result.identity is not None
+            assert (result.identity.lemma, result.identity.sublemma) == ("食べる", "A")
+        for request in (
+            Request("食べる"),
+            Request("食べる", reading="たべる"),
+            Request("食べる", exact_sublemma=True),
+            Request("食べる", sublemma="B"),
+            Request("食べる", reading="のむ", sublemma="A"),
+            Request("食べる", sublemma="A", pos="名詞"),
+        ):
+            result = analyzer.analyze(request)
+            assert result.status != "personal"
+            assert result.score != 0
+        ambiguous = analyzer.analyze(Request("端", sublemma="A"))
+        assert (ambiguous.status, ambiguous.score, ambiguous.identity) == (
+            "ambiguous",
+            None,
+            None,
+        )
+        assert len(ambiguous.candidates) > 1
+        assert all(candidate.sublemma == "A" for candidate in ambiguous.candidates)
+
+
 def test_personal_units_are_distinct(tmp_path, capsys):
     service = DictionaryService(tmp_path)
     for unit, value in (("word", 0), ("expression", 91)):

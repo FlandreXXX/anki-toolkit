@@ -66,6 +66,7 @@ export function show(name, delay = 0, applyDelay = 0) {
     return;
   }
   const form = $state({ mode: 'single', term: ' 工場 ', readings: ' こうば, ,こうじょう ', raw: '' });
+  const editorProps = typeof delay === 'object' && delay !== null ? delay : {};
   const component = name === 'analysis'
     ? mount(Analysis, { target: document.body, props: {
         form,
@@ -78,6 +79,7 @@ export function show(name, delay = 0, applyDelay = 0) {
         contourStyle,
         onDone: () => {},
         onSaving: () => {},
+        ...editorProps,
       } });
   window.requests = calls;
   window.dispose = () => unmount(component);

@@ -1,6 +1,7 @@
 """Решения по назначениям и повторная проверка плана независимо от Qt."""
 
 import json
+import re
 import sys
 from dataclasses import asdict, replace
 from types import SimpleNamespace
@@ -41,6 +42,39 @@ def test_fields(field, status):
     assert decide(RULE, row, 0, False)[0] == status
     if status == "protected":
         assert decide(RULE, row, 0, True) == ("ready", 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("日本", "日本"),
+        ("<b>日本</b>", "日本"),
+        ("<ruby>日本<rt>にほん</rt></ruby>", "日本"),
+        ("<ruby>日本<rp>(</rp><rt>にほん</rt><rp>)</rp></ruby>", "日本"),
+        ("<RUBY class=x><RB>日本</RB><RT lang=ja>にほん</RT></RUBY>", "日本"),
+        ("<ruby><rb>日本</rb><rt>にほん</rt></ruby>", "日本"),
+        ("<ruby>日本<ruby>漢字<rt>かんじ</rt></ruby><rt>にほん</rt></ruby>", "日本漢字"),
+        ("<ruby>明日<rt>あす</rt><rt>あした</rt></ruby>", "明日"),
+        ("<ruby>日本</ruby>", "日本"),
+        ("日本<rt>にほん</rt>語", "日本語"),
+    ],
+)
+def test_scan_rows_strips_ruby_annotations_before_html(plan, source, expected):
+    texts = []
+
+    def analyze(text):
+        texts.append(text)
+        return {"status": "not_listed"}
+
+    plan._scan_rows(
+        RULE,
+        [(1000, "", source, "", "")],
+        set(),
+        analyze,
+        lambda value: re.sub(r"<[^>]+>", "", value),
+        Operation(),
+    )
+    assert texts == [expected]
 
 
 def test_scoped_tags():

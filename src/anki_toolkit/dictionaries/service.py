@@ -473,7 +473,7 @@ class FrequencySnapshot:
             if corpus.unit != "UniDic-SUW":
                 continue
             item = self.sources.get(name)
-            if self._db is None or item is None:
+            if self._db is None or item is None or not _usable_frequency(item):
                 yield frequency.FrequencyResult(corpus, "unavailable")
                 continue
             if name not in self._summaries:

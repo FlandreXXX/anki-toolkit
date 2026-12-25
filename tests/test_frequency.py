@@ -502,6 +502,27 @@ def test_legacy_non_frequency_sources_with_reserved_ids_still_work(
     assert service.check_updates("tatoeba-jpn")[0].status == "unsupported"
 
 
+@pytest.mark.parametrize("source_id", ["bccwj-suw", "cejc-suw"])
+def test_legacy_jmdict_with_reserved_frequency_id_yields_unavailable_corpus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_id: str
+) -> None:
+    from anki_toolkit.dictionaries import service as dictionary_service
+
+    service = DictionaryService(tmp_path / "data")
+    xml_path = jmdict_file(tmp_path / "jmdict.gz")
+    legacy_reserved = dictionary_service._RESERVED_IDS - set(frequency.CORPORA)
+    with monkeypatch.context() as patch:
+        patch.setattr(dictionary_service, "_RESERVED_IDS", legacy_reserved)
+        service.import_archive(xml_path, source_id=source_id)
+    with service.frequency_snapshot() as view:
+        statuses = {result.corpus.source.id: result.status for result in view.words("表記")}
+        assert statuses == {"bccwj-suw": "unavailable", "cejc-suw": "unavailable"}
+        assert not view._summaries
+        assert view.has_jmdict
+        entries = list(view.lexical("表記"))
+    assert entries and entries[0]["spellings"][0]["text"] == "表記"
+
+
 def test_frequency_verify_reads_document_once_and_checks_all_keys(tmp_path: Path) -> None:
     path = tmp_path / "long.tsv"
     sentence = "".join(chr(0x4E00 + i) for i in range(400))

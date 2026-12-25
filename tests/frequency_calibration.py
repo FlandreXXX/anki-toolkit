@@ -571,11 +571,7 @@ def main(data: Path, written: Path, spoken: Path, japanese: Path):
                     unconfirmed += 1
                     continue
                 assert [(e.count, e.tokens) for e in x.evidence] == [(b[key], nb), (c[key], nc)], (
-                    key,
-                    x.identity,
-                    x.evidence,
-                    b[key],
-                    c[key],
+                    "Сводные счётчики не совпадают с агрегированными данными"
                 )
                 ref = direct.get(x.sequence, 0)
                 rows.append((b[key], c[key], ref))

@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -148,6 +149,50 @@ def test_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert a.analyze(Request("雪が降る", "word")).status == "unresolved"
         for text in ("綺麗", "きれい"):
             assert a.analyze(Request(text)).score == 80
+
+
+@pytest.mark.parametrize(
+    ("text", "lemma", "reading"),
+    (("静かだった", "静か", "しずか"), ("きれいだった", "きれい", "きれい")),
+)
+@pytest.mark.parametrize("unit", ("auto", "word"))
+def test_na_adjective_with_auxiliaries_is_a_word(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    lemma: str,
+    reading: str,
+    unit: Literal["auto", "word"],
+) -> None:
+    written = (
+        "1\tシズカ\t静か\t形状詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tキレイ\tきれい\t形状詞-一般\t\t和\t100\t\t2\t100\t\n"
+        "3\t\t\t\t\t\t999800\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tシズカ\t静か\t形状詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\tキレイ\tきれい\t形状詞-一般\t\t和\t101\t\t2\t101\t\n"
+        "3\t\t\t\t\t\t999798\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request(text, unit=unit))
+        assert result.unit == "word"
+        assert result.status == "complete"
+        assert result.score == 80
+        assert result.identity is not None
+        assert result.identity.lemma == lemma
+        assert result.identity.reading == reading
+
+
+def test_expression_classification_is_unchanged(tmp_path: Path) -> None:
+    with DictionaryService(tmp_path).frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for text in ("雪が降る", "楽しそう"):
+            result = analyzer.analyze(Request(text))
+            assert result.unit == "expression"
+            assert result.identity is None
 
 
 def test_missing_frequency_rows_do_not_confirm_lexical_identity(

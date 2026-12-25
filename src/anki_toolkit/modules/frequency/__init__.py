@@ -825,7 +825,7 @@ class Analyzer:
         parts = list(self.tokenizer.tokenize(key))
         word = len(parts) == 1 or (
             bool(parts)
-            and parts[0].part_of_speech()[0] in {"動詞", "形容詞"}
+            and parts[0].part_of_speech()[0] in {"動詞", "形容詞", "形状詞"}
             and all(m.part_of_speech()[0] == "助動詞" for m in parts[1:])
         )
         unit = request.unit
@@ -885,10 +885,11 @@ class Analyzer:
             records.extend(self.personal.get(("word", lemma), ()))
         if not records or result.status == "ambiguous":
             return result
-        options = result.candidates or tuple(
-            Identity(lemma, r, p, None) for r, p in self.lexicon(lemma)
-        )
         request = result.request
+        # Личная запись с явным подтипом должна сопоставляться с fallback-вариантами.
+        options = result.candidates or tuple(
+            Identity(lemma, r, p, request.sublemma) for r, p in self.lexicon(lemma)
+        )
         selected = [i for i in options if _matches(i, request)]
         if len(selected) > 1:
             return replace(

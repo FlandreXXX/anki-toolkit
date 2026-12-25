@@ -106,7 +106,11 @@ def curated_notes(lines, previous):
         if source == _CURATED_END:
             if started is None:
                 raise ValueError("Завершение без начала release notes")
-            content = "\n".join(body).strip()
+            while body and not body[0].strip():
+                body.pop(0)
+            while body and not body[-1].strip():
+                body.pop()
+            content = "\n".join(body)
             if not content:
                 raise ValueError("Пустой блок release notes")
             found = (started, content)

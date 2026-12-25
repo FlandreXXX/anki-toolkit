@@ -2043,6 +2043,13 @@ def test_editor_removing_last_variant_with_empty_reading_clears_morae(
     assert saved["frequency"] == 50
 
 
+def test_editor_back_label_returns_to_tools(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('editor', { returnTo: 'tools' })")
+    expect(page.get_by_role("button", name="Tools", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="My Words", exact=True)).to_have_count(0)
+
+
 def test_manual_candidate_without_sublemma_sends_exact_identity(
     component_page: Page,
 ) -> None:
@@ -2300,6 +2307,62 @@ def test_failed_mutation_clears_local_batch_plan(
     expect(page.locator("[data-batch]")).to_have_count(0)
     expect(page.locator("[data-review]")).to_have_count(0)
     expect(page.locator("[data-fill]")).to_be_disabled()
+
+
+def test_late_failed_mutation_reload_does_not_discard_new_scan(
+    visual_page: tuple[Page, Transport],
+    tmp_path: Path,
+) -> None:
+    page, transport = visual_page
+    transport.config = _batch_rule_config()
+    fixture = archive(tmp_path / "fixture.zip", dictionary_index("1"), [pitch(0)])
+    transport.model.service.import_archive(fixture, source_id="fixture")
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    nav = page.get_by_role("navigation")
+    nav.get_by_role("button", name="Словари").click()
+    row = page.locator('[data-source="fixture"]')
+    expect(row).to_be_visible()
+    page.evaluate("""() => {
+      const send = window.ankiToolkitTransport;
+      window.heldRequests = [];
+      window.heldSources = [];
+      window.releaseSource = index => new Promise(resolve => {
+        const item = window.heldSources[index];
+        send(item.request, reply => {
+          item.receive(reply);
+          resolve();
+        });
+      });
+      window.ankiToolkitTransport = (request, receive) => {
+        if (request.action === 'verify' || request.action === 'scan') {
+          window.heldRequests.push({ request, receive });
+        } else if (request.action === 'sources') {
+          window.heldSources.push({ request, receive });
+        } else send(request, receive);
+      };
+    }""")
+    row.get_by_role("button", name="Проверить", exact=True).click()
+    page.wait_for_function("window.heldRequests.length === 1")
+    assert page.evaluate("window.heldRequests[0].request.action") == "verify"
+    page.evaluate("""() => window.heldRequests[0].receive({
+      ok: false, error: {kind: 'storage', message: 'Сбой проверки'}
+    })""")
+    expect(page.locator(".notice.error")).to_contain_text("Сбой проверки")
+    page.wait_for_function("window.heldSources.length === 1")
+    nav.get_by_role("button", name="Инструменты").click()
+    page.locator("[data-scan]").click()
+    page.wait_for_function("window.heldRequests.length === 2")
+    assert page.evaluate("window.heldRequests[1].request.action") == "scan"
+    page.evaluate("""() => window.heldRequests[1].receive({ok: true, value: {
+      id: 'plan', valid: true, state: 'scanned', counts: {ready: 1, total: 3, replacements: 0}
+    }})""")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    page.evaluate("window.releaseSource(0)")
+    page.wait_for_function("window.heldSources.length === 2")
+    page.evaluate("window.releaseSource(1)")
+    expect(page.locator("[data-batch]")).to_contain_text("Найдено 3")
+    expect(page.locator("[data-fill]")).to_be_enabled()
 
 
 def test_manual_frequency_uses_real_analysis_and_personal_override(

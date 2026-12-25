@@ -23,6 +23,8 @@ STALE = "Данные изменились. Выполните сканиров�
 _EMPTY = re.compile(r"(?:\s|&nbsp;|<br\s*/?>|</?(?:div|p)>)*", re.I)
 _CARD_EMPTY = re.compile(r"(?:[ \t\n\r\f\v]|</?(?:br|div) ?/?>)*", re.I)
 _CLOZE = re.compile(r"\{\{c([0-9,]+)::")
+# ponytail: regex не разбирает незакрытые rt/rp; заменить на HTMLParser при необходимости.
+_RUBY_ANNOTATION = re.compile(r"<(rt|rp)\b[^>]*>.*?</\1\s*>", re.I | re.S)
 _COMMENT_START = "<!--"
 _COMMENT_END = "-->"
 _ALT_HANDLEBAR = "{{=<% %>=}}"
@@ -31,6 +33,11 @@ _LOG = logging.getLogger(__name__)
 
 def has_value(value: str) -> bool:
     return _EMPTY.fullmatch(value) is None
+
+
+def _strip_ruby_annotations(text: str) -> str:
+    """Убрать чтения и скобки ruby до HTML-очистки поля."""
+    return _RUBY_ANNOTATION.sub("", text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,7 +654,7 @@ class Plan:
             op.check()
             context = fields.pop() if rule.context else ""
             row = project(rule, source, tuple(fields), tags.split(), context)
-            text = strip_japanese_field(strip(source)).strip()
+            text = strip_japanese_field(strip(_strip_ruby_annotations(source))).strip()
             answer: BatchAnalysisResult = (
                 analyze(text) if len(text) <= 512 else {"status": "invalid"}
             )

@@ -302,12 +302,9 @@
     label: string, task: { id: number; result: Promise<T> }, cancellable: boolean,
     success: (value: T) => string | null = () => t('applied'),
   ) {
-    try {
-      await runOperation(label, task, cancellable, success);
-    } finally {
-      // Любая мутация хоста сбрасывает его план до выполнения, даже при ошибке.
-      frequencyRevision++;
-    }
+    // Любая мутация хоста сбрасывает его план до выполнения, даже при ошибке.
+    frequencyRevision++;
+    await runOperation(label, task, cancellable, success);
   }
 
   function sourceAction(action: SourceAction, id: string, replace = false, expected: string | null = null) {

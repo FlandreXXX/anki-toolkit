@@ -108,6 +108,23 @@ class Publication(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.notes(broken, "v0.2.0", (0, 1, 0))
 
+    def test_notes_curated_block_preserves_indented_code_and_rejects_blank(self):
+        curated = "    example()\n\n### Пример\n\n- Итог"
+        block = (
+            "<!-- release-notes:start from=v0.1.0 -->\n\n"
+            f"{curated}\n \t\n<!-- release-notes:end -->\n"
+        )
+        tail = "## [0.2.0]\n- Исправление\n## [0.1.0]\n- Старый выпуск"
+        text = "## [Unreleased]\n" + block + tail
+        self.assertEqual(release.notes(text, "v0.2.0", (0, 1, 0)), curated)
+        for blank in ("", "   \n\t\n"):
+            empty = (
+                "## [Unreleased]\n<!-- release-notes:start from=v0.1.0 -->\n"
+                f"{blank}<!-- release-notes:end -->\n" + tail
+            )
+            with self.assertRaisesRegex(ValueError, "Пустой блок release notes"):
+                release.notes(empty, "v0.2.0", (0, 1, 0))
+
     def test_notes_curated_block_respects_markdown_structure(self):
         curated = """### Исправлено
 
