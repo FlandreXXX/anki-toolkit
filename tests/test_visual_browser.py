@@ -2265,7 +2265,111 @@ def test_manual_expression_unit_omits_candidate_lemma(component_page: Page) -> N
         "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
     )
     assert "lemma" not in args
+    assert "exact_sublemma" not in args
     assert args["unit"] == "expression"
+
+
+def _manual_select_hidden_candidate(page: Page) -> None:
+    page.evaluate("components.show('manual')")
+    field = page.get_by_role("textbox", name="Word or expression")
+    field.fill("はし")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 1"
+    )
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'ambiguous', normalized: 'はし', unit: 'word', score: null, preliminary: null,
+        identity: null,
+        candidates: [
+          {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし', pos: '名詞',
+            sublemma: null},
+        ],
+        profile: {version: 'suw-1'}, reference: 'bccwj-cejc', evidence: [], revisions: {},
+      }});
+    }""")
+    candidate = page.locator("[data-frequency] button")
+    expect(candidate).to_have_count(1)
+    candidate.click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 2"
+    )
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "はし",
+        "unit": "word",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+        "lemma": "端",
+        "exact_sublemma": True,
+    }
+    page.evaluate("""() => {
+      const request = requests.filter(item => item.request.action === 'frequency').at(-1);
+      request.receive({ok: true, value: {
+        status: 'complete', normalized: 'はし', unit: 'word', score: 100, preliminary: null,
+        identity: {unit: 'word', origin: 'lexical', lemma: '端', reading: 'はし',
+          pos: '名詞', sublemma: null},
+        candidates: [], profile: {version: 'suw-1'}, reference: 'bccwj-cejc',
+        evidence: [{source: 'bccwj-suw', status: 'match', count: 10, tokens: 100},
+          {source: 'cejc-suw', status: 'match', count: 5, tokens: 100}],
+        revisions: {},
+      }});
+    }""")
+    expect(page.locator("progress")).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "field", "expected"),
+    [
+        ("Reading", "はし!", "reading", "はし!"),
+        ("Part of speech", "動詞", "pos", "動詞"),
+        ("Sublemma", "A", "sublemma", "A"),
+    ],
+)
+def test_manual_refinement_edit_clears_hidden_candidate_filters(
+    component_page: Page,
+    label: str,
+    value: str,
+    field: str,
+    expected: str,
+) -> None:
+    page = component_page
+    _manual_select_hidden_candidate(page)
+    page.get_by_label(label, exact=True).fill(value)
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    args = page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    )
+    assert "lemma" not in args
+    assert "exact_sublemma" not in args
+    assert args[field] == expected
+
+
+def test_manual_unit_change_clears_hidden_candidate_filters(
+    component_page: Page,
+) -> None:
+    page = component_page
+    _manual_select_hidden_candidate(page)
+    page.locator("form select").select_option("auto")
+    page.get_by_role("button", name="Check", exact=True).click()
+    page.wait_for_function(
+        "requests.filter(item => item.request.action === 'frequency').length === 3"
+    )
+    assert page.evaluate(
+        "requests.filter(item => item.request.action === 'frequency').at(-1).request.args"
+    ) == {
+        "text": "はし",
+        "unit": "auto",
+        "reading": "はし",
+        "pos": "名詞",
+        "sublemma": None,
+    }
 
 
 def test_frequency_rules_validate_persist_and_do_not_duplicate(

@@ -88,14 +88,18 @@
     void check();
   }
 
+  function clearCandidate() {
+    chosenLemma = '';
+    exactSublemma = false;
+  }
+
   function change() {
     unit = explicitUnit;
-    exactSublemma = false;
-    if (reading || pos || sublemma || chosenLemma) {
+    clearCandidate();
+    if (reading || pos || sublemma) {
       reading = '';
       pos = '';
       sublemma = '';
-      chosenLemma = '';
     }
     cancel();
   }
@@ -121,14 +125,14 @@
         <summary class="text-meta cursor-pointer">{t('refine')}</summary>
         <div class="mt-2 grid min-w-0 gap-2 sm:grid-cols-2">
           <label class="grid gap-1">{t('unitType')}
-            <select class="border-input bg-muted h-9 min-w-0 rounded-md border px-2" bind:value={unit} onchange={(event) => { explicitUnit = event.currentTarget.value; chosenLemma = ''; }}>
+            <select class="border-input bg-muted h-9 min-w-0 rounded-md border px-2" bind:value={unit} onchange={(event) => { explicitUnit = event.currentTarget.value; clearCandidate(); }}>
               <option value="auto">{t('auto')}</option><option value="word">{t('wordUnit')}</option><option value="expression">{t('exprUnit')}</option>
             </select>
           </label>
           {#if unit !== 'expression'}
-            <label>{t('reading')}<Input bind:value={reading} lang="ja"/></label>
-            <label>{t('partOfSpeech')}<Input bind:value={pos}/></label>
-            <label>{t('sublemma')}<Input bind:value={sublemma} lang="ja"/></label>
+            <label>{t('reading')}<Input bind:value={reading} lang="ja" oninput={clearCandidate}/></label>
+            <label>{t('partOfSpeech')}<Input bind:value={pos} oninput={clearCandidate}/></label>
+            <label>{t('sublemma')}<Input bind:value={sublemma} lang="ja" oninput={clearCandidate}/></label>
           {/if}
         </div>
       </details>
