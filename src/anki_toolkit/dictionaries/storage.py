@@ -179,17 +179,12 @@ def _check_schema(
     ):
         _initialize_schema(db, schema, initial)
         return
-    if schema == "indexed" and application == _APPLICATION_ID:
-        if version == 2:
-            raise DictionaryError(
-                ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
-            )
-        if version == 1:
-            if write:
-                _upgrade_legacy_index(db)
-            return
-        if version in (_COMPATIBLE_INDEX_VERSION, _INDEX_VERSION):
-            return
+    if (
+        schema == "indexed"
+        and application == _APPLICATION_ID
+        and _accept_indexed_schema(db, version, write)
+    ):
+        return
     expected = _INDEX_VERSION if schema == "indexed" else SCHEMA_VERSION
     if version != expected or application != _APPLICATION_ID:
         raise DictionaryError(
@@ -199,6 +194,16 @@ def _check_schema(
                 {"schema": schema, "version": version},
             ),
         )
+
+
+def _accept_indexed_schema(db: sqlite3.Connection, version: int, write: bool) -> bool:
+    if version == 2:
+        raise DictionaryError(ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс.")
+    if version == 1:
+        if write:
+            _upgrade_legacy_index(db)
+        return True
+    return version in (_COMPATIBLE_INDEX_VERSION, _INDEX_VERSION)
 
 
 def _initialize_schema(

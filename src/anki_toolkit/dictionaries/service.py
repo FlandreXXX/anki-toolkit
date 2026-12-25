@@ -71,6 +71,7 @@ _SHA = re.compile(r"[a-fA-F0-9]{64}")
 _INDEX_FAILURES = {ErrorKind.INDEX_MISMATCH, ErrorKind.STORAGE_CORRUPT}
 _DEFAULT_OPERATION = Operation()
 _HAS_SOURCES_SQL = "SELECT 1 FROM main.sources LIMIT 1"
+_REBUILD_REQUIRED = "Требуется перестроить поисковый индекс."
 _CATALOG = {_KANJIUM.id: _KANJIUM, jmdict.CATALOG.id: jmdict.CATALOG}
 _FREQUENCY_IDS = {*frequency.CORPORA}
 _RESERVED_IDS = {*_CATALOG, user.SOURCE.id, *_FREQUENCY_IDS}
@@ -395,9 +396,7 @@ def _observations(
         if groups is None:
             document = next(storage.frequency_documents(db, source_id, ""), None)
             if document is None:
-                raise DictionaryError(
-                    ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
-                )
+                raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
             groups = frequency.parse_summary(document)
         entries = tuple(
             frequency.lemmas(
@@ -484,9 +483,7 @@ class FrequencySnapshot:
                 )
             summary = self._summaries[name]
             if summary is None:
-                raise DictionaryError(
-                    ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
-                )
+                raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
             yield _observations(
                 self._db,
                 corpus,
@@ -839,9 +836,7 @@ class DictionaryService:
         self, db: sqlite3.Connection, current: storage.Stored, operation: Operation
     ) -> ImportResult:
         if storage.markers(db).get(current.installation.source.id) != current.token:
-            raise DictionaryError(
-                ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
-            )
+            raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
         with self._verified_archive(db, current, operation):
             return ImportResult("unchanged", current.installation)
 
@@ -1170,9 +1165,7 @@ class DictionaryService:
                 lexical = current.installation.source.format == "jmdict"
                 corpus = current.installation.source.format in ("ninjal", "tatoeba")
                 if (lexical and version == 1) or (corpus and version < 4):
-                    raise DictionaryError(
-                        ErrorKind.INDEX_MISMATCH, "Требуется перестроить поисковый индекс."
-                    )
+                    raise DictionaryError(ErrorKind.INDEX_MISMATCH, _REBUILD_REQUIRED)
                 pitch_keys = storage.legacy_keys if version == 1 else storage.keys
                 if corpus:
                     cursor = storage.frequency_rows(db, source_id)

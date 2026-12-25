@@ -19,6 +19,8 @@ from anki_toolkit.dictionaries.service import FrequencySnapshot
 from .expressions import Occurrences, Positions, Token, token
 from .model import PROFILE, Calculation, Profile, Sample, calculate, removal_floor
 
+_INVALID_REQUEST = "Проверьте текст, чтение, часть речи, подтип и тип запроса."
+
 
 @dataclass(frozen=True, slots=True)
 class Request:
@@ -31,15 +33,9 @@ class Request:
 
     def __post_init__(self):
         if type(self.exact_sublemma) is not bool:
-            raise DictionaryError(
-                ErrorKind.INVALID_INPUT,
-                "Проверьте текст, чтение, часть речи, подтип и тип запроса.",
-            )
+            raise DictionaryError(ErrorKind.INVALID_INPUT, _INVALID_REQUEST)
         if isinstance(self.pos, str) and len(self.pos) > 512:
-            raise DictionaryError(
-                ErrorKind.INVALID_INPUT,
-                "Проверьте текст, чтение, часть речи, подтип и тип запроса.",
-            )
+            raise DictionaryError(ErrorKind.INVALID_INPUT, _INVALID_REQUEST)
         if self.pos is not None:
             object.__setattr__(self, "pos", normalize_pos(self.pos))
         if (
@@ -51,10 +47,7 @@ class Request:
                 if v is not None
             )
         ):
-            raise DictionaryError(
-                ErrorKind.INVALID_INPUT,
-                "Проверьте текст, чтение, часть речи, подтип и тип запроса.",
-            )
+            raise DictionaryError(ErrorKind.INVALID_INPUT, _INVALID_REQUEST)
 
 
 @dataclass(frozen=True, slots=True)

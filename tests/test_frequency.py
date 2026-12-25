@@ -102,29 +102,37 @@ def test_unpack_separates_write_failure_from_corrupt_archive() -> None:
         def write(self, data: object) -> int:
             raise OSError("диск заполнен")
 
+    compressed = io.BytesIO(payload)
+    output = FailingOutput()
+    operation = Operation()
     with pytest.raises(DictionaryError) as error:
-        frequency.unpack("cejc-suw", io.BytesIO(payload), FailingOutput(), Operation())
+        frequency.unpack("cejc-suw", compressed, output, operation)
     assert error.value.kind == ErrorKind.STORAGE_UNAVAILABLE
     assert isinstance(error.value.__cause__, OSError)
 
+    corrupt = io.BytesIO(_corrupt_frequency_zip())
+    output = io.BytesIO()
+    operation = Operation()
     with pytest.raises(DictionaryError) as error:
-        frequency.unpack(
-            "cejc-suw", io.BytesIO(_corrupt_frequency_zip()), io.BytesIO(), Operation()
-        )
+        frequency.unpack("cejc-suw", corrupt, output, operation)
     assert error.value.kind == ErrorKind.INVALID_ARCHIVE
 
+    compressed = io.BytesIO(payload)
+    output = io.BytesIO()
+    operation = Operation(cancelled=lambda: True)
     with pytest.raises(DictionaryError) as error:
-        frequency.unpack(
-            "cejc-suw", io.BytesIO(payload), io.BytesIO(), Operation(cancelled=lambda: True)
-        )
+        frequency.unpack("cejc-suw", compressed, output, operation)
     assert error.value.kind == ErrorKind.CANCELLED
 
     class BrokenOutput(io.BytesIO):
         def write(self, data: object) -> int:
             raise ValueError("другая ошибка")
 
+    compressed = io.BytesIO(payload)
+    output = BrokenOutput()
+    operation = Operation()
     with pytest.raises(ValueError, match="другая"):
-        frequency.unpack("cejc-suw", io.BytesIO(payload), BrokenOutput(), Operation())
+        frequency.unpack("cejc-suw", compressed, output, operation)
 
 
 def _stored_frequency(value: object) -> str:

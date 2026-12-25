@@ -49,86 +49,103 @@ class _Template:
     indexes: frozenset[int]
 
 
-def _template_tokens(template: str) -> list[tuple[str, str]]:
-    start, end = "{{", "}}"
+def _template_delimiters(template: str) -> tuple[str, str, str]:
     stripped = template.lstrip()
-    if stripped.startswith(_ALT_HANDLEBAR):
-        template = stripped
-        while template.startswith(_ALT_HANDLEBAR):
-            template = template[len(_ALT_HANDLEBAR) :]
-        start, end = "<%", "%>"
+    if not stripped.startswith(_ALT_HANDLEBAR):
+        return template, "{{", "}}"
+    while stripped.startswith(_ALT_HANDLEBAR):
+        stripped = stripped[len(_ALT_HANDLEBAR) :]
+    return stripped, "<%", "%>"
+
+
+def _tag_token(raw: str) -> tuple[str, str]:
+    value = raw.lstrip("{").strip()
+    if len(value) < 2:
+        return "replacement", value
+    kind = {"#": "open", "/": "close", "^": "negated"}.get(value[0])
+    if kind is not None:
+        return kind, value[1:].lstrip()
+    return "replacement", value
+
+
+def _template_tokens(template: str) -> list[tuple[str, str]]:
+    template, start, end = _template_delimiters(template)
+    marker = re.compile(
+        f"{re.escape(start)}.*?{re.escape(end)}"
+        f"|{re.escape(_COMMENT_START)}.*?{re.escape(_COMMENT_END)}",
+        re.S,
+    )
     tokens: list[tuple[str, str]] = []
-    text_start = index = 0
-    while index < len(template):
-        if template.startswith(start, index):
-            close = template.find(end, index + len(start))
-            if close != -1:
-                if index > text_start:
-                    tokens.append(("text", template[text_start:index]))
-                raw = template[index + len(start) : close]
-                value = raw.lstrip("{").strip()
-                if len(value) < 2:
-                    tokens.append(("replacement", value))
-                elif value[0] == "#":
-                    tokens.append(("open", value[1:].lstrip()))
-                elif value[0] == "/":
-                    tokens.append(("close", value[1:].lstrip()))
-                elif value[0] == "^":
-                    tokens.append(("negated", value[1:].lstrip()))
-                else:
-                    tokens.append(("replacement", value))
-                index = text_start = close + len(end)
-                continue
-        elif template.startswith(_COMMENT_START, index):
-            close = template.find(_COMMENT_END, index + len(_COMMENT_START))
-            if close != -1:
-                if index > text_start:
-                    tokens.append(("text", template[text_start:index]))
-                index = text_start = close + len(_COMMENT_END)
-                continue
-        index += 1
+    text_start = 0
+    for match in marker.finditer(template):
+        if match.start() > text_start:
+            tokens.append(("text", template[text_start : match.start()]))
+        text = match.group()
+        if not text.startswith(_COMMENT_START):
+            tokens.append(_tag_token(text[len(start) : -len(end)]))
+        text_start = match.end()
     if text_start < len(template):
         tokens.append(("text", template[text_start:]))
     return tokens
 
 
-def _parse_template(template: str, fields: dict[str, int]) -> _Template | None:
-    tokens = _template_tokens(template)
-    indexes: set[int] = set()
+def _replacement_index(value: str, fields: dict[str, int]) -> int | None:
+    return fields.get(value.rsplit(":", 1)[-1])
 
-    def parse_nodes(position: int, open_key: str | None) -> tuple[tuple[_Node, ...], int] | None:
-        nodes: list[_Node] = []
-        while position < len(tokens):
-            kind, value = tokens[position]
-            position += 1
-            if kind == "text":
-                continue
-            if kind == "close":
-                if open_key is None or value != open_key:
-                    return None
-                return tuple(nodes), position
-            if kind == "replacement":
-                key = value.rsplit(":", 1)[-1]
-                index = fields.get(key)
-                if index is None:
-                    return None
-                indexes.add(index)
-                nodes.append(index)
-                continue
-            children = parse_nodes(position, value)
-            if children is None:
-                return None
-            nested, position = children
-            index = fields.get(value)
+
+def _parse_conditional(
+    tokens: list[tuple[str, str]],
+    fields: dict[str, int],
+    indexes: set[int],
+    position: int,
+    kind: str,
+    value: str,
+) -> tuple[_Conditional, int] | None:
+    index = fields.get(value)
+    if index is None:
+        return None
+    children = _parse_nodes(tokens, fields, indexes, position, value)
+    if children is None:
+        return None
+    nested, position = children
+    indexes.add(index)
+    return _Conditional(index, kind == "negated", nested), position
+
+
+def _parse_nodes(
+    tokens: list[tuple[str, str]],
+    fields: dict[str, int],
+    indexes: set[int],
+    position: int,
+    open_key: str | None,
+) -> tuple[tuple[_Node, ...], int] | None:
+    nodes: list[_Node] = []
+    while position < len(tokens):
+        kind, value = tokens[position]
+        position += 1
+        if kind == "text":
+            continue
+        if kind == "close":
+            return (tuple(nodes), position) if open_key == value else None
+        if kind == "replacement":
+            index = _replacement_index(value, fields)
             if index is None:
                 return None
             indexes.add(index)
-            nodes.append(_Conditional(index, kind == "negated", nested))
-        if open_key is not None:
+            nodes.append(index)
+            continue
+        conditional = _parse_conditional(tokens, fields, indexes, position, kind, value)
+        if conditional is None:
             return None
-        return tuple(nodes), position
+        node, position = conditional
+        nodes.append(node)
+    return (tuple(nodes), position) if open_key is None else None
 
-    parsed = parse_nodes(0, None)
+
+def _parse_template(template: str, fields: dict[str, int]) -> _Template | None:
+    tokens = _template_tokens(template)
+    indexes: set[int] = set()
+    parsed = _parse_nodes(tokens, fields, indexes, 0, None)
     if parsed is None or parsed[1] != len(tokens):
         return None
     return _Template(parsed[0], frozenset(indexes))
@@ -788,6 +805,61 @@ class Plan:
         if old != "ready":
             self.counts["review"] -= 1
 
+    def _apply_notes(self, notes: list[Any], target: int, first: bool) -> None:
+        try:
+            self.changes = self.col.update_notes(notes)
+        except Exception:
+            if first and self.col.undo_status().last_step == target:
+                self.changes = self.col.undo()
+            raise
+
+    def _transition_written(
+        self,
+        notes: list[Any],
+        amounts: dict[int, int],
+        previous: dict[int, str] | None,
+    ) -> set[int]:
+        confirmed: set[int] = set()
+        for note in notes:
+            self.transition(note.id, "written", previous[note.id] if previous else "ready")
+            confirmed.add(note.id)
+            self.counts["writtenAssignments"] += amounts[note.id]
+        return confirmed
+
+    def _count_unconfirmed(
+        self,
+        notes: list[Any],
+        confirmed: set[int],
+        amounts: dict[int, int],
+        previous: dict[int, str] | None,
+    ) -> None:
+        for note in notes:
+            if note.id not in confirmed:
+                self._count_transition("written", previous[note.id] if previous else "ready")
+                self.counts["writtenAssignments"] += amounts[note.id]
+
+    def _confirm_write(
+        self,
+        notes: list[Any],
+        target: int,
+        amounts: dict[int, int],
+        previous: dict[int, str] | None,
+    ) -> Exception | None:
+        confirmed: set[int] = set()
+        failure: Exception | None = None
+        try:
+            confirmed = self._transition_written(notes, amounts, previous)
+        except Exception as exc:
+            failure = exc
+        try:
+            self.changes = self.col.merge_undo_entries(target)
+        except Exception as exc:
+            if failure is None:
+                failure = exc
+        if failure is not None:
+            self._count_unconfirmed(notes, confirmed, amounts, previous)
+        return failure
+
     def write(
         self,
         notes: list[Any],
@@ -801,34 +873,13 @@ class Plan:
             target = self.col.add_custom_undo_entry(label)
         elif self.col.undo_status().last_step != target:
             raise ValueError(STALE)
-        try:
-            self.changes = self.col.update_notes(notes)
-        except Exception:
-            if first and self.col.undo_status().last_step == target:
-                self.changes = self.col.undo()
-            raise
+        target = cast(int, target)
+        self._apply_notes(notes, target, first)
         written = tuple(note.id for note in notes)
-        confirmed: set[int] = set()
-        failure: Exception | None = None
-        try:
-            for note in notes:
-                self.transition(note.id, "written", previous[note.id] if previous else "ready")
-                confirmed.add(note.id)
-                self.counts["writtenAssignments"] += amounts[note.id]
-        except Exception as exc:
-            failure = exc
-        try:
-            self.changes = self.col.merge_undo_entries(target)
-        except Exception as exc:
-            if failure is None:
-                failure = exc
+        failure = self._confirm_write(notes, target, amounts, previous)
         if failure is not None:
-            for note in notes:
-                if note.id not in confirmed:
-                    self._count_transition("written", previous[note.id] if previous else "ready")
-                    self.counts["writtenAssignments"] += amounts[note.id]
             raise WriteConfirmationError(written, failure) from failure
-        return cast(int, target)
+        return target
 
     def _interrupted(self, error: Exception) -> None:
         self.state = (
