@@ -181,6 +181,24 @@ def _existing_indexes(
     return by_key, by_stored, accents
 
 
+def _addition_count(
+    claims: list[set[tuple[str, ...]]],
+    removed: set[tuple[str, ...]],
+    unchanged: list[tuple[int, UserEntry]],
+) -> int:
+    # Неизменные записи возвращают свой ключ и не освобождают его под замену.
+    available = removed - {
+        stored_key(entry) for _, entry in unchanged if stored_key(entry) in removed
+    }
+    additions = 0
+    for claimed in claims:
+        if claimed & available:
+            available -= claimed
+        else:
+            additions += 1
+    return additions
+
+
 def _transfer_plan(
     drafts: list[UserEntry],
     existing: list[UserEntry],
@@ -229,16 +247,7 @@ def _transfer_plan(
         changes.append((i, entry))
     removed = replace | remove
     restored = sum(stored_key(entry) in removed for _, entry in unchanged)
-    # Неизменные записи возвращают свой ключ и не освобождают его под замену.
-    available = removed - {
-        stored_key(entry) for _, entry in unchanged if stored_key(entry) in removed
-    }
-    additions = 0
-    for claimed in claims:
-        if claimed & available:
-            available -= claimed
-        else:
-            additions += 1
+    additions = _addition_count(claims, removed, unchanged)
     changes.extend((i, entry) for i, entry in unchanged if stored_key(entry) in removed)
     changes.sort(key=lambda item: item[0])
     entries = [entry for _, entry in changes]

@@ -895,6 +895,14 @@ class ConfigDialog(_qt.QDialog):
         else:
             run()
 
+    def _reload_note_editors(self) -> None:
+        with suppress(Exception):
+            # Новый редактор Anki не перечитывает заметку по operation_did_execute.
+            for editor in self._note_editors():
+                reload_note = getattr(editor, "reload_note", None)
+                if callable(reload_note) and self._editor_has_note(editor):
+                    reload_note()
+
     def _finish_job(self, rid: int, task: Future[Any]) -> None:
         job = self.jobs.pop(rid, None)
         if getattr(self, "pending_fill", None) == rid:
@@ -905,12 +913,7 @@ class ConfigDialog(_qt.QDialog):
                 if plan.changes is not None and _aqt.mw.col is plan.col:
                     import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
                     plan.changes = None
-                    with suppress(Exception):
-                        # Новый редактор Anki не перечитывает заметку по operation_did_execute.
-                        for editor in self._note_editors():
-                            reload_note = getattr(editor, "reload_note", None)
-                            if callable(reload_note) and self._editor_has_note(editor):
-                                reload_note()
+                    self._reload_note_editors()
                 if not self.alive or (job[0] == "scan" and task.exception()):
                     self._forget()
         finally:
