@@ -2,7 +2,6 @@
 
 from array import array
 from bisect import bisect_right
-from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from hashlib import blake2b
@@ -14,8 +13,8 @@ from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 type Token = tuple[str, str, str, str, str, str]
 
 
-def token(m: Morpheme) -> Token:
-    pos = m.part_of_speech()
+def token(m: Morpheme, pos: tuple[str, ...] | None = None) -> Token:
+    pos = m.part_of_speech() if pos is None else pos
     reading = m.dictionary_form_morpheme().reading_form()
     return m.dictionary_form(), pos[0], pos[1], pos[2], pos[3], reading
 
@@ -34,7 +33,7 @@ class Occurrences:
 class Positions:
     def __init__(self, sentences: Iterator[str], tokenizer: Tokenizer, operation: Operation):
         self.ids: dict[Token, int] = {}
-        self.postings: dict[int, array[int]] = defaultdict(lambda: array("I"))
+        self.postings: list[array[int]] = [array("I")]
         self.sequence = array("I")
         self.starts = array("I")
         self.contexts = array("Q")
@@ -48,11 +47,16 @@ class Positions:
                     int.from_bytes(blake2b(sentence.encode(), digest_size=8).digest())
                 )
                 for item in tokenizer.tokenize(sentence):
-                    key = token(item)
-                    if key[1] in {"空白", "補助記号", "記号"}:
+                    pos = item.part_of_speech()
+                    if pos[0] in {"空白", "補助記号", "記号"}:
                         self.sequence.append(0)
                         continue
-                    code = self.ids.setdefault(key, len(self.ids) + 1)
+                    key = token(item, pos)
+                    code = self.ids.get(key)
+                    if code is None:
+                        code = len(self.ids) + 1
+                        self.ids[key] = code
+                        self.postings.append(array("I"))
                     self.postings[code].append(len(self.sequence))
                     self.sequence.append(code)
                     self.totals[i % 2] += 1
@@ -68,12 +72,17 @@ class Positions:
 
     def lookup(self, query: tuple[Token, ...], operation: Operation) -> Occurrences:
         codes = array("I", (self.ids.get(key, 0) for key in query))
-        anchor = min(range(len(codes)), key=lambda i: len(self.postings.get(codes[i], ())))
+        postings = self.postings
+        anchor = min(
+            range(len(codes)),
+            key=lambda i: len(postings[codes[i]]) if codes[i] < len(postings) else 0,
+        )
         contexts = set()
         counts = [0, 0]
         matched = 0
         previous = -1
-        for i, position in enumerate(self.postings.get(codes[anchor], ())):
+        anchor_positions = postings[codes[anchor]] if codes[anchor] < len(postings) else ()
+        for i, position in enumerate(anchor_positions):
             if i % 512 == 0:
                 operation.check()
             start = position - anchor

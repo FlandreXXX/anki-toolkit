@@ -1,6 +1,6 @@
 # Configuration
 
-[Русский оригинал](../../configuration.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/b9ce18136e2a19bcc56002f29a593d19a9711edb/docs/configuration.md)
+[Русский оригинал](../../configuration.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/6220c0f6e19bbaaf465b0aee0035a2398a2ff906/docs/configuration.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -42,7 +42,7 @@ Direct construction of dataclass classes (`Config(...)`, `DisplayConfig(...)`) a
 | `display.padding` | number | Finite number, `0.0 ≤ x ≤ 32.0` | `10.0` |
 | `display.font_scale` | number | Finite number, `0.5 ≤ x ≤ 3.0` | `1.0` |
 | `appearance.theme` | str | `"inherit"`, `"light"`, or `"dark"` | `"inherit"` |
-| `frequency.rules` | list | Rules for future frequency writing by note type; empty by default | `[]` |
+| `frequency.rules` | list | Rules for frequency writing by note type; empty by default | `[]` |
 | `frequency.overwrite` | bool | Strictly `true`/`false`; overwrite existing values and the previous frequency tag | `false` |
 
 In the add-on window, line width, corner radius, and spacing are set in CSS pixels. Spacing is measured from the ink to the stroke edge. Each corner radius is constrained by the lengths of the adjacent segments and by the free space between the curve and the ink. Scale is displayed as a percentage, while the configuration stores a multiplier. Base font sizes are 18 px in the word list, 30 px in the editor and in analysis alternatives, 44 px in the preview and for the preferred analysis result. Exact input accepts valid fractions regardless of the slider step. If a field is empty or contains a number outside the range, it restores the last valid value when it loses focus. A long reading and a large contour can be scrolled within their area. Zero line width hides the line. The Pitch Accent toggle hides the line in the preview and word list. Word Analysis and the editor continue to show the accent for diagnostics and changing tones.
@@ -53,7 +53,9 @@ Sample contours illustrate the geometry. The “From My Words” option selects 
 
 A rule targets a note type of the active Anki collection, not a deck or card template. It stores `collection` — the profile and collection identifier, `model` — the note type ID, `name` and `schema` — a snapshot of the name and fields for staleness checks, `source` — the field with Japanese text, `targets` — destination fields, and `prefix` — a tag prefix without a number. At least one destination is required: fields without a tag, a tag without fields, and both variants are allowed. The source cannot be part of the destination fields; duplicate rules for the same note type and empty destinations are rejected. `prefix` contains no spaces or empty `::` segments; the resulting tag is formed as `prefix::78`.
 
-A rule is saved only for an existing note type and its current fields. Renaming or deleting a note type or field does not switch the rule to another note type: it remains in the configuration as stale and requires correction or deletion. Rules of another collection are not changed from the current window. `frequency.overwrite` is off by default: future processing does not overwrite an existing value, and when enabled it can update it and replace the previous frequency tag while preserving unrelated tags. For now this is only a saved setting: the example and the bulk processing buttons do not modify notes.
+The optional `context` field names an existing translation or example field for [manual review](frequency-analysis.md#manual-review). Select it in the note type settings or leave it unset. Old rules without this key continue to work. Older add-on versions that do not know `context` reject such a configuration file; before rolling back, remove the key from the rule or restore a compatible configuration copy. The field cannot be one of `targets`. If a context field is selected, its contents are part of the freshness snapshot (`Projection.source_digest`): changing the field after scanning makes the case stale. It does not affect the frequency calculation or JMdict definition selection; its contents are not shown in the review card.
+
+A rule is saved only for an existing note type and its current fields. Renaming or deleting a note type or field does not switch the rule to another note type: it remains in the configuration as stale and requires correction or deletion. Rules of another collection are not changed from the current window. `frequency.overwrite` is off by default. If at least one destination contains a different value, the whole note is protected. When enabled, the flag can replace values of selected fields and immediate numeric tags of the selected prefix in the range 0–100. [Scanning and filling](frequency-analysis.md#batch-note-processing) use the saved rules.
 
 Additional type rules:
 

@@ -13,6 +13,7 @@ from anki_toolkit.anki import resolution
 from anki_toolkit.anki.batch import SIZE, Plan, decide, evaluate, project
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
+from anki_toolkit.modules.frequency import Identity, Result
 
 RULE = FrequencyRule("demo", "1", "Карточка", "schema", "原文", ("A", "B"), "Моя::Частота")
 CONTEXT = {
@@ -401,6 +402,107 @@ def test_review_stale_page_and_no_empty_undo(plan, queue):
     for after, category in [(-1, ""), (True, ""), (0, "ready")]:
         with pytest.raises(ValueError):
             resolution.page(plan, Mock(), after, category, Operation())
+
+
+def test_cancel_before_first_batch_keeps_plan_and_calls_no_undo(plan):
+    with pytest.raises(DictionaryError) as error:
+        plan.fill(Operation(cancelled=lambda: True), lambda: None, "Частотность")
+    assert error.value.kind == ErrorKind.CANCELLED
+    assert plan.state == "cancelled"
+    assert plan.counts["written"] == 0
+    plan.col.update_notes.assert_not_called()
+    plan.col.add_custom_undo_entry.assert_not_called()
+    plan.col.undo.assert_not_called()
+
+    plan.state = "scanned"
+    plan.valid = True
+    plan.counts["review"] = 1
+    with pytest.raises(DictionaryError) as error:
+        resolution.apply(
+            plan,
+            Mock(),
+            [dict(id=1, action="skip")],
+            Operation(cancelled=lambda: True),
+            lambda: None,
+            "Частотность",
+        )
+    assert error.value.kind == ErrorKind.CANCELLED
+    plan.col.update_notes.assert_not_called()
+    plan.col.add_custom_undo_entry.assert_not_called()
+
+
+def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
+    plan.db.execute("DELETE FROM notes")
+    plan.counts.clear()
+    rule = replace(RULE, context="")
+    plan.rules["1"] = rule
+    first = Identity("人気", "ニンキ", "名詞-普通名詞-一般", None)
+    second = Identity("人気", "ヒトケ", "名詞-普通名詞-一般", None)
+    answer = {
+        "status": "ambiguous",
+        "request": "人気",
+        "candidates": [asdict(first), asdict(second)],
+    }
+    dual = {
+        "status": "ambiguous",
+        "request": "人気",
+        "candidates": [
+            asdict(Identity("人気", "ニンキ", "名詞-普通名詞-一般", None, "word")),
+            asdict(Identity("人気", None, None, None, "expression")),
+        ],
+    }
+    notes = {nid: Note(nid) for nid in (600, 601, 602)}
+    for nid in notes:
+        notes[nid]["原文"] = "人気"
+    plan.col.get_note.side_effect = notes.get
+    for nid, payload in ((600, answer), (601, answer), (602, dual)):
+        plan.record(
+            nid,
+            rule,
+            project(rule, "人気", ("", ""), [], ""),
+            payload,
+        )
+    plan.state = "scanned"
+    plan.valid = False
+
+    class Analyzer:
+        view = SimpleNamespace(has_jmdict=False, lexical=lambda _key: iter(()))
+
+        def analyze(self, request):
+            return Result(
+                request, "人気", "word", (), {}, "ambiguous", "", candidates=(first, second)
+            )
+
+        def candidate(self, _result, identity):
+            return SimpleNamespace(
+                status="complete",
+                identity=identity,
+                score=11 if identity.reading == "ニンキ" else 22,
+                preliminary=None,
+            )
+
+    analyzer = Analyzer()
+    first_choices = resolution.options(analyzer, answer, 600, plan.id)
+    second_choices = resolution.options(analyzer, answer, 601, plan.id)
+    result = resolution.apply(
+        plan,
+        analyzer,
+        [
+            dict(id=600, option=first_choices[0]["id"], action="select", replace=False),
+            dict(id=601, option=second_choices[1]["id"], action="select", replace=False),
+            dict(id=602, action="skip"),
+        ],
+        Operation(),
+        lambda: None,
+        "Частотность",
+    )
+    assert result["finished"] == {600: "written", 601: "written", 602: "skipped"}
+    assert (notes[600]["A"], notes[601]["A"], notes[602]["A"]) == ("11", "22", "")
+    assert notes[600].tags == ["другое", "Моя::Частота::11"]
+    assert notes[601].tags == ["другое", "Моя::Частота::22"]
+    assert notes[602].tags == ["другое"]
+    plan.col.add_custom_undo_entry.assert_called_once()
+    plan.col.merge_undo_entries.assert_called_once()
 
 
 def test_page_reports_original_fill_and_defers_stale(plan, queue):

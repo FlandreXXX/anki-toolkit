@@ -1,6 +1,6 @@
 # Frequency of Japanese vocabulary
 
-[Русский оригинал](../../frequency-analysis.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/b9ce18136e2a19bcc56002f29a593d19a9711edb/docs/frequency-analysis.md)
+[Русский оригинал](../../frequency-analysis.md) · [Russian source at reviewed revision](https://github.com/FlandreXXX/anki-toolkit/blob/6220c0f6e19bbaaf465b0aee0035a2398a2ff906/docs/frequency-analysis.md)
 
 > The Russian original is authoritative. This translation reflects the linked revision and may not include later changes. See [language policy](https://github.com/FlandreXXX/anki-toolkit/blob/main/AGENTS.md#language-and-style).
 
@@ -26,9 +26,36 @@ One instance serves a series within a transaction. To cancel, pass `Operation(ca
 
 ## Manual check in Anki
 
-In the “Tools” section, open “Word frequency” → “Manual check”, enter a single word or expression, and press “Check” or Enter. An ordinary query does not need a reading or a part of speech. The expandable refinements let you set the unit type, reading, full part of speech, and sublemma for a word; they do not apply to an expression. If the analysis returns `ambiguous`, choose one of the shown candidates: the interface fills in its refinements and repeats the query. Changing the main text clears the refinements tied to the previous query.
+In the “Tools” section, open “Word frequency” → “Manual check”, enter a single word or expression, and press “Check” or Enter. An ordinary query does not need a reading or a part of speech. The expandable refinements let you set the unit type, reading, full part of speech, and sublemma for a word; they do not apply to an expression. The “Part of speech” field accepts canonical UniDic labels as well as Russian, English, and Chinese names and their Japanese variants: for example, `形状詞`, `形容動詞`, `(な) прилагательное`, `な-прилагательное`, `(na) adjective`, and `na-adjective` denote the same part of speech; for `形容詞`, in particular `形容詞`, `(い) прилагательное`, `い-прилагательное`, and `i-adjective` work. If the analysis returns `ambiguous`, choose one of the shown candidates: the interface fills in its refinements and repeats the query. Changing the main text clears the refinements tied to the previous query.
 
 The result card shows the resolved identity, reading, and type, the score, the scale, the text category, and a human-readable status. `complete` means a full corpus score, `personal` a personal score, `preliminary` a preliminary one, and the other statuses give no number. “Details” provides the source, revisions, and observations. The result is not written to a note, template, or tags; the check runs outside cards. Closing the window, changing the query, and replacing dictionaries cancel the outdated request, and errors are displayed as a separate state with the option to retry the check.
+
+<a name="batch-note-processing"></a>
+
+## Batch note processing
+
+In Tools, add rules for note types of the active collection, install Sudachi, and save the settings. Scan reads the source field of each matching note once regardless of decks and the number of cards. The summary shows matches, protected destinations, skips, and cases for manual review. While the dialog is open, details are available through `batchPage` by plan ID and the `after` cursor (up to 100 notes). The details contract is typed: `BatchCounts`, `BatchSummary`, `BatchPage`, `BatchNoteResult`, `BatchRule`, `BatchAnalysisResult`, and `ProjectionData` are declared in Python and repeated in TypeScript. The snapshot of values corresponds to the moment of scanning.
+
+Fill asks to confirm the number of changes, skips, and replacements. Fields receive a decimal number; tags receive `prefix::number`. Complete automatic scores and unambiguous personal values, including zero, qualify. Preliminary and ambiguous scores are not written. A candidate has the `unit` type and the `origin`. Choosing a variant in Manual check lasts until the text changes; an explicitly selected mode is preserved.
+
+If sources or rules differ, scan again. Notes whose source field, destination, or numeric tags changed are skipped. If changing a field or tag could enable a missing card of a standard template, the note is protected even when overwriting. The check uses public Anki model data (`req` and conditional template fields), reads only the required fields through `field_at_index`, and does not render cards; for templates with conditions on `Tags` and other special fields, protection is conservative. For Cloze, cloze numbers in immutable fields are taken into account, so a missing expected card also protects the note; fields rendered by `cloze:` and `type:cloze:` filters are protected from overwriting so existing cloze cards are not destroyed. The “Apply frequency values” action in Anki’s undo menu restores changed values in one Undo if Anki successfully merged the undo operations of the run. If merging fails, the writes remain recorded and several actions may be needed to roll back. Stopping between batches leaves already written notes available for undo. For the next write, click Scan again.
+
+<a name="manual-review"></a>
+
+### Manual review
+
+After scanning, click “Review manually” in Tools → Word frequency. The number next to the button counts only cases with an available action. Review is available both without automatically ready notes and after filling them. The filter and navigation in pages of eight notes use the saved plan. The “Open note” button opens the note’s card in the Anki Browser window; clicking the button on another conflict switches the same window to its card. Long fields in the list are truncated after 4096 characters; the full text is available in the Anki editor.
+
+- When there are several variants, compare reading, part of speech, subtype, and meaning. Variants without a suitable JMdict meaning remain available. English meanings are shown without translation. The number on the right estimates the frequency of the variant, not the probability that it suits this note.
+- For a preliminary result, choose the variant marked “Preliminary” to accept the stated number. If no score is available, enter an integer from 0 to 100. Zero is a value in its own right.
+- In case of a conflict with filled fields or a tag, you can keep the existing data or allow replacement in the specific note. With global overwriting disabled, choosing a variant alone is not enough for replacement.
+- “Skip” removes the case from the current queue after confirmation. “Reset choice” cancels the draft for this note. Before confirmation, you can switch pages, filters, and settings sections without writing. Drafts are scoped to the plan and configuration window.
+
+“Save decisions” shows the number of notes to change and how many of them contain replacements. Keeping existing data, skips, and the remaining queue are listed separately. “Apply decisions” processes ready decisions from all pages and under any filter. If the next selection does not fit into the command, apply the ready part and continue. Unreviewed notes remain in the list. A decision does not apply to matching spellings, does not change dictionaries, and does not start bulk filling. Anki undo restores the writes of one run in one step if the undo operations were merged successfully; if merging fails, several steps may be needed. After undo, scan again.
+
+When the source text, context, destination, or relevant tags change, the note is skipped. After changing the collection, rules, schema, or dictionary generation, a new plan is required. Empty or invalid input, analysis errors, and the risk of card changes require correcting the data or template and scanning again.
+
+Historical measurement tables for batch processing and manual review (`0.20.2` and `0.21.0`) are kept in the [Russian original](../../frequency-analysis.md); this translation does not reproduce them.
 
 ## What exactly is measured
 
@@ -68,7 +95,7 @@ Missing sources (`unavailable`), unconfirmed origin (`unconfirmed`), a missing r
 
 ## Personal score
 
-The user dictionary stores an optional integer value from 0 to 100 with or without a pitch accent. An entry may contain only an accent, only a frequency, or both properties; the absence of a frequency is a separate state, different from 0. For a word, an entry without a reading is allowed if no accent is set; an expression does not require a reading or a pitch variant. The identity of a personal score includes the unit type, the normalized spelling, and the applicable refinements: reading, full part of speech, and sublemma. Therefore scores of different homonyms or different types are not mixed, and the absence of a refinement does not become a universal template and does not pick a winner among ambiguous candidates.
+The user dictionary stores an optional integer value from 0 to 100 with or without a pitch accent. An entry may contain only an accent, only a frequency, or both properties; the absence of a frequency is a separate state, different from 0. For a word, an entry without a reading is allowed if no accent is set; an expression does not require a reading or a pitch variant. The identity of a personal score includes the unit type, the normalized spelling, and the applicable refinements: reading, full part of speech, and sublemma. Localized part-of-speech labels are normalized for the entry key: new duplicates of an alias and a canonical label are rejected, while in existing archives coinciding entries with the same score are treated as one, whereas different scores are preserved and yield `ambiguous` without a number. Therefore scores of different homonyms or different types are not mixed, and the absence of a refinement does not become a universal template and does not pick a winner among ambiguous candidates.
 
 If the query resolves to a single applicable personal entry, the result gets `status: "personal"`, `reference: "user"`, `score`, and `automatic: false`; `evidence` is empty because a personal score has no corpus observations. Such an entry takes priority over the automatic score, including when the corpora are unavailable, the score is preliminary, or there is no score. If several entries are applicable, `ambiguous` is returned without a number, and the choice is left to the user. Without a personal entry, the previous algorithm applies. The value 0 is preserved when the accent changes and counts as a full score; deleting one property does not delete the other, and deleting the whole entry returns the automatic calculation. Old archives without a frequency are read with `frequency: null`.
 

@@ -534,7 +534,7 @@ class Plan:
     def scan(self, analyzer: Any, op: Operation, run: Callable[..., Any]):
         self.revisions = analyzer.revisions.copy()
         self.generations = analyzer.view.generations()
-        analyze = lru_cache(maxsize=1024)(lambda text: evaluate(analyzer, text))
+        analyze = lru_cache(maxsize=4096)(lambda text: evaluate(analyzer, text))
         strip = import_module("anki.utils").strip_html
         bounds = self._scan_bounds(run)
         total = sum(v[0] for v in bounds.values())

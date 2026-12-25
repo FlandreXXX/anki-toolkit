@@ -607,6 +607,16 @@ def _word(
     head: Morpheme,
     exact: Identity | None = None,
 ) -> Result:
+    cache_key = (result.normalized, result.request)
+    cached = analyzer._word_cache.get(cache_key)
+    if cached is not None:
+        result, options, aggregated_ids = cached
+        if exact is not None:
+            if exact not in options:
+                return replace(result, status="unresolved")
+            options = {exact: options[exact]}
+        chosen = _choose(result, options)
+        return replace(chosen, aggregated=True) if chosen.identity in aggregated_ids else chosen
     variants = _variants(view, head)
     base_key = term_key(head.dictionary_form())
     candidates, statuses, duplicate = _observations(view, analyzer, variants, base_key)
@@ -634,20 +644,21 @@ def _word(
             source: _combined_entry(entries, candidate.identity)
             for source, entries in candidate.rows.items()
         }
-    result = replace(
-        result,
-        candidates=tuple(sorted(options, key=_identity_order)),
-    )
+    result = replace(result, candidates=tuple(sorted(options, key=_identity_order)))
+    aggregated_ids = {
+        candidate.identity
+        for candidate in candidates
+        if any(len(rows) > 1 for rows in candidate.rows.values())
+    }
+    if len(analyzer._word_cache) >= 512:
+        analyzer._word_cache.clear()
+    analyzer._word_cache[cache_key] = (result, options, aggregated_ids)
     if exact is not None:
         if exact not in options:
             return replace(result, status="unresolved")
         options = {exact: options[exact]}
     chosen = _choose(result, options)
-    aggregated = any(
-        c.identity == chosen.identity and any(len(rows) > 1 for rows in c.rows.values())
-        for c in candidates
-    )
-    return replace(chosen, aggregated=True) if aggregated else chosen
+    return replace(chosen, aggregated=True) if chosen.identity in aggregated_ids else chosen
 
 
 def _personal(result: Result, matches: list[tuple[Identity, int]]) -> Result:
@@ -701,6 +712,10 @@ class Analyzer:
                 "sudachi",
             ) from error
         self._lexicon: dict[str, tuple[tuple[str, str], ...]] = {}
+        self._word_cache: dict[
+            tuple[str, Request],
+            tuple[Result, dict[Identity, dict[str, FrequencyEntry]], set[Identity]],
+        ] = {}
         self.personal: dict[tuple[str, str], list[tuple[Identity, int]]] = {}
         seen_personal: set[tuple[Identity, int]] = set()
         for e in view.personal:
