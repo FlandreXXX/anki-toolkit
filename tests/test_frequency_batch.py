@@ -194,6 +194,38 @@ def test_fill_reports_written_notes_when_plan_confirmation_fails(plan, monkeypat
     assert "Заполнение частотности прервано" in caplog.text
     assert any(record.exc_info for record in caplog.records)
     plan.col.merge_undo_entries.assert_called_once()
+    assert plan.page(0, 100)["rows"][0]["outcome"] == "written"
+    assert (
+        plan.db.execute("SELECT COUNT(*) FROM notes WHERE outcome='written'").fetchone()[0] == SIZE
+    )
+
+
+def test_fill_confirmation_failure_on_second_note_counts_once_and_marks_written(
+    plan, monkeypatch, caplog
+):
+    original = plan.transition
+    calls = 0
+
+    def fail_on_second(nid, outcome, old):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("План недоступен")
+        return original(nid, outcome, old)
+
+    monkeypatch.setattr(plan, "transition", fail_on_second)
+    with caplog.at_level("ERROR", logger="anki_toolkit.anki.batch"):
+        result = plan.fill(Operation(), lambda: None, "Частотность")
+    assert result["state"] == "failed"
+    assert result["counts"]["written"] == SIZE
+    assert result["counts"]["ready"] == 3
+    assert result["counts"]["writtenAssignments"] == 3 * SIZE
+    assert plan.page(0, 100)["rows"][0]["outcome"] == "written"
+    assert plan.page(100, 100)["rows"][0]["outcome"] == "written"
+    assert (
+        plan.db.execute("SELECT COUNT(*) FROM notes WHERE outcome='written'").fetchone()[0] == SIZE
+    )
+    assert any(record.exc_info for record in caplog.records)
 
 
 def test_fill_models_second_batch_backend_error_clearing_undo(plan, caplog):
@@ -701,6 +733,7 @@ def test_review_apply_reports_written_notes_when_plan_confirmation_fails(
     assert result["finished"] == {500: "written"}
     assert result["summary"]["counts"]["written"] == 1
     assert queue[500]["A"] == "12"
+    assert plan.db.execute("SELECT outcome FROM notes WHERE id=500").fetchone()[0] == "written"
     assert any(record.exc_info for record in caplog.records)
 
 

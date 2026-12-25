@@ -92,7 +92,7 @@ def curated_notes(lines, previous):
     started = None
     body = []
     for line in lines:
-        if line.kind != HTML or line.context:
+        if line.kind != HTML or line.context or not line.html_start:
             if started is not None:
                 body.append(line.source)
             continue

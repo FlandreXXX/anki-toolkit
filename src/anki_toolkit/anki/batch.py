@@ -818,13 +818,19 @@ class Plan:
         notes: list[Any],
         amounts: dict[int, int],
         previous: dict[int, str] | None,
-    ) -> set[int]:
+    ) -> tuple[set[int], Exception | None]:
         confirmed: set[int] = set()
+        failure: Exception | None = None
         for note in notes:
-            self.transition(note.id, "written", previous[note.id] if previous else "ready")
+            old = previous[note.id] if previous else "ready"
+            try:
+                self.transition(note.id, "written", old)
+            except Exception as exc:
+                failure = failure or exc
+                continue
             confirmed.add(note.id)
             self.counts["writtenAssignments"] += amounts[note.id]
-        return confirmed
+        return confirmed, failure
 
     def _count_unconfirmed(
         self,
@@ -833,6 +839,19 @@ class Plan:
         amounts: dict[int, int],
         previous: dict[int, str] | None,
     ) -> None:
+        pending = [note.id for note in notes if note.id not in confirmed]
+        if not pending:
+            return
+        placeholders = ",".join("?" for _ in pending)
+        try:
+            self.db.execute(
+                f"UPDATE notes SET outcome='written',review=NULL WHERE id IN ({placeholders})",
+                pending,
+            )
+        except Exception:
+            _LOG.exception(
+                "Не удалось сохранить в плане подтверждение записи %d заметок.", len(pending)
+            )
         for note in notes:
             if note.id not in confirmed:
                 self._count_transition("written", previous[note.id] if previous else "ready")
@@ -845,12 +864,7 @@ class Plan:
         amounts: dict[int, int],
         previous: dict[int, str] | None,
     ) -> None:
-        confirmed: set[int] = set()
-        failure: Exception | None = None
-        try:
-            confirmed = self._transition_written(notes, amounts, previous)
-        except Exception as exc:
-            failure = exc
+        confirmed, failure = self._transition_written(notes, amounts, previous)
         try:
             self.changes = self.col.merge_undo_entries(target)
         except Exception as exc:

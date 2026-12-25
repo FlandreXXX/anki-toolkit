@@ -117,6 +117,8 @@ class Line:
     # Комментарий, завершённый выходом из контейнера: GitHub может скрыть
     # остаток документа, поэтому это неоднозначная конструкция.
     unterminated: bool = False
+    # Строка открывает HTML-блок, а не продолжает уже открытый.
+    html_start: bool = False
 
     @property
     def visible(self) -> bool:
@@ -394,6 +396,7 @@ def _line(
     masked_cells: tuple[str, ...] = (),
     ambiguous: bool = False,
     unterminated: bool = False,
+    html_start: bool = False,
 ) -> Line:
     return Line(
         number=number,
@@ -407,6 +410,7 @@ def _line(
         masked_cells=masked_cells,
         ambiguous=ambiguous,
         unterminated=unterminated,
+        html_start=html_start,
     )
 
 
@@ -614,7 +618,9 @@ def parse(body: str) -> list[Line]:
             stop = rest.find(COMMENT_END)
             tail = rest if stop < 0 else rest[:stop]
             ambiguous = end_kind == "comment" and BROWSER_COMMENT_END in tail
-            lines.append(_line(number, raw, raw, HTML, context, ambiguous=ambiguous))
+            lines.append(
+                _line(number, raw, raw, HTML, context, ambiguous=ambiguous, html_start=True)
+            )
             if end_kind == "blank" or not _html_ends(end_kind, rest):
                 block = _Block("html", tuple(frames), len(lines) - 1, html=end_kind)
             paragraph = False

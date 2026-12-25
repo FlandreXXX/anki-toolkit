@@ -141,6 +141,36 @@ class Publication(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 release.notes(broken, "v0.2.0", (0, 1, 0))
 
+    def test_notes_curated_block_ignores_hidden_html_markers(self):
+        hidden_comment = """<!--
+<!-- release-notes:start from=v0.1.0 -->
+- Скрытый текст
+<!-- release-notes:end -->
+-->"""
+        hidden_block = """<div>
+<!-- release-notes:start from=v0.1.0 -->
+- Скрытый текст
+<!-- release-notes:end -->
+</div>"""
+        block = "<!-- release-notes:start from=v0.1.0 -->\n- Видимое\n<!-- release-notes:end -->\n"
+        tail = "## [0.2.0]\n- Исправление\n## [0.1.0]\n- Старый выпуск"
+        fallback = release.notes("## [Unreleased]\n" + tail, "v0.2.0", (0, 1, 0))
+        with self.assertRaisesRegex(ValueError, "Завершение без начала release notes"):
+            release.notes("## [Unreleased]\n" + hidden_comment + "\n" + tail, "v0.2.0", (0, 1, 0))
+        result = release.notes(
+            "## [Unreleased]\n" + hidden_block + "\n\n" + tail, "v0.2.0", (0, 1, 0)
+        )
+        self.assertEqual(result, fallback)
+        self.assertNotIn("Скрытый текст", result)
+        self.assertEqual(
+            release.notes(
+                "## [Unreleased]\n" + hidden_block + "\n\n" + block + tail,
+                "v0.2.0",
+                (0, 1, 0),
+            ),
+            "- Видимое",
+        )
+
     def test_id(self):
         for value in ["", "0", "01", "4294967296", "１", "5\n", "4e1", " 8", "5;exit"]:
             with patch.dict(os.environ, ADDON_ID=value), self.assertRaises(ValueError):
