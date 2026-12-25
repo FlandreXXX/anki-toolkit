@@ -181,8 +181,12 @@ def test_word_requests_pass_sublemma_and_keep_empty_as_none():
             ("ハシ", "端", "名詞", ""),
         ]
     )
-    assert requests[0] == Request("端", "word", "ハシ", "名詞", "A")
-    assert requests[1] == Request("端", "word", "ハシ", "名詞", None)
+    assert requests[0] == Request("端", "word", "ハシ", "名詞", "A", exact_sublemma=True)
+    assert requests[1] == Request("端", "word", "ハシ", "名詞", None, exact_sublemma=True)
+    assert requests[0].sublemma == "A"
+    assert requests[1].sublemma is None
+    assert all(request.exact_sublemma is True for request in requests)
+    assert requests[1] != Request("端", "word", "ハシ", "名詞", None)
 
 
 def test_sequence_confirms_selected_identity():
@@ -242,6 +246,35 @@ def test_sample_keeps_unknown_count_separate_from_zero(tmp_path: Path):
     assert counts[("イ", "語2", "名詞", "")] is None
     assert counts[("ウ", "語3", "名詞", "")] == 7
     assert total == 7
+
+
+def test_sample_sums_duplicate_keys_and_keeps_unknown(tmp_path: Path):
+    path = tmp_path / "freq.tsv"
+    path.write_text(
+        "rank\tlForm\tlemma\tpos\tsubLemma\twType\tfrequency\tpmw\tPB_rank\tPB_frequency\tPB_pmw\n"
+        "1\tア\t語1\t名詞\t\t和\t3\t\t1\t3\t\n"
+        "2\tア\t語1\t名詞\t\t漢\t4\t\t2\t4\t\n"
+        "3\tイ\t語2\t名詞\t\t和\t5\t\t3\t5\t\n"
+        "4\tイ\t語2\t名詞\t\t漢\t\t\t4\t\t\n"
+        "5\tウ\t語3\t名詞\t\t和\t\t\t5\t\t\n"
+        "6\tエ\t語4\t名詞\t\t和\t\t\t6\t\t\n"
+        "7\tエ\t語4\t名詞\t\t漢\t6\t\t7\t6\t\n"
+        "8\t\t\t\t\t\t100\t\t8\t0\t\n",
+        encoding="utf8",
+    )
+    counts, total = calibration.sample(path)
+    assert counts[("ア", "語1", "名詞", "")] == 7
+    assert counts[("イ", "語2", "名詞", "")] is None
+    assert counts[("ウ", "語3", "名詞", "")] is None
+    assert counts[("エ", "語4", "名詞", "")] is None
+    assert ("", "", "", "") not in counts
+    assert set(counts) == {
+        ("ア", "語1", "名詞", ""),
+        ("イ", "語2", "名詞", ""),
+        ("ウ", "語3", "名詞", ""),
+        ("エ", "語4", "名詞", ""),
+    }
+    assert total == 118
 
 
 def test_paired_counts_excludes_rows_with_unknown_count():

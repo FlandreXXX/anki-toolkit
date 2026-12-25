@@ -110,7 +110,9 @@ def sample(path: Path) -> tuple[dict[RowKey, int | None], int]:
             if count is not None:
                 total += count
             if fields[2]:
-                counts[(fields[1], fields[2], fields[3], fields[4])] = count
+                key = (fields[1], fields[2], fields[3], fields[4])
+                previous = counts.get(key, 0)
+                counts[key] = None if count is None or previous is None else previous + count
     return counts, total
 
 
@@ -249,7 +251,9 @@ def aggregated_keys(keys: Iterable[RowKey], view, analyzer: Analyzer) -> set[Row
 
 
 def word_requests(keys: Iterable[RowKey]) -> list[Request]:
-    return [Request(key[1], "word", key[0], key[2], key[3] or None) for key in keys]
+    return [
+        Request(key[1], "word", key[0], key[2], key[3] or None, exact_sublemma=True) for key in keys
+    ]
 
 
 def sequence_confirms(result: Result) -> bool:

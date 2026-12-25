@@ -31,6 +31,7 @@
   let pages = $state<number>();
   let limited = $state(false);
   let applying = $state(false);
+  let editing = $state(false);
   let list: HTMLDivElement;
   let alive = true;
   const chosen = $derived(Object.values(drafts));
@@ -150,7 +151,21 @@
     } catch (reason) { error=message(reason); }
     finally { busy=applying=false; }
   }
+
+  async function editCase(id:number) {
+    editing=true;
+    try { await queue.edit?.(id); }
+    catch (reason) { editing=false; error=message(reason); }
+  }
+
+  function refocus() {
+    if (!editing || busy || applying || confirming) return;
+    editing=false;
+    void load(cursors,filter);
+  }
 </script>
+
+<svelte:window onfocus={refocus} />
 
 <AlertDialog open onOpenChange={open=>{ if (!open && !busy) close(); }}>
   <AlertDialogContent class="bg-card w-[calc(100%-1rem)] gap-2 rounded-xl p-3 sm:max-w-4xl" data-resolution
@@ -188,7 +203,7 @@
           <div class="flex flex-wrap items-center gap-x-2">
             <h3 class="text-lg font-semibold">{item.title}</h3>
             <span>{item.reason}</span>
-            {#if queue.edit}<Button class="ml-auto" size="sm" variant="ghost" data-edit onclick={()=>queue.edit?.(item.id).catch(e=>error=message(e))}>{t('reviewEdit')}</Button>{/if}
+            {#if queue.edit}<Button class="ml-auto" size="sm" variant="ghost" data-edit onclick={()=>void editCase(item.id)}>{t('reviewEdit')}</Button>{/if}
           </div>
           {#if item.current && !draft?.preview}<p class="text-meta">{item.current}</p>{/if}
           <fieldset class="grid min-w-0 gap-1">

@@ -139,13 +139,12 @@ def transfer(args: argparse.Namespace, service: DictionaryService) -> tuple[int,
     drafts = _load_entries(args.input)
     existing = list(entries)
     allowed = {(term_key(t), reading_key(r)) for t, r in args.replace}
-    changes, conflicts, replace, remove, unchanged, restored = _transfer_plan(
+    changes, conflicts, replace, remove, unchanged, restored, additions = _transfer_plan(
         drafts, existing, allowed
     )
     removed = replace | remove
     result.update(
-        # Групповая замена может удалить больше stored keys, чем добавить записей.
-        add=max(0, len(changes) - len(removed)),
+        add=additions,
         replace=len(removed) - restored,
         conflicts=conflicts[:32],
         conflict_count=len(conflicts),
@@ -193,6 +192,7 @@ def _transfer_plan(
     set[tuple[str, ...]],
     int,
     int,
+    int,
 ]:
     existing_pairs = {entry.pair for entry in existing}
     existing_set = set(existing)
@@ -207,6 +207,7 @@ def _transfer_plan(
     replace = set()
     remove = set()
     accents = set()
+    claims: list[set[tuple[str, ...]]] = []
     for i, entry in enumerate(drafts):
         if entry.positions:
             if entry.pair in accents:
@@ -222,11 +223,22 @@ def _transfer_plan(
         if conflict:
             conflicts.append(i)
             continue
+        claims.append(added | removed)
         replace.update(added)
         remove.update(removed)
         changes.append((i, entry))
     removed = replace | remove
     restored = sum(stored_key(entry) in removed for _, entry in unchanged)
+    # Неизменные записи возвращают свой ключ и не освобождают его под замену.
+    available = removed - {
+        stored_key(entry) for _, entry in unchanged if stored_key(entry) in removed
+    }
+    additions = 0
+    for claimed in claims:
+        if claimed & available:
+            available -= claimed
+        else:
+            additions += 1
     changes.extend((i, entry) for i, entry in unchanged if stored_key(entry) in removed)
     changes.sort(key=lambda item: item[0])
     entries = [entry for _, entry in changes]
@@ -235,7 +247,7 @@ def _transfer_plan(
         check_accents(tuple(result))
     except ValueError as error:
         raise InvalidInput from error
-    return entries, conflicts, replace, remove, len(unchanged), restored
+    return entries, conflicts, replace, remove, len(unchanged), restored, additions
 
 
 def _entry_change(

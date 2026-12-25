@@ -1797,6 +1797,28 @@ def test_resolution_ignores_escape_while_applying(component_page: Page) -> None:
     expect(page.locator("[data-case]")).to_have_count(2)
 
 
+def test_resolution_reloads_after_edit_and_discards_stale_draft(component_page: Page) -> None:
+    page = component_page
+    page.evaluate("components.show('resolution', {staleAfterEdit: true})")
+    expect(page.locator("[data-case]")).to_have_count(2)
+    # Первичный фокус и обычный клик без редактирования не перезагружают очередь.
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.locator("[data-case='1'] input[type=radio]").first.check()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    assert page.evaluate("window.loadCount") == 1
+    expect(page.locator("[data-save-decisions]")).to_be_enabled()
+    page.locator("[data-case='1'] [data-edit]").click()
+    assert page.evaluate("window.edited") == 1
+    assert page.evaluate("window.loadCount") == 1
+    expect(page.locator("[data-save-decisions]")).to_be_enabled()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.wait_for_function("window.loadCount === 2")
+    expect(page.locator("[data-resolution]")).to_contain_text(
+        "Changed notes were removed from the queue."
+    )
+    expect(page.locator("[data-save-decisions]")).to_be_disabled()
+
+
 def _open_frequency_review(page: Page, transport: Transport, rows: int) -> None:
     transport.config = _batch_rule_config()
     page.reload()
@@ -2464,11 +2486,19 @@ def test_frequency_only_entry_create_edit_and_list(
     assert entry.positions == ()
 
     transport.model.service.save_user_entries(
-        [validated("眉毛", "まゆげ", ("HLL",)), validated("客", "きゃく", (1,), 50)]
+        [
+            validated("眉毛", "まゆげ", ("HLL",)),
+            validated("客", "きゃく", (1,), 50),
+            validated("猫", "ねこ", (), 10),
+        ]
     )
     page.reload()
     page.locator("[data-ready]").wait_for()
     page.get_by_role("navigation").get_by_role("button", name="Мои слова").click()
-    expect(page.locator("tbody tr")).to_have_count(3)
+    expect(page.locator("tbody tr")).to_have_count(4)
     expect(page.locator("tbody tr").filter(has_text="眉毛").locator("td").nth(2)).to_have_text("—")
     expect(page.locator("tbody tr").filter(has_text="客").locator("td").nth(2)).to_have_text("50")
+    reading = page.locator("tbody tr").filter(has_text="猫").locator("td").nth(1)
+    expect(reading.locator('span[lang="ja"]')).to_have_text("ねこ")
+    expect(reading.locator('span[lang="ja"] .text-meta')).to_have_count(0)
+    expect(reading.locator(".text-meta")).to_have_text("Акцент не задан")

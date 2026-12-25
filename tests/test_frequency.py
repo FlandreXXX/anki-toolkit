@@ -212,6 +212,54 @@ def test_tatoeba_bom_is_accepted(tmp_path: Path) -> None:
     assert service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"\xef\xbb\xbf\r\n",
+        b"\xef\xbb\xbf \t\r\n\n",
+        b"\n",
+        b"\r\n \t\n",
+    ],
+)
+def test_tatoeba_skips_leading_blank_lines(tmp_path: Path, prefix: bytes) -> None:
+    body = "1\tjpn\t雪が降る。雪が降る。\n3\tjpn\t雪が舞う。\n4\tjpn\tあああ\n5\tjpn\t雨\n".encode()
+    plain = tmp_path / "plain.tsv"
+    plain.write_bytes(body)
+    path = tmp_path / "leading.tsv"
+    path.write_bytes(prefix + body)
+    expected = DictionaryService(tmp_path / "expected")
+    expected_installation = expected.import_archive(plain, source_id="tatoeba-jpn").installation
+    service = DictionaryService(tmp_path / "data")
+    installation = service.import_archive(path, source_id="tatoeba-jpn").installation
+    assert installation.archive.statistics.records_read == 4
+    assert installation.archive.statistics.records_imported == 4
+    assert installation.archive.statistics == expected_installation.archive.statistics
+    for term in ("雪が降る", "雪が舞う", "ああ", "雨"):
+        actual = service.lookup_frequency(term, unit="expression")[-1]
+        original = expected.lookup_frequency(term, unit="expression")[-1]
+        assert actual.status == original.status
+        assert actual.entries == original.entries
+    assert service.verify("tatoeba-jpn").source.id == "tatoeba-jpn"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "1\tjpn\t雪が降る。\n\n3\tjpn\t雪が舞う。\n".encode(),
+        "1\tjpn\t雪が降る。\n \t \r\n".encode(),
+        b"",
+        b"\xef\xbb\xbf\r\n \t\n",
+    ],
+)
+def test_tatoeba_rejects_blank_inside_or_blank_corpus(tmp_path: Path, data: bytes) -> None:
+    path = tmp_path / "invalid.tsv"
+    path.write_bytes(data)
+    service = DictionaryService(tmp_path / "data")
+    with pytest.raises(DictionaryError) as error:
+        service.import_archive(path, source_id="tatoeba-jpn")
+    assert error.value.kind == ErrorKind.INVALID_ARCHIVE
+
+
 def test_legacy_tatoeba_installation_requires_explicit_reconfirmation(tmp_path: Path) -> None:
     path = sentences(tmp_path)
     data = tmp_path / "data"

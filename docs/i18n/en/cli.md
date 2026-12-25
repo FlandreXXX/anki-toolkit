@@ -18,7 +18,7 @@ anki-toolkit frequency 端 --reading はし --pos 名詞
 anki-toolkit frequency 雪が降る --unit expression --json
 ```
 
-A diagnostic response without a number also means the request succeeded. Automatic use requires `automatic=true` and a numeric `score`. A personal score has `status: "personal"`, `reference: "user"`, and empty `evidence`; the number 0 is a real score. In the text output the Russian word «Предварительно» (“Preliminary”) is printed only for a numeric `preliminary`; without a number the status and reason are printed without that label. Candidates in the text output show the reading, POS, and lemma subtype when present. Invalid input returns code 5; a missing morphology package returns 4. The raw observations remain available through `dictionary frequency`.
+A diagnostic response without a number also means the request succeeded. Automatic corpus scores require `automatic=true` and a numeric `score`; batch filling also accepts an unambiguous personal score (`status: "personal"`, including 0). A personal score has `status: "personal"`, `reference: "user"`, and empty `evidence`; the number 0 is a real score. In the text output the Russian word «Предварительно» (“Preliminary”) is printed only for a numeric `preliminary`; without a number the status and reason are printed without that label. Candidates in the text output show the reading, POS, and lemma subtype when present. Invalid input returns code 5; a missing morphology package returns 4. The raw observations remain available through `dictionary frequency`.
 
 ## Help and common options
 
@@ -209,7 +209,7 @@ The CLI omits URL query strings, fragments, and credentials before the hostname 
 | Command after `dictionary user` | Action |
 | --- | --- |
 | `list` | List custom entries |
-| `export --output FILE` | Export every entry with an accent and a frequency score to JSON |
+| `export --output FILE` | Export all custom entries (with an accent, a frequency score, or both) to JSON |
 | `import --input FILE [--apply] [--replace TERM READING]` | Validate or apply a set of entries; `--replace` permits replacing an existing pair, including an entry with refinements or an expression |
 | `preview TERM [READING] [--position ...] [--frequency N]` | Validate an entry without saving it |
 | `add TERM [READING] --position ...` / `add TERM --frequency N` | Add an accent, a frequency score, or both properties |

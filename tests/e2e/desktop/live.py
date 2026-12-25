@@ -333,6 +333,7 @@ def frequency_session(
     locale: str = "ru_RU",
     theme: str = "dark",
     batch_sizes: tuple[int, ...] = (),
+    timeout: float = 600,
 ) -> dict:
     """Изолированная локальная приёмка с подтверждёнными пользователем TSV."""
     if phase not in ("install", "frequency", "restart", "network"):
@@ -376,7 +377,7 @@ def frequency_session(
         accept.NAME,
         env,
         report,
-        7200 if batch_sizes else 600,
+        timeout * 12 if batch_sizes else timeout,
         output / f"capture-{phase}",
     )
     result = launch["result"]
@@ -810,6 +811,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.locale,
                     args.theme,
                     tuple(args.batch_sizes) if phase == "frequency" else (),
+                    timeout=args.timeout,
                 )
                 print(
                     json.dumps(
@@ -833,6 +835,7 @@ def main(argv: list[str] | None = None) -> int:
                     {},
                     args.locale,
                     args.theme,
+                    timeout=args.timeout,
                 )
                 result = frequency_session(
                     executable,
@@ -843,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
                     inputs,
                     args.locale,
                     args.theme,
+                    timeout=args.timeout,
                 )
                 print(
                     json.dumps(

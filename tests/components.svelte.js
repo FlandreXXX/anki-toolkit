@@ -33,7 +33,22 @@ export function show(name, delay = 0, applyDelay = 0) {
       : { loadDelay: delay, applyDelay };
     const drafts=$state({});
     window.loadCount=0;
+    window.editStale=false;
     const queue=textResolutionQueue();
+    if (options.staleAfterEdit) {
+      const edit=queue.edit;
+      queue.edit=async id => {
+        await edit(id);
+        window.editStale=true;
+      };
+      const load=queue.load;
+      queue.load=async (...args) => {
+        const result=await load(...args);
+        if (!window.editStale) return result;
+        window.editStale=false;
+        return { ...result, stale: [1] };
+      };
+    }
     const holds = { load: options.holdLoad ? deferred() : null, apply: options.holdApply ? deferred() : null };
     window.resolutionHold = {
       load: () => holds.load?.resolve(),

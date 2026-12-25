@@ -762,14 +762,20 @@ class ConfigDialog(_qt.QDialog):
             raise
 
     @staticmethod
-    def _browser_editor() -> Any:
+    def _note_editors() -> list[Any]:
+        editors: list[Any] = []
         try:
             dialogs = getattr(_aqt, "dialogs", None)
             get_instance = getattr(dialogs, "getInstance", None)
-            browser = get_instance("Browser") if callable(get_instance) else None
-            return getattr(browser, "editor", None)
+            if not callable(get_instance):
+                return editors
+            for name in ("Browser", "NewEditCurrent", "EditCurrent"):
+                editor = getattr(get_instance(name), "editor", None)
+                if editor is not None and all(editor is not seen for seen in editors):
+                    editors.append(editor)
         except Exception:
-            return None
+            return editors
+        return editors
 
     def _block_windows(self) -> None:
         # Смена windowModality у видимого окна не обновляет модальный стек Qt,
@@ -826,21 +832,31 @@ class ConfigDialog(_qt.QDialog):
     def _submit_fill(
         self,
         rid: int,
-        editor: Any,
+        editors: list[Any],
         run: Callable[[], None],
         cancelled: Event,
         trace: Trace | None,
     ) -> None:
-        def resume() -> None:
-            self._resume_fill(rid, run, cancelled, trace)
+        waiting = set(range(len(editors)))
+
+        def resume(index: int) -> Callable[[], None]:
+            def saved() -> None:
+                if self.pending_fill != rid or index not in waiting:
+                    return
+                waiting.remove(index)
+                if not waiting:
+                    self._resume_fill(rid, run, cancelled, trace)
+
+            return saved
 
         try:
             self.pending_fill = rid
-            editor.call_after_note_saved(resume)
+            for index, editor in enumerate(editors):
+                editor.call_after_note_saved(resume(index))
         except Exception:
             if self.pending_fill == rid:
                 self.pending_fill = None
-            _LOG.exception("Не удалось сохранить правки Browser перед записью.")
+            _LOG.exception("Не удалось сохранить правки редактора перед записью.")
             raise
 
     def _submit(
@@ -870,12 +886,12 @@ class ConfigDialog(_qt.QDialog):
         if group != "fill":
             run()
             return
-        # Запись монопольна: незавершённые правки Browser ложатся в коллекцию
-        # раньше неё, а ввод в другие окна закрыт до конца задания.
+        # Запись монопольна: незавершённые правки открытых редакторов ложатся
+        # в коллекцию раньше неё, а ввод в другие окна закрыт до конца задания.
         self._block_windows()
-        editor = self._browser_editor()
-        if self._editor_has_note(editor):
-            self._submit_fill(rid, editor, run, cancelled, trace)
+        editors = [editor for editor in self._note_editors() if self._editor_has_note(editor)]
+        if editors:
+            self._submit_fill(rid, editors, run, cancelled, trace)
         else:
             run()
 
@@ -891,10 +907,10 @@ class ConfigDialog(_qt.QDialog):
                     plan.changes = None
                     with suppress(Exception):
                         # Новый редактор Anki не перечитывает заметку по operation_did_execute.
-                        editor = self._browser_editor()
-                        reload_note = getattr(editor, "reload_note", None)
-                        if callable(reload_note):
-                            reload_note()
+                        for editor in self._note_editors():
+                            reload_note = getattr(editor, "reload_note", None)
+                            if callable(reload_note) and self._editor_has_note(editor):
+                                reload_note()
                 if not self.alive or (job[0] == "scan" and task.exception()):
                     self._forget()
         finally:

@@ -227,6 +227,8 @@ def _lines(stream: IO[bytes]) -> Iterator[list[str]]:
             raise _invalid()
         if first:
             line = line.removeprefix(b"\xef\xbb\xbf")
+            if not line.strip():
+                continue
             first = False
         try:
             yield line.decode("utf8").rstrip("\r\n").split("\t")

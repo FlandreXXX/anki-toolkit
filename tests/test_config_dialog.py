@@ -1093,7 +1093,7 @@ def test_write_failure_never_starts_and_restores_windows(dialog_module, monkeypa
     assert browser.enabled
     assert not dialog.blocked_windows
     taskman.run_in_background.assert_not_called()
-    assert "Не удалось сохранить правки Browser перед записью." in caplog.text
+    assert "Не удалось сохранить правки редактора перед записью." in caplog.text
     assert any(record.exc_info for record in caplog.records)
     callbacks[0]()
     taskman.run_in_background.assert_not_called()
@@ -1182,11 +1182,19 @@ def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
     mw = SimpleNamespace(col=plan.col)
     monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
     reload_note = Mock()
-    browser = SimpleNamespace(editor=SimpleNamespace(reload_note=reload_note))
+    browser = SimpleNamespace(editor=SimpleNamespace(note=object(), reload_note=reload_note))
+    no_note_reload = Mock()
+    missing_note = SimpleNamespace(editor=SimpleNamespace(reload_note=no_note_reload))
+    legacy = SimpleNamespace(editor=SimpleNamespace(note=object()))
+    instances = {
+        "Browser": browser,
+        "NewEditCurrent": missing_note,
+        "EditCurrent": legacy,
+    }
     monkeypatch.setattr(
         module._aqt,
         "dialogs",
-        SimpleNamespace(getInstance=lambda name: browser),
+        SimpleNamespace(getInstance=instances.get),
         raising=False,
     )
     monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
@@ -1194,5 +1202,209 @@ def test_finish_job_reloads_new_editor(dialog_module, monkeypatch):
     done.set_result("ok")
     dialog._finish_job(9, done)
     reload_note.assert_called_once_with()
+    no_note_reload.assert_not_called()
     assert window.enabled
+    assert not dialog.blocked_windows
+
+
+def _fill_dialog_with_plan(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, plan: Any = None
+) -> tuple[Any, SimpleNamespace]:
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = plan
+    dialog.jobs = {}
+    dialog.import_confirmation = None
+    dialog.pending_fill = None
+    dialog.blocked_windows = []
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(
+        module._aqt,
+        "mw",
+        SimpleNamespace(taskman=taskman, col=getattr(plan, "col", None)),
+        raising=False,
+    )
+    dialog._send = Mock()
+    return dialog, taskman
+
+
+def test_new_edit_current_saves_before_fill_and_reloads_after(dialog_module, monkeypatch):
+    module = dialog_module
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch, plan)
+    callbacks: list[Callable[[], None]] = []
+    reload_note = Mock()
+    current = _Window()
+    current.editor = SimpleNamespace(
+        nid=1,
+        call_after_note_saved=callbacks.append,
+        reload_note=reload_note,
+    )
+    _top_level(monkeypatch, module, current)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: current if name == "NewEditCurrent" else None),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    dialog._start(20, "fill", lambda op: None)
+    assert not current.enabled
+    assert dialog.pending_fill == 20
+    assert len(callbacks) == 1
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(20, done)
+    reload_note.assert_called_once_with()
+    assert current.enabled
+    assert not dialog.blocked_windows
+
+
+def test_write_waits_for_browser_and_new_edit_current_then_reloads_both(dialog_module, monkeypatch):
+    module = dialog_module
+    plan = Mock()
+    plan.changes = Mock()
+    plan.col = Mock()
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch, plan)
+    browser_callbacks: list[Callable[[], None]] = []
+    current_callbacks: list[Callable[[], None]] = []
+    browser_reload = Mock()
+    current_reload = Mock()
+    browser = _Window()
+    browser.editor = SimpleNamespace(
+        note=object(),
+        call_after_note_saved=browser_callbacks.append,
+        reload_note=browser_reload,
+    )
+    current = _Window()
+    current.editor = SimpleNamespace(
+        nid=2,
+        call_after_note_saved=current_callbacks.append,
+        reload_note=current_reload,
+    )
+    _top_level(monkeypatch, module, browser, current)
+    instances = {"Browser": browser, "NewEditCurrent": current}
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(on_op_finished=Mock()))
+    dialog._start(21, "fill", lambda op: None)
+    assert not browser.enabled
+    assert not current.enabled
+    assert len(browser_callbacks) == 1
+    assert len(current_callbacks) == 1
+    browser_callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    current_callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(21, done)
+    browser_reload.assert_called_once_with()
+    current_reload.assert_called_once_with()
+    assert browser.enabled
+    assert current.enabled
+
+
+@pytest.mark.parametrize("mode", ["error", "cancel"])
+def test_new_edit_current_failure_or_cancel_never_starts_worker(
+    dialog_module, monkeypatch, caplog, mode
+):
+    module = dialog_module
+    rid = 23 if mode == "cancel" else 22
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch)
+    browser_callbacks: list[Callable[[], None]] = []
+    current_callbacks: list[Callable[[], None]] = []
+    browser = _Window()
+    browser.editor = SimpleNamespace(note=object(), call_after_note_saved=browser_callbacks.append)
+    current = _Window()
+
+    def save_or_fail(callback: Callable[[], None]) -> None:
+        current_callbacks.append(callback)
+        if mode == "error":
+            raise RuntimeError("сбой сохранения")
+
+    current.editor = SimpleNamespace(note=object(), call_after_note_saved=save_or_fail)
+    _top_level(monkeypatch, module, browser, current)
+    instances = {"Browser": browser, "NewEditCurrent": current}
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    if mode == "error":
+        with (
+            caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"),
+            pytest.raises(RuntimeError, match="сбой сохранения"),
+        ):
+            dialog._start(rid, "fill", lambda op: None)
+        assert not dialog.jobs
+        assert dialog.pending_fill is None
+        assert browser.enabled
+        assert current.enabled
+        assert not dialog.blocked_windows
+        taskman.run_in_background.assert_not_called()
+        assert len(browser_callbacks) == 1
+        browser_callbacks[0]()
+        current_callbacks[0]()
+        taskman.run_in_background.assert_not_called()
+        assert "Не удалось сохранить правки редактора перед записью." in caplog.text
+    else:
+        dialog._start(rid, "fill", lambda op: None)
+        assert dialog.pending_fill == rid
+        assert len(browser_callbacks) == 1
+        assert len(current_callbacks) == 1
+        browser_callbacks[0]()
+        taskman.run_in_background.assert_not_called()
+        assert dialog._local("cancel", {"id": rid}) is None
+        assert not dialog.jobs
+        assert dialog.pending_fill is None
+        assert browser.enabled
+        assert current.enabled
+        assert not dialog.blocked_windows
+        taskman.run_in_background.assert_not_called()
+        current_callbacks[0]()
+        browser_callbacks[0]()
+        taskman.run_in_background.assert_not_called()
+        event, reply = dialog._send.call_args.args
+        assert event == "reply"
+        assert reply["id"] == rid
+        assert reply["error"]["kind"] == "cancelled"
+
+
+def test_legacy_edit_current_saves_before_write_and_unblocks(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, taskman = _fill_dialog_with_plan(module, monkeypatch)
+    callbacks: list[Callable[[], None]] = []
+    legacy = _Window()
+    legacy.editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    _top_level(monkeypatch, module, legacy)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: legacy if name == "EditCurrent" else None),
+        raising=False,
+    )
+    dialog._start(24, "fill", lambda op: None)
+    assert not legacy.enabled
+    assert dialog.pending_fill == 24
+    assert len(callbacks) == 1
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    done: Future = Future()
+    done.set_result("ok")
+    dialog._finish_job(24, done)
+    assert legacy.enabled
     assert not dialog.blocked_windows

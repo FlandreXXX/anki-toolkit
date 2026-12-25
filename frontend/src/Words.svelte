@@ -190,7 +190,7 @@
                         label={row.entry.reading}
                       />
                     {:else}
-                      <span class="wrap-anywhere text-[14px]">{row.entry.reading} <span class="text-meta">{t('noAccent')}</span></span>
+                      <span class="wrap-anywhere text-[14px]"><span lang="ja">{row.entry.reading}</span> <span class="text-meta">{t('noAccent')}</span></span>
                     {/if}
                     {#if row.entry.positions.length > 1}
                       <span class="bg-muted text-muted-foreground flex-none rounded-full px-1.5 py-0.5 text-[11px] tabular-nums">

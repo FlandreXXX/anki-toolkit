@@ -781,6 +781,12 @@ def _review_contract(dialog, snapshot, js, click, wait, frame):
     dialog._local("saveConfig", {"config": original})
 
 
+def _measure_queries(words: list[str], recurring: tuple[str, ...], size: int) -> list[str]:
+    if not words:
+        raise ValueError("Корпус BCCWJ не содержит слов для замера частотности.")
+    return [words[i % len(words)] if i % 3 else recurring[i % len(recurring)] for i in range(size)]
+
+
 def _batch_measure(dialog, rule, click, wait):
     sizes = json.loads(os.environ.get("TOOLKIT_BATCH_SIZES", "[]"))
     if not sizes:
@@ -815,7 +821,6 @@ def _batch_measure(dialog, rule, click, wait):
     pulse.timeout.connect(sample)
     for size in sizes:
         times.clear()
-        queries = []
         recurring = (
             "食べた",
             "今日",
@@ -826,8 +831,7 @@ def _batch_measure(dialog, rule, click, wait):
             "本を読む",
             "東京に行く",
         )
-        for i in range(size):
-            queries.append(words[i] if i % 3 else recurring[i % len(recurring)])
+        queries = _measure_queries(words, recurring, size)
         for offset in range(0, size, 250):
             requests = []
             for term in queries[offset : offset + 250]:
