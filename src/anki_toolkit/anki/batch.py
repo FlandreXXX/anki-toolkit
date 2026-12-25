@@ -93,6 +93,17 @@ def _replacement_index(value: str, fields: dict[str, int]) -> int | None:
     return fields.get(value.rsplit(":", 1)[-1])
 
 
+def _append_replacement(
+    nodes: list[_Node], value: str, fields: dict[str, int], indexes: set[int]
+) -> bool:
+    index = _replacement_index(value, fields)
+    if index is None:
+        return False
+    indexes.add(index)
+    nodes.append(index)
+    return True
+
+
 def _parse_conditional(
     tokens: list[tuple[str, str]],
     fields: dict[str, int],
@@ -128,11 +139,8 @@ def _parse_nodes(
         if kind == "close":
             return (tuple(nodes), position) if open_key == value else None
         if kind == "replacement":
-            index = _replacement_index(value, fields)
-            if index is None:
+            if not _append_replacement(nodes, value, fields, indexes):
                 return None
-            indexes.add(index)
-            nodes.append(index)
             continue
         conditional = _parse_conditional(tokens, fields, indexes, position, kind, value)
         if conditional is None:
@@ -844,7 +852,7 @@ class Plan:
         target: int,
         amounts: dict[int, int],
         previous: dict[int, str] | None,
-    ) -> Exception | None:
+    ) -> None:
         confirmed: set[int] = set()
         failure: Exception | None = None
         try:
@@ -854,11 +862,10 @@ class Plan:
         try:
             self.changes = self.col.merge_undo_entries(target)
         except Exception as exc:
-            if failure is None:
-                failure = exc
+            failure = failure or exc
         if failure is not None:
             self._count_unconfirmed(notes, confirmed, amounts, previous)
-        return failure
+            raise failure
 
     def write(
         self,
@@ -876,9 +883,10 @@ class Plan:
         target = cast(int, target)
         self._apply_notes(notes, target, first)
         written = tuple(note.id for note in notes)
-        failure = self._confirm_write(notes, target, amounts, previous)
-        if failure is not None:
-            raise WriteConfirmationError(written, failure) from failure
+        try:
+            self._confirm_write(notes, target, amounts, previous)
+        except Exception as exc:
+            raise WriteConfirmationError(written, exc) from exc
         return target
 
     def _interrupted(self, error: Exception) -> None:
