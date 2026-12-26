@@ -148,7 +148,8 @@ def test_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert partial.status == "preliminary"
         assert partial.score is None
         assert partial.evidence[0].weight == 1
-        assert partial.reference == "bccwj-suw" and partial.preliminary == 80
+        assert partial.reference == "bccwj-suw"
+        assert partial.preliminary == 80
     install(tmp_path, monkeypatch, "cejc-suw", 101)
     service.import_archive(
         jmdict_file(
@@ -579,7 +580,8 @@ def test_zero_count_is_not_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
     with service.frequency_snapshot() as view:
         one = Analyzer(view).analyze(Request("端", reading="はた", pos="名詞"))
-        assert one.preliminary == 0 and one.reference == "bccwj-suw"
+        assert one.preliminary == 0
+        assert one.reference == "bccwj-suw"
         assert one.evidence[1].count is None
     install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
     with service.frequency_snapshot() as view:
@@ -712,13 +714,16 @@ def test_phrases(tmp_path: Path):
         assert not snow.automatic
         index = a.positions
         verb = a.analyze(Request("食べる"))
-        assert verb.preliminary == 100 and verb.reference == "tatoeba-sudachi-a"
-        assert verb.occurrences and verb.occurrences.count == 2
+        assert verb.preliminary == 100
+        assert verb.reference == "tatoeba-sudachi-a"
+        assert verb.occurrences
+        assert verb.occurrences.count == 2
         assert a.analyze(Request("食べる", reading="ちがう")).preliminary is None
         assert a.analyze(Request("食べる", pos="noun")).preliminary is None
         assert a.analyze(Request("乗り換える")).unit == "word"
         explicit = a.analyze(Request("乗り換える", "expression"))
-        assert len(explicit.sequence) == 2 and explicit.status == "insufficient"
+        assert len(explicit.sequence) == 2
+        assert explicit.status == "insufficient"
         rain = a.analyze(Request("雨が降る"))
         assert rain.occurrences
         assert rain.occurrences.count == 1

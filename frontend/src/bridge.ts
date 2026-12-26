@@ -87,7 +87,7 @@ export type Batch = {
   id: string; valid: boolean; state: BatchState; counts: BatchCounts;
 };
 export type ProjectionData = { source_digest: string; fields: string[]; tags: string[] };
-export type BatchRule = Rule;
+export type BatchRule = Required<Rule>;
 export type BatchAnalysisResult = {
   status: string; reason?: string | null; normalized?: string; unit?: string;
   candidates?: Identity[]; identity?: Identity | null; preliminary?: number | null;

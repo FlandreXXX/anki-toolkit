@@ -818,14 +818,16 @@ def test_context_config_compatibility():
         return Config.from_mapping({"frequency": {"rules": [data]}}).frequency.rules[0]
 
     assert parse(legacy) == replace(RULE, deck=None)
-    for deck in (0, "0", "7.0", "9223372036854775808", "7 OR 1"):
+    for deck in (0, "0", "7.0", "9223372036854775808", "7 OR 1", "7１"):
         with pytest.raises(ConfigValueError):
             parse(legacy | {"deck": deck})
     assert parse(legacy | {"deck": "7", "reading": "読み", "pos": "品詞"}).hints == ("読み", "品詞")
     assert parse(legacy | {"context": "例文"}) == parse(legacy)
     assert "context" not in parse(legacy).to_mapping()
-    with pytest.raises(ValueError):
-        Plan(Mock(), FrequencyConfig((parse(legacy),)), CONTEXT)
+    col = Mock()
+    config = FrequencyConfig((parse(legacy),))
+    with pytest.raises(ValueError, match="Нет правил"):
+        Plan(col, config, CONTEXT)
     missing_source = {key: value for key, value in legacy.items() if key != "source"}
     with pytest.raises(ConfigValueError):
         parse(missing_source)

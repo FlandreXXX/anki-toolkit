@@ -143,6 +143,14 @@ def _valid_rule_targets(
     return all(v is None or (isinstance(v, str) and v.strip() and v not in fields) for v in hints)
 
 
+def _valid_deck(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[1-9]\d{0,18}", value, re.ASCII) is not None
+        and int(value) <= 2**63 - 1
+    )
+
+
 def _rule(raw: Any) -> FrequencyRule:
     invalid = ConfigValueError(
         "Проверьте тип заметки, поля и префикс тега.", parameter=FREQUENCY_RULES
@@ -161,11 +169,7 @@ def _rule(raw: Any) -> FrequencyRule:
     if set(raw) | {"deck", "pos", "reading"} != names:
         raise invalid
     deck = raw.get("deck")
-    if deck is not None and (
-        not isinstance(deck, str)
-        or not re.fullmatch("[1-9][0-9]{0,18}", deck)
-        or int(deck) > 2**63 - 1
-    ):
+    if deck is not None and not _valid_deck(deck):
         raise invalid
     hints = raw.get("reading"), raw.get("pos")
     fields = raw["targets"]
