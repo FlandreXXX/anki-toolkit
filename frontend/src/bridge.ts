@@ -99,6 +99,7 @@ export type BatchNoteResult = {
 };
 export type Conflict = {
   id: number; category: 'ambiguous' | 'missing' | 'protected'; status: string;
+  reason?: string | null;
   source: string; overwrite: boolean;
   fields: {name: string; value: string; filled: boolean}[]; prefix: string | null; tags: string[];
   choices: {id: string; identity: Identity | null; meanings: string[]; score: number | null; preliminary: number | null}[];

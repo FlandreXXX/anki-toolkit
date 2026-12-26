@@ -105,7 +105,7 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
     from anki_toolkit.modules.frequency import Request
 
     items = []
-    if answer["status"] == "ambiguous":
+    if answer["status"] == "ambiguous" and not answer.get("conflict"):
         result = analyzer.analyze(
             Request(answer["request"], reading=answer.get("reading"), pos=answer.get("pos"))
         )
@@ -172,7 +172,15 @@ def _check_page_args(after: object, category: object) -> None:
 
 
 def _page_case(
-    plan: Plan, rule: Any, note: Any, nid: int, kind: str, status: str, data: str, choices: list
+    plan: Plan,
+    rule: Any,
+    note: Any,
+    nid: int,
+    kind: str,
+    status: str,
+    data: str,
+    choices: list,
+    reason: str | None = None,
 ) -> dict:
     projection = json.loads(data)
     return {
@@ -192,6 +200,7 @@ def _page_case(
         "choices": choices,
         "overwrite": plan.config.overwrite,
         "status": status,
+        "reason": reason,
     }
 
 
@@ -229,7 +238,10 @@ def page(
         choices = options(analyzer, answer, nid, plan.id)
         for choice in choices:
             choice["meanings"] = meanings(analyzer.view, choice["identity"] or {})
-        cases.append(_page_case(plan, rule, note, nid, kind, answer["status"], data, choices))
+        reason = answer.get("reason") if answer.get("conflict") else None
+        cases.append(
+            _page_case(plan, rule, note, nid, kind, answer["status"], data, choices, reason)
+        )
     op.check()
     if check is not None:
         check()

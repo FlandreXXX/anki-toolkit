@@ -156,7 +156,7 @@ function conflict(row: Conflict, jmdict: boolean): Case<FrequencyAction> {
   return {
     id: row.id,
     title: row.source,
-    reason: categoryReason(row),
+    reason: row.reason || categoryReason(row),
     keep: Boolean(values.length || row.tags.length),
     current: [...values.map(f => t('reviewTarget') + ' ' + f.name + ' · ' + f.value), ...row.tags.map(tag => t('tag') + ' · ' + tag)].join(' · '),
     options: row.choices.map(item => choiceOption(row, item, jmdict)),

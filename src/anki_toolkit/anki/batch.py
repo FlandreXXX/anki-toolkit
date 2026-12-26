@@ -15,7 +15,7 @@ from typing import Any, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
-from anki_toolkit.core.text import known_pos, strip_japanese_field, term_key
+from anki_toolkit.core.text import known_pos, reading_key, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.dictionaries.model import Progress
 
@@ -259,6 +259,7 @@ class BatchIdentity(TypedDict):
 class BatchAnalysisResult(TypedDict):
     status: str
     reason: NotRequired[str | None]
+    conflict: NotRequired[bool]
     normalized: NotRequired[str]
     unit: NotRequired[str]
     candidates: NotRequired[list[BatchIdentity]]
@@ -324,6 +325,24 @@ def _prefix_key(value: str) -> str:
     return unicodedata.normalize("NFC", value).lower()
 
 
+def deck_scopes(decks: list[dict[str, Any]]) -> dict[str, frozenset[str]]:
+    """Вернуть для каждой колоды её саму и всех потомков в иерархии имён Anki."""
+    names = {str(deck["id"]): deck.get("name") for deck in decks}
+    scopes: dict[str, frozenset[str]] = {}
+    for deck_id, name in names.items():
+        if not isinstance(name, str):
+            scopes[deck_id] = frozenset({deck_id})
+            continue
+        prefix = f"{name}::"
+        scopes[deck_id] = frozenset(
+            other_id
+            for other_id, other_name in names.items()
+            if other_id == deck_id
+            or (isinstance(other_name, str) and other_name.startswith(prefix))
+        )
+    return scopes
+
+
 def project(
     rule: FrequencyRule, source: str, fields: tuple[str, ...], tags: list[str], *hints: str
 ) -> Projection:
@@ -385,6 +404,31 @@ def _reading(
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _Source:
+    text: str
+    readings: tuple[str, ...] = ()
+    invalid: bool = False
+
+
+def _source(text: str) -> _Source:
+    """Разобрать исходное поле: обычный текст или целостный запрос тонального акцента."""
+    from anki_toolkit.modules.pitch_accent.reading import parse_request
+
+    if "{" not in text and "}" not in text:
+        return _Source(text)
+    try:
+        request = parse_request(text)
+    except ValueError:
+        return _Source("", invalid=True)
+    if request.mode in ("auto", "all"):
+        return _Source(term_key(request.term))
+    return _Source(
+        request.inputs[0].normalized_term,
+        tuple(item.display_reading for item in request.inputs),
+    )
+
+
 def evaluate(
     analyzer: Any, text: str, reading: str | None = None, pos: str | None = None
 ) -> BatchAnalysisResult:
@@ -432,6 +476,8 @@ class Plan:
         if not self.rules:
             raise ValueError("Нет правил для текущей коллекции.")
         self.models = {m["model"]: m for m in context["types"]}
+        self.decks = {str(deck["id"]): deck.get("name") for deck in context["decks"]}
+        self.scopes = deck_scopes(context["decks"])
         self.validate(context)
         self.counts: Counter[str] = Counter()
         self.revisions: dict[str, Any] = {}
@@ -456,6 +502,9 @@ class Plan:
     def validate(self, context: dict[str, Any]):
         if context["collection"] != self.collection:
             raise ValueError(STALE)
+        decks = {str(deck["id"]): deck.get("name") for deck in context["decks"]}
+        if decks != self.decks:
+            raise ValueError("Состав или иерархия колод изменились. Повторите сканирование.")
         for rule in self.rules.values():
             model = self.models.get(rule.model)
             if (
@@ -664,32 +713,54 @@ class Plan:
         )
         return {row[0]: dict(zip(indexes, row[1:], strict=True)) for row in rows}
 
-    def _scope(self, rule: FrequencyRule) -> tuple[str, list[int]]:
-        decks = [int(r.deck) for r in self.rules.values() if r.model == rule.model and r.deck]
-        marks = ",".join("?" for _ in decks)
-        # Одна строка на исходную колоду. Минимальный ID учитывает пересечение ровно один раз.
-        return (
-            "(SELECT DISTINCT coalesce(nullif(odid,0),did) AS home FROM cards "
-            f"WHERE nid=notes.id AND coalesce(nullif(odid,0),did) IN ({marks}))",
-            decks,
+    def _scope_sql(self, model: str) -> tuple[str, list[int], str]:
+        """SQL числа применимых правил и правила-владельца для заметки модели."""
+        rules = sorted(
+            (r for r in self.rules.values() if r.model == model and r.deck),
+            key=lambda r: int(r.deck or 0),
         )
+        conditions: list[tuple[int, str, list[int]]] = []
+        for rule in rules:
+            scope = self.scopes.get(rule.deck or "", frozenset({rule.deck or ""}))
+            marks = ",".join("?" for _ in scope)
+            condition = (
+                "EXISTS (SELECT 1 FROM cards c WHERE c.nid=notes.id "
+                f"AND coalesce(nullif(c.odid,0),c.did) IN ({marks}))"
+            )
+            conditions.append(
+                (int(rule.deck or 0), condition, [int(deck) for deck in sorted(scope)])
+            )
+        params = [param for _, _, values in conditions for param in values]
+        count = (
+            "("
+            + " + ".join(
+                f"(CASE WHEN {condition} THEN 1 ELSE 0 END)" for _, condition, _ in conditions
+            )
+            + ")"
+        )
+        owner = (
+            "CASE "
+            + " ".join(f"WHEN {condition} THEN {deck}" for deck, condition, _ in conditions)
+            + " ELSE NULL END"
+        )
+        return count, params, owner
 
     def read(self, rule: FrequencyRule, after: int, upper: int):
         fields = self.models[rule.model]["fields"]
         indices = [fields.index(f) for f in (rule.source, *rule.targets, *rule.hints)]
         columns = ",".join("field_at_index(flds,?)" for _ in indices)
         tags = "tags" if rule.prefix else "''"
-        scope, decks = self._scope(rule)
+        count, params, owner = self._scope_sql(rule.model)
         rows = self.col.db.all(
-            f"SELECT id,{tags},{columns},(SELECT count(*) FROM {scope}) FROM notes "
-            f"WHERE mid=? AND id>? AND id<=? AND (SELECT min(home) FROM {scope})=? "
+            f"SELECT id,{tags},{columns},{count} FROM notes "
+            f"WHERE mid=? AND id>? AND id<=? AND {owner}=? "
             "ORDER BY id LIMIT ?",
             *indices,
-            *decks,
+            *params,
             int(rule.model),
             after,
             upper,
-            *decks,
+            *params,
             int(rule.deck or 0),
             SIZE,
         )
@@ -699,12 +770,11 @@ class Plan:
         def bounds():
             result = {}
             for key, rule in self.rules.items():
-                scope, decks = self._scope(rule)
+                _, params, owner = self._scope_sql(rule.model)
                 result[key] = self.col.db.first(
-                    "SELECT count(*),max(id) FROM notes WHERE mid=? "
-                    f"AND (SELECT min(home) FROM {scope})=?",
+                    f"SELECT count(*),max(id) FROM notes WHERE mid=? AND {owner}=?",
                     int(rule.model),
-                    *decks,
+                    *params,
                     int(rule.deck or 0),
                 )
             return result
@@ -730,20 +800,50 @@ class Plan:
                 continue
             text = strip_japanese_field(strip(_strip_ruby_annotations(source))).strip()
             clean = [strip_japanese_field(strip(_strip_ruby_annotations(v))).strip() for v in hints]
-            reading = (
-                _reading(text, clean[0], reading_matches)
-                if rule.reading and len(text) <= 512 and "data-atk-pitch" not in hints[0]
-                else None
-            )
             pos = known_pos(clean[-1]) if rule.pos and len(clean[-1]) <= 512 else None
-            answer: BatchAnalysisResult = (
-                analyze(text, reading, pos) if len(text) <= 512 else {"status": "invalid"}
-            )
+            parsed = _source(text)
+            reading: str | None = None
+            conflict = False
+            if parsed.invalid:
+                answer: BatchAnalysisResult = {
+                    "status": "invalid",
+                    "reason": "Некорректный синтаксис тонального акцента в исходном поле.",
+                }
+                request_text = text[:512]
+            elif len(parsed.text) > 512:
+                answer = {"status": "invalid"}
+                request_text = parsed.text[:512]
+            else:
+                spelling = parsed.text
+                extra = (
+                    _reading(spelling, clean[0], reading_matches)
+                    if rule.reading and "data-atk-pitch" not in hints[0]
+                    else None
+                )
+                if extra is not None and parsed.readings:
+                    if reading_key(extra) in {reading_key(item) for item in parsed.readings}:
+                        reading = extra
+                    else:
+                        conflict = True
+                elif len(parsed.readings) == 1:
+                    reading = parsed.readings[0]
+                elif not parsed.readings:
+                    reading = extra
+                if conflict:
+                    answer = {
+                        "status": "ambiguous",
+                        "reason": "Явные чтения в исходном и дополнительном полях не совпадают.",
+                        "candidates": [],
+                        "conflict": True,
+                    }
+                else:
+                    answer = analyze(spelling, reading, pos)
+                request_text = spelling
             self.record(
                 nid,
                 rule,
                 row,
-                {**answer, "request": text[:512], "reading": reading, "pos": pos},
+                {**answer, "request": request_text, "reading": reading, "pos": pos},
                 nid in risky,
             )
 
@@ -827,15 +927,16 @@ class Plan:
             groups.setdefault(model, []).append(nid)
         for model, ids in groups.items():
             rule = self.rules[model]
-            scope, decks = self._scope(rule)
+            count, params, owner = self._scope_sql(rule.model)
             marks = ",".join("?" for _ in ids)
             existing.update(
                 self.col.db.list(
                     f"SELECT id FROM notes WHERE id IN ({marks}) AND mid=? "
-                    f"AND (SELECT CASE WHEN count(*)=1 THEN min(home) END FROM {scope})=?",
+                    f"AND {count}=1 AND {owner}=?",
                     *ids,
                     int(rule.model),
-                    *decks,
+                    *params,
+                    *params,
                     int(rule.deck or 0),
                 )
             )

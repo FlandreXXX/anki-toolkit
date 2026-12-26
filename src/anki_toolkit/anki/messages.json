@@ -1,7 +1,7 @@
 {
   "chooseDeck": {"ru":"Колода","en":"Deck","zh-Hans":"牌组"},
-  "deckHelp": {"ru":"Без подколод. Для фильтрованных карточек учитывается исходная колода. Поля общие для всех карточек заметки.","en":"Excludes subdecks. Filtered cards use their home deck. All cards of a note share its fields.","zh-Hans":"不含子牌组。筛选卡片按原牌组处理。同一笔记的所有卡片共用字段。"},
-  "ruleReading": {"ru":"Чтение или ударение (необязательно)","en":"Reading or pitch accent (optional)","zh-Hans":"读音或音调（可选）"},
+  "deckHelp": {"ru":"Колода и все её подколоды. Для фильтрованных карточек учитывается исходная колода. Поля общие для всех карточек заметки.","en":"The deck and all its subdecks. Filtered cards use their home deck. All cards of a note share its fields.","zh-Hans":"该牌组及其所有子牌组。筛选卡片按原牌组处理。同一笔记的所有卡片共用字段。"},
+  "ruleReading": {"ru":"Чтение или тональный акцент (необязательно)","en":"Reading or pitch accent (optional)","zh-Hans":"读音或音高重音（可选）"},
   "rulePos": {"ru":"Часть речи (необязательно)","en":"Part of speech (optional)","zh-Hans":"词性（可选）"},
   "batchOverlap": {"ru":"Пропущено из-за пересечения правил {count}","en":"Skipped due to overlapping rules: {count}","zh-Hans":"规则重叠，已跳过 {count}"},
   "batchGaps": {"ru":"Нет строки {absent} · Недостаточно данных {insufficient} · Нет источника {unavailable} · Не определено {unresolved}","en":"Unlisted: {absent} · Insufficient data: {insufficient} · Unavailable: {unavailable} · Unresolved: {unresolved}","zh-Hans":"未列出 {absent} · 数据不足 {insufficient} · 无来源 {unavailable} · 未确定 {unresolved}"},
@@ -117,7 +117,7 @@
   "futureNotes": {"ru":"Массовая обработка пока недоступна. Настройки можно сохранить.","en":"Bulk processing is not available yet. You can save the settings.","zh-Hans":"批量处理尚不可用。可保存设置。"},
   "staleRule": {"ru":"Проверьте колоду, тип заметки и поля.","en":"Check the deck, note type and fields.","zh-Hans":"请检查牌组、笔记类型和字段。"},
   "emptyRules": {"ru":"Выберите колоду, тип заметки и поля для частотности.","en":"Choose a deck, note type and frequency fields.","zh-Hans":"请选择牌组、笔记类型和词频字段。"},
-  "ruleHint": {"ru":"Поле с японским словом или выражением.","en":"Japanese word or expression.","zh-Hans":"包含日语单词或表达的字段。"},
+  "ruleHint": {"ru":"Поле с японским словом или выражением; допустим также синтаксис тонального акцента: {空く}, *{空く} или あく{空く}.","en":"Japanese word or expression, or pitch accent syntax: {空く}, *{空く}, or あく{空く}.","zh-Hans":"包含日语单词或表达；也支持音高重音语法：{空く}、*{空く} 或 あく{空く}。"},
   "saveRuleHint": {"ru":"Выберите поля или задайте префикс тега без пробелов.","en":"Select fields or enter a tag prefix without spaces.","zh-Hans":"请选择字段或输入不含空格的标签前缀。"},
   "about": {"ru":"О дополнении","en":"About","zh-Hans":"关于插件"},
   "aboutIntro": {"ru":"Сведения о продукте и окружении.","en":"Product and environment details.","zh-Hans":"产品及运行环境信息。"},

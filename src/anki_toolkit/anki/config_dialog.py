@@ -279,12 +279,18 @@ def _note_types(*, discover: bool = True) -> dict[str, Any]:
         for d in col.decks.all_names_and_ids(include_filtered=False)
     }
     if discover:
+        direct: dict[str, set[str]] = {}
         for deck, mid in col.db.all(
             "SELECT DISTINCT coalesce(nullif(c.odid,0),c.did), n.mid "
             "FROM cards c JOIN notes n ON n.id=c.nid"
         ):
             if str(deck) in decks:
-                decks[str(deck)]["models"].append(str(mid))
+                direct.setdefault(str(deck), set()).add(str(mid))
+        scopes = batch.deck_scopes(list(decks.values()))
+        for deck_id, item in decks.items():
+            item["models"] = sorted(
+                {model for member in scopes[deck_id] for model in direct.get(member, ())}
+            )
     return {"collection": collection, "types": types, "decks": list(decks.values())}
 
 
@@ -729,7 +735,7 @@ class ConfigDialog(_qt.QDialog):
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
-            if item[0] == "fill" and self.pending_fill == rid:
+            if item[0] in {"fill", "scan"} and self.pending_fill == rid:
                 self.pending_fill = None
                 failed: Future[Any] = Future()
                 failed.set_exception(
@@ -772,7 +778,7 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
-            if group == "fill":
+            if group in {"fill", "scan"}:
                 if self.pending_fill == rid:
                     self.pending_fill = None
                 self._unblock_windows()
@@ -848,6 +854,8 @@ class ConfigDialog(_qt.QDialog):
             self._unblock_windows()
             return
         self.pending_fill = None
+        if self.jobs[rid][0] == "scan":
+            self._unblock_windows()
         try:
             run()
         except Exception as error:
@@ -909,16 +917,18 @@ class ConfigDialog(_qt.QDialog):
                 uses_collection=group in {"fill", "noteTypes"},
             )
 
-        if group != "fill":
+        if group not in {"fill", "scan"}:
             run()
             return
-        # Запись монопольна: незавершённые правки открытых редакторов ложатся
-        # в коллекцию раньше неё, а ввод в другие окна закрыт до конца задания.
+        # Перед записью и новым сканированием незавершённые правки открытых редакторов
+        # ложатся в коллекцию раньше чтения, а ввод в другие окна закрыт на это время.
         self._block_windows()
         editors = [editor for editor in self._note_editors() if self._editor_has_note(editor)]
         if editors:
             self._submit_fill(rid, editors, run, cancelled, trace)
         else:
+            if group == "scan":
+                self._unblock_windows()
             run()
 
     def _reload_note_editors(self) -> None:
@@ -950,7 +960,7 @@ class ConfigDialog(_qt.QDialog):
                 if not self.alive or (job[0] == "scan" and task.exception()):
                     self._forget()
         finally:
-            if job and job[0] == "fill":
+            if job and job[0] in {"fill", "scan"}:
                 self._unblock_windows()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:

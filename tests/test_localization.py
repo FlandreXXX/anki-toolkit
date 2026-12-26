@@ -81,7 +81,13 @@ def test_review_english_wording_is_consistent() -> None:
     }
     for key, text in expected.items():
         assert label(key, "en") == text
-    assert "Без подколод" in label("deckHelp", "ru")
+    assert label("deckHelp", "ru") == (
+        "Колода и все её подколоды. Для фильтрованных карточек учитывается исходная колода. "
+        "Поля общие для всех карточек заметки."
+    )
+    assert label("ruleReading", "ru") == "Чтение или тональный акцент (необязательно)"
+    assert label("ruleReading", "en") == "Reading or pitch accent (optional)"
+    assert label("ruleReading", "zh-Hans") == "读音或音高重音（可选）"
 
 
 def test_undo_failure_message_does_not_promise_single_step() -> None:
