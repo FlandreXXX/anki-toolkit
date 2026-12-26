@@ -227,11 +227,14 @@ def _sudachi_pos(levels: tuple[str, ...]) -> str:
     return "-".join(part for part in levels if part != "*")
 
 
+_COMMON_NOUN = "名詞-普通名詞"
+
+
 def _pos_matches(candidate: str | None, requested: str) -> bool:
     if requested in {"他動詞", "自動詞"}:
         requested = "動詞"
     elif requested == "の形容詞":
-        requested = "名詞-普通名詞"
+        requested = _COMMON_NOUN
     elif requested == "サ変":
         return candidate in {"名詞-普通名詞-サ変可能", "名詞-普通名詞-サ変形状詞可能"}
     elif (
@@ -373,10 +376,10 @@ def _lexical_tags(view: FrequencySnapshot, identity: Identity) -> set[str]:
 
 _TRANSITIVITY = {"他動詞": "vt", "自動詞": "vi"}
 _LEXICAL_HINTS = {
-    "サ変": ("vs", ("名詞-普通名詞", "副詞")),
+    "サ変": ("vs", (_COMMON_NOUN, "副詞")),
     "形状詞": ("adj-na", ("名詞-普通名詞-一般",)),
     "の形容詞": ("adj-no", ("形状詞",)),
-    "副詞": ("adv", ("名詞-普通名詞",)),
+    "副詞": ("adv", (_COMMON_NOUN,)),
     "名詞": ("n", ("代名詞", "形状詞")),
 }
 

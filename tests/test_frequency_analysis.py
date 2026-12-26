@@ -1633,7 +1633,8 @@ def test_transitivity_restricts_only_documented_readings(tmp_path, monkeypatch):
         assert analyzer.analyze(Request("空く", pos="глагол")).status == "ambiguous"
         for pos, reading in (("自動詞", "あく"), ("transitive verb", "すく")):
             result = analyzer.analyze(Request("空く", pos=pos))
-            assert result.identity and result.identity.reading == reading
+            assert result.identity is not None
+            assert result.identity.reading == reading
             assert result.preliminary is not None
 
 
@@ -1664,11 +1665,16 @@ def test_compatible_noun_categories_and_whole_compounds(tmp_path, monkeypatch):
         assert analyzer.analyze(Request("孤独", pos="na-adjective")).score is not None
         assert analyzer.analyze(Request("孤独", pos="глагол")).score is None
         result = analyzer.analyze(Request("主人公", pos="名詞"))
-        assert result.unit == "word" and result.identity and result.identity.lemma == "主人公"
-        assert result.preliminary is not None and result.reference == "tatoeba-sudachi-a"
+        assert result.unit == "word"
+        assert result.identity is not None
+        assert result.identity.lemma == "主人公"
+        assert result.preliminary is not None
+        assert result.reference == "tatoeba-sudachi-a"
         missing = analyzer.analyze(Request("有刺鉄線", pos="名詞"))
-        assert missing.unit == "word" and missing.status == "not_listed"
-        assert missing.preliminary is None and missing.score is None
+        assert missing.unit == "word"
+        assert missing.status == "not_listed"
+        assert missing.preliminary is None
+        assert missing.score is None
 
 
 def test_exact_noun_survives_verb_segmentation(tmp_path, monkeypatch):
@@ -1678,5 +1684,6 @@ def test_exact_noun_survives_verb_segmentation(tmp_path, monkeypatch):
     service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
     with service.frequency_snapshot() as view:
         result = Analyzer(view).analyze(Request("行い", pos="существительное"))
-        assert result.identity and result.identity.lemma == "行い"
+        assert result.identity is not None
+        assert result.identity.lemma == "行い"
         assert result.preliminary is not None
