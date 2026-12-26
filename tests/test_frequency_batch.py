@@ -12,8 +12,9 @@ from unittest.mock import Mock
 import pytest
 
 from anki_toolkit.anki import resolution
-from anki_toolkit.anki.batch import SIZE, Plan, decide, evaluate, has_value, project
+from anki_toolkit.anki.batch import SIZE, STALE, Plan, decide, evaluate, has_value, project
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
+from anki_toolkit.core.text import known_pos
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.modules.frequency import Identity, Result
 
@@ -1040,3 +1041,96 @@ def test_preliminary_uses_regular_protection(plan, old, overwrite, outcome):
     plan.record(500, rule, project(rule, "乗り換える", (old,), []), dict(answer))
     assert plan.page(499)["rows"][0]["outcome"] == outcome
     assert plan.counts["review"] == int(outcome == "protected")
+
+
+def test_scan_reports_stale_when_note_moves_between_rule_passes(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "anki.utils",
+        SimpleNamespace(strip_html=lambda value: re.sub("<[^>]+>", "", value)),
+    )
+    rule7 = replace(RULE, targets=("A",), prefix=None)
+    rule8 = replace(rule7, deck="8")
+    context = {
+        "collection": "demo",
+        "decks": [{"id": "7"}, {"id": "8"}],
+        "types": [dict(model="1", name=rule7.name, schema="schema", fields=["原文", "A", "B"])],
+    }
+    connection = sqlite3.connect(":memory:")
+    connection.create_function("field_at_index", 2, lambda value, index: value.split("|")[index])
+    connection.executescript(
+        """
+        CREATE TABLE notes(id INTEGER PRIMARY KEY,mid INT,flds TEXT);
+        CREATE TABLE cards(nid INT,did INT,odid INT,ord INT);
+        INSERT INTO notes VALUES(1,1,'猫||');
+        INSERT INTO notes VALUES(2,1,'犬||');
+        INSERT INTO cards VALUES(1,7,0,0);
+        INSERT INTO cards VALUES(2,8,0,0);
+        """
+    )
+    col = Mock()
+    col.db.all.side_effect = lambda query, *args: connection.execute(query, args).fetchall()
+    col.db.first.side_effect = lambda query, *args: connection.execute(query, args).fetchone()
+    col.db.list.side_effect = lambda query, *args: [
+        row[0] for row in connection.execute(query, args)
+    ]
+    col.models.get.return_value = {"type": 0, "tmpls": [{"ord": 0, "qfmt": "{{原文}}"}]}
+    analyzer = Mock()
+    analyzer.analyze.return_value = Result(Mock(), "猫", "word", (), {}, "not_listed", "")
+    plan = Plan(col, FrequencyConfig((rule7, rule8)), context)
+    calls = 0
+
+    def run(function, *args):
+        nonlocal calls
+        result = function(*args)
+        calls += 1
+        if calls == 2:
+            connection.execute("UPDATE cards SET did=8 WHERE nid=1")
+        return result
+
+    try:
+        with pytest.raises(ValueError, match=STALE):
+            plan.scan(analyzer, Operation(), run)
+    finally:
+        plan.close()
+        connection.close()
+
+
+def test_long_source_skips_reading_hint(plan):
+    rule = replace(RULE, reading="読み")
+    analyze = Mock(return_value={"status": "not_listed"})
+    reading_matches = Mock(side_effect=AssertionError("Длинный источник не должен разбираться."))
+    plan._scan_rows(
+        rule,
+        [(500, "", "猫" * 30000, "", "", "ねこ{犬}", 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+        reading_matches,
+    )
+    reading_matches.assert_not_called()
+    analyze.assert_not_called()
+    assert plan.page(499)["rows"][0]["outcome"] == "invalid"
+
+
+def test_unrecognized_pos_hint_is_ignored(plan):
+    rule = replace(RULE, pos="品詞")
+    analyze = Mock(return_value={"status": "not_listed"})
+    plan._scan_rows(
+        rule,
+        [(500, "", "空く", "", "", "名詞-ошибка", 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+    )
+    analyze.assert_called_once_with("空く", None, None)
+
+
+def test_known_pos_accepts_only_known_prefixes():
+    assert known_pos("名詞-普通名詞-一般") == "名詞-普通名詞-一般"
+    assert known_pos("形容動詞-一般") == "形状詞-一般"
+    assert known_pos("phrase") == "連語"
+    assert known_pos("名詞-ошибка") is None
+    assert known_pos("名詞-普通名詞-一般-лишнее") is None

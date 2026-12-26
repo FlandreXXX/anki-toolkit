@@ -291,7 +291,7 @@ def _note_types(*, discover: bool = True) -> dict[str, Any]:
 def _validate_rules(old: Config, new: Config) -> None:
     if old.frequency.rules == new.frequency.rules:
         return
-    context = _note_types()
+    context = _note_types(discover=False)
     scope = context["collection"]
     if [r for r in old.frequency.rules if r.collection != scope] != [
         r for r in new.frequency.rules if r.collection != scope
@@ -306,7 +306,7 @@ def _validate_rules(old: Config, new: Config) -> None:
             not model
             or rule.name != model["name"]
             or rule.schema != model["schema"]
-            or not any(d["id"] == rule.deck and rule.model in d["models"] for d in context["decks"])
+            or not any(d["id"] == rule.deck for d in context["decks"])
             or not {rule.source, *rule.hints, *rule.targets} <= set(model["fields"])
         ):
             raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
@@ -348,12 +348,7 @@ class ConfigDialog(_qt.QDialog):
         self.web.set_bridge_command(self._bridge, self)
         prefix = f"/_addons/{quote(addon, safe='')}/{quote(asset_dir)}"
         css, script = _ASSET_NAMES
-        theme = "dark" if _theme.theme_manager.night_mode else "light"
-        color = _qt.QColor("#1b1b20" if theme == "dark" else "#ffffff")
-        palette = self.palette()
-        palette.setColor(_qt.QPalette.ColorRole.Window, color)
-        self.setPalette(palette)
-        self.web.page().setBackgroundColor(color)
+        theme = self._apply_theme()
         self.web.stdHtml(
             '<div id="app"></div>',
             head=(
@@ -369,7 +364,17 @@ class ConfigDialog(_qt.QDialog):
 
         _aqt.gui_hooks.theme_did_change.append(self._theme_changed)
 
+    def _apply_theme(self) -> str:
+        theme = "dark" if _theme.theme_manager.night_mode else "light"
+        color = _qt.QColor("#1b1b20" if theme == "dark" else "#ffffff")
+        palette = self.palette()
+        palette.setColor(_qt.QPalette.ColorRole.Window, color)
+        self.setPalette(palette)
+        self.web.page().setBackgroundColor(color)
+        return theme
+
     def _theme_changed(self) -> None:
+        self._apply_theme()
         self._send("theme", bool(_theme.theme_manager.night_mode))
 
     def reject(self) -> None:
@@ -458,6 +463,9 @@ class ConfigDialog(_qt.QDialog):
                 return self._batch(rid, action, args)
             if action in _BACKGROUND:
                 self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
+                return None
+            if action == "noteTypes":
+                self._start(rid, "noteTypes", lambda op: _note_types())
                 return None
             if action == "import":
                 if self._busy("mutation"):
@@ -612,7 +620,7 @@ class ConfigDialog(_qt.QDialog):
             raise ValueError(_WAIT)
         if action == "scan" and not args:
             self._forget()
-            plan = batch.Plan(_aqt.mw.col, self.config.frequency, _note_types())
+            plan = batch.Plan(_aqt.mw.col, self.config.frequency, _note_types(discover=False))
             self.plan = plan
             self._start(rid, "scan", lambda op: self._scan(plan, op))
             return None
@@ -898,7 +906,7 @@ class ConfigDialog(_qt.QDialog):
             taskman.run_in_background(
                 partial(copy_context().run, work),
                 partial(self._finish, rid, cancelled, trace),
-                uses_collection=group == "fill",
+                uses_collection=group in {"fill", "noteTypes"},
             )
 
         if group != "fill":

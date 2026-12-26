@@ -141,6 +141,13 @@ def test_native_language_and_theme_lifetime(
     script = dialog.web.eval.call_args.args[0]
     assert "anki-toolkit:theme" in script
     assert "detail:true" in script
+    module._theme.theme_manager.night_mode = False
+    hooks.theme_did_change[0]()
+    script = dialog.web.eval.call_args.args[0]
+    assert "detail:false" in script
+    assert module._qt.QColor.call_args_list[-1].args == ("#ffffff",)
+    assert dialog.web.page().setBackgroundColor.call_count == 3
+    assert dialog.setPalette.call_count == 3
     result = dialog._bridge('anki-toolkit:{"id":1,"action":"import","args":{}}')
     assert result == {"ok": True, "value": None}
     picker.getOpenFileName.assert_called_once_with(
@@ -697,6 +704,64 @@ def test_note_types_and_rule_validation_use_the_active_collection(
     with pytest.raises(ValueError, match="Тип заметки или его поля изменились"):
         module._validate_rules(old, saved)
     module._validate_rules(saved, old)
+
+
+def test_rule_validation_accepts_deck_without_current_cards(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    model = {
+        "id": 10,
+        "name": "Японский",
+        "flds": [{"id": 101, "name": "Слово"}, {"id": 102, "name": "Частотность"}],
+    }
+    mw = SimpleNamespace(
+        col=SimpleNamespace(
+            crt=123,
+            models=SimpleNamespace(all=lambda: [model]),
+            decks=SimpleNamespace(
+                all_names_and_ids=lambda **kw: [SimpleNamespace(id=7, name="日本語")]
+            ),
+            db=SimpleNamespace(all=lambda *_: []),
+        ),
+        pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
+    )
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    context = module._note_types()
+    assert context["decks"] == [{"id": "7", "name": "日本語", "models": []}]
+    saved = module.Config.from_mapping(
+        {
+            "frequency": {
+                "rules": [
+                    {
+                        "collection": context["collection"],
+                        "deck": "7",
+                        "model": "10",
+                        "name": "Японский",
+                        "schema": context["types"][0]["schema"],
+                        "source": "Слово",
+                        "targets": ["Частотность"],
+                        "prefix": None,
+                    }
+                ]
+            }
+        }
+    )
+    module._validate_rules(default_config(), saved)
+
+
+def test_note_types_dispatch_runs_in_background(dialog_module) -> None:
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.alive = True
+    dialog.last_id = 0
+    dialog.jobs = {}
+    started: dict[str, Any] = {}
+    dialog._start = lambda rid, group, execute: started.update(
+        rid=rid, group=group, execute=execute
+    )
+    assert dialog._dispatch('anki-toolkit:{"id":1,"action":"noteTypes","args":{}}') is None
+    assert started["rid"] == 1
+    assert started["group"] == "noteTypes"
 
 
 def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):

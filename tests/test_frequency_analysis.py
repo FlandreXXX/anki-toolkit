@@ -807,6 +807,34 @@ def test_phrases(tmp_path: Path):
         assert new.preliminary is None
 
 
+def test_candidate_uses_tatoeba_fallback_for_matching_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text(
+        "1\tjpn\t犬と猫がいる。\n2\tjpn\t犬が好き。\n",
+        encoding="utf8",
+    )
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        result = analyzer.analyze(Request("犬"))
+        assert result.status == "ambiguous"
+        target = next(
+            candidate
+            for candidate in result.candidates
+            if candidate.reading == "いぬ" and candidate.pos == "名詞-普通名詞-一般"
+        )
+        selected = analyzer.candidate(result, target)
+        assert selected.status == "preliminary"
+        assert selected.reference == "tatoeba-sudachi-a"
+        assert selected.preliminary is not None
+        other = next(candidate for candidate in result.candidates if candidate.reading == "けん")
+        assert analyzer.candidate(result, other).preliminary is None
+
+
 def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch):
     args = ["--data-dir", str(tmp_path / "data")]
     assert main(["frequency", " ", "--json", *args]) == 5

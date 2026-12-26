@@ -2509,6 +2509,23 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     expect(page.locator("[data-fill]")).to_be_disabled()
 
 
+def test_frequency_rule_stays_usable_without_cards_of_its_type(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.deck_models = {"7": ["2"], "8": ["1"]}
+    transport.config = _batch_rule_config()
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    card = page.locator("main section article").first
+    expect(card).not_to_contain_text("Проверьте колоду, тип заметки и поля.")
+    expect(page.locator("[data-scan]")).to_be_enabled()
+    card.get_by_role("button", name="Изменить").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog.locator("select").nth(1)).to_have_value("1")
+
+
 def _batch_rule_config() -> Config:
     return Config.from_mapping(
         {

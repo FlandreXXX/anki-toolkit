@@ -877,7 +877,7 @@ class Analyzer:
         if records:
             return _personal(result, records)
         head = self._parts(result.normalized)[0]
-        return _word(self.view, self, result, head, identity)
+        return self._word_fallback(_word(self.view, self, result, head, identity), head)
 
     def _candidate_records(self, result: Result, identity: Identity) -> list[tuple[Identity, int]]:
         matches: list[tuple[Identity, int]] = []
@@ -986,7 +986,9 @@ class Analyzer:
             raise DictionaryError(
                 ErrorKind.INVALID_INPUT, "Чтение, часть речи и подтип применимы к словам."
             )
-        if personal := self._personal_records(result.unit, key, automatic=automatic):
+        if personal := self._personal_records(
+            result.unit, key, automatic=automatic, request=request
+        ):
             return _personal(result, personal)
         if not parts or self._punctuated(parts):
             return result
@@ -999,11 +1001,15 @@ class Analyzer:
         return any(m.part_of_speech()[0] in {"補助記号", "空白", "記号"} for m in parts)
 
     def _personal_records(
-        self, unit: str, key: str, *, automatic: bool
+        self, unit: str, key: str, *, automatic: bool, request: Request
     ) -> list[tuple[Identity, int]]:
         records = list(self.personal.get((unit, key), ()))
         if automatic and unit == "expression":
-            records.extend(self.personal.get(("word", key), ()))
+            records.extend(
+                item
+                for item in self.personal.get(("word", key), ())
+                if _request_matches_identity(item[0], request)
+            )
         return records
 
     def _override(self, result: Result, lemma: str) -> Result:

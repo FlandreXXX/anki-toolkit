@@ -72,7 +72,8 @@
   let tag = $state(false);
   let prefix = $state('');
   const currentDeck = $derived(context?.decks.find(item => item.id === deck));
-  const types = $derived(context?.types.filter(item => currentDeck?.models.includes(item.model)) ?? []);
+  const types = $derived(context?.types.filter(item => currentDeck?.models.includes(item.model)
+    || (editing && item.model === model)) ?? []);
   const selected = $derived(types.find(item => item.model === model));
   const rules = $derived(config.frequency.rules);
   const local = $derived(rules.filter(rule => rule.collection === context?.collection));
@@ -82,7 +83,7 @@
   const outdated = (rule: Rule) => !context?.types.some(item => item.model === rule.model
     && item.schema === rule.schema && item.name === rule.name);
   const stale = (rule: Rule) => outdated(rule)
-    || !context?.decks.some(d => d.id === rule.deck && d.models.includes(rule.model));
+    || !context?.decks.some(d => d.id === rule.deck);
   const blocked = $derived(!ready || busy || dirty || !local.length || local.some(stale));
   const available = (id: string) => !rules.some((rule, i) => i !== index
     && rule.collection === context?.collection && rule.deck === deck && rule.model === id);

@@ -732,7 +732,7 @@ class Plan:
             clean = [strip_japanese_field(strip(_strip_ruby_annotations(v))).strip() for v in hints]
             reading = (
                 _reading(text, clean[0], reading_matches)
-                if rule.reading and "data-atk-pitch" not in hints[0]
+                if rule.reading and len(text) <= 512 and "data-atk-pitch" not in hints[0]
                 else None
             )
             pos = known_pos(clean[-1]) if rule.pos and len(clean[-1]) <= 512 else None
@@ -781,6 +781,8 @@ class Plan:
         answer: dict[str, Any],
         risky: bool = False,
     ):
+        if self.db.execute("SELECT 1 FROM notes WHERE id=?", (nid,)).fetchone():
+            raise ValueError(STALE)
         status = answer["status"]
         changes = replacements = 0
         if answer.get("score") is not None:

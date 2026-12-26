@@ -69,6 +69,7 @@ class Transport:
         self.config = default_config()
         self.model = UiModel(directory)
         self.inputs = inputs
+        self.deck_models = {"7": ["1", "2"], "8": ["1"]}
         self.input_hashes: dict[str, str] = {}
         self.origins: dict[str, str] = {}
         if not inputs.get("empty", False):
@@ -135,8 +136,8 @@ class Transport:
                     value = {
                         "collection": "test",
                         "decks": [
-                            {"id": "7", "name": "日本語", "models": ["1", "2"]},
-                            {"id": "8", "name": "日本語::語彙", "models": ["1"]},
+                            {"id": "7", "name": "日本語", "models": self.deck_models["7"]},
+                            {"id": "8", "name": "日本語::語彙", "models": self.deck_models["8"]},
                         ],
                         "types": [
                             {

@@ -198,12 +198,71 @@ _pos_alias("記号", "記號", "符号", "记号", "symbol", "sign", "симво
 _pos_alias("空白", "whitespace", "space", "blank", "пробел", "空格")
 _pos_alias("連語", "phrase", "collocation", "словосочетание", "词组")
 
+_POS_LABELS = (
+    "代名詞",
+    "副詞",
+    "助動詞",
+    "助詞-係助詞",
+    "助詞-副助詞",
+    "助詞-接続助詞",
+    "助詞-格助詞",
+    "助詞-準体助詞",
+    "助詞-終助詞",
+    "動詞-一般",
+    "動詞-非自立可能",
+    "名詞-助動詞語幹",
+    "名詞-固有名詞-一般",
+    "名詞-固有名詞-人名-一般",
+    "名詞-固有名詞-人名-名",
+    "名詞-固有名詞-人名-姓",
+    "名詞-固有名詞-地名-一般",
+    "名詞-固有名詞-地名-国",
+    "名詞-数詞",
+    "名詞-普通名詞-サ変可能",
+    "名詞-普通名詞-サ変形状詞可能",
+    "名詞-普通名詞-一般",
+    "名詞-普通名詞-副詞可能",
+    "名詞-普通名詞-助数詞可能",
+    "名詞-普通名詞-形状詞可能",
+    "形容詞-一般",
+    "形容詞-非自立可能",
+    "形状詞-タリ",
+    "形状詞-一般",
+    "形状詞-助動詞語幹",
+    "感動詞-フィラー",
+    "感動詞-一般",
+    "接尾辞-動詞的",
+    "接尾辞-名詞的-サ変可能",
+    "接尾辞-名詞的-一般",
+    "接尾辞-名詞的-副詞可能",
+    "接尾辞-名詞的-助数詞",
+    "接尾辞-形容詞的",
+    "接尾辞-形状詞的",
+    "接続詞",
+    "接頭辞",
+    "空白",
+    "補助記号-一般",
+    "補助記号-句点",
+    "補助記号-括弧閉",
+    "補助記号-括弧開",
+    "補助記号-読点",
+    "補助記号-AA-一般",
+    "補助記号-AA-顔文字",
+    "記号-一般",
+    "記号-文字",
+    "連体詞",
+)
+_KNOWN_POS = frozenset(_POS_ALIASES.values()) | frozenset(
+    "-".join(parts[:length])
+    for label in _POS_LABELS
+    for parts in (label.split("-"),)
+    for length in range(1, len(parts) + 1)
+)
+
 
 def known_pos(value: str) -> str | None:
     normalized = normalize_pos(value)
-    if normalized and normalized.partition("-")[0] in _POS_ALIASES.values():
-        return normalized
-    return None
+    return normalized if normalized in _KNOWN_POS else None
 
 
 def normalize_pos(value: str | None) -> str | None:
