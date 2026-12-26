@@ -32,6 +32,8 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
             self.setWindowTitle = Mock()
             self.setMinimumSize = Mock()
             self.resize = Mock()
+            self.palette = Mock()
+            self.setPalette = Mock()
 
         def done(self, result: int) -> None:
             self.result = result
@@ -39,6 +41,8 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         def parentWidget(self) -> Any:
             return getattr(self, "parent", None)
 
+    monkeypatch.setattr(qt, "QPalette", Mock(), raising=False)
+    monkeypatch.setattr(qt, "QColor", Mock(), raising=False)
     monkeypatch.setattr(qt, "QDialog", Dialog, raising=False)
     spec = spec_from_file_location(
         "anki_toolkit.anki.config_dialog",
@@ -129,12 +133,21 @@ def test_native_language_and_theme_lifetime(
     monkeypatch.setattr(module._qt, "QFileDialog", picker, raising=False)
     dialog = module.ConfigDialog("addon", "assets", tmp_path, default_config(), lambda: False)
     head = dialog.web.stdHtml.call_args.kwargs["head"]
+    assert 'dataset.theme="dark"' in head
+    dialog.web.page().setBackgroundColor.assert_called_once()
     assert 'name="anki-toolkit-locale" content="zh-Hans"' in head
     assert hooks.theme_did_change == [dialog._theme_changed]
     hooks.theme_did_change[0]()
     script = dialog.web.eval.call_args.args[0]
     assert "anki-toolkit:theme" in script
     assert "detail:true" in script
+    module._theme.theme_manager.night_mode = False
+    hooks.theme_did_change[0]()
+    script = dialog.web.eval.call_args.args[0]
+    assert "detail:false" in script
+    assert module._qt.QColor.call_args_list[-1].args == ("#ffffff",)
+    assert dialog.web.page().setBackgroundColor.call_count == 3
+    assert dialog.setPalette.call_count == 3
     result = dialog._bridge('anki-toolkit:{"id":1,"action":"import","args":{}}')
     assert result == {"ok": True, "value": None}
     picker.getOpenFileName.assert_called_once_with(
@@ -645,7 +658,14 @@ def test_note_types_and_rule_validation_use_the_active_collection(
         ],
     }
     mw = SimpleNamespace(
-        col=SimpleNamespace(crt=123, models=SimpleNamespace(all=lambda: [model])),
+        col=SimpleNamespace(
+            crt=123,
+            models=SimpleNamespace(all=lambda: [model]),
+            decks=SimpleNamespace(
+                all_names_and_ids=lambda **kw: [SimpleNamespace(id=7, name="日本語")]
+            ),
+            db=SimpleNamespace(all=lambda *_: [(7, 10)]),
+        ),
         pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
     )
     monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
@@ -657,6 +677,7 @@ def test_note_types_and_rule_validation_use_the_active_collection(
     scope = context["collection"]
     raw = {
         "collection": scope,
+        "deck": "7",
         "model": "10",
         "name": "Японский",
         "schema": note_type["schema"],
@@ -685,6 +706,64 @@ def test_note_types_and_rule_validation_use_the_active_collection(
     module._validate_rules(saved, old)
 
 
+def test_rule_validation_accepts_deck_without_current_cards(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    model = {
+        "id": 10,
+        "name": "Японский",
+        "flds": [{"id": 101, "name": "Слово"}, {"id": 102, "name": "Частотность"}],
+    }
+    mw = SimpleNamespace(
+        col=SimpleNamespace(
+            crt=123,
+            models=SimpleNamespace(all=lambda: [model]),
+            decks=SimpleNamespace(
+                all_names_and_ids=lambda **kw: [SimpleNamespace(id=7, name="日本語")]
+            ),
+            db=SimpleNamespace(all=lambda *_: []),
+        ),
+        pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
+    )
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    context = module._note_types()
+    assert context["decks"] == [{"id": "7", "name": "日本語", "models": []}]
+    saved = module.Config.from_mapping(
+        {
+            "frequency": {
+                "rules": [
+                    {
+                        "collection": context["collection"],
+                        "deck": "7",
+                        "model": "10",
+                        "name": "Японский",
+                        "schema": context["types"][0]["schema"],
+                        "source": "Слово",
+                        "targets": ["Частотность"],
+                        "prefix": None,
+                    }
+                ]
+            }
+        }
+    )
+    module._validate_rules(default_config(), saved)
+
+
+def test_note_types_dispatch_runs_in_background(dialog_module) -> None:
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.alive = True
+    dialog.last_id = 0
+    dialog.jobs = {}
+    started: dict[str, Any] = {}
+    dialog._start = lambda rid, group, execute: started.update(
+        rid=rid, group=group, execute=execute
+    )
+    assert dialog._dispatch('anki-toolkit:{"id":1,"action":"noteTypes","args":{}}') is None
+    assert started["rid"] == 1
+    assert started["group"] == "noteTypes"
+
+
 def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     from contextlib import nullcontext
 
@@ -704,6 +783,8 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     mw = Mock()
     monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
     mw.col.crt = 1
+    mw.col.decks.all_names_and_ids.return_value = [SimpleNamespace(id=7, name="日本語")]
+    mw.col.db.all.return_value = [(7, 1)]
     model = dict(
         id=1, name="Тест", type=0, req=[[0, "any", [0]]], flds=[dict(name="表"), dict(name="裏")]
     )
@@ -712,6 +793,7 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     context = module._note_types()
     rule = dict(
         collection=context["collection"],
+        deck="7",
         model="1",
         name="Тест",
         schema=context["types"][0]["schema"],
@@ -722,9 +804,13 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     dialog.config = module.Config.from_mapping({"frequency": {"rules": [rule]}})
     mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
     mw.col.db.first.return_value = (2, 2)
-    rows = [(1, "", "学校", ""), (2, "", "学校", "0")]
+    rows = [(1, "", "学校", "", 1), (2, "", "学校", "0", 1)]
 
     def db_all(query, *_args):
+        if "SELECT DISTINCT coalesce" in query and "JOIN notes" in query:
+            return [(7, 1)]
+        if "WHERE mid=?" in query:
+            return rows
         if "FROM cards" in query:
             return [(1, 0), (2, 0)]
         if "FROM notes WHERE id IN" in query:
@@ -796,7 +882,7 @@ def test_batch_review_modes_and_dispatch(dialog_module, monkeypatch):
         with pytest.raises(ValueError):
             dialog._batch(1, action, args)
     dialog._batch(2, "reviewPage", {"id": "plan", "after": 0, "category": "ambiguous"})
-    assert dialog._start.call_args.args[:2] == (2, "fill")
+    assert dialog._start.call_args.args[:2] == (2, "reviewPage")
     dialog._start.reset_mock()
     scheduled = []
     monkeypatch.setattr(
@@ -825,7 +911,7 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     dialog = object.__new__(module.ConfigDialog)
     plan = Mock()
     plan.generations = {"dict": "1"}
-    plan.revisions = {"bccwj": ("1", "2")}
+    plan.revisions = {"bccwj": ("1", "2"), "sudachi": module.morphology.VERSIONS}
     dialog.plan = plan
     dialog.model = SimpleNamespace(service=Mock())
     dialog.locale = "ru"
@@ -835,7 +921,7 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     dialog._check_plan = check
     dialog._sources_current = sources
     view = SimpleNamespace(generations=lambda: {"dict": "1"})
-    analyzer = SimpleNamespace(view=view, revisions={"bccwj": ("1", "2")})
+    view.revisions = lambda: {"bccwj": ("1", "2")}
     op = Operation()
     calls = []
 
@@ -854,7 +940,8 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
         "apply",
         apply,
     )
-    monkeypatch.setattr(module.morphology, "series", lambda *_: nullcontext(analyzer))
+    monkeypatch.setattr(module.morphology, "installed", lambda: True)
+    dialog.model.service.frequency_snapshot.return_value = nullcontext(view)
     assert dialog._review(plan, {"id": "plan", "after": 0, "category": "ambiguous"}, op) == {
         "cases": []
     }
@@ -863,7 +950,7 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     name, args = calls[0]
     assert name == "page"
     assert args[0] is plan
-    assert args[1] is analyzer
+    assert args[1] is view
     assert args[2:] == (0, "ambiguous", op)
     check.reset_mock()
     sources.reset_mock()
@@ -876,19 +963,13 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     name, args = calls[1]
     assert name == "apply"
     assert args[0] is plan
-    assert args[1] is analyzer
-    assert args[2] == []
-    assert callable(args[4])
+    assert args[1] == []
+    assert callable(args[3])
     for broken in (
-        SimpleNamespace(
-            view=SimpleNamespace(generations=lambda: {"dict": "other"}),
-            revisions=analyzer.revisions,
-        ),
-        SimpleNamespace(view=view, revisions={"bccwj": ("1", "other")}),
+        SimpleNamespace(generations=lambda: {"dict": "other"}, revisions=view.revisions),
+        SimpleNamespace(generations=view.generations, revisions=lambda: {"bccwj": ("1", "other")}),
     ):
-        monkeypatch.setattr(
-            module.morphology, "series", lambda *_args, value=broken: nullcontext(value)
-        )
+        dialog.model.service.frequency_snapshot.return_value = nullcontext(broken)
         with pytest.raises(ValueError, match="Данные изменились"):
             dialog._review(plan, {"id": "plan", "after": 0, "category": ""}, op)
 
@@ -1463,3 +1544,277 @@ def test_legacy_edit_current_saves_before_write_and_unblocks(dialog_module, monk
     dialog._finish_job(24, done)
     assert legacy.enabled
     assert not dialog.blocked_windows
+
+
+def _scan_dialog(module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.alive = True
+    dialog.window_id = "window"
+    dialog.locale = "ru"
+    dialog.plan = None
+    dialog.jobs = {}
+    dialog.import_confirmation = None
+    dialog.blocked_windows = []
+    dialog.pending_fill = None
+    dialog._send = Mock()
+    taskman = SimpleNamespace(run_in_background=Mock())
+    monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
+    return dialog, taskman
+
+
+def test_note_types_include_all_descendants_and_exclude_prefix_neighbours(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    models = [
+        {"id": mid, "name": f"Тип {mid}", "flds": [{"id": mid, "name": "Слово"}]}
+        for mid in (10, 20, 30)
+    ]
+    decks = [
+        SimpleNamespace(id=7, name="Родитель"),
+        SimpleNamespace(id=8, name="Родитель::Ребёнок"),
+        SimpleNamespace(id=9, name="Родитель::Ребёнок::Внук"),
+        SimpleNamespace(id=10, name="Родитель2"),
+        SimpleNamespace(id=11, name="Другая"),
+    ]
+    direct = [(8, 10), (9, 20), (10, 30), (11, 10)]
+    mw = SimpleNamespace(
+        col=SimpleNamespace(
+            crt=123,
+            models=SimpleNamespace(all=lambda: models),
+            decks=SimpleNamespace(all_names_and_ids=lambda **kw: decks),
+            db=SimpleNamespace(all=lambda *_: direct),
+        ),
+        pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
+    )
+    monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
+    context = module._note_types()
+    by_id = {deck["id"]: deck["models"] for deck in context["decks"]}
+    assert by_id == {
+        "7": ["10", "20"],
+        "8": ["10", "20"],
+        "9": ["20"],
+        "10": ["30"],
+        "11": ["10"],
+    }
+    assert {deck["id"]: deck["models"] for deck in module._note_types(discover=False)["decks"]} == {
+        deck["id"]: [] for deck in context["decks"]
+    }
+
+
+def test_scan_waits_for_all_open_editors_to_save_before_reading(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    dialog, taskman = _scan_dialog(module, monkeypatch)
+    state = {"value": "старое"}
+    browser_callbacks: list[Callable[[], None]] = []
+    current_callbacks: list[Callable[[], None]] = []
+    browser = _Window()
+    browser.editor = SimpleNamespace(note=object(), call_after_note_saved=browser_callbacks.append)
+    current = _Window()
+    current.editor = SimpleNamespace(nid=2, call_after_note_saved=current_callbacks.append)
+    other = _Window()
+    _top_level(monkeypatch, module, browser, current, other)
+    instances = {"Browser": browser, "NewEditCurrent": current}
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=instances.get),
+        raising=False,
+    )
+    seen: list[tuple[str, bool]] = []
+
+    def schedule(
+        work: Callable[[], Any], finish: Callable[[Future[Any]], None], *, uses_collection: bool
+    ):
+        seen.append((state["value"], uses_collection))
+        future: Future[Any] = Future()
+        future.set_result(work())
+        finish(future)
+
+    taskman.run_in_background.side_effect = schedule
+    dialog._start(30, "scan", lambda op: state["value"])
+    assert seen == []
+    assert dialog.pending_fill == 30
+    assert len(browser_callbacks) == len(current_callbacks) == 1
+    assert not browser.enabled
+    assert not current.enabled
+    assert not other.enabled
+    state["value"] = "сохранено из браузера"
+    browser_callbacks[0]()
+    assert seen == []
+    assert dialog.pending_fill == 30
+    state["value"] = "сохранено из текущего редактора"
+    current_callbacks[0]()
+    assert seen == [("сохранено из текущего редактора", False)]
+    assert browser.enabled
+    assert current.enabled
+    assert other.enabled
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    event, reply = dialog._send.call_args.args
+    assert event == "reply"
+    assert reply["id"] == 30
+    assert reply["ok"] is True
+
+
+@pytest.mark.parametrize("group", ["scan", "reviewPage"])
+def test_read_without_open_editors_starts_immediately_without_blocking(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, group: str
+) -> None:
+    module = dialog_module
+    dialog, taskman = _scan_dialog(module, monkeypatch)
+    browser = _Window()
+    browser.editor = SimpleNamespace(note=None, nid=None)
+    other = _Window()
+    _top_level(monkeypatch, module, browser, other)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None),
+        raising=False,
+    )
+    dialog._start(31, group, lambda op: None)
+    taskman.run_in_background.assert_called_once()
+    assert taskman.run_in_background.call_args.kwargs["uses_collection"] == (group == "reviewPage")
+    assert browser.enabled
+    assert other.enabled
+    assert dialog.pending_fill is None
+
+
+def test_scan_pending_save_cancel_unblocks_and_ignores_late_callback(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    dialog, taskman = _scan_dialog(module, monkeypatch)
+    callbacks: list[Callable[[], None]] = []
+    browser = _Window()
+    browser.editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    other = _Window()
+    _top_level(monkeypatch, module, browser, other)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None),
+        raising=False,
+    )
+    dialog._start(32, "scan", lambda op: None)
+    assert dialog.pending_fill == 32
+    assert dialog._local("cancel", {"id": 32}) is None
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    event, reply = dialog._send.call_args.args
+    assert event == "reply"
+    assert reply["id"] == 32
+    assert reply["ok"] is False
+    assert reply["error"]["kind"] == "cancelled"
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+    assert browser.enabled
+    assert other.enabled
+    assert dialog._send.call_count == 1
+
+
+def test_scan_pending_save_done_unblocks_and_ignores_late_callback(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    dialog, taskman = _scan_dialog(module, monkeypatch)
+    plan = Mock()
+    plan.changes = None
+    plan.col = Mock()
+    dialog.plan = plan
+    callbacks: list[Callable[[], None]] = []
+    browser = _Window()
+    browser.editor = SimpleNamespace(note=object(), call_after_note_saved=callbacks.append)
+    other = _Window()
+    _top_level(monkeypatch, module, browser, other)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None),
+        raising=False,
+    )
+    dialog._start(33, "scan", lambda op: None)
+    hooks = SimpleNamespace(theme_did_change=[dialog._theme_changed])
+    monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
+    dialog.web = Mock()
+    dialog.done(0)
+    assert not dialog.alive
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    assert dialog.plan is None
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()
+
+
+def test_scan_save_registration_failure_restores_windows_and_does_not_start(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    module = dialog_module
+    dialog, taskman = _scan_dialog(module, monkeypatch)
+
+    def fail_save(_callback: Callable[[], None]) -> None:
+        raise RuntimeError("сбой сохранения")
+
+    browser = _Window()
+    browser.editor = SimpleNamespace(note=object(), call_after_note_saved=fail_save)
+    other = _Window()
+    _top_level(monkeypatch, module, browser, other)
+    monkeypatch.setattr(
+        module._aqt,
+        "dialogs",
+        SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None),
+        raising=False,
+    )
+    with (
+        caplog.at_level("ERROR", logger="anki_toolkit.anki.config_dialog"),
+        pytest.raises(RuntimeError, match="сбой сохранения"),
+    ):
+        dialog._start(34, "scan", lambda op: None)
+    assert not dialog.jobs
+    assert dialog.pending_fill is None
+    assert browser.enabled
+    assert other.enabled
+    assert not dialog.blocked_windows
+    taskman.run_in_background.assert_not_called()
+    assert "Не удалось сохранить правки редактора перед записью." in caplog.text
+
+
+def test_finish_scan_job_keeps_plan_on_success_and_forgets_on_error(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    plan = Mock()
+    plan.changes = None
+    plan.col = Mock()
+    dialog.plan = plan
+    dialog.alive = True
+    dialog.pending_fill = None
+    window = _Window(enabled=False)
+    dialog.blocked_windows = [window]
+    dialog.jobs = {35: ("scan", Event())}
+    done: Future[Any] = Future()
+    done.set_result({"id": "plan"})
+    dialog._finish_job(35, done)
+    assert dialog.plan is plan
+    assert window.enabled
+    assert not dialog.blocked_windows
+    dialog.jobs = {36: ("scan", Event())}
+    window.enabled = False
+    dialog.blocked_windows = [window]
+    failed: Future[Any] = Future()
+    failed.set_exception(RuntimeError("сбой сканирования"))
+    dialog._finish_job(36, failed)
+    assert dialog.plan is None
+    assert window.enabled

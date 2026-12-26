@@ -732,6 +732,13 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             if scenario == "frequency-rule":
                 button(surface, ui(surface, "addRule"))
                 shown(surface, "[role=alertdialog] select")
+                surface.evaluate("""(() => {
+                    const deck = document.querySelector('[role=alertdialog] select');
+                    deck.selectedIndex = 1;
+                    deck.dispatchEvent(new Event('change', {bubbles: true}));
+                    deck.focus();
+                    return true;
+                })()""")
         case "words" | "search-empty":
             section(surface, "words")
             shown(surface, '[data-testid="word-count"]')

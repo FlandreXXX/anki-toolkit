@@ -336,7 +336,7 @@ def frequency_session(
     timeout: float = 600,
 ) -> dict:
     """Изолированная локальная приёмка с подтверждёнными пользователем TSV."""
-    if phase not in ("install", "frequency", "restart", "network"):
+    if phase not in ("install", "frequency", "restart", "network", "review"):
         raise ValueError("Неизвестный этап приёмки.")
     accept = _accept_module()
     marker = base / ".frequency-test"
@@ -346,7 +346,11 @@ def frequency_session(
         marker.write_text(_sha256(candidate), encoding="ascii")
     elif marker.read_text(encoding="ascii") != _sha256(candidate):
         raise ValueError("Профиль не соответствует проверяемой сборке.")
-    if phase != "install" and set(inputs) != {"bccwj-suw", "cejc-suw", "tatoeba-jpn"}:
+    if phase not in ("install", "review") and set(inputs) != {
+        "bccwj-suw",
+        "cejc-suw",
+        "tatoeba-jpn",
+    }:
         raise ValueError("Для проверки нужны три источника.")
     accept.profile_argument(
         sys.executable, base, create=phase == "install", locale=locale, theme=theme

@@ -10,6 +10,7 @@ from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
 from anki_toolkit.dictionaries.model import ErrorKind, LookupResult, Match, Progress
 from anki_toolkit.dictionaries.user import UserEntry
 from anki_toolkit.modules.pitch_accent import Analysis, RequestAnalysis, analyze_request
+from anki_toolkit.modules.pitch_accent.resolution import unique_reading
 from tests.dictionary_fixtures import READING_ARTICLES, archive, index, jmdict_file, pitch
 from tests.e2e.deck_reference import read_notes
 
@@ -718,3 +719,35 @@ def test_cli_explains_automatic_reading_and_unavailable_dictionary(
     assert "工場 — こうば" in report.out
     assert "Моры — こ・う・ば" in report.out
     assert not report.err
+
+
+def test_frequency_uses_pitch_exclusions_but_not_rank(words: DictionaryService) -> None:
+    assert unique_reading(words.lookup_readings("事故")) == "じこ"
+    assert unique_reading(words.lookup_readings("工場")) is None
+    first = ReadingFacts("test", "1", "あく", entry_id="1")
+    search = ReadingFacts("test", "1", "すく", entry_id="1", reading_info=("sk",))
+    assert unique_reading(ReadingLookup("found", (search, first))) == "あく"
+
+
+def test_frequency_does_not_choose_between_two_restricted_readings() -> None:
+    readings = tuple(
+        ReadingFacts("test", "1", kana, entry_id="1", reading_info=("rk",))
+        for kana in ("あく", "すく")
+    )
+    assert unique_reading(ReadingLookup("found", readings)) is None
+
+
+def test_frequency_rechecks_only_known_readings_after_pos_filter() -> None:
+    lookup = ReadingLookup(
+        "found",
+        (
+            ReadingFacts("test", "1", "かれ", entry_id="1"),
+            ReadingFacts("test", "1", "かの", entry_id="2"),
+            ReadingFacts("test", "1", "あれ", entry_id="3", reading_info=("rk",)),
+        ),
+    )
+    assert unique_reading(lookup) is None
+    assert unique_reading(lookup, {"かれ", "あれ"}) == "かれ"
+    assert unique_reading(lookup, {"かれ", "かの"}) is None
+    assert unique_reading(lookup, {"かれ", "ほか"}) is None
+    assert unique_reading(lookup, {"かれ", None}) is None

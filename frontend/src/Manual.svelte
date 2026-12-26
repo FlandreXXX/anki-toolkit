@@ -30,8 +30,12 @@
     insufficient: t('freqInsufficient')
   };
 
+  function sourceName(id: string) {
+    return id === 'bccwj-suw' ? 'BCCWJ' : id === 'cejc-suw' ? 'CEJC' : id;
+  }
+
   function explanation(row: Frequency['evidence'][number]) {
-    const source = row.source === 'bccwj-suw' ? 'BCCWJ' : row.source === 'cejc-suw' ? 'CEJC' : row.source;
+    const source = sourceName(row.source);
     if (row.status === 'unavailable') return t('freqUnavailableSource', { source });
     if (row.status === 'not_listed') return t('freqAbsentLemma', { source });
     return t('freqNoTotal', { source });
@@ -168,9 +172,10 @@
           {#if score >= 35 && score < 70}<strong class="text-foreground">{t('freqMedium')}</strong>{/if}
           <span class={[score >= 70 && 'text-foreground font-bold']}>{t('freqCommon')}</span>
         </div>
-      {:else if result.status === 'incomplete' && gaps.length}
+      {/if}
+      {#if (result.status === 'incomplete' || result.status === 'preliminary') && gaps.length}
         {#each gaps as row (row.source)}<p>{explanation(row)}</p>{/each}
-      {:else}
+      {:else if score == null}
         <p>{statuses[result.status] ?? t('freqUnresolved')}</p>
       {/if}
       {#if result.status === 'ambiguous'}
@@ -187,7 +192,7 @@
         {#if result.identity?.pos || result.identity?.sublemma}
           <p lang="ja">{[result.identity.pos, result.identity.sublemma].filter(Boolean).join(' · ')}</p>
         {/if}
-        <p>{result.normalized} · {result.reference === 'user' ? t('personal') : result.reference === 'bccwj-cejc' ? result.profile.version : 'Tatoeba · Sudachi A'}</p>
+        <p>{result.normalized} · {result.reference === 'user' ? t('personal') : result.reference === 'bccwj-cejc' ? result.profile.version : result.reference === 'tatoeba-sudachi-a' ? 'Tatoeba · Sudachi A' : sourceName(result.reference)}</p>
         {#each result.evidence as row (row.source)}
           <p>{row.source} · {row.count ?? '—'} / {row.tokens ?? '—'}</p>
         {/each}

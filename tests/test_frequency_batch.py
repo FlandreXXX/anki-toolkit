@@ -2,23 +2,28 @@
 
 import json
 import re
+import sqlite3
 import sys
 from dataclasses import asdict, replace
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
 
 from anki_toolkit.anki import resolution
-from anki_toolkit.anki.batch import SIZE, Plan, decide, evaluate, has_value, project
+from anki_toolkit.anki.batch import SIZE, STALE, Plan, decide, evaluate, has_value, project
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
+from anki_toolkit.core.text import known_pos
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.modules.frequency import Identity, Result
 
-RULE = FrequencyRule("demo", "1", "Карточка", "schema", "原文", ("A", "B"), "Моя::Частота")
+RULE = FrequencyRule(
+    "demo", "1", "Карточка", "schema", "原文", ("A", "B"), "Моя::Частота", deck="7"
+)
 CONTEXT = {
     "collection": "demo",
+    "decks": [{"id": "7"}],
     "types": [dict(model="1", name=RULE.name, schema="schema", fields=["原文", "A", "B"])],
 }
 
@@ -65,13 +70,13 @@ def test_fields(field, status):
 def test_scan_rows_strips_ruby_annotations_before_html(plan, source, expected):
     texts = []
 
-    def analyze(text):
+    def analyze(text, reading, pos):
         texts.append(text)
         return {"status": "not_listed"}
 
     plan._scan_rows(
         RULE,
-        [(1000, "", source, "", "")],
+        [(1000, "", source, "", "", 1)],
         set(),
         analyze,
         lambda value: re.sub(r"<[^>]+>", "", value),
@@ -135,6 +140,7 @@ def test_eligibility(status, automatic, score, expected):
         score=score,
         reason="",
         normalized="猫",
+        reference="bccwj-cejc",
         unit="word",
         candidates=[],
         identity=None,
@@ -382,6 +388,7 @@ def test_risky_cards_uses_anki_template_conditions_and_emptiness(qfmt, targets, 
     rule = replace(RULE, source="Src", targets=targets, prefix=None)
     context = {
         "collection": "demo",
+        "decks": [{"id": "7"}],
         "types": [dict(model="1", name=rule.name, schema="schema", fields=fields)],
     }
     model = {
@@ -477,17 +484,15 @@ def queue(plan, monkeypatch):
     )
     notes = {}
     plan.col.get_note.side_effect = notes.get
-    rule = replace(RULE, context="Перевод")
-    plan.rules["1"] = rule
+    rule = replace(RULE, pos="Перевод")
+    plan.rules[RULE.key] = rule
     for nid in range(500, 520):
         note = Note(nid)
         note["Перевод"] = "<b>Кот</b>"
         if nid == 501:
             note["B"] = "прежнее"
         notes[nid] = note
-        answer = (
-            {"status": "preliminary", "preliminary": 0} if nid == 502 else {"status": "not_listed"}
-        )
+        answer = {"status": "not_listed"}
         plan.record(
             nid,
             rule,
@@ -495,11 +500,12 @@ def queue(plan, monkeypatch):
             answer,
             risky=nid == 519,
         )
+    resolution.prepare(plan, Mock(), Operation())
     return notes
 
 
 def save(plan, actions):
-    return resolution.apply(plan, Mock(), actions, Operation(), lambda: None, "Частотность")
+    return resolution.apply(plan, actions, Operation(), lambda: None, "Частотность")
 
 
 def manual(row, value):
@@ -521,15 +527,12 @@ def test_partial_review(plan, queue):
     assert plan.counts["unsafe"] == 1
     assert resolution.page(plan, Mock(), 507, "missing", Operation())["cases"][0]["id"] == 508
     queue[503]["Перевод"] = "Кошка"
-    accept = manual(rows[2], 0)
-    del accept["value"]
-    accept["action"] = "accept"
     result = save(
         plan,
         [
             manual(rows[0], 0),
             dict(id=501, action="keep"),
-            accept,
+            manual(rows[2], 0),
             manual(rows[3], 55),
             dict(id=504, action="skip"),
         ],
@@ -604,7 +607,6 @@ def test_cancel_before_first_batch_keeps_plan_and_calls_no_undo(plan):
     with pytest.raises(DictionaryError) as error:
         resolution.apply(
             plan,
-            Mock(),
             [dict(id=1, action="skip")],
             Operation(cancelled=lambda: True),
             lambda: None,
@@ -618,8 +620,8 @@ def test_cancel_before_first_batch_keeps_plan_and_calls_no_undo(plan):
 def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
     plan.db.execute("DELETE FROM notes")
     plan.counts.clear()
-    rule = replace(RULE, context="")
-    plan.rules["1"] = rule
+    rule = RULE
+    plan.rules[RULE.key] = rule
     first = Identity("人気", "ニンキ", "名詞-普通名詞-一般", None)
     second = Identity("人気", "ヒトケ", "名詞-普通名詞-一般", None)
     answer = {
@@ -628,6 +630,7 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
         "candidates": [asdict(first), asdict(second)],
     }
     dual = {
+        "pos": "名詞",
         "status": "ambiguous",
         "request": "人気",
         "candidates": [
@@ -643,7 +646,7 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
         plan.record(
             nid,
             rule,
-            project(rule, "人気", ("", ""), [], ""),
+            project(rule, "人気", ("", ""), []),
             payload,
         )
     plan.state = "scanned"
@@ -654,7 +657,16 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
 
         def analyze(self, request):
             return Result(
-                request, "人気", "word", (), {}, "ambiguous", "", candidates=(first, second)
+                request,
+                "人気",
+                "word",
+                (),
+                {},
+                "ambiguous",
+                "",
+                candidates=(first, second)
+                if not request.pos
+                else tuple(Identity(**item) for item in dual["candidates"]),
             )
 
         def candidate(self, _result, identity):
@@ -666,11 +678,11 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
             )
 
     analyzer = Analyzer()
-    first_choices = resolution.options(analyzer, answer, 600, plan.id)
-    second_choices = resolution.options(analyzer, answer, 601, plan.id)
+    resolution.prepare(plan, analyzer, Operation())
+    first_choices = resolution._choices(plan, 600)
+    second_choices = resolution._choices(plan, 601)
     result = resolution.apply(
         plan,
-        analyzer,
         [
             dict(id=600, option=first_choices[0]["id"], action="select", replace=False),
             dict(id=601, option=second_choices[1]["id"], action="select", replace=False),
@@ -690,7 +702,7 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
 
 
 def test_page_reports_original_fill_and_defers_stale(plan, queue):
-    rule = plan.rules["1"]
+    rule = plan.rules[RULE.key]
     note = queue[500]
     note["A"] = " " * 4097
     data = json.dumps({"source_digest": "x", "fields": [" " * 4097, ""], "tags": []})
@@ -722,17 +734,15 @@ def test_page_reports_original_fill_and_defers_stale(plan, queue):
         resolution.row_for(plan, 500)
 
 
-@pytest.mark.parametrize("changed", ["source", "context", "target", "tag"])
+@pytest.mark.parametrize("changed", ["source", "pos", "target", "tag"])
 def test_review_apply_rejects_note_changed_after_page(plan, queue, changed):
     rows = resolution.page(plan, Mock(), 0, "", Operation())["cases"]
     row = next(case for case in rows if case["id"] == 502)
     action = manual(row, 0)
-    del action["value"]
-    action["action"] = "accept"
     note = queue[502]
     if changed == "source":
         note["原文"] = "犬"
-    elif changed == "context":
+    elif changed == "pos":
         note["Перевод"] = "Собака"
     elif changed == "target":
         note["A"] = "0"
@@ -758,7 +768,7 @@ def test_review_apply_keeps_written_notes_on_undo_failure(plan, queue, caplog):
     }
     plan.col.merge_undo_entries.side_effect = RuntimeError("Undo failed")
     with caplog.at_level("ERROR", logger="anki_toolkit.anki.resolution"):
-        result = resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+        result = resolution.apply(plan, [action], Operation(), lambda: None, "Частотность")
     assert result["state"] == "failed"
     assert result["finished"] == {500: "written"}
     assert plan.counts["written"] == 1
@@ -783,7 +793,7 @@ def test_review_apply_reports_written_notes_when_plan_confirmation_fails(
 
     monkeypatch.setattr(plan, "transition", fail)
     with caplog.at_level("ERROR", logger="anki_toolkit.anki.resolution"):
-        result = resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+        result = resolution.apply(plan, [action], Operation(), lambda: None, "Частотность")
     assert result["state"] == "failed"
     assert result["finished"] == {500: "written"}
     assert result["summary"]["counts"]["written"] == 1
@@ -804,7 +814,7 @@ def test_review_apply_write_error_before_commit_is_not_reported_as_written(plan,
     }
     plan.col.update_notes.side_effect = RuntimeError("Сбой Anki")
     with pytest.raises(RuntimeError, match="Сбой Anki"):
-        resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+        resolution.apply(plan, [action], Operation(), lambda: None, "Частотность")
     assert plan.counts["written"] == 0
 
 
@@ -812,22 +822,29 @@ def test_context_config_compatibility():
     from anki_toolkit.core.config import Config, ConfigValueError
 
     legacy = asdict(RULE)
-    legacy.pop("context")
+    legacy.pop("deck")
     legacy["targets"] = list(RULE.targets)
 
     def parse(data):
         return Config.from_mapping({"frequency": {"rules": [data]}}).frequency.rules[0]
 
-    assert parse(legacy) == RULE
-    assert parse(legacy | {"context": "例文"}).context == "例文"
+    assert parse(legacy) == replace(RULE, deck=None)
+    for deck in (0, "0", "7.0", "9223372036854775808", "7 OR 1", "7１"):
+        with pytest.raises(ConfigValueError):
+            parse(legacy | {"deck": deck})
+    assert parse(legacy | {"deck": "7", "reading": "読み", "pos": "品詞"}).hints == ("読み", "品詞")
+    assert parse(legacy | {"context": "例文"}) == parse(legacy)
     assert "context" not in parse(legacy).to_mapping()
-    assert parse(legacy | {"context": "例文"}).to_mapping()["context"] == "例文"
+    col = Mock()
+    config = FrequencyConfig((parse(legacy),))
+    with pytest.raises(ValueError, match="Нет правил"):
+        Plan(col, config, CONTEXT)
     missing_source = {key: value for key, value in legacy.items() if key != "source"}
     with pytest.raises(ConfigValueError):
         parse(missing_source)
-    for context in ("", "A", 42, False):
+    for hint in ("", "A", 42, False):
         with pytest.raises(ConfigValueError):
-            parse(legacy | {"context": context})
+            parse(legacy | {"pos": hint})
 
 
 def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
@@ -837,11 +854,12 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
         (json.dumps({"status": "not_listed"}),),
     )
     plan.counts["review"] = 1
+    resolution.prepare(plan, Mock(), Operation())
     cases = resolution.page(plan, Mock(), 0, "", Operation())["cases"]
     good = manual(cases[0], 0)
     for actions in (cast(list, "bad"), [], [good] * (plan.counts["review"] + 1)):
         with pytest.raises(ValueError):
-            resolution.apply(plan, Mock(), actions, Operation(), lambda: None, "Частотность")
+            resolution.apply(plan, actions, Operation(), lambda: None, "Частотность")
     with pytest.raises(ValueError):
         save(plan, ["bad"])
     with pytest.raises(ValueError):
@@ -849,7 +867,6 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
     with pytest.raises(RuntimeError, match="stop"):
         resolution.apply(
             plan,
-            Mock(),
             [good],
             Operation(),
             lambda: (_ for _ in ()).throw(RuntimeError("stop")),
@@ -862,6 +879,8 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
     )
     plan.counts["review"] = plan.counts["ambiguous"] = count
     analyzer = Mock()
+    plan.db.execute("DELETE FROM choices")
+    resolution.prepare(plan, analyzer, Operation())
     actions = []
     for nid in range(1, count + 1):
         answer = json.loads(resolution.row_for(plan, nid)[3])
@@ -869,7 +888,6 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
         actions.append(dict(id=nid, option=item["id"], action="manual", replace=False, value=0))
     result = resolution.apply(
         plan,
-        analyzer,
         actions,
         Operation(cancelled=lambda: bool(plan.counts["written"])),
         lambda: None,
@@ -881,20 +899,20 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
     assert plan.counts["written"] == SIZE
 
 
-def test_assign_read_context_and_undo_continuation(plan):
-    rule = replace(RULE, context="Перевод")
+def test_assign_read_pos_and_undo_continuation(plan):
+    rule = replace(RULE, pos="Перевод")
     plan.models["1"] = {**plan.models["1"], "fields": ["原文", "A", "B", "Перевод"]}
 
     def all_(query, *_args):
+        if "WHERE mid=?" in query:
+            return [(1, "", "猫", "", "", "Кот", 1)]
         if "FROM cards" in query:
             return [(1, 0)]
-        if "WHERE mid=?" in query:
-            return [(1, "", "猫", "", "", "Кот")]
         return []
 
     plan.col.db.all.side_effect = all_
     rows, risky = plan.read(rule, -1, 100)
-    assert rows == [(1, "", "猫", "", "", "Кот")]
+    assert rows == [(1, "", "猫", "", "", "Кот", 1)]
     assert risky == set()
     note = Note(1)
     note.tags = ["другое", "Моя::Частота::0"]
@@ -924,3 +942,735 @@ def test_resolution_compatibility_and_text_limit(queue):
     assert resolution.compatible("未知", ["n"]) is False
     assert resolution.meanings(Mock(), {}) == []
     assert resolution.text("<b>" + "x" * 5000) == "x" * 4096 + "…"
+
+
+def test_scope_and_hints_are_shared_by_scan_and_write(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, "anki.utils", SimpleNamespace(strip_html=lambda s: re.sub("<[^>]+>", "", s))
+    )
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B", pos="詞")
+    other = replace(rule, deck="8", reading=None, pos=None)
+    context = {
+        "collection": "demo",
+        "decks": [{"id": "7"}, {"id": "8"}],
+        "types": [
+            dict(model="1", name=rule.name, schema="schema", fields=["原文", "A", "B", "詞"])
+        ],
+    }
+    connection = sqlite3.connect(":memory:")
+    connection.create_function("field_at_index", 2, lambda s, i: s.split("|")[i])
+    connection.executescript("""
+        CREATE TABLE notes(id INTEGER PRIMARY KEY,mid INT,flds TEXT);
+        CREATE TABLE cards(nid INT,did INT,odid INT,ord INT);
+        INSERT INTO notes VALUES(1,1,'空く||<b>あく{空く}</b>|глагол'),
+          (2,1,'空く||ｽｸ|动词'),(3,1,'空く||あく|verb'),(4,1,'空く||すく|動詞'),
+          (5,1,'空く||あく|動詞'),(6,2,'空く||あく|動詞'),(7,1,'空く||あく|verb'),
+          (8,1,'空く||<b>あく{明く}</b>|глагол');
+        INSERT INTO cards VALUES(1,7,0,0),(1,7,0,1),(2,99,7,0),(3,7,0,0),(3,8,0,1),
+          (4,8,0,0),(5,9,0,0),(6,7,0,0),(7,7,0,0),(8,7,0,0);
+    """)
+    col = Mock()
+    col.db.all.side_effect = lambda q, *args: connection.execute(q, args).fetchall()
+    col.db.first.side_effect = lambda q, *args: connection.execute(q, args).fetchone()
+    col.db.list.side_effect = lambda q, *args: [r[0] for r in connection.execute(q, args)]
+    col.models.get.return_value = {"type": 0, "tmpls": [{"ord": 0, "qfmt": "{{原文}}"}]}
+    analyzer = Mock()
+    analyzer.reading_matches.side_effect = lambda text, term: (text, term) == ("空く", "明く")
+    analyzer.analyze.side_effect = lambda r: Result(
+        r, r.text, "word", (), {}, "preliminary", "", preliminary=63
+    )
+    plan = Plan(col, FrequencyConfig((rule, other)), context)
+    try:
+        plan.scan(analyzer, Operation(), lambda fn, *args: fn(*args))
+        assert plan.counts["total"] == 6
+        assert plan.counts["overlap"] == 1
+        assert plan.counts["preliminary"] == plan.counts["ready"] == 5
+        assert plan.counts["review"] == 0
+        analyzer.reading_matches.assert_called_once_with("空く", "明く")
+        assert [(c.args[0].reading, c.args[0].pos) for c in analyzer.analyze.call_args_list] == [
+            ("あく", "動詞"),
+            ("スク", "動詞"),
+            (None, None),
+        ]
+        rows = plan.db.execute("SELECT id,model FROM notes WHERE outcome='ready'").fetchall()
+        assert plan.writable_ids(rows) == {1, 2, 4, 7, 8}
+        connection.executescript("""
+            UPDATE cards SET did=9 WHERE nid=1;
+            INSERT INTO cards VALUES(2,8,0,1);
+            DELETE FROM cards WHERE nid=4;
+        """)
+        assert plan.writable_ids(rows) == {7, 8}
+        assert col.db.first.call_count == 2
+    finally:
+        plan.close()
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("reading", "expected"),
+    [
+        ("すく{空く}", "すく"),
+        ("アク", "アク"),
+        ("あく{開く}", None),
+        ("あく,すく{空く}", None),
+        ("*{空く}", None),
+        ("漢字", None),
+        ('<span data-atk-pitch="x">あく</span>', None),
+    ],
+)
+def test_optional_reading(plan, reading, expected):
+    rule = replace(RULE, reading="読み")
+    analyze = Mock(return_value={"status": "not_listed"})
+    plan._scan_rows(
+        rule,
+        [(500, "", "空く", "", "", reading, 1)],
+        set(),
+        analyze,
+        lambda s: re.sub("<[^>]+>", "", s),
+        Operation(),
+    )
+    analyze.assert_called_once_with("空く", expected, None)
+
+
+@pytest.mark.parametrize(
+    ("old", "overwrite", "outcome"),
+    [
+        ("63", False, "same"),
+        ("", False, "ready"),
+        ("62", False, "protected"),
+        ("62", True, "ready"),
+    ],
+)
+def test_preliminary_uses_regular_protection(plan, old, overwrite, outcome):
+    plan.config = replace(plan.config, overwrite=overwrite)
+    analyzer = Mock()
+    analyzer.analyze.return_value = Result(
+        Mock(), "乗り換える", "expression", (), {}, "preliminary", "", preliminary=63
+    )
+    answer = evaluate(analyzer, "乗り換える")
+    rule = replace(RULE, prefix=None, targets=("A",))
+    plan.record(500, rule, project(rule, "乗り換える", (old,), []), dict(answer))
+    assert plan.page(499)["rows"][0]["outcome"] == outcome
+    assert plan.counts["review"] == int(outcome == "protected")
+
+
+def test_scan_reports_stale_when_note_moves_between_rule_passes(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "anki.utils",
+        SimpleNamespace(strip_html=lambda value: re.sub("<[^>]+>", "", value)),
+    )
+    rule7 = replace(RULE, targets=("A",), prefix=None)
+    rule8 = replace(rule7, deck="8")
+    context = {
+        "collection": "demo",
+        "decks": [{"id": "7"}, {"id": "8"}],
+        "types": [dict(model="1", name=rule7.name, schema="schema", fields=["原文", "A", "B"])],
+    }
+    connection = sqlite3.connect(":memory:")
+    connection.create_function("field_at_index", 2, lambda value, index: value.split("|")[index])
+    connection.executescript(
+        """
+        CREATE TABLE notes(id INTEGER PRIMARY KEY,mid INT,flds TEXT);
+        CREATE TABLE cards(nid INT,did INT,odid INT,ord INT);
+        INSERT INTO notes VALUES(1,1,'猫||');
+        INSERT INTO notes VALUES(2,1,'犬||');
+        INSERT INTO cards VALUES(1,7,0,0);
+        INSERT INTO cards VALUES(2,8,0,0);
+        """
+    )
+    col = Mock()
+    col.db.all.side_effect = lambda query, *args: connection.execute(query, args).fetchall()
+    col.db.first.side_effect = lambda query, *args: connection.execute(query, args).fetchone()
+    col.db.list.side_effect = lambda query, *args: [
+        row[0] for row in connection.execute(query, args)
+    ]
+    col.models.get.return_value = {"type": 0, "tmpls": [{"ord": 0, "qfmt": "{{原文}}"}]}
+    analyzer = Mock()
+    analyzer.analyze.return_value = Result(Mock(), "猫", "word", (), {}, "not_listed", "")
+    plan = Plan(col, FrequencyConfig((rule7, rule8)), context)
+    calls = 0
+
+    def run(function, *args):
+        nonlocal calls
+        result = function(*args)
+        calls += 1
+        if calls == 2:
+            connection.execute("UPDATE cards SET did=8 WHERE nid=1")
+        return result
+
+    try:
+        with pytest.raises(ValueError, match=STALE):
+            plan.scan(analyzer, Operation(), run)
+    finally:
+        plan.close()
+        connection.close()
+
+
+def test_long_source_skips_reading_hint(plan):
+    rule = replace(RULE, reading="読み")
+    analyze = Mock(return_value={"status": "not_listed"})
+    reading_matches = Mock(side_effect=AssertionError("Длинный источник не должен разбираться."))
+    plan._scan_rows(
+        rule,
+        [(500, "", "猫" * 30000, "", "", "ねこ{犬}", 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+        reading_matches,
+    )
+    reading_matches.assert_not_called()
+    analyze.assert_not_called()
+    assert plan.page(499)["rows"][0]["outcome"] == "invalid"
+
+
+def test_unrecognized_pos_hint_is_ignored(plan):
+    rule = replace(RULE, pos="品詞")
+    analyze = Mock(return_value={"status": "not_listed"})
+    plan._scan_rows(
+        rule,
+        [(500, "", "空く", "", "", "名詞-ошибка", 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+    )
+    analyze.assert_called_once_with("空く", None, None)
+
+
+def test_known_pos_accepts_only_known_prefixes():
+    assert known_pos("名詞-普通名詞-一般") == "名詞-普通名詞-一般"
+    assert known_pos("名詞-固有名詞-組織") == "名詞-固有名詞-組織"
+    assert known_pos("形容動詞-一般") == "形状詞-一般"
+    assert known_pos("phrase") == "連語"
+    assert known_pos("名詞-ошибка") is None
+    assert known_pos("名詞-普通名詞-一般-лишнее") is None
+
+
+def _sqlite_col(connection):
+    col = Mock()
+    col.db.all.side_effect = lambda q, *args: connection.execute(q, args).fetchall()
+    col.db.first.side_effect = lambda q, *args: connection.execute(q, args).fetchone()
+    col.db.list.side_effect = lambda q, *args: [r[0] for r in connection.execute(q, args)]
+    col.models.get.return_value = {"type": 0, "tmpls": [{"ord": 0, "qfmt": "{{原文}}"}]}
+    return col
+
+
+def _sqlite_context(*decks):
+    return {
+        "collection": "demo",
+        "decks": [{"id": deck_id, "name": name} for deck_id, name in decks],
+        "types": [dict(model="1", name=RULE.name, schema="schema", fields=["原文", "A", "B"])],
+    }
+
+
+def _preliminary_analyzer():
+    analyzer = Mock()
+    analyzer.analyze.side_effect = lambda request: Result(
+        request, request.text, "word", (), {}, "preliminary", "", preliminary=63
+    )
+    return analyzer
+
+
+def test_deck_scope_includes_descendants_excludes_siblings_and_filtered_home(monkeypatch):
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=lambda value: value))
+    rule = replace(RULE, targets=("A",), prefix=None)
+    context = _sqlite_context(
+        ("7", "Parent"),
+        ("8", "Parent::Child"),
+        ("9", "Parent::Child::Grand"),
+        ("10", "Parent2"),
+        ("11", "Parent::Sibling"),
+    )
+    connection = sqlite3.connect(":memory:")
+    connection.create_function("field_at_index", 2, lambda value, index: value.split("|")[index])
+    connection.executescript("""
+        CREATE TABLE notes(id INTEGER PRIMARY KEY,mid INT,flds TEXT);
+        CREATE TABLE cards(nid INT,did INT,odid INT,ord INT);
+        INSERT INTO notes VALUES
+          (1,1,'犬||'),(2,1,'猫||'),(3,1,'鳥||'),(4,1,'魚||'),
+          (5,1,'花||'),(6,2,'月||'),(7,1,'星||');
+        INSERT INTO cards VALUES
+          (1,8,0,0),(2,8,0,0),(2,9,0,1),(3,99,9,0),(4,10,0,0),
+          (5,7,0,0),(5,8,0,1),(6,7,0,0),(7,11,0,0);
+    """)
+    col = _sqlite_col(connection)
+    analyzer = _preliminary_analyzer()
+    plan = Plan(col, FrequencyConfig((rule,)), context)
+    try:
+        plan.scan(analyzer, Operation(), lambda fn, *args: fn(*args))
+        assert plan.counts["total"] == 5
+        assert plan.counts["overlap"] == 0
+        assert plan.counts["ready"] == plan.counts["preliminary"] == 5
+        assert {call.args[0].text for call in analyzer.analyze.call_args_list} == {
+            "犬",
+            "猫",
+            "花",
+            "星",
+            "鳥",
+        }
+        rows = plan.db.execute("SELECT id,model FROM notes WHERE outcome='ready'").fetchall()
+        assert plan.writable_ids(rows) == {1, 2, 3, 5, 7}
+        connection.executescript("""
+            UPDATE cards SET did=10 WHERE nid=1;
+            UPDATE cards SET did=10,odid=0 WHERE nid=3;
+            DELETE FROM cards WHERE nid=2 AND did=9;
+            INSERT INTO cards VALUES(2,10,0,2);
+            DELETE FROM cards WHERE nid=5;
+        """)
+        assert plan.writable_ids(rows) == {2, 7}
+    finally:
+        plan.close()
+        connection.close()
+
+
+def test_parent_and_child_rules_overlap_without_priority(monkeypatch):
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=lambda value: value))
+    parent = replace(RULE, deck="7", targets=("A",), prefix=None)
+    child = replace(parent, deck="8")
+    context = _sqlite_context(
+        ("7", "Parent"),
+        ("8", "Parent::Child"),
+        ("9", "Parent::Child::Grand"),
+        ("10", "Parent::Sibling"),
+        ("11", "Parent2"),
+    )
+    connection = sqlite3.connect(":memory:")
+    connection.create_function("field_at_index", 2, lambda value, index: value.split("|")[index])
+    connection.executescript("""
+        CREATE TABLE notes(id INTEGER PRIMARY KEY,mid INT,flds TEXT);
+        CREATE TABLE cards(nid INT,did INT,odid INT,ord INT);
+        INSERT INTO notes VALUES
+          (1,1,'犬||'),(2,1,'猫||'),(3,1,'鳥||'),(4,1,'魚||'),(5,1,'花||'),(6,1,'月||');
+        INSERT INTO cards VALUES
+          (1,8,0,0),(2,7,0,0),(3,9,0,0),(4,10,0,0),(5,11,0,0),
+          (6,8,0,0),(6,10,0,1);
+    """)
+    col = _sqlite_col(connection)
+    plan = Plan(col, FrequencyConfig((parent, child)), context)
+    try:
+        plan.scan(_preliminary_analyzer(), Operation(), lambda fn, *args: fn(*args))
+        assert plan.counts["total"] == 5
+        assert plan.counts["overlap"] == 3
+        assert plan.counts["ready"] == plan.counts["preliminary"] == 2
+        rows = plan.db.execute("SELECT id,model FROM notes WHERE outcome='ready'").fetchall()
+        assert plan.writable_ids(rows) == {2, 4}
+        all_rows = plan.db.execute("SELECT id,model FROM notes WHERE outcome!='overlap'").fetchall()
+        connection.execute("UPDATE cards SET did=8 WHERE nid=2")
+        connection.execute("UPDATE cards SET did=9 WHERE nid=4")
+        connection.execute("UPDATE cards SET did=7 WHERE nid=1")
+        assert plan.writable_ids([*all_rows, (1, parent.key)]) == {1}
+    finally:
+        plan.close()
+        connection.close()
+
+
+def test_plan_rejects_deck_hierarchy_change(plan):
+    changed = _sqlite_context(("7", "Переименована"))
+    with pytest.raises(ValueError, match="иерархия колод"):
+        plan.validate(changed)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_text", "expected_reading"),
+    [
+        ("空く", "空く", None),
+        ("{空く}", "空く", None),
+        ("*{空く}", "空く", None),
+        ("あく{空く}", "空く", "あく"),
+        ("アク{空く}", "空く", "アク"),
+        ("ｽｸ{空く}", "空く", "スク"),
+        ("あく,すく{空く}", "空く", None),
+        ("<b>あく{空く}</b>", "空く", "あく"),
+        ("<ruby>空く<rt>あく</rt></ruby>", "空く", None),
+        ("{<b>空く</b>}", "空く", None),
+        (" あく{空く} ", "空く", "あく"),
+        ("雪が降る", "雪が降る", None),
+    ],
+)
+def test_source_pitch_syntax_matches_plain_frequency_request(
+    plan, source, expected_text, expected_reading
+):
+    rule = replace(RULE, targets=("A",), prefix=None)
+    analyze = Mock(return_value={"status": "not_listed"})
+    plan._scan_rows(
+        rule,
+        [(500, "", source, "", 1)],
+        set(),
+        analyze,
+        lambda value: re.sub(r"<[^>]+>", "", value),
+        Operation(),
+    )
+    analyze.assert_called_once_with(expected_text, expected_reading, None)
+    answer = plan.page(499)["rows"][0]["result"]
+    assert answer["request"] == expected_text
+    assert answer["reading"] == expected_reading
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "{空く",
+        "あく{空く",
+        "{空く}{犬}",
+        "あく{空く}лишнее",
+        "空く}",
+        "{{空く}}",
+        "あく,あく{空く}",
+        "あく,{空く}",
+        "{" + "猫" * 513 + "}",
+    ],
+)
+def test_invalid_source_pitch_syntax_has_no_analysis(plan, source):
+    rule = replace(RULE, targets=("A",), prefix=None)
+    analyze = Mock()
+    plan._scan_rows(
+        rule,
+        [(500, "", source, "", 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+    )
+    analyze.assert_not_called()
+    row = plan.page(499)["rows"][0]
+    assert row["outcome"] == "invalid"
+    assert row["result"]["status"] == "invalid"
+    assert row["result"].get("score") is None
+
+
+@pytest.mark.parametrize(
+    ("source", "reading", "pos", "hint", "expected"),
+    [
+        ("{空く}", "B", None, "あく{空く}", ("空く", "あく", None)),
+        ("*{空く}", "B", None, "すく", ("空く", "すく", None)),
+        ("あく{空く}", "B", None, "アク{空く}", ("空く", "アク", None)),
+        ("あく,すく{空く}", "B", None, "あく{空く}", ("空く", "あく", None)),
+        ("あく{空く}", "B", None, "漢字", ("空く", "あく", None)),
+        ("あく{空く}", "B", None, '<span data-atk-pitch="x">すく</span>', ("空く", "あく", None)),
+        ("あく{空く}", None, "C", "глагол", ("空く", "あく", "動詞")),
+        ("{空く}", None, "C", "глагол", ("空く", None, "動詞")),
+        ("雪が降る", None, None, "", ("雪が降る", None, None)),
+    ],
+)
+def test_source_syntax_combines_with_hints(plan, source, reading, pos, hint, expected):
+    rule = replace(
+        RULE,
+        targets=("A",),
+        prefix=None,
+        reading="B" if reading else None,
+        pos="C" if pos else None,
+    )
+    fields = [""]
+    if reading:
+        fields.append(hint)
+    if pos:
+        fields.append(hint)
+    analyze = Mock(return_value={"status": "not_listed"})
+    plan._scan_rows(
+        rule,
+        [(500, "", source, *fields, 1)],
+        set(),
+        analyze,
+        lambda value: re.sub(r"<[^>]+>", "", value),
+        Operation(),
+    )
+    analyze.assert_called_once_with(*expected)
+
+
+def test_source_reading_hint_confirmation_and_mismatch(plan):
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B")
+    matches = Mock(side_effect=lambda text, term: (text, term) == ("空く", "明く"))
+    analyze = Mock(return_value={"status": "not_listed"})
+    plan._scan_rows(
+        rule,
+        [(500, "", "{空く}", "", "あく{明く}", 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+        matches,
+    )
+    matches.assert_called_once_with("空く", "明く")
+    analyze.assert_called_once_with("空く", "あく", None)
+    matches.reset_mock()
+    analyze.reset_mock()
+    plan._scan_rows(
+        rule,
+        [(501, "", "空く", "", "あく{開く}", 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+        lambda text, term: False,
+    )
+    analyze.assert_called_once_with("空く", None, None)
+
+
+def test_same_spelling_notes_use_their_own_source_and_hint_refinements(plan):
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B")
+    analyze = Mock(return_value={"status": "not_listed"})
+    plan._scan_rows(
+        rule,
+        [
+            (500, "", "空く", "", "あく{空く}", 1),
+            (501, "", "空く", "", "すく{空く}", 1),
+            (502, "", "すく{空く}", "", "", 1),
+        ],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+    )
+    assert [call.args for call in analyze.call_args_list] == [
+        ("空く", "あく", None),
+        ("空く", "すく", None),
+        ("空く", "すく", None),
+    ]
+    rows = plan.page(499)["rows"]
+    assert [row["result"]["reading"] for row in rows] == ["あく", "すく", "すく"]
+
+
+def test_review_rejects_changed_reading_hint(plan, monkeypatch):
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=lambda value: value))
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B")
+    plan.rules[rule.key] = rule
+    note = Note(600)
+    note["原文"] = "空く"
+    note["A"] = ""
+    note["B"] = "あく{空く}"
+    note.tags = []
+    plan.col.get_note.side_effect = lambda nid: note if nid == 600 else None
+    plan.col.db.list.side_effect = lambda query, *_args: (
+        [600] if "SELECT id FROM notes WHERE id IN" in query else []
+    )
+    plan.record(
+        600,
+        rule,
+        project(rule, "空く", ("",), [], "あく{空く}"),
+        {"status": "not_listed", "request": "空く", "reading": "あく"},
+    )
+    plan.state = "scanned"
+    resolution.prepare(plan, Mock(), Operation())
+    page = resolution.page(plan, Mock(), 0, "", Operation())
+    row = page["cases"][0]
+    action = manual(row, 55)
+    note["B"] = "すく{空く}"
+    result = save(plan, [action])
+    assert result["finished"] == {600: "stale"}
+    assert note["A"] == ""
+    plan.col.update_notes.assert_not_called()
+    plan.col.add_custom_undo_entry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("inferred", "expected"),
+    [(True, None), (False, "freqHintMismatch")],
+)
+def test_review_reason_accounts_for_inferred_reading(plan, monkeypatch, inferred, expected):
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=lambda value: value))
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B")
+    plan.rules[rule.key] = rule
+    note = Note(600)
+    note["原文"] = "空く"
+    note["A"] = ""
+    note["B"] = ""
+    note.tags = []
+    plan.col.get_note.side_effect = lambda nid: note if nid == 600 else None
+    plan.col.db.list.side_effect = lambda query, *_args: (
+        [600] if "SELECT id FROM notes WHERE id IN" in query else []
+    )
+    answer = {
+        "status": "unresolved",
+        "reason": "Недостаточно данных для разбора.",
+        "unit": "word",
+        "request": "空く",
+        "reading": "あく",
+        **({"inferred": True} if inferred else {}),
+    }
+    plan.record(600, rule, project(rule, "空く", ("",), [], ""), answer)
+    plan.state = "scanned"
+    resolution.prepare(plan, Mock(), Operation())
+    case = resolution.page(plan, Mock(), 0, "", Operation())["cases"][0]
+    assert case["reason"] == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "hint"),
+    [
+        ("あく{空く}", "すく{空く}"),
+        ("あく,すく{空く}", "ねこ{空く}"),
+        ("あく{空く}", "すく"),
+        ("あく,すく{空く}", "ねこ"),
+    ],
+)
+def test_conflicting_explicit_readings_stay_ambiguous(plan, monkeypatch, source, hint):
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=lambda value: value))
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B")
+    plan.rules[rule.key] = rule
+    analyze = Mock()
+    plan._scan_rows(
+        rule,
+        [(500, "", source, "", hint, 1)],
+        set(),
+        analyze,
+        lambda value: value,
+        Operation(),
+    )
+    analyze.assert_not_called()
+    row = plan.page(499)["rows"][0]
+    assert row["outcome"] == "ambiguous"
+    assert row["result"]["status"] == "ambiguous"
+    assert row["result"]["conflict"] is True
+    assert row["result"].get("score") is None
+    assert row["result"]["reason"] == "freqReadingConflict"
+    assert plan.counts["ambiguous"] == plan.counts["review"] == 1
+    note = Note(500)
+    note["原文"] = source
+    note["B"] = hint
+    note.tags = []
+    plan.col.get_note.side_effect = lambda nid: note if nid == 500 else None
+    plan.col.db.list.side_effect = lambda query, *_args: (
+        [500] if "SELECT id FROM notes WHERE id IN" in query else []
+    )
+    analyzer = Mock()
+    resolution.prepare(plan, analyzer, Operation())
+    case = resolution.page(plan, analyzer.view, 0, "", Operation())["cases"][0]
+    analyzer.analyze.assert_not_called()
+    (choice,) = case["choices"]
+    assert choice["identity"] is None
+    assert choice["score"] is None
+    assert choice["preliminary"] is None
+    assert case["reason"] == row["result"]["reason"]
+
+
+def test_source_pitch_syntax_end_to_end_with_real_analyzer(tmp_path, monkeypatch):
+    from anki_toolkit.modules.frequency import Analyzer, Request
+
+    from .test_frequency_analysis import install
+
+    monkeypatch.setitem(
+        sys.modules,
+        "anki.utils",
+        SimpleNamespace(strip_html=lambda value: re.sub(r"<[^>]+>", "", value)),
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B")
+    context = _sqlite_context(("7", "Parent"), ("8", "Parent::Child"))
+    sources = [
+        ("端", ""),
+        ("{端}", ""),
+        ("はし{端}", ""),
+        ("はた{端}", ""),
+        ("はし,はた{端}", ""),
+        ("はし{端}", "はた{端}"),
+        ("<b>はし{端}</b>", ""),
+    ]
+    connection = sqlite3.connect(":memory:")
+    connection.create_function("field_at_index", 2, lambda value, index: value.split("|")[index])
+    connection.executescript(
+        "CREATE TABLE notes(id INTEGER PRIMARY KEY,mid INT,flds TEXT);"
+        "CREATE TABLE cards(nid INT,did INT,odid INT,ord INT);"
+    )
+    for nid, (source, hint) in enumerate(sources, 1):
+        connection.execute("INSERT INTO notes VALUES(?,?,?)", (nid, 1, f"{source}||{hint}"))
+        connection.execute("INSERT INTO cards VALUES(?,?,?,0)", (nid, 8, 0))
+    col = _sqlite_col(connection)
+    plan = Plan(col, FrequencyConfig((rule,)), context)
+    try:
+        with service.frequency_snapshot() as view:
+            analyzer = Analyzer(view)
+            expected = {
+                "plain": analyzer.analyze(Request("端")),
+                "はし": analyzer.analyze(Request("端", reading="はし")),
+                "はた": analyzer.analyze(Request("端", reading="はた")),
+            }
+            plan.scan(analyzer, Operation(), lambda fn, *args: fn(*args))
+            rows = {
+                row["id"]: cast(dict[str, Any], row["result"]) for row in plan.page(0, 100)["rows"]
+            }
+            assert rows[1]["status"] == rows[2]["status"] == "ambiguous"
+            assert rows[1]["candidates"] == rows[2]["candidates"]
+            assert sorted(rows[1]["candidates"], key=json.dumps) == sorted(
+                (asdict(item) for item in expected["plain"].candidates), key=json.dumps
+            )
+            for nid in (3, 7):
+                answer = rows[nid]
+                assert answer["status"] == "complete"
+                assert answer["score"] == expected["はし"].score
+                assert answer["identity"]["reading"] == "はし"
+            assert rows[4]["status"] == "preliminary"
+            assert rows[4]["preliminary"] == expected["はた"].preliminary
+            assert rows[5]["status"] == "ambiguous"
+            assert rows[5]["candidates"] == rows[1]["candidates"]
+            conflict = rows[6]
+            assert conflict["status"] == "ambiguous"
+            assert conflict["conflict"] is True
+            assert conflict.get("score") is None
+            assert conflict.get("preliminary") is None
+            assert plan.counts["complete"] == 2
+            assert plan.counts["preliminary"] == 1
+            assert plan.counts["ambiguous"] == 4
+            assert plan.counts["ready"] == 3
+    finally:
+        plan.close()
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("ПЕРЕХОДНЫЙ глагол", "他動詞"),
+        ("transitive verb", "他動詞"),
+        ("及物动词", "他動詞"),
+        ("自動詞", "自動詞"),
+        ("непереходный глагол", "自動詞"),
+        ("intransitive verb", "自動詞"),
+        ("不及物动词", "自動詞"),
+        ("переходный / непереходный глагол", "動詞"),
+        ("(する) Глагол", "サ変"),
+        ("(の) Прилагательное", "の形容詞"),
+    ],
+)
+def test_verb_and_compound_hints(label, expected):
+    assert known_pos(label) == expected
+
+
+def test_single_pitch_field_uses_only_unique_readings(plan):
+    from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
+    from anki_toolkit.modules.pitch_accent.resolution import unique_reading
+
+    rule = replace(RULE, targets=("A",), prefix=None, reading=RULE.source)
+    first = ReadingFacts("test", "1", "あく", reading_priorities=("ichi1",))
+    second = ReadingFacts("test", "1", "すく")
+    assert unique_reading(ReadingLookup("found", (first, second))) is None
+    infer = Mock(return_value=unique_reading(ReadingLookup("found", (first,))))
+    sources = ["{空く}", "すく{空く}", "*{空く}", "あく,すく{空く}"]
+    plan._scan_rows(
+        rule,
+        [(i, "", s, "", s, 1) for i, s in enumerate(sources, 500)],
+        set(),
+        lambda *_: {"status": "not_listed"},
+        str,
+        Operation(),
+        infer=infer,
+    )
+    rows = [item["result"] for item in plan.page(499)["rows"]]
+    assert [item["reading"] for item in rows] == ["あく", "すく", None, None]
+    assert [bool(item.get("inferred")) for item in rows] == [True, False, False, False]
+    infer.assert_called_once_with("空く", None)
+
+
+def test_prepared_page_never_reopens_lexicon(plan, queue, monkeypatch):
+    def unexpected(*_):
+        pytest.fail("Повторная подготовка вариантов")
+
+    monkeypatch.setattr(resolution, "options", unexpected)
+    monkeypatch.setattr(resolution, "meanings", unexpected)
+    view = SimpleNamespace(has_jmdict=True)
+    first = resolution.page(plan, view, 0, "", Operation())["cases"][0]
+    assert first == resolution.page(plan, view, 0, "missing", Operation())["cases"][0]
+    save(plan, [manual(first, 0)])
+    assert queue[first["id"]]["A"] == "0"

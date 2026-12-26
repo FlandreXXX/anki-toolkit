@@ -466,6 +466,19 @@ class FrequencySnapshot:
             if s.installation.source.id in self.sources
         }
 
+    def lookup_readings(self, term: str) -> ReadingLookup:
+        self.check_active()
+        if self._db is None:
+            return ReadingLookup("no_dictionary")
+        return storage.lookup_readings(self._db, term_key(term))
+
+    def revisions(self) -> dict[str, tuple[str, str]]:
+        self.check_active()
+        return {
+            name: (item.archive.index.revision, item.archive.sha256)
+            for name, item in sorted(self.sources.items())
+        }
+
     def words(self, term: str) -> Iterator[frequency.FrequencyResult]:
         self.check_active()
         for name, corpus in frequency.CORPORA.items():
@@ -663,6 +676,7 @@ class DictionaryService:
                 i.installation.source.id: i.installation
                 for i in storage.installations(view._db)
                 if i.installation.source.format in ("jmdict", "ninjal", "tatoeba")
+                or "pitch" in i.installation.source.capabilities
             }
             personal = ()
             current = storage.find(view._db, user.SOURCE.id)
@@ -715,6 +729,7 @@ class DictionaryService:
                     item.installation.source.id: item.token
                     for item in storage.installations(db)
                     if item.installation.source.format in ("jmdict", "ninjal", "tatoeba")
+                    or "pitch" in item.installation.source.capabilities
                 }
                 current = storage.find(db, user.SOURCE.id)
                 if current is not None:

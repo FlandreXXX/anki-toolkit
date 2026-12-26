@@ -16,7 +16,7 @@ from anki_toolkit.dictionaries.model import Progress
 
 from .batch import SIZE, STALE, Plan, Projection, WriteConfirmationError, decide, has_value
 
-CATEGORIES = ("ambiguous", "preliminary", "missing", "protected")
+CATEGORIES = ("ambiguous", "missing", "protected")
 _LOG = logging.getLogger(__name__)
 _POS = {
     "名詞": ("noun", ("n", "n-adv", "n-t", "n-pr", "n-pref", "n-suf")),
@@ -105,8 +105,10 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
     from anki_toolkit.modules.frequency import Request
 
     items = []
-    if answer["status"] == "ambiguous":
-        result = analyzer.analyze(Request(answer["request"]))
+    if answer["status"] == "ambiguous" and not answer.get("conflict"):
+        result = analyzer.analyze(
+            Request(answer["request"], reading=answer.get("reading"), pos=answer.get("pos"))
+        )
         if (
             result.status != "ambiguous"
             or [asdict(i) for i in result.candidates] != answer["candidates"]
@@ -139,6 +141,27 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
     return result_items
 
 
+def prepare(plan: Plan, analyzer: Any, op: Operation) -> None:
+    """Сохранить варианты в пределах плана, пока доступен индекс сканирования."""
+    rows = plan.db.execute("SELECT id,analysis FROM notes WHERE review IS NOT NULL")
+    for nid, raw in rows:
+        op.check()
+        choices = options(analyzer, json.loads(raw), nid, plan.id)
+        for choice in choices:
+            choice["meanings"] = meanings(analyzer.view, choice["identity"] or {})
+        plan.db.execute(
+            "INSERT INTO choices VALUES(?,?)", (nid, json.dumps(choices, ensure_ascii=False))
+        )
+    plan.db.commit()
+
+
+def _choices(plan: Plan, nid: int) -> list[dict]:
+    row = plan.db.execute("SELECT items FROM choices WHERE id=?", (nid,)).fetchone()
+    if row is None:
+        raise ValueError(STALE)
+    return json.loads(row[0])
+
+
 def text(value: str) -> str:
     plain = import_module("anki.utils").strip_html(value).strip()
     return plain[:4096] + ("…" if len(plain) > 4096 else "")
@@ -159,7 +182,7 @@ def current(plan: Plan, row: tuple, existing: set[int]):
     nid, model, data, _, _ = row
     rule = plan.rules[model]
     note = plan.col.get_note(nid) if nid in existing else None
-    if note is None or str(note.mid) != model or plan.current(note, rule) != data:
+    if note is None or str(note.mid) != rule.model or plan.current(note, rule) != data:
         return None
     return note
 
@@ -170,7 +193,15 @@ def _check_page_args(after: object, category: object) -> None:
 
 
 def _page_case(
-    plan: Plan, rule: Any, note: Any, nid: int, kind: str, status: str, data: str, choices: list
+    plan: Plan,
+    rule: Any,
+    note: Any,
+    nid: int,
+    kind: str,
+    status: str,
+    data: str,
+    choices: list,
+    reason: str | None = None,
 ) -> dict:
     projection = json.loads(data)
     return {
@@ -190,12 +221,44 @@ def _page_case(
         "choices": choices,
         "overwrite": plan.config.overwrite,
         "status": status,
+        "reason": reason,
     }
+
+
+def _page_cases(
+    plan: Plan,
+    rows: list[Any],
+    existing: set[int],
+    op: Operation,
+) -> tuple[list[dict], list[int], list[tuple[int, str]]]:
+    cases: list[dict] = []
+    stale: list[int] = []
+    stale_rows: list[tuple[int, str]] = []
+    for index, row in enumerate(rows[:8]):
+        op.report(Progress("scan", index, min(len(rows), 8), "notes"))
+        op.check()
+        nid, model, data, raw, kind = row
+        note = current(plan, row, existing)
+        if note is None:
+            stale_rows.append((nid, kind))
+            stale.append(nid)
+            continue
+        rule = plan.rules[model]
+        answer = json.loads(raw)
+        choices = _choices(plan, nid)
+        reason = answer.get("reason") if answer.get("conflict") else None
+        hint = answer.get("pos") or (answer.get("reading") and not answer.get("inferred"))
+        if answer["status"] == "unresolved" and answer.get("unit") == "word" and hint:
+            reason = "freqHintMismatch"
+        cases.append(
+            _page_case(plan, rule, note, nid, kind, answer["status"], data, choices, reason)
+        )
+    return cases, stale, stale_rows
 
 
 def page(
     plan: Plan,
-    analyzer: Any,
+    view: Any,
     after: int,
     category: str,
     op: Operation,
@@ -209,25 +272,8 @@ def page(
         + " ORDER BY id LIMIT 9",
         (after, category) if category else (after,),
     ).fetchall()
-    cases = []
-    stale = []
-    stale_rows: list[tuple[int, str]] = []
     existing = plan.writable_ids(rows) if rows else set()
-    for index, row in enumerate(rows[:8]):
-        op.report(Progress("scan", index, min(len(rows), 8), "notes"))
-        op.check()
-        nid, model, data, raw, kind = row
-        note = current(plan, row, existing)
-        if note is None:
-            stale_rows.append((nid, kind))
-            stale.append(nid)
-            continue
-        rule = plan.rules[model]
-        answer = json.loads(raw)
-        choices = options(analyzer, answer, nid, plan.id)
-        for choice in choices:
-            choice["meanings"] = meanings(analyzer.view, choice["identity"] or {})
-        cases.append(_page_case(plan, rule, note, nid, kind, answer["status"], data, choices))
+    cases, stale, stale_rows = _page_cases(plan, rows, existing, op)
     op.check()
     if check is not None:
         check()
@@ -236,7 +282,7 @@ def page(
     return {
         "summary": plan.summary(),
         "cases": cases,
-        "jmdict": analyzer.view.has_jmdict,
+        "jmdict": view.has_jmdict,
         "matched": plan.counts[category or "review"]
         - (plan.counts["unsafe"] if category == "protected" else 0),
         "stale": stale,
@@ -244,8 +290,8 @@ def page(
     }
 
 
-def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | None, int]:
-    nid, model, data, raw, kind = row
+def resolve(plan: Plan, row: tuple, action: dict) -> tuple[int | None, int]:
+    nid, model, data, _, kind = row
     rule = plan.rules[model]
     projection = Projection(**json.loads(data))
     mode = action.get("action")
@@ -253,8 +299,7 @@ def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | 
         if mode == "keep" and not any(decide(rule, projection, n, True)[2] for n in (0, 1)):
             raise ValueError(STALE)
         return None, 0
-    answer = json.loads(raw)
-    choices = options(analyzer, answer, nid, plan.id)
+    choices = _choices(plan, nid)
     item = next((c for c in choices if c["id"] == action.get("option")), None)
     if not item:
         raise ValueError(STALE)
@@ -276,7 +321,7 @@ def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | 
     return score, changes
 
 
-def _validated_actions(plan: Plan, analyzer: Any, actions: list, op: Operation) -> dict:
+def _validated_actions(plan: Plan, actions: list, op: Operation) -> dict:
     if not isinstance(actions, list) or not actions or len(actions) > plan.counts["review"]:
         raise ValueError(STALE)
     validated: dict[int, tuple[int | None, int, str]] = {}
@@ -288,7 +333,7 @@ def _validated_actions(plan: Plan, analyzer: Any, actions: list, op: Operation) 
         row = row_for(plan, action.get("id"))
         if row[0] in validated:
             raise ValueError(STALE)
-        validated[row[0]] = (*resolve(plan, analyzer, row, action), action["action"])
+        validated[row[0]] = (*resolve(plan, row, action), action["action"])
     return validated
 
 
@@ -346,10 +391,8 @@ def _write_batch(
     return target
 
 
-def apply(
-    plan: Plan, analyzer: Any, actions: list, op: Operation, check: Callable[[], None], label: str
-) -> dict:
-    validated = _validated_actions(plan, analyzer, actions, op)
+def apply(plan: Plan, actions: list, op: Operation, check: Callable[[], None], label: str) -> dict:
+    validated = _validated_actions(plan, actions, op)
     target = None
     finished: dict[int, str] = {}
     state = "done"
