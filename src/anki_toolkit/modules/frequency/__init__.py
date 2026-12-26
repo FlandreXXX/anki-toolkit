@@ -588,23 +588,25 @@ def _merge_observed(candidates: list[_Candidate], base_key: str) -> list[_Candid
             merged.append(candidate)
             continue
         target.keys.update(candidate.keys)
-        for source, entries in candidate.seen.items():
-            target_seen = target.seen.setdefault(source, {})
-            target_rows = target.rows.setdefault(source, {})
-            for identity, rows in entries.items():
-                bucket = target_seen.setdefault(identity, [])
-                for row in rows:
-                    if row not in bucket:
-                        bucket.append(row)
-                combined = _combined_identity_rows(bucket)
-                if combined is not None:
-                    target_rows[identity] = combined
+        _merge_seen(target, candidate)
         if (
             term_key(candidate.identity.lemma) == base_key
             and term_key(target.identity.lemma) != base_key
         ):
             target.identity = candidate.identity
     return merged
+
+
+def _merge_seen(target: _Candidate, candidate: _Candidate) -> None:
+    for source, entries in candidate.seen.items():
+        target_seen = target.seen.setdefault(source, {})
+        target_rows = target.rows.setdefault(source, {})
+        for identity, rows in entries.items():
+            bucket = target_seen.setdefault(identity, [])
+            bucket.extend(row for row in rows if row not in bucket)
+            combined = _combined_identity_rows(bucket)
+            if combined is not None:
+                target_rows[identity] = combined
 
 
 def _row_candidates(
