@@ -403,29 +403,41 @@ _LEXICAL_HINTS = {
 def _lexical_match(view: FrequencySnapshot, identity: Identity, request: Request) -> bool:
     pos = request.pos
     if _matches(identity, request):
-        if not pos or pos not in _TRANSITIVITY:
-            return True
-        if identity.sublemma in _TRANSITIVITY:
-            return identity.sublemma == pos
-        tags = _lexical_tags(view, identity)
-        return not tags.intersection(_TRANSITIVITY.values()) or _TRANSITIVITY[pos] in tags
+        return _documented_match(view, identity, pos)
     if not pos or not identity.pos or not _matches(identity, replace(request, pos=None)):
         return False
+    return _functional_match(view, identity, request, pos)
+
+
+def _documented_match(view: FrequencySnapshot, identity: Identity, pos: str | None) -> bool:
+    if not pos or pos not in _TRANSITIVITY:
+        return True
+    if identity.sublemma in _TRANSITIVITY:
+        return identity.sublemma == pos
+    tags = _lexical_tags(view, identity)
+    return not tags.intersection(_TRANSITIVITY.values()) or _TRANSITIVITY[pos] in tags
+
+
+def _functional_match(
+    view: FrequencySnapshot, identity: Identity, request: Request, pos: str
+) -> bool:
+    common = _pos_matches(identity.pos, _COMMON_NOUN)
     if pos == "副詞":
-        if _pos_matches(identity.pos, _COMMON_NOUN) or _pos_matches(identity.pos, "形状詞"):
+        if common or _pos_matches(identity.pos, "形状詞"):
             return True
         return not _pos_matches(identity.pos, "名詞") and bool(
             _lexical_tags(view, identity) & {"adv", "adv-to"}
         )
     if pos == "代名詞":
-        return _pos_matches(identity.pos, _COMMON_NOUN) and "pn" in _lexical_tags(view, identity)
-    if pos == "名詞-数詞" and _pos_matches(identity.pos, _COMMON_NOUN):
+        return common and "pn" in _lexical_tags(view, identity)
+    if pos == "名詞-数詞" and common:
         return True
-    if pos == "サ変" and request.reading and _pos_matches(identity.pos, _COMMON_NOUN):
+    if pos == "サ変" and request.reading and common:
         return True
-    if pos not in _LEXICAL_HINTS:
+    hint = _LEXICAL_HINTS.get(pos)
+    if hint is None:
         return False
-    tag, groups = _LEXICAL_HINTS[pos]
+    tag, groups = hint
     return any(_pos_matches(identity.pos, group) for group in groups) and tag in _lexical_tags(
         view, identity
     )
@@ -523,6 +535,13 @@ def _same_identity_row(previous: FrequencyEntry, row: FrequencyEntry) -> Frequen
         None,
         (Observation("total", one.count + two.count, one.tokens, None, None),),
     )
+
+
+def _fallback_status(status: str, allow_identity: bool) -> bool:
+    allowed = {"not_listed", "incomplete", "unavailable"}
+    if allow_identity:
+        allowed.add("unresolved")
+    return status in allowed
 
 
 def _equivalent(one: _Candidate, other: _Candidate) -> bool:
@@ -729,6 +748,28 @@ def _base_anchors(view: FrequencySnapshot, base_key: str) -> dict[str, set[tuple
     return result
 
 
+def _exact_or_equivalent(item: _Candidate, exact: list[_Candidate]) -> bool:
+    return item in exact or any(_equivalent(item, base) for base in exact)
+
+
+def _base_confirmed(
+    view: FrequencySnapshot,
+    item: _Candidate,
+    exact: list[_Candidate],
+    request: Request,
+    reading: str | None,
+    base_anchors: dict[str, set[tuple[str, int]]],
+) -> bool:
+    if _exact_or_equivalent(item, exact):
+        return True
+    return bool(
+        item.anchors
+        and reading is not None
+        and item.anchors <= base_anchors.get(reading, set())
+        and _lexical_match(view, item.identity, request)
+    )
+
+
 def _refine_variants(
     analyzer: "Analyzer", candidates: list[_Candidate], request: Request, base_key: str
 ) -> list[_Candidate]:
@@ -748,30 +789,19 @@ def _refine_variants(
     result: list[_Candidate] = []
     for reading in dict.fromkeys(item.reading for item in choices):
         group = [item for item in choices if item.reading == reading]
-        exact = [item for item in group if base_key in item.keys]
-        if not exact:
+        exact_group = [item for item in group if base_key in item.keys]
+        if not exact_group:
             result.extend(group)
             continue
-        if any(_lexical_match(analyzer.view, item.identity, request) for item in exact):
-            result.extend(
-                item
-                for item in group
-                if item in exact or any(_equivalent(item, base) for base in exact)
-            )
+        if any(_lexical_match(analyzer.view, item.identity, request) for item in exact_group):
+            result.extend(item for item in group if _exact_or_equivalent(item, exact_group))
             continue
         if base_anchors is None:
             base_anchors = _base_anchors(analyzer.view, base_key)
         result.extend(
             item
             for item in group
-            if item in exact
-            or any(_equivalent(item, base) for base in exact)
-            or (
-                item.anchors
-                and reading is not None
-                and item.anchors <= base_anchors.get(reading, set())
-                and _lexical_match(analyzer.view, item.identity, request)
-            )
+            if _base_confirmed(analyzer.view, item, exact_group, request, reading, base_anchors)
         )
     return result
 
@@ -1241,52 +1271,62 @@ class Analyzer:
             return self._word_fallback(resolved, head, allow_identity=True)
         return self._word_fallback(resolved, head)
 
+    def _fallback_options(
+        self, result: Result, identity: Identity, allow_identity: bool
+    ) -> tuple[Identity, ...]:
+        if allow_identity:
+            return (identity,)
+        options = result.candidates or tuple(
+            Identity(identity.lemma, r, p, None) for r, p in self.lexicon(identity.lemma)
+        )
+        return options or (identity,)
+
+    def _fallback_identity(
+        self, result: Result, options: tuple[Identity, ...], identity: Identity
+    ) -> Identity | None:
+        matching = [
+            item
+            for item in options
+            if item.lemma == identity.lemma
+            and (identity.reading is None or reading_key(item.reading or "") == identity.reading)
+            and (identity.pos is None or _pos_compatible(item.pos, identity.pos))
+        ]
+        if len(matching) != 1:
+            return None
+        chosen = matching[0]
+        if not _lexical_match(self.view, chosen, result.request) or chosen.sublemma:
+            return None
+        if result.identity != chosen and (result.identity or len(options) > 1):
+            return None
+        return chosen
+
+    def _fallback_sequence(self, lemma: str, allow_identity: bool) -> tuple[Token, ...]:
+        parsed = list(self.tokenizer.tokenize(f"{lemma}。" if allow_identity else lemma))
+        if allow_identity and parsed and parsed[-1].part_of_speech()[0] in {"補助記号", "記号"}:
+            parsed.pop()
+        return tuple(map(token, parsed))
+
     def _word_fallback(
         self, result: Result, identity: Identity, *, allow_identity: bool = False
     ) -> Result:
         item = self.view.sources.get("tatoeba-jpn")
         if (
-            result.status
-            not in {"not_listed", "incomplete", "unavailable"}
-            | ({"unresolved"} if allow_identity else set())
+            not _fallback_status(result.status, allow_identity)
             or item is None
             or not item.origin_confirmed
         ):
             return result
-        lemma = identity.lemma
-        if allow_identity:
-            options = (identity,)
-        else:
-            options = result.candidates or tuple(
-                Identity(identity.lemma, r, p, None) for r, p in self.lexicon(identity.lemma)
-            )
-            if not options:
-                options = (identity,)
-        matching = [
-            i
-            for i in options
-            if i.lemma == identity.lemma
-            and (identity.reading is None or reading_key(i.reading or "") == identity.reading)
-            and (identity.pos is None or _pos_compatible(i.pos, identity.pos))
-        ]
-        if (
-            len(matching) != 1
-            or not _lexical_match(self.view, matching[0], result.request)
-            or matching[0].sublemma
-        ):
+        options = self._fallback_options(result, identity, allow_identity)
+        chosen = self._fallback_identity(result, options, identity)
+        if chosen is None:
             return result
-        if result.identity != matching[0] and (result.identity or len(options) > 1):
-            return result
-        parsed = list(self.tokenizer.tokenize(f"{lemma}。" if allow_identity else lemma))
-        if allow_identity and parsed and parsed[-1].part_of_speech()[0] in {"補助記号", "記号"}:
-            parsed.pop()
-        sequence = tuple(map(token, parsed))
+        sequence = self._fallback_sequence(identity.lemma, allow_identity)
         try:
             estimate = self._expression(
                 replace(
                     result,
                     sequence=sequence,
-                    identity=matching[0],
+                    identity=chosen,
                     reference="tatoeba-sudachi-a",
                 )
             )
@@ -1295,7 +1335,7 @@ class Analyzer:
                 raise
             return result
         if estimate.preliminary is None:
-            return replace(result, identity=matching[0])
+            return replace(result, identity=chosen)
         return replace(estimate, evidence=(*result.evidence, *estimate.evidence))
 
     def _expression_result(self, result: Result, key: str, parts: list, automatic: bool) -> Result:
