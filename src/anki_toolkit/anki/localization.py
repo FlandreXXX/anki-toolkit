@@ -111,6 +111,12 @@ def _project(value: Any, locale: str) -> None:
             value["message"] = translate(value["message"], locale, kind)
     if "state" in value and "id" in value:
         _source(value, locale)
+    if isinstance(value.get("cases"), list):
+        for case in value["cases"]:
+            if isinstance(case, dict):
+                reason = case.get("reason")
+                if isinstance(reason, str) and reason in MESSAGES:
+                    case["reason"] = label(reason, locale)
     for key in ("error", "diagnostic", "sources", "readings", "variants", "check"):
         if key in value:
             _project(value[key], locale)

@@ -96,6 +96,17 @@ def test_undo_failure_message_does_not_promise_single_step() -> None:
     assert "多步撤销" in label("batchFailed", "zh-Hans")
 
 
+def test_frequency_conflict_reason_is_localized() -> None:
+    expected = {
+        "ru": "Явные чтения в исходном и дополнительном полях не совпадают.",
+        "en": "The explicit readings in the source field and the additional field do not match.",
+        "zh-Hans": "源字段与附加字段中的显式读音不一致。",
+    }
+    for locale, text in expected.items():
+        reply = {"ok": True, "value": {"cases": [{"reason": "freqReadingConflict"}]}}
+        assert localize(reply, locale)["value"]["cases"][0]["reason"] == text
+
+
 def test_illustrative_braces_are_never_substituted() -> None:
     """Скобки примеров запроса остаются текстом, а не подстановкой."""
     for key in ILLUSTRATIVE:

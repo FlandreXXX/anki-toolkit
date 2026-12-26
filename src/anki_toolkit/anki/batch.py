@@ -466,7 +466,7 @@ def _scan_answer(
     if conflict:
         answer = {
             "status": "ambiguous",
-            "reason": "Явные чтения в исходном и дополнительном полях не совпадают.",
+            "reason": "freqReadingConflict",
             "candidates": [],
             "conflict": True,
         }

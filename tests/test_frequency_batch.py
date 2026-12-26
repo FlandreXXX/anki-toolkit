@@ -1480,7 +1480,7 @@ def test_conflicting_explicit_readings_stay_ambiguous(plan, monkeypatch, source,
     assert row["result"]["status"] == "ambiguous"
     assert row["result"]["conflict"] is True
     assert row["result"].get("score") is None
-    assert "не совпадают" in row["result"]["reason"]
+    assert row["result"]["reason"] == "freqReadingConflict"
     assert plan.counts["ambiguous"] == plan.counts["review"] == 1
     note = Note(500)
     note["原文"] = source
