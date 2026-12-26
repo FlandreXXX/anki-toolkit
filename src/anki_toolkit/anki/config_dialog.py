@@ -46,6 +46,7 @@ _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
+_PLAN_JOBS = {"scan", "fill", "reviewPage"}
 _BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
     "sources": "sources",
@@ -411,7 +412,7 @@ class ConfigDialog(_qt.QDialog):
                 self._finish_job(rid, failed)
             else:
                 self._unblock_windows()
-        if not self._busy("scan") and not self._busy("fill"):
+        if not self._plan_busy():
             self._forget()
         self._dismiss_import()
         self.web.cleanup()
@@ -536,6 +537,7 @@ class ConfigDialog(_qt.QDialog):
 
         with morphology.series(self.model.service, op) as analyzer:
             summary = plan.scan(analyzer, op, run)
+            resolution.prepare(plan, analyzer, op)
         run(op.check)
         self._sources_current(plan)
         return summary
@@ -560,22 +562,22 @@ class ConfigDialog(_qt.QDialog):
             self._sources_current(plan)
 
         check()
-        with morphology.series(self.model.service, op) as analyzer:
+        with self.model.service.frequency_snapshot() as view:
             if (
-                analyzer.view.generations() != plan.generations
-                or analyzer.revisions != plan.revisions
+                view.generations() != plan.generations
+                or not morphology.installed()
+                or (view.revisions() | {"sudachi": morphology.VERSIONS}) != plan.revisions
             ):
                 raise ValueError(batch.STALE)
             if "actions" in args:
                 return resolution.apply(
                     plan,
-                    analyzer,
                     args["actions"],
                     op,
                     check,
                     translate("Заполнение частотности", self.locale),
                 )
-            return resolution.page(plan, analyzer, args["after"], args["category"], op, check=check)
+            return resolution.page(plan, view, args["after"], args["category"], op, check=check)
 
     def _edit_note(self, plan: batch.Plan, nid: int) -> None:
         if not self.alive or self.plan is not plan:
@@ -622,7 +624,7 @@ class ConfigDialog(_qt.QDialog):
         )
 
     def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
-        if any(self._busy(group) for group in ("mutation", "scan", "fill")):
+        if self._busy("mutation") or self._plan_busy():
             raise ValueError(_WAIT)
         if action == "scan" and not args:
             self._forget()
@@ -638,7 +640,11 @@ class ConfigDialog(_qt.QDialog):
             if mode == "reviewEdit":
                 _qt.QTimer.singleShot(0, partial(self._edit_note, current, args["note"]))
                 return {"ok": True, "value": None}
-            self._start(rid, "fill", lambda op: self._review(current, args, op))
+            self._start(
+                rid,
+                "reviewPage" if mode == "reviewPage" else "fill",
+                lambda op: self._review(current, args, op),
+            )
             return None
         if action == "batchPage" and args.keys() <= {"id", "after", "limit"}:
             return {"ok": True, "value": current.page(args.get("after", 0), args.get("limit", 50))}
@@ -693,7 +699,7 @@ class ConfigDialog(_qt.QDialog):
                 raise ValueError("Неизвестная операция.")
 
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self._busy("scan") or self._busy("fill"):
+        if self._plan_busy():
             raise ValueError(_WAIT)
         data = args.get("config")
         if not isinstance(data, dict):
@@ -735,13 +741,16 @@ class ConfigDialog(_qt.QDialog):
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
-            if item[0] in {"fill", "scan"} and self.pending_fill == rid:
+            if item[0] in _PLAN_JOBS and self.pending_fill == rid:
                 self.pending_fill = None
                 failed: Future[Any] = Future()
                 failed.set_exception(
                     DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
                 )
                 self._finish(rid, item[1], trace, failed)
+
+    def _plan_busy(self) -> bool:
+        return any(group in _PLAN_JOBS for group, _ in self.jobs.values())
 
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())
@@ -764,7 +773,7 @@ class ConfigDialog(_qt.QDialog):
         if group in {"mutation", "updates"} and self._busy(group):
             raise ValueError(_WAIT)
         if group == "mutation":
-            if self._busy("scan") or self._busy("fill"):
+            if self._plan_busy():
                 raise ValueError(_WAIT)
             self._forget()
         cancelled = Event()
@@ -778,7 +787,7 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
-            if group in {"fill", "scan"}:
+            if group in _PLAN_JOBS:
                 if self.pending_fill == rid:
                     self.pending_fill = None
                 self._unblock_windows()
@@ -854,7 +863,7 @@ class ConfigDialog(_qt.QDialog):
             self._unblock_windows()
             return
         self.pending_fill = None
-        if self.jobs[rid][0] == "scan":
+        if self.jobs[rid][0] != "fill":
             self._unblock_windows()
         try:
             run()
@@ -914,16 +923,19 @@ class ConfigDialog(_qt.QDialog):
             taskman.run_in_background(
                 partial(copy_context().run, work),
                 partial(self._finish, rid, cancelled, trace),
-                uses_collection=group in {"fill", "noteTypes"},
+                uses_collection=group in {"fill", "reviewPage", "noteTypes"},
             )
 
-        if group not in {"fill", "scan"}:
+        if group not in _PLAN_JOBS:
             run()
             return
         # Перед записью и новым сканированием незавершённые правки открытых редакторов
         # ложатся в коллекцию раньше чтения, а ввод в другие окна закрыт на это время.
-        self._block_windows()
         editors = [editor for editor in self._note_editors() if self._editor_has_note(editor)]
+        if not editors and group == "reviewPage":
+            run()
+            return
+        self._block_windows()
         if editors:
             self._submit_fill(rid, editors, run, cancelled, trace)
         else:
@@ -951,7 +963,7 @@ class ConfigDialog(_qt.QDialog):
         if getattr(self, "pending_fill", None) == rid:
             self.pending_fill = None
         try:
-            if job and job[0] in {"scan", "fill"} and self.plan:
+            if job and job[0] in _PLAN_JOBS and self.plan:
                 plan = self.plan
                 if plan.changes is not None and _aqt.mw.col is plan.col:
                     import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
@@ -960,7 +972,7 @@ class ConfigDialog(_qt.QDialog):
                 if not self.alive or (job[0] == "scan" and task.exception()):
                     self._forget()
         finally:
-            if job and job[0] in {"fill", "scan"}:
+            if job and job[0] in _PLAN_JOBS:
                 self._unblock_windows()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:

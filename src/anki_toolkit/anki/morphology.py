@@ -23,7 +23,7 @@ from anki_toolkit.dictionaries.network import PublicTransport
 
 SUDACHIPY_VERSION = "0.7.0"
 SUDACHIDICT_VERSION = "20261015"
-_VERSIONS = (SUDACHIPY_VERSION, SUDACHIDICT_VERSION)
+VERSIONS = (SUDACHIPY_VERSION, SUDACHIDICT_VERSION)
 _WHEELS = {
     "core": (
         "https://files.pythonhosted.org/packages/3d/6a/9dddc36e33ff7f86e394315a77b90d0f41bfd161e011d77a8397662d53e0/"
@@ -266,7 +266,7 @@ def series(service: DictionaryService, operation: Operation) -> Iterator[Any]:
             from anki_toolkit.modules.frequency import Analyzer
 
             with service.frequency_snapshot() as view:
-                yield Analyzer(view, operation, versions=_VERSIONS)
+                yield Analyzer(view, operation, versions=VERSIONS)
         except (ImportError, OSError) as error:
             raise DictionaryError(
                 ErrorKind.STORAGE_UNAVAILABLE,

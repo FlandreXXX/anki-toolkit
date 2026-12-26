@@ -1610,3 +1610,73 @@ def test_dictionary_meanings_use_compatible_pos_tags(
         identity = {"lemma": "語", "reading": "ご", "pos": pos}
         assert resolution.meanings(view, identity) == ["значение"]
         assert resolution.meanings(view, identity | {"pos": wrong}) == []
+
+
+def test_transitivity_restricts_only_documented_readings(tmp_path, monkeypatch):
+    rows = (
+        "1\tアク\t空く\t動詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tスク\t空く\t動詞-一般\t\t和\t50\t\t2\t50\t\n"
+        "3\t\t\t\t\t\t850\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>44</ent_seq><k_ele><keb>空く</keb></k_ele>"
+            "<r_ele><reb>あく</reb></r_ele><r_ele><reb>すく</reb></r_ele>"
+            "<sense><stagr>あく</stagr><pos>vi</pos><gloss>первое</gloss></sense>"
+            "<sense><stagr>すく</stagr><pos>vt</pos><gloss>второе</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        assert analyzer.analyze(Request("空く", pos="глагол")).status == "ambiguous"
+        for pos, reading in (("自動詞", "あく"), ("transitive verb", "すく")):
+            result = analyzer.analyze(Request("空く", pos=pos))
+            assert result.identity and result.identity.reading == reading
+            assert result.preliminary is not None
+
+
+def test_compatible_noun_categories_and_whole_compounds(tmp_path, monkeypatch):
+    rows = (
+        "1\tコドク\t孤独\t名詞-普通名詞-形状詞可能\t\t和\t100\t\t1\t100\t\n"
+        "2\t\t\t\t\t\t900\t\t2\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, rows.replace("100", "101"))
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "".join(
+                f"<entry><ent_seq>{i}</ent_seq><k_ele><keb>{term}</keb></k_ele>"
+                f"<r_ele><reb>{reading}</reb></r_ele><sense><pos>n</pos><gloss>слово</gloss></sense></entry>"
+                for i, (term, reading) in enumerate(
+                    [("主人公", "しゅじんこう"), ("有刺鉄線", "ゆうしてっせん")], 51
+                )
+            ),
+        )
+    )
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text("1\tjpn\t主人公は猫だ。\n", encoding="utf8")
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        assert analyzer.analyze(Request("孤独", pos="na-adjective")).score is not None
+        assert analyzer.analyze(Request("孤独", pos="глагол")).score is None
+        result = analyzer.analyze(Request("主人公", pos="名詞"))
+        assert result.unit == "word" and result.identity and result.identity.lemma == "主人公"
+        assert result.preliminary is not None and result.reference == "tatoeba-sudachi-a"
+        missing = analyzer.analyze(Request("有刺鉄線", pos="名詞"))
+        assert missing.unit == "word" and missing.status == "not_listed"
+        assert missing.preliminary is None and missing.score is None
+
+
+def test_exact_noun_survives_verb_segmentation(tmp_path, monkeypatch):
+    rows = (
+        "1\tオコナイ\t行い\t名詞-普通名詞-一般\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t900\t\t2\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("行い", pos="существительное"))
+        assert result.identity and result.identity.lemma == "行い"
+        assert result.preliminary is not None

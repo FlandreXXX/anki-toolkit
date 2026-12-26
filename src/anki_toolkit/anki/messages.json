@@ -96,6 +96,7 @@
   "overwriteHelp": {"ru":"При массовой обработке заменит значения выбранных полей и прежние теги частотности. Личные записи сохранятся.","en":"During bulk processing, replace values in selected fields and existing frequency tags. Personal entries stay unchanged.","zh-Hans":"批量处理时会替换所选字段的值和原有词频标签。个人词条保持不变。"},
   "freqNotListed": {"ru":"Леммы нет в частотных таблицах.","en":"Lemma missing from the frequency lists.","zh-Hans":"词频表中无此词元。"},
   "freqUnresolved": {"ru":"Не удалось определить вариант. Проверьте текст и уточнения.","en":"Could not identify the entry. Check the text and filters.","zh-Hans":"无法确定词条。请检查文本和筛选条件。"},
+  "freqHintMismatch": {"ru":"Не найден вариант слова с указанным чтением или частью речи.","en":"No word variant matches the reading or part of speech.","zh-Hans":"未找到符合该读音或词性的词条。"},
   "freqReadingConflict": {"ru":"Явные чтения в исходном и дополнительном полях не совпадают.","en":"The explicit readings in the source field and the additional field do not match.","zh-Hans":"源字段与附加字段中的显式读音不一致。"},
   "freqUnconfirmed": {"ru":"Подтвердите происхождение снимка Tatoeba при повторном импорте.","en":"Reimport Tatoeba and confirm its origin.","zh-Hans":"请重新导入 Tatoeba 并确认来源。"},
   "freqInsufficient": {"ru":"В корпусе нет совпадений для этой конструкции.","en":"No matches for this construction in the corpus.","zh-Hans":"语料库中没有此结构的匹配项。"},

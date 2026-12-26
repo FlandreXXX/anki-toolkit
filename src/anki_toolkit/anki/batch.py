@@ -260,6 +260,8 @@ class BatchAnalysisResult(TypedDict):
     status: str
     reason: NotRequired[str | None]
     conflict: NotRequired[bool]
+    inferred: NotRequired[bool]
+    unknown_pos: NotRequired[bool]
     normalized: NotRequired[str]
     unit: NotRequired[str]
     candidates: NotRequired[list[BatchIdentity]]
@@ -409,6 +411,7 @@ class _Source:
     text: str
     readings: tuple[str, ...] = ()
     invalid: bool = False
+    auto: bool = False
 
 
 def _source(text: str) -> _Source:
@@ -422,7 +425,7 @@ def _source(text: str) -> _Source:
     except ValueError:
         return _Source("", invalid=True)
     if request.mode in ("auto", "all"):
-        return _Source(term_key(request.term))
+        return _Source(term_key(request.term), auto=request.mode == "auto")
     return _Source(
         request.inputs[0].normalized_term,
         tuple(item.display_reading for item in request.inputs),
@@ -439,6 +442,13 @@ def _resolve_reading(parsed: _Source, extra: str | None) -> tuple[str | None, bo
     return (extra if not parsed.readings else None), False
 
 
+def _auto_hint(rule: FrequencyRule, clean: list[str], hints: list[str], text: str) -> bool:
+    if not rule.reading or "data-atk-pitch" in hints[0] or len(clean[0]) > 512:
+        return False
+    hint = _source(clean[0])
+    return hint.auto and hint.text == term_key(text)
+
+
 def _scan_answer(
     rule: FrequencyRule,
     text: str,
@@ -447,6 +457,7 @@ def _scan_answer(
     pos: str | None,
     analyze: Callable[..., BatchAnalysisResult],
     reading_matches: Callable[[str, str], bool] | None,
+    infer: Callable[[str], str | None] | None,
 ) -> tuple[BatchAnalysisResult, str, str | None]:
     parsed = _source(text)
     if parsed.invalid:
@@ -471,6 +482,14 @@ def _scan_answer(
             "conflict": True,
         }
         return answer, parsed.text, None
+    if (
+        infer
+        and not reading
+        and not parsed.readings
+        and (parsed.auto or _auto_hint(rule, clean, hints, parsed.text))
+        and (inferred := infer(parsed.text))
+    ):
+        return {**analyze(parsed.text, inferred, pos), "inferred": True}, parsed.text, inferred
     return analyze(parsed.text, reading, pos), parsed.text, reading
 
 
@@ -535,6 +554,7 @@ class Plan:
             "CREATE TABLE notes(id INTEGER PRIMARY KEY, model TEXT, "
             "data TEXT, analysis TEXT, outcome TEXT, changes INTEGER, review TEXT)"
         )
+        self.db.execute("CREATE TABLE choices(id INTEGER PRIMARY KEY, items TEXT NOT NULL)")
         self.db.execute("CREATE INDEX outcomes ON notes(outcome,id)")
 
         self.db.execute("CREATE INDEX queue ON notes(id) WHERE review IS NOT NULL")
@@ -835,6 +855,7 @@ class Plan:
         strip: Callable[[str], str],
         op: Operation,
         reading_matches: Callable[[str, str], bool] | None = None,
+        infer: Callable[[str], str | None] | None = None,
     ) -> None:
         for nid, tags, source, *fields, matches in rows:
             op.check()
@@ -847,8 +868,10 @@ class Plan:
             clean = [strip_japanese_field(strip(_strip_ruby_annotations(v))).strip() for v in hints]
             pos = known_pos(clean[-1]) if rule.pos and len(clean[-1]) <= 512 else None
             answer, request_text, reading = _scan_answer(
-                rule, text, clean, hints, pos, analyze, reading_matches
+                rule, text, clean, hints, pos, analyze, reading_matches, infer
             )
+            if rule.pos and clean[-1] and not pos:
+                answer = {**answer, "unknown_pos": True}
             self.record(
                 nid,
                 rule,
@@ -858,11 +881,18 @@ class Plan:
             )
 
     def scan(self, analyzer: Any, op: Operation, run: Callable[..., Any]):
+        from anki_toolkit.modules.pitch_accent.resolution import unique_reading
+
         self.revisions = analyzer.revisions.copy()
         self.generations = analyzer.view.generations()
         analyze = lru_cache(maxsize=4096)(
             lambda text, reading, pos: evaluate(analyzer, text, reading, pos)
         )
+
+        @lru_cache(maxsize=4096)
+        def infer(term: str) -> str | None:
+            return unique_reading(analyzer.view.lookup_readings(term))
+
         reading_matches = getattr(analyzer, "reading_matches", None)
         strip = import_module("anki.utils").strip_html
         bounds = self._scan_bounds(run)
@@ -875,7 +905,7 @@ class Plan:
                 rows, risky = run(self.read, rule, after, upper)
                 if not rows:
                     break
-                self._scan_rows(rule, rows, risky, analyze, strip, op, reading_matches)
+                self._scan_rows(rule, rows, risky, analyze, strip, op, reading_matches, infer)
                 after = rows[-1][0]
         op.check()
         self.db.commit()

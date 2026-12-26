@@ -141,6 +141,27 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
     return result_items
 
 
+def prepare(plan: Plan, analyzer: Any, op: Operation) -> None:
+    """Сохранить варианты в пределах плана, пока доступен индекс сканирования."""
+    rows = plan.db.execute("SELECT id,analysis FROM notes WHERE review IS NOT NULL")
+    for nid, raw in rows:
+        op.check()
+        choices = options(analyzer, json.loads(raw), nid, plan.id)
+        for choice in choices:
+            choice["meanings"] = meanings(analyzer.view, choice["identity"] or {})
+        plan.db.execute(
+            "INSERT INTO choices VALUES(?,?)", (nid, json.dumps(choices, ensure_ascii=False))
+        )
+    plan.db.commit()
+
+
+def _choices(plan: Plan, nid: int) -> list[dict]:
+    row = plan.db.execute("SELECT items FROM choices WHERE id=?", (nid,)).fetchone()
+    if row is None:
+        raise ValueError(STALE)
+    return json.loads(row[0])
+
+
 def text(value: str) -> str:
     plain = import_module("anki.utils").strip_html(value).strip()
     return plain[:4096] + ("…" if len(plain) > 4096 else "")
@@ -206,7 +227,6 @@ def _page_case(
 
 def _page_cases(
     plan: Plan,
-    analyzer: Any,
     rows: list[Any],
     existing: set[int],
     op: Operation,
@@ -225,10 +245,14 @@ def _page_cases(
             continue
         rule = plan.rules[model]
         answer = json.loads(raw)
-        choices = options(analyzer, answer, nid, plan.id)
-        for choice in choices:
-            choice["meanings"] = meanings(analyzer.view, choice["identity"] or {})
+        choices = _choices(plan, nid)
         reason = answer.get("reason") if answer.get("conflict") else None
+        if (
+            answer["status"] == "unresolved"
+            and answer.get("unit") == "word"
+            and (answer.get("reading") or answer.get("pos"))
+        ):
+            reason = "freqHintMismatch"
         cases.append(
             _page_case(plan, rule, note, nid, kind, answer["status"], data, choices, reason)
         )
@@ -237,7 +261,7 @@ def _page_cases(
 
 def page(
     plan: Plan,
-    analyzer: Any,
+    view: Any,
     after: int,
     category: str,
     op: Operation,
@@ -252,7 +276,7 @@ def page(
         (after, category) if category else (after,),
     ).fetchall()
     existing = plan.writable_ids(rows) if rows else set()
-    cases, stale, stale_rows = _page_cases(plan, analyzer, rows, existing, op)
+    cases, stale, stale_rows = _page_cases(plan, rows, existing, op)
     op.check()
     if check is not None:
         check()
@@ -261,7 +285,7 @@ def page(
     return {
         "summary": plan.summary(),
         "cases": cases,
-        "jmdict": analyzer.view.has_jmdict,
+        "jmdict": view.has_jmdict,
         "matched": plan.counts[category or "review"]
         - (plan.counts["unsafe"] if category == "protected" else 0),
         "stale": stale,
@@ -269,8 +293,8 @@ def page(
     }
 
 
-def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | None, int]:
-    nid, model, data, raw, kind = row
+def resolve(plan: Plan, row: tuple, action: dict) -> tuple[int | None, int]:
+    nid, model, data, _, kind = row
     rule = plan.rules[model]
     projection = Projection(**json.loads(data))
     mode = action.get("action")
@@ -278,8 +302,7 @@ def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | 
         if mode == "keep" and not any(decide(rule, projection, n, True)[2] for n in (0, 1)):
             raise ValueError(STALE)
         return None, 0
-    answer = json.loads(raw)
-    choices = options(analyzer, answer, nid, plan.id)
+    choices = _choices(plan, nid)
     item = next((c for c in choices if c["id"] == action.get("option")), None)
     if not item:
         raise ValueError(STALE)
@@ -301,7 +324,7 @@ def resolve(plan: Plan, analyzer: Any, row: tuple, action: dict) -> tuple[int | 
     return score, changes
 
 
-def _validated_actions(plan: Plan, analyzer: Any, actions: list, op: Operation) -> dict:
+def _validated_actions(plan: Plan, actions: list, op: Operation) -> dict:
     if not isinstance(actions, list) or not actions or len(actions) > plan.counts["review"]:
         raise ValueError(STALE)
     validated: dict[int, tuple[int | None, int, str]] = {}
@@ -313,7 +336,7 @@ def _validated_actions(plan: Plan, analyzer: Any, actions: list, op: Operation) 
         row = row_for(plan, action.get("id"))
         if row[0] in validated:
             raise ValueError(STALE)
-        validated[row[0]] = (*resolve(plan, analyzer, row, action), action["action"])
+        validated[row[0]] = (*resolve(plan, row, action), action["action"])
     return validated
 
 
@@ -371,10 +394,8 @@ def _write_batch(
     return target
 
 
-def apply(
-    plan: Plan, analyzer: Any, actions: list, op: Operation, check: Callable[[], None], label: str
-) -> dict:
-    validated = _validated_actions(plan, analyzer, actions, op)
+def apply(plan: Plan, actions: list, op: Operation, check: Callable[[], None], label: str) -> dict:
+    validated = _validated_actions(plan, actions, op)
     target = None
     finished: dict[int, str] = {}
     state = "done"

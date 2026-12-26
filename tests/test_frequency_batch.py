@@ -500,11 +500,12 @@ def queue(plan, monkeypatch):
             answer,
             risky=nid == 519,
         )
+    resolution.prepare(plan, Mock(), Operation())
     return notes
 
 
 def save(plan, actions):
-    return resolution.apply(plan, Mock(), actions, Operation(), lambda: None, "Частотность")
+    return resolution.apply(plan, actions, Operation(), lambda: None, "Частотность")
 
 
 def manual(row, value):
@@ -606,7 +607,6 @@ def test_cancel_before_first_batch_keeps_plan_and_calls_no_undo(plan):
     with pytest.raises(DictionaryError) as error:
         resolution.apply(
             plan,
-            Mock(),
             [dict(id=1, action="skip")],
             Operation(cancelled=lambda: True),
             lambda: None,
@@ -630,6 +630,7 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
         "candidates": [asdict(first), asdict(second)],
     }
     dual = {
+        "pos": "名詞",
         "status": "ambiguous",
         "request": "人気",
         "candidates": [
@@ -656,7 +657,16 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
 
         def analyze(self, request):
             return Result(
-                request, "人気", "word", (), {}, "ambiguous", "", candidates=(first, second)
+                request,
+                "人気",
+                "word",
+                (),
+                {},
+                "ambiguous",
+                "",
+                candidates=(first, second)
+                if not request.pos
+                else tuple(Identity(**item) for item in dual["candidates"]),
             )
 
         def candidate(self, _result, identity):
@@ -668,11 +678,11 @@ def test_same_term_notes_resolved_independently_and_dual_value_skipped(plan):
             )
 
     analyzer = Analyzer()
-    first_choices = resolution.options(analyzer, answer, 600, plan.id)
-    second_choices = resolution.options(analyzer, answer, 601, plan.id)
+    resolution.prepare(plan, analyzer, Operation())
+    first_choices = resolution._choices(plan, 600)
+    second_choices = resolution._choices(plan, 601)
     result = resolution.apply(
         plan,
-        analyzer,
         [
             dict(id=600, option=first_choices[0]["id"], action="select", replace=False),
             dict(id=601, option=second_choices[1]["id"], action="select", replace=False),
@@ -758,7 +768,7 @@ def test_review_apply_keeps_written_notes_on_undo_failure(plan, queue, caplog):
     }
     plan.col.merge_undo_entries.side_effect = RuntimeError("Undo failed")
     with caplog.at_level("ERROR", logger="anki_toolkit.anki.resolution"):
-        result = resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+        result = resolution.apply(plan, [action], Operation(), lambda: None, "Частотность")
     assert result["state"] == "failed"
     assert result["finished"] == {500: "written"}
     assert plan.counts["written"] == 1
@@ -783,7 +793,7 @@ def test_review_apply_reports_written_notes_when_plan_confirmation_fails(
 
     monkeypatch.setattr(plan, "transition", fail)
     with caplog.at_level("ERROR", logger="anki_toolkit.anki.resolution"):
-        result = resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+        result = resolution.apply(plan, [action], Operation(), lambda: None, "Частотность")
     assert result["state"] == "failed"
     assert result["finished"] == {500: "written"}
     assert result["summary"]["counts"]["written"] == 1
@@ -804,7 +814,7 @@ def test_review_apply_write_error_before_commit_is_not_reported_as_written(plan,
     }
     plan.col.update_notes.side_effect = RuntimeError("Сбой Anki")
     with pytest.raises(RuntimeError, match="Сбой Anki"):
-        resolution.apply(plan, Mock(), [action], Operation(), lambda: None, "Частотность")
+        resolution.apply(plan, [action], Operation(), lambda: None, "Частотность")
     assert plan.counts["written"] == 0
 
 
@@ -844,11 +854,12 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
         (json.dumps({"status": "not_listed"}),),
     )
     plan.counts["review"] = 1
+    resolution.prepare(plan, Mock(), Operation())
     cases = resolution.page(plan, Mock(), 0, "", Operation())["cases"]
     good = manual(cases[0], 0)
     for actions in (cast(list, "bad"), [], [good] * (plan.counts["review"] + 1)):
         with pytest.raises(ValueError):
-            resolution.apply(plan, Mock(), actions, Operation(), lambda: None, "Частотность")
+            resolution.apply(plan, actions, Operation(), lambda: None, "Частотность")
     with pytest.raises(ValueError):
         save(plan, ["bad"])
     with pytest.raises(ValueError):
@@ -856,7 +867,6 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
     with pytest.raises(RuntimeError, match="stop"):
         resolution.apply(
             plan,
-            Mock(),
             [good],
             Operation(),
             lambda: (_ for _ in ()).throw(RuntimeError("stop")),
@@ -869,6 +879,8 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
     )
     plan.counts["review"] = plan.counts["ambiguous"] = count
     analyzer = Mock()
+    plan.db.execute("DELETE FROM choices")
+    resolution.prepare(plan, analyzer, Operation())
     actions = []
     for nid in range(1, count + 1):
         answer = json.loads(resolution.row_for(plan, nid)[3])
@@ -876,7 +888,6 @@ def test_review_apply_guards_and_partial_cancellation(plan, monkeypatch):
         actions.append(dict(id=nid, option=item["id"], action="manual", replace=False, value=0))
     result = resolution.apply(
         plan,
-        analyzer,
         actions,
         Operation(cancelled=lambda: bool(plan.counts["written"])),
         lambda: None,
@@ -1441,6 +1452,7 @@ def test_review_rejects_changed_reading_hint(plan, monkeypatch):
         {"status": "not_listed", "request": "空く", "reading": "あく"},
     )
     plan.state = "scanned"
+    resolution.prepare(plan, Mock(), Operation())
     page = resolution.page(plan, Mock(), 0, "", Operation())
     row = page["cases"][0]
     action = manual(row, 55)
@@ -1491,7 +1503,8 @@ def test_conflicting_explicit_readings_stay_ambiguous(plan, monkeypatch, source,
         [500] if "SELECT id FROM notes WHERE id IN" in query else []
     )
     analyzer = Mock()
-    case = resolution.page(plan, analyzer, 0, "", Operation())["cases"][0]
+    resolution.prepare(plan, analyzer, Operation())
+    case = resolution.page(plan, analyzer.view, 0, "", Operation())["cases"][0]
     analyzer.analyze.assert_not_called()
     (choice,) = case["choices"]
     assert choice["identity"] is None
@@ -1572,3 +1585,60 @@ def test_source_pitch_syntax_end_to_end_with_real_analyzer(tmp_path, monkeypatch
     finally:
         plan.close()
         connection.close()
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("ПЕРЕХОДНЫЙ глагол", "他動詞"),
+        ("transitive verb", "他動詞"),
+        ("及物动词", "他動詞"),
+        ("自動詞", "自動詞"),
+        ("непереходный глагол", "自動詞"),
+        ("intransitive verb", "自動詞"),
+        ("不及物动词", "自動詞"),
+        ("переходный / непереходный глагол", "動詞"),
+        ("(する) Глагол", "サ変"),
+        ("(の) Прилагательное", "の形容詞"),
+    ],
+)
+def test_verb_and_compound_hints(label, expected):
+    assert known_pos(label) == expected
+
+
+def test_single_pitch_field_uses_only_unique_readings(plan):
+    from anki_toolkit.dictionaries.lexical import ReadingFacts, ReadingLookup
+    from anki_toolkit.modules.pitch_accent.resolution import unique_reading
+
+    rule = replace(RULE, targets=("A",), prefix=None, reading=RULE.source)
+    first = ReadingFacts("test", "1", "あく", reading_priorities=("ichi1",))
+    second = ReadingFacts("test", "1", "すく")
+    assert unique_reading(ReadingLookup("found", (first, second))) is None
+    infer = Mock(return_value=unique_reading(ReadingLookup("found", (first,))))
+    sources = ["{空く}", "すく{空く}", "*{空く}", "あく,すく{空く}"]
+    plan._scan_rows(
+        rule,
+        [(i, "", s, "", s, 1) for i, s in enumerate(sources, 500)],
+        set(),
+        lambda *_: {"status": "not_listed"},
+        str,
+        Operation(),
+        infer=infer,
+    )
+    rows = [item["result"] for item in plan.page(499)["rows"]]
+    assert [item["reading"] for item in rows] == ["あく", "すく", None, None]
+    assert [bool(item.get("inferred")) for item in rows] == [True, False, False, False]
+    infer.assert_called_once_with("空く")
+
+
+def test_prepared_page_never_reopens_lexicon(plan, queue, monkeypatch):
+    def unexpected(*_):
+        pytest.fail("Повторная подготовка вариантов")
+
+    monkeypatch.setattr(resolution, "options", unexpected)
+    monkeypatch.setattr(resolution, "meanings", unexpected)
+    view = SimpleNamespace(has_jmdict=True)
+    first = resolution.page(plan, view, 0, "", Operation())["cases"][0]
+    assert first == resolution.page(plan, view, 0, "missing", Operation())["cases"][0]
+    save(plan, [manual(first, 0)])
+    assert queue[first["id"]]["A"] == "0"

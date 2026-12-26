@@ -1304,6 +1304,178 @@ def _frequency(dialog) -> dict:
     }
 
 
+def _review_measure(dialog) -> dict:
+    """Полная импортированная колода и сохранённое правило одноразового профиля."""
+    web = dialog.web
+    test = import_module("PyQt6.QtTest").QTest
+    clock = time.monotonic
+    measurements = []
+    timings = {}
+    frames = RESULT.with_suffix(".frames")
+    frames.mkdir()
+    started = clock()
+    gaps = []
+    pulse = QTimer()
+    capture = QTimer()
+    previous = started
+
+    def sample():
+        nonlocal previous
+        current = clock()
+        gaps.append(current - previous)
+        previous = current
+
+    def frame():
+        if not dialog.isActiveWindow():
+            return
+        rect = dialog.geometry()
+        for point in (rect.center(), rect.topLeft(), rect.bottomRight()):
+            widget = qt.QApplication.widgetAt(point)
+            if widget is None or widget.window() != dialog:
+                return
+        image = dialog.screen().grabWindow(int(dialog.winId()))
+        if not image.isNull():
+            image.save(str(frames / f"{round((clock() - started) * 1000):08}.jpg"), "JPG", 90)
+
+    def wait(code):
+        _note(code)
+        _wait_until(lambda: _evaluate(web, code), 180)
+
+    def click(selector):
+        x, y = _evaluate(
+            web,
+            f"""(()=>{{
+            const node=document.querySelector({json.dumps(selector)});
+            node.scrollIntoView({{block:'nearest'}});
+            const r=node.getBoundingClientRect();
+            return [r.x+r.width/2,r.y+r.height/2]}})()""",
+        )
+        target = web.focusProxy()
+        point = target.mapFromGlobal(web.mapToGlobal(qt.QPoint(round(x), round(y))))
+        test.mouseMove(target, point)
+        test.mouseClick(target, qt.Qt.MouseButton.LeftButton, pos=point)
+
+    def record(action, start, first=None):
+        sample()
+        measurements.append(
+            dict(
+                action=action,
+                seconds=clock() - start,
+                first=first,
+                gap=max(gaps),
+                memory=_memory(),
+                calls=dict(timings),
+            )
+        )
+        timings.clear()
+        gaps.clear()
+
+    def counted(fn, key):
+        def wrapped(*args, **kwargs):
+            timings[key] = timings.get(key, 0) + 1
+            return fn(*args, **kwargs)
+
+        return wrapped
+
+    def browser():
+        return aqt.dialogs.getInstance("Browser")
+
+    wait("!!document.querySelector('[data-section=tools]')")
+    click("[data-section=tools]")
+    wait("!!document.querySelector('[data-scan]:not(:disabled)')")
+    before = aqt.mw.col.db.all("select id,flds,tags from notes order by id")
+    pulse.timeout.connect(sample)
+    capture.timeout.connect(frame)
+    pulse.start(16)
+    sample()
+    gaps.clear()
+    try:
+        start = clock()
+        click("[data-scan]")
+        wait("!!document.querySelector('[data-review]:not(:disabled)')")
+        record("scan", start)
+        plan = dialog.plan
+        assert plan.counts["total"] == len(before) and plan.counts["review"] > 8
+        frequency = import_module("anki_toolkit.modules.frequency")
+        ready = (
+            "!!document.querySelector('[data-case]') && "
+            "!!document.querySelector('[data-resolution] select:not(:disabled)')"
+        )
+        capture.start(80)
+        with (
+            patch.object(
+                frequency.Analyzer, "__init__", counted(frequency.Analyzer.__init__, "analyzer")
+            ),
+            patch.object(
+                frequency.Positions, "__init__", counted(frequency.Positions.__init__, "positions")
+            ),
+            patch.object(
+                frequency.Analyzer, "candidate", counted(frequency.Analyzer.candidate, "candidate")
+            ),
+        ):
+            for turn in range(3):
+                test.qWait(300)
+                start = clock()
+                click("[data-review]")
+                wait("!!document.querySelector('[data-resolution]')")
+                first = clock() - start
+                wait(ready)
+                record("open", start, first)
+                test.qWait(300)
+                if turn == 0:
+                    start = clock()
+                    click("[data-next]")
+                    wait(ready)
+                    record("next", start)
+                    start = clock()
+                    click("[data-resolution] select")
+                    test.qWait(150)
+                    target = qt.QApplication.focusWidget() or web.focusProxy()
+                    test.keyClick(target, qt.Qt.Key.Key_Down)
+                    test.keyClick(target, qt.Qt.Key.Key_Return)
+                    wait("document.querySelector('[data-resolution] select')?.value==='ambiguous'")
+                    wait(ready)
+                    record("filter", start)
+                    test.keyClick(web.focusProxy(), qt.Qt.Key.Key_PageDown)
+                    test.qWait(200)
+                    test.keyClick(web.focusProxy(), qt.Qt.Key.Key_PageUp)
+                    dialog.resize(dialog.width() - 40, dialog.height() - 40)
+                    test.qWait(300)
+                if turn == 2:
+                    start = clock()
+                    click("[data-edit]")
+                    _wait_until(lambda: browser() and browser().isVisible())
+                    record("edit", start)
+                    test.qWait(800)
+                    start = clock()
+                    browser().close()
+                    dialog.activateWindow()
+                    _wait_until(dialog.isActiveWindow)
+                    test.qWait(200)
+                    wait(ready)
+                    record("return", start)
+                start = clock()
+                click("[data-back]")
+                wait("!document.querySelector('[data-resolution]')")
+                record("close", start)
+    finally:
+        pulse.stop()
+        capture.stop()
+        RESULT.with_suffix(".timings.json").write_text(json.dumps(measurements), "utf8")
+    assert aqt.mw.col.db.all("select id,flds,tags from notes order by id") == before
+    assert not any(item["calls"] for item in measurements), "Очередь повторила анализ"
+    return dict(
+        measurements=measurements,
+        counts=dict(plan.counts),
+        revisions=plan.revisions,
+        frames=len(list(frames.glob("*.jpg"))),
+        scale=dialog.devicePixelRatioF(),
+        anki=aqt.appVersion,
+        qt=qt.qVersion(),
+        environment=_evaluate(web, "[document.documentElement.dataset.theme,navigator.userAgent]"),
+    )
+
+
 def _run(worker_errors: list[dict]) -> dict:
     _note("run-start")
     manager = aqt.mw.addonManager
@@ -1391,7 +1563,9 @@ def _run(worker_errors: list[dict]) -> dict:
                     widget.done(0)
             return
         try:
-            if PHASE in ("frequency", "restart", "network"):
+            if PHASE == "review":
+                holder.update(_review_measure(dialog))
+            elif PHASE in ("frequency", "restart", "network"):
                 holder.update(_frequency(dialog))
             else:
                 holder.update(_run_dialog(dialog, worker_errors))
@@ -1421,7 +1595,7 @@ def start() -> None:
     try:
         if PHASE == "install":
             result.update(_install_candidate())
-        elif PHASE in ("run", "frequency", "restart", "network"):
+        elif PHASE in ("run", "frequency", "restart", "network", "review"):
             result.update(_run(worker_errors))
         else:
             raise ValueError(f"Неизвестный этап: {PHASE}")

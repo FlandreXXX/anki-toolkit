@@ -238,6 +238,13 @@ def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Can
     return tuple(decisions), reason
 
 
+def unique_reading(lookup: ReadingLookup) -> str | None:
+    """Ранг и приоритет словаря сами по себе не исключают другое чтение."""
+    candidates, _ = _candidates(lookup, all_readings=True)
+    usable = [item.reading for item in candidates if item.decision == "selected"]
+    return usable[0] if len(usable) == 1 else None
+
+
 def _readings(
     request: ReadingRequest, original: str | None, dictionary: ReadingDictionary
 ) -> RequestAnalysis:

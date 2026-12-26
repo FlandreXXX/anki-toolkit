@@ -882,7 +882,7 @@ def test_batch_review_modes_and_dispatch(dialog_module, monkeypatch):
         with pytest.raises(ValueError):
             dialog._batch(1, action, args)
     dialog._batch(2, "reviewPage", {"id": "plan", "after": 0, "category": "ambiguous"})
-    assert dialog._start.call_args.args[:2] == (2, "fill")
+    assert dialog._start.call_args.args[:2] == (2, "reviewPage")
     dialog._start.reset_mock()
     scheduled = []
     monkeypatch.setattr(
@@ -911,7 +911,7 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     dialog = object.__new__(module.ConfigDialog)
     plan = Mock()
     plan.generations = {"dict": "1"}
-    plan.revisions = {"bccwj": ("1", "2")}
+    plan.revisions = {"bccwj": ("1", "2"), "sudachi": module.morphology.VERSIONS}
     dialog.plan = plan
     dialog.model = SimpleNamespace(service=Mock())
     dialog.locale = "ru"
@@ -921,7 +921,7 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     dialog._check_plan = check
     dialog._sources_current = sources
     view = SimpleNamespace(generations=lambda: {"dict": "1"})
-    analyzer = SimpleNamespace(view=view, revisions={"bccwj": ("1", "2")})
+    view.revisions = lambda: {"bccwj": ("1", "2")}
     op = Operation()
     calls = []
 
@@ -940,7 +940,8 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
         "apply",
         apply,
     )
-    monkeypatch.setattr(module.morphology, "series", lambda *_: nullcontext(analyzer))
+    monkeypatch.setattr(module.morphology, "installed", lambda: True)
+    dialog.model.service.frequency_snapshot.return_value = nullcontext(view)
     assert dialog._review(plan, {"id": "plan", "after": 0, "category": "ambiguous"}, op) == {
         "cases": []
     }
@@ -949,7 +950,7 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     name, args = calls[0]
     assert name == "page"
     assert args[0] is plan
-    assert args[1] is analyzer
+    assert args[1] is view
     assert args[2:] == (0, "ambiguous", op)
     check.reset_mock()
     sources.reset_mock()
@@ -962,19 +963,13 @@ def test_review_worker_and_snapshot_checks(dialog_module, monkeypatch):
     name, args = calls[1]
     assert name == "apply"
     assert args[0] is plan
-    assert args[1] is analyzer
-    assert args[2] == []
-    assert callable(args[4])
+    assert args[1] == []
+    assert callable(args[3])
     for broken in (
-        SimpleNamespace(
-            view=SimpleNamespace(generations=lambda: {"dict": "other"}),
-            revisions=analyzer.revisions,
-        ),
-        SimpleNamespace(view=view, revisions={"bccwj": ("1", "other")}),
+        SimpleNamespace(generations=lambda: {"dict": "other"}, revisions=view.revisions),
+        SimpleNamespace(generations=view.generations, revisions=lambda: {"bccwj": ("1", "other")}),
     ):
-        monkeypatch.setattr(
-            module.morphology, "series", lambda *_args, value=broken: nullcontext(value)
-        )
+        dialog.model.service.frequency_snapshot.return_value = nullcontext(broken)
         with pytest.raises(ValueError, match="Данные изменились"):
             dialog._review(plan, {"id": "plan", "after": 0, "category": ""}, op)
 
@@ -1664,8 +1659,9 @@ def test_scan_waits_for_all_open_editors_to_save_before_reading(
     assert reply["ok"] is True
 
 
-def test_scan_without_open_editors_starts_immediately_without_blocking(
-    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("group", ["scan", "reviewPage"])
+def test_read_without_open_editors_starts_immediately_without_blocking(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, group: str
 ) -> None:
     module = dialog_module
     dialog, taskman = _scan_dialog(module, monkeypatch)
@@ -1679,8 +1675,9 @@ def test_scan_without_open_editors_starts_immediately_without_blocking(
         SimpleNamespace(getInstance=lambda name: browser if name == "Browser" else None),
         raising=False,
     )
-    dialog._start(31, "scan", lambda op: None)
+    dialog._start(31, group, lambda op: None)
     taskman.run_in_background.assert_called_once()
+    assert taskman.run_in_background.call_args.kwargs["uses_collection"] == (group == "reviewPage")
     assert browser.enabled
     assert other.enabled
     assert dialog.pending_fill is None

@@ -179,8 +179,13 @@ def _entry_links(
             reading_keys.add(key)
 
 
-def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, _Variant]:
-    lemma = term_key(head.dictionary_form())
+def _head_identity(head: Morpheme) -> Identity:
+    lemma, *levels, reading = token(head)
+    return Identity(term_key(lemma), reading_key(reading), _sudachi_pos(tuple(levels)), None)
+
+
+def _variants(view: FrequencySnapshot, head: Identity) -> dict[str, _Variant]:
+    lemma = head.lemma
     linked: dict[str, dict[str, set[tuple[str, int]]]] = {}
     cache: dict[str, dict[str, set[tuple[str, int]]]] = {}
     reading_keys: set[str] = set()
@@ -197,9 +202,8 @@ def _variants(view: FrequencySnapshot, head: Morpheme) -> dict[str, _Variant]:
             view, cache, linked, reading_keys, spelling_keys, lemma, pairs, confirmed, entry
         )
     reading_keys.difference_update(spelling_keys)
-    head_reading = reading_key(head.dictionary_form_morpheme().reading_form())
-    if confirmed:
-        confirmed.setdefault(head_reading, set())
+    if confirmed and head.reading:
+        confirmed.setdefault(head.reading, set())
     forms: dict[str, _Variant] = {lemma: _Variant(confirmed if confirmed else None)}
     for key in sorted(linked):
         forms[key] = _Variant(linked[key], reading_key(key) if key in reading_keys else None)
@@ -224,6 +228,21 @@ def _sudachi_pos(levels: tuple[str, ...]) -> str:
 
 
 def _pos_matches(candidate: str | None, requested: str) -> bool:
+    if requested in {"他動詞", "自動詞"}:
+        requested = "動詞"
+    elif requested == "の形容詞":
+        requested = "名詞-普通名詞"
+    elif requested == "サ変":
+        return candidate in {"名詞-普通名詞-サ変可能", "名詞-普通名詞-サ変形状詞可能"}
+    elif (
+        requested == "形状詞"
+        and candidate
+        in {
+            "名詞-普通名詞-形状詞可能",
+            "名詞-普通名詞-サ変形状詞可能",
+        }
+    ) or (requested == "副詞" and candidate == "名詞-普通名詞-副詞可能"):
+        return True
     actual, asked = _pos_parts(candidate), _pos_parts(requested)
     return bool(actual and asked and actual[: len(asked)] == asked)
 
@@ -245,7 +264,9 @@ def _request_matches_identity(identity: Identity, request: Request) -> bool:
         return False
     if request.reading and reading_key(request.reading) != identity.reading:
         return False
-    if request.pos and not (identity.pos and _pos_compatible(identity.pos, request.pos)):
+    if request.pos and not (
+        _pos_matches(identity.pos, request.pos) or _pos_compatible(identity.pos, request.pos)
+    ):
         return False
     if request.exact_sublemma or request.sublemma is not None:
         return identity.sublemma == request.sublemma
@@ -338,8 +359,49 @@ def _estimate(result: Result) -> Result:
     )
 
 
-def _choose(result: Result, options: dict[Identity, dict[str, FrequencyEntry]]) -> Result:
-    choices = [i for i in options if _matches(i, result.request)]
+def _lexical_tags(view: FrequencySnapshot, identity: Identity) -> set[str]:
+    key = term_key(identity.lemma)
+    return {
+        tag
+        for entry in view.lexical(key)
+        for fact in facts(key, entry, "", "")
+        if reading_key(fact.reading) == identity.reading
+        for _, sense in fact.senses
+        for tag in sense["pos"]
+    }
+
+
+_TRANSITIVITY = {"他動詞": "vt", "自動詞": "vi"}
+_LEXICAL_HINTS = {
+    "サ変": ("vs", ("名詞-普通名詞", "副詞")),
+    "形状詞": ("adj-na", ("名詞-普通名詞-一般",)),
+    "の形容詞": ("adj-no", ("形状詞",)),
+    "副詞": ("adv", ("名詞-普通名詞",)),
+    "名詞": ("n", ("代名詞", "形状詞")),
+}
+
+
+def _lexical_match(view: FrequencySnapshot, identity: Identity, request: Request) -> bool:
+    pos = request.pos
+    if _matches(identity, request):
+        if not pos or pos not in _TRANSITIVITY:
+            return True
+        tags = _lexical_tags(view, identity)
+        return not tags.intersection(_TRANSITIVITY.values()) or _TRANSITIVITY[pos] in tags
+    if not pos or pos not in _LEXICAL_HINTS or not identity.pos:
+        return False
+    tag, groups = _LEXICAL_HINTS[pos]
+    return (
+        any(_pos_matches(identity.pos, group) for group in groups)
+        and _matches(identity, replace(request, pos=None))
+        and tag in _lexical_tags(view, identity)
+    )
+
+
+def _choose(
+    view: FrequencySnapshot, result: Result, options: dict[Identity, dict[str, FrequencyEntry]]
+) -> Result:
+    choices = [i for i in options if _lexical_match(view, i, result.request)]
     if len(choices) != 1:
         return replace(
             result,
@@ -567,7 +629,7 @@ def _add_lexical(
     base_key: str,
 ) -> None:
     base_forms = analyzer.lexicon(base_key)
-    for key in sorted(variants):
+    for key in _ordered_keys(variants, base_key):
         variant = variants[key]
         mapping = variant.mapping
         forms = (
@@ -657,7 +719,7 @@ type _WordCache = dict[
 
 
 def _cached_word(
-    cache: _WordCache, key: tuple[str, Request], exact: Identity | None
+    view: FrequencySnapshot, cache: _WordCache, key: tuple[str, Request], exact: Identity | None
 ) -> Result | None:
     cached = cache.get(key)
     if cached is None:
@@ -667,15 +729,16 @@ def _cached_word(
         if exact not in options:
             return replace(result, status="unresolved")
         options = {exact: options[exact]}
-    return _finish_word(result, options, aggregated_ids)
+    return _finish_word(view, result, options, aggregated_ids)
 
 
 def _finish_word(
+    view: FrequencySnapshot,
     result: Result,
     options: dict[Identity, dict[str, FrequencyEntry]],
     aggregated_ids: set[Identity],
 ) -> Result:
-    chosen = _choose(result, options)
+    chosen = _choose(view, result, options)
     return replace(chosen, aggregated=True) if chosen.identity in aggregated_ids else chosen
 
 
@@ -695,15 +758,15 @@ def _word(
     view: FrequencySnapshot,
     analyzer: "Analyzer",
     result: Result,
-    head: Morpheme,
+    head: Identity,
     exact: Identity | None = None,
 ) -> Result:
     cache_key = (result.normalized, result.request)
-    cached = _cached_word(analyzer._word_cache, cache_key, exact)
+    cached = _cached_word(view, analyzer._word_cache, cache_key, exact)
     if cached is not None:
         return cached
     variants = _variants(view, head)
-    base_key = term_key(head.dictionary_form())
+    base_key = head.lemma
     candidates, statuses, duplicate = _observations(view, analyzer, variants, base_key)
     if duplicate:
         return replace(
@@ -740,7 +803,7 @@ def _word(
         if exact not in options:
             return replace(result, status="unresolved")
         options = {exact: options[exact]}
-    return _finish_word(result, options, aggregated_ids)
+    return _finish_word(view, result, options, aggregated_ids)
 
 
 def _personal(result: Result, matches: list[tuple[Identity, int]]) -> Result:
@@ -811,10 +874,7 @@ class Analyzer:
                     self.personal.setdefault((e.unit, lemma), []).append(item)
         self.positions: Positions | None = None
         self._positions_error: tuple[ErrorKind, str, str | None] | None = None
-        self.revisions = {
-            name: (i.archive.index.revision, i.archive.sha256)
-            for name, i in sorted(view.sources.items())
-        }
+        self.revisions = view.revisions()
         self.revisions["sudachi"] = versions or (version("sudachipy"), version("sudachidict-core"))
 
     def lexicon(self, term: str) -> tuple[tuple[str, str], ...]:
@@ -844,7 +904,8 @@ class Analyzer:
             parts = self._parts(key)
             if not parts:
                 return False
-            variants = frozenset(_variants(self.view, parts[0]))
+            head = self._compound_noun(key, parts) or _head_identity(parts[0])
+            variants = frozenset(_variants(self.view, head))
             if len(self._reading_variants) >= 1024:
                 self._reading_variants.clear()
             self._reading_variants[key] = variants
@@ -876,8 +937,11 @@ class Analyzer:
         records = self._candidate_records(result, identity)
         if records:
             return _personal(result, records)
-        head = self._parts(result.normalized)[0]
-        return self._word_fallback(_word(self.view, self, result, head, identity), head)
+        parts = self._parts(result.normalized)
+        head = self._compound_noun(result.normalized, parts) or _head_identity(parts[0])
+        head = self._exact_head(result, head)
+        chosen = _word(self.view, self, result, head, identity)
+        return chosen if parts[0].is_oov() or not head.pos else self._word_fallback(chosen, head)
 
     def _candidate_records(self, result: Result, identity: Identity) -> list[tuple[Identity, int]]:
         matches: list[tuple[Identity, int]] = []
@@ -893,6 +957,13 @@ class Analyzer:
         if len(parts) > 1:
             whole = list(self.compounds.tokenize(key))
             if (
+                len(whole) == 1
+                and not whole[0].is_oov()
+                and whole[0].part_of_speech()[0] == "名詞"
+                and term_key(whole[0].dictionary_form()) == key
+            ):
+                return whole
+            if (
                 bool(whole)
                 and len(whole) < len(parts)
                 and not whole[0].is_oov()
@@ -901,6 +972,38 @@ class Analyzer:
             ):
                 return whole
         return parts
+
+    def _exact_head(self, result: Result, head: Identity) -> Identity:
+        """Сохранить самостоятельную лемму, если разбор словоформы противоречит уточнениям."""
+        key = result.normalized
+        request = result.request
+        if key == head.lemma or _matches(head, request):
+            return head
+        if any(_matches(Identity(key, r, p, None), request) for r, p in self.lexicon(key)):
+            return Identity(key, None, None, None)
+        if request.reading and any(
+            reading_key(fact.reading) == reading_key(request.reading)
+            for entry in self.view.lexical(key)
+            for fact in facts(key, entry, "", "")
+        ):
+            return Identity(key, reading_key(request.reading), None, None)
+        return head
+
+    def _compound_noun(self, key: str, parts: list[Morpheme]) -> Identity | None:
+        if len(parts) < 2 or any(m.is_oov() or m.part_of_speech()[0] != "名詞" for m in parts):
+            return None
+        # Для цельной леммы вне Sudachi нужны точное написание и согласованное чтение.
+        reading = reading_key("".join(m.reading_form() for m in parts))
+        pairs = {
+            (reading_key(fact.reading), tag)
+            for entry in self.view.lexical(key)
+            for fact in facts(key, entry, "", "")
+            for _, sense in fact.senses
+            for tag in sense["pos"]
+        }
+        if pairs != {(reading, "n")}:
+            return None
+        return Identity(key, reading, "名詞", None)
 
     def _resolve(self, request: Request) -> Result:
         key = term_key(strip_japanese_field(request.text))
@@ -912,10 +1015,13 @@ class Analyzer:
             and parts[0].part_of_speech()[0] in {"動詞", "形容詞", "形状詞"}
             and all(m.part_of_speech()[0] == "助動詞" for m in parts[1:])
         )
+        noun = (
+            self._compound_noun(key, parts) if not word and request.unit != "expression" else None
+        )
         unit = request.unit
         automatic = unit == "auto"
         if unit == "auto":
-            unit = "word" if word else "expression"
+            unit = "word" if word or noun else "expression"
         result = Result(
             request,
             key,
@@ -926,31 +1032,30 @@ class Analyzer:
             "Недостаточно данных для разбора.",
         )
         if unit == "word":
-            return self._word_result(result, parts, word)
+            return self._word_result(result, parts, _head_identity(parts[0]) if word else noun)
         return self._expression_result(result, key, parts, automatic)
 
-    def _word_result(self, result: Result, parts: list, word: bool) -> Result:
-        if not word:
+    def _word_result(self, result: Result, parts: list, head: Identity | None) -> Result:
+        if not head:
             return self._override(result, result.normalized)
         if self._punctuated(parts):
             return result
-        resolved = _word(self.view, self, result, parts[0])
-        resolved = self._override(resolved, term_key(parts[0].dictionary_form()))
-        return self._word_fallback(resolved, parts[0])
+        head = self._exact_head(result, head)
+        resolved = _word(self.view, self, result, head)
+        resolved = self._override(resolved, head.lemma)
+        return (
+            resolved if parts[0].is_oov() or not head.pos else self._word_fallback(resolved, head)
+        )
 
-    def _word_fallback(self, result: Result, head: Morpheme) -> Result:
+    def _word_fallback(self, result: Result, identity: Identity) -> Result:
         item = self.view.sources.get("tatoeba-jpn")
         if (
             result.status not in {"not_listed", "incomplete", "unavailable"}
             or item is None
             or not item.origin_confirmed
-            or head.is_oov()
         ):
             return result
-        lemma, *levels, reading = token(head)
-        identity = Identity(
-            term_key(lemma), reading_key(reading), _sudachi_pos(tuple(levels)), None
-        )
+        lemma = identity.lemma
         options = result.candidates or tuple(
             Identity(identity.lemma, r, p, None) for r, p in self.lexicon(identity.lemma)
         )
@@ -963,7 +1068,11 @@ class Analyzer:
             and reading_key(i.reading or "") == identity.reading
             and _pos_compatible(i.pos, identity.pos)
         ]
-        if len(matching) != 1 or not _matches(matching[0], result.request) or matching[0].sublemma:
+        if (
+            len(matching) != 1
+            or not _lexical_match(self.view, matching[0], result.request)
+            or matching[0].sublemma
+        ):
             return result
         if result.identity != matching[0] and (result.identity or len(options) > 1):
             return result
@@ -982,7 +1091,7 @@ class Analyzer:
                 raise
             return result
         if estimate.preliminary is None:
-            return result
+            return replace(result, identity=matching[0])
         return replace(estimate, evidence=(*result.evidence, *estimate.evidence))
 
     def _expression_result(self, result: Result, key: str, parts: list, automatic: bool) -> Result:
@@ -1034,7 +1143,7 @@ class Analyzer:
         options = result.candidates or tuple(
             Identity(target, r, p, request.sublemma) for r, p in self.lexicon(target)
         )
-        selected = [i for i in options if _matches(i, request)]
+        selected = [i for i in options if _lexical_match(self.view, i, request)]
         if len(selected) > 1:
             return replace(
                 result,
