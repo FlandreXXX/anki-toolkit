@@ -1,5 +1,7 @@
 """Оценка частотности в пределах одного снимка словарей."""
 
+import re
+import unicodedata
 from collections.abc import Mapping
 from copy import replace
 from dataclasses import dataclass
@@ -20,6 +22,16 @@ from .expressions import Occurrences, Positions, Token, token
 from .model import PROFILE, Calculation, Profile, Sample, calculate, removal_floor
 
 _INVALID_REQUEST = "Проверьте текст, чтение, часть речи, подтип и тип запроса."
+_KANJI = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def _normalize_sublemma(value: str | None, pos: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = unicodedata.normalize("NFKC", value).strip()
+    if not normalized or (pos is not None and normalize_pos(normalized) == pos):
+        return None
+    return normalized
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +51,8 @@ class Request:
             raise DictionaryError(ErrorKind.INVALID_INPUT, _INVALID_REQUEST)
         if self.pos is not None:
             object.__setattr__(self, "pos", normalize_pos(self.pos))
+        if isinstance(self.sublemma, str):
+            object.__setattr__(self, "sublemma", _normalize_sublemma(self.sublemma, self.pos))
         if (
             self.unit not in ("auto", "word", "expression")
             or not self.text
@@ -63,6 +77,8 @@ class Identity:
     def __post_init__(self) -> None:
         if self.pos is not None:
             object.__setattr__(self, "pos", normalize_pos(self.pos))
+        if isinstance(self.sublemma, str):
+            object.__setattr__(self, "sublemma", _normalize_sublemma(self.sublemma, self.pos))
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,15 +405,29 @@ def _lexical_match(view: FrequencySnapshot, identity: Identity, request: Request
     if _matches(identity, request):
         if not pos or pos not in _TRANSITIVITY:
             return True
+        if identity.sublemma in _TRANSITIVITY:
+            return identity.sublemma == pos
         tags = _lexical_tags(view, identity)
         return not tags.intersection(_TRANSITIVITY.values()) or _TRANSITIVITY[pos] in tags
-    if not pos or pos not in _LEXICAL_HINTS or not identity.pos:
+    if not pos or not identity.pos or not _matches(identity, replace(request, pos=None)):
+        return False
+    if pos == "副詞":
+        if _pos_matches(identity.pos, _COMMON_NOUN) or _pos_matches(identity.pos, "形状詞"):
+            return True
+        return not _pos_matches(identity.pos, "名詞") and bool(
+            _lexical_tags(view, identity) & {"adv", "adv-to"}
+        )
+    if pos == "代名詞":
+        return _pos_matches(identity.pos, _COMMON_NOUN) and "pn" in _lexical_tags(view, identity)
+    if pos == "名詞-数詞" and _pos_matches(identity.pos, _COMMON_NOUN):
+        return True
+    if pos == "サ変" and request.reading and _pos_matches(identity.pos, _COMMON_NOUN):
+        return True
+    if pos not in _LEXICAL_HINTS:
         return False
     tag, groups = _LEXICAL_HINTS[pos]
-    return (
-        any(_pos_matches(identity.pos, group) for group in groups)
-        and _matches(identity, replace(request, pos=None))
-        and tag in _lexical_tags(view, identity)
+    return any(_pos_matches(identity.pos, group) for group in groups) and tag in _lexical_tags(
+        view, identity
     )
 
 
@@ -449,7 +479,13 @@ def _add_observed(
             continue
         previous = candidate.rows.setdefault(source, {}).get(identity)
         if previous is not None:
-            return identity if previous != row else None
+            combined = _same_identity_row(previous, row)
+            if combined is None:
+                return identity
+            candidate.rows[source][identity] = combined
+            candidate.keys.add(key)
+            candidate.anchors.update(anchors)
+            return None
         candidate.rows[source][identity] = row
         candidate.keys.add(key)
         candidate.anchors.update(anchors)
@@ -465,6 +501,28 @@ def _add_observed(
         )
     )
     return None
+
+
+def _same_identity_row(previous: FrequencyEntry, row: FrequencyEntry) -> FrequencyEntry | None:
+    if previous == row:
+        return previous
+    one, two = _total(previous), _total(row)
+    if (
+        one.tokens is None
+        or one.tokens != two.tokens
+        or one.count is None
+        or two.count is None
+        or one.count + two.count > one.tokens
+    ):
+        return None
+    return FrequencyEntry(
+        previous.term,
+        previous.reading,
+        previous.pos,
+        previous.sublemma,
+        None,
+        (Observation("total", one.count + two.count, one.tokens, None, None),),
+    )
 
 
 def _equivalent(one: _Candidate, other: _Candidate) -> bool:
@@ -663,6 +721,14 @@ def _noun_choices(
     return [item for item in choices if item not in names or item.reading not in ordinary]
 
 
+def _base_anchors(view: FrequencySnapshot, base_key: str) -> dict[str, set[tuple[str, int]]]:
+    result: dict[str, set[tuple[str, int]]] = {}
+    for entry in view.lexical(base_key):
+        for reading, anchors in _facts(base_key, entry).items():
+            result.setdefault(reading, set()).update(anchors)
+    return result
+
+
 def _refine_variants(
     analyzer: "Analyzer", candidates: list[_Candidate], request: Request, base_key: str
 ) -> list[_Candidate]:
@@ -674,7 +740,40 @@ def _refine_variants(
     choices = [
         item for item in candidates if base_key in item.keys or not _extra_spelling(item, exact)
     ]
-    return _noun_choices(analyzer.view, choices, base_key) if request.pos == "名詞" else choices
+    if request.pos == "名詞":
+        choices = _noun_choices(analyzer.view, choices, base_key)
+    if not _KANJI.search(base_key):
+        return choices
+    base_anchors: dict[str, set[tuple[str, int]]] | None = None
+    result: list[_Candidate] = []
+    for reading in dict.fromkeys(item.reading for item in choices):
+        group = [item for item in choices if item.reading == reading]
+        exact = [item for item in group if base_key in item.keys]
+        if not exact:
+            result.extend(group)
+            continue
+        if any(_lexical_match(analyzer.view, item.identity, request) for item in exact):
+            result.extend(
+                item
+                for item in group
+                if item in exact or any(_equivalent(item, base) for base in exact)
+            )
+            continue
+        if base_anchors is None:
+            base_anchors = _base_anchors(analyzer.view, base_key)
+        result.extend(
+            item
+            for item in group
+            if item in exact
+            or any(_equivalent(item, base) for base in exact)
+            or (
+                item.anchors
+                and reading is not None
+                and item.anchors <= base_anchors.get(reading, set())
+                and _lexical_match(analyzer.view, item.identity, request)
+            )
+        )
+    return result
 
 
 def _add_lexical(
@@ -1061,6 +1160,28 @@ class Analyzer:
             return None
         return Identity(key, reading, "名詞", None)
 
+    @staticmethod
+    def _counter_part(part: Morpheme) -> bool:
+        pos = part.part_of_speech()
+        return not part.is_oov() and (
+            (pos[0] == "接尾辞" and "助数詞" in pos)
+            or (pos[0] == "名詞" and any("助数詞" in level for level in pos))
+        )
+
+    def _counter_identity(
+        self, key: str, parts: list[Morpheme], request: Request
+    ) -> Identity | None:
+        if (
+            request.unit == "expression"
+            or len(parts) < 2
+            or parts[0].part_of_speech()[:2] != ("名詞", "数詞")
+            or not all(self._counter_part(part) for part in parts[1:])
+        ):
+            return None
+        pos = request.pos or _sudachi_pos(parts[0].part_of_speech()[:4])
+        reading = reading_key(request.reading) if request.reading else None
+        return Identity(key, reading, pos, None)
+
     def _resolve(self, request: Request) -> Result:
         key = term_key(strip_japanese_field(request.text))
         parts = (
@@ -1074,6 +1195,10 @@ class Analyzer:
         noun = (
             self._compound_noun(key, parts) if not word and request.unit != "expression" else None
         )
+        counter = False
+        if not word and noun is None:
+            noun = self._counter_identity(key, parts, request)
+            counter = noun is not None
         unit = request.unit
         automatic = unit == "auto"
         if unit == "auto":
@@ -1088,10 +1213,17 @@ class Analyzer:
             "Недостаточно данных для разбора.",
         )
         if unit == "word":
-            return self._word_result(result, parts, _head_identity(parts[0]) if word else noun)
+            return self._word_result(
+                result,
+                parts,
+                _head_identity(parts[0]) if word else noun,
+                counter=counter,
+            )
         return self._expression_result(result, key, parts, automatic)
 
-    def _word_result(self, result: Result, parts: list, head: Identity | None) -> Result:
+    def _word_result(
+        self, result: Result, parts: list, head: Identity | None, *, counter: bool = False
+    ) -> Result:
         if not head:
             return self._override(result, result.normalized)
         if self._punctuated(parts):
@@ -1099,30 +1231,43 @@ class Analyzer:
         head = self._exact_head(result, head)
         resolved = _word(self.view, self, result, head)
         resolved = self._override(resolved, head.lemma)
-        return (
-            resolved if parts[0].is_oov() or not head.pos else self._word_fallback(resolved, head)
-        )
+        if parts[0].is_oov() and not counter:
+            return resolved
+        if not head.pos and not counter:
+            if resolved.identity is None:
+                return resolved
+            return self._word_fallback(resolved, resolved.identity)
+        if counter:
+            return self._word_fallback(resolved, head, allow_identity=True)
+        return self._word_fallback(resolved, head)
 
-    def _word_fallback(self, result: Result, identity: Identity) -> Result:
+    def _word_fallback(
+        self, result: Result, identity: Identity, *, allow_identity: bool = False
+    ) -> Result:
         item = self.view.sources.get("tatoeba-jpn")
         if (
-            result.status not in {"not_listed", "incomplete", "unavailable"}
+            result.status
+            not in {"not_listed", "incomplete", "unavailable"}
+            | ({"unresolved"} if allow_identity else set())
             or item is None
             or not item.origin_confirmed
         ):
             return result
         lemma = identity.lemma
-        options = result.candidates or tuple(
-            Identity(identity.lemma, r, p, None) for r, p in self.lexicon(identity.lemma)
-        )
-        if not options:
+        if allow_identity:
             options = (identity,)
+        else:
+            options = result.candidates or tuple(
+                Identity(identity.lemma, r, p, None) for r, p in self.lexicon(identity.lemma)
+            )
+            if not options:
+                options = (identity,)
         matching = [
             i
             for i in options
             if i.lemma == identity.lemma
-            and reading_key(i.reading or "") == identity.reading
-            and _pos_compatible(i.pos, identity.pos)
+            and (identity.reading is None or reading_key(i.reading or "") == identity.reading)
+            and (identity.pos is None or _pos_compatible(i.pos, identity.pos))
         ]
         if (
             len(matching) != 1
@@ -1132,7 +1277,10 @@ class Analyzer:
             return result
         if result.identity != matching[0] and (result.identity or len(options) > 1):
             return result
-        sequence = tuple(map(token, self.tokenizer.tokenize(lemma)))
+        parsed = list(self.tokenizer.tokenize(f"{lemma}。" if allow_identity else lemma))
+        if allow_identity and parsed and parsed[-1].part_of_speech()[0] in {"補助記号", "記号"}:
+            parsed.pop()
+        sequence = tuple(map(token, parsed))
         try:
             estimate = self._expression(
                 replace(

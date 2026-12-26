@@ -1123,7 +1123,9 @@ def test_localized_pos_reaches_analysis(tmp_path: Path, monkeypatch: pytest.Monk
             assert result.identity.pos == "形状詞-一般"
 
 
-def test_sense_overlap_does_not_merge_transitively(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_exact_spelling_wins_without_transitive_sense_merging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     article = (
         "<entry><ent_seq>93</ent_seq>"
         "<k_ele><keb>硬い</keb></k_ele><k_ele><keb>堅い</keb></k_ele>"
@@ -1147,15 +1149,17 @@ def test_sense_overlap_does_not_merge_transitively(tmp_path: Path, monkeypatch: 
     install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
     service.import_archive(jmdict_file(tmp_path / "dict.gz", article))
     with service.frequency_snapshot() as view:
-        result = Analyzer(view).analyze(Request("硬い"))
-        assert result.status == "ambiguous"
-        assert not result.automatic
-        assert result.score is None
-        assert {c.lemma for c in result.candidates} == {"硬い", "堅い", "固い"}
-        narrow = Analyzer(view).analyze(Request("堅い"))
-        assert narrow.status == "ambiguous"
-        assert narrow.score is None
-        assert {c.lemma for c in narrow.candidates} == {"硬い", "堅い"}
+        analyzer = Analyzer(view)
+        result = analyzer.analyze(Request("硬い"))
+        assert result.status == "complete"
+        assert result.automatic
+        assert result.identity is not None
+        assert result.identity.lemma == "硬い"
+        assert [e.count for e in result.evidence] == [100, 101]
+        kana = analyzer.analyze(Request("かたい"))
+        assert kana.status == "ambiguous"
+        assert kana.score is None
+        assert {c.lemma for c in kana.candidates} == {"硬い", "堅い", "固い"}
 
 
 def test_corpus_rows_under_reading_are_observed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1769,3 +1773,245 @@ def test_direct_suru_hint_precedes_noun_fallback(tmp_path, monkeypatch):
         assert result.identity is not None
         assert result.identity.pos == "名詞-普通名詞-サ変可能"
         assert result.evidence[0].count == 100
+
+
+def test_sublemma_normalization_merges_representation_variants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    written = (
+        "1\tピンチ\tピンチ\t名詞-普通名詞-一般\tpinch \t外\t470\t\t1\t470\t\n"
+        "2\tワレワレ\t我々\t代名詞\t\t和\t10000\t\t2\t10000\t\n"
+        "3\tマウス\tマウス\t名詞-普通名詞-一般\tmouse\t外\t100\t\t3\t100\t\n"
+        "4\tマウス\tマウス\t名詞-普通名詞-一般\tmouth\t外\t20\t\t4\t20\t\n"
+        "5\t\t\t\t\t\t89410\t\t5\t0\t\n"
+    )
+    spoken = (
+        "1\tピンチ\tピンチ\t名詞-普通名詞-一般\tpinch\t外\t4\t\t1\t4\t\n"
+        "2\tワレワレ\t我々\t代名詞\t代名詞\t和\t500\t\t2\t500\t\n"
+        "3\tマウス\tマウス\t名詞-普通名詞-一般\tmouse\t外\t8\t\t3\t8\t\n"
+        "4\tマウス\tマウス\t名詞-普通名詞-一般\tmouth\t外\t3\t\t4\t3\t\n"
+        "5\t\t\t\t\t\t100485\t\t5\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 100, spoken)
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        pinch = analyzer.analyze(Request("ピンチ", reading="ぴんち", pos="名詞-普通名詞-一般"))
+        assert pinch.status == "complete"
+        assert pinch.identity is not None
+        assert pinch.identity.sublemma == "pinch"
+        assert [e.count for e in pinch.evidence] == [470, 4]
+        pronoun = analyzer.analyze(Request("我々", reading="われわれ", pos="代名詞"))
+        assert pronoun.status == "complete"
+        assert pronoun.identity is not None
+        assert pronoun.identity.sublemma is None
+        assert [e.count for e in pronoun.evidence] == [10000, 500]
+        mouse = analyzer.analyze(Request("マウス", reading="まうす", pos="名詞-普通名詞-一般"))
+        assert mouse.status == "ambiguous"
+        assert {candidate.sublemma for candidate in mouse.candidates} == {"mouse", "mouth"}
+
+
+def test_same_identity_rows_are_aggregated_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    written = (
+        "1\tトモダチ\t友達\t名詞-普通名詞-一般\t\t和\t500\t\t1\t500\t\n"
+        "2\tトモダチ\t友達\t名詞-普通名詞-一般\t\t外\t3\t\t2\t3\t\n"
+        "3\t\t\t\t\t\t999497\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tトモダチ\t友達\t名詞-普通名詞-一般\t\t和\t200\t\t1\t200\t\n"
+        "2\tトモダチ\t友達\t名詞-普通名詞-一般\t\t外\t1\t\t2\t1\t\n"
+        "3\t\t\t\t\t\t100799\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 100, spoken)
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("友達"))
+        assert result.status == "complete"
+        assert result.identity is not None
+        assert [e.count for e in result.evidence] == [503, 201]
+
+
+def test_user_pos_matches_grammatical_function_across_taxonomies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    written = (
+        "1\tイッキ\t一気\t名詞-普通名詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tオノオノ\t各々\t名詞-普通名詞-副詞可能\t\t和\t100\t\t2\t100\t\n"
+        "3\tトオマワリ\t遠回り\t名詞-普通名詞-一般\t\t和\t100\t\t3\t100\t\n"
+        "4\tホームシック\tホームシック\t名詞-普通名詞-一般\thomesick\t外\t100\t\t4\t100\t\n"
+        "5\t\t\t\t\t\t99600\t\t5\t0\t\n"
+    )
+    spoken = (
+        "1\tイッキ\t一気\t名詞-普通名詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\tオノオノ\t各々\t名詞-普通名詞-副詞可能\t\t和\t101\t\t2\t101\t\n"
+        "3\tトオマワリ\t遠回り\t名詞-普通名詞-一般\t\t和\t101\t\t3\t101\t\n"
+        "4\tホームシック\tホームシック\t名詞-普通名詞-一般\thomesick\t外\t101\t\t4\t101\t\n"
+        "5\t\t\t\t\t\t100596\t\t5\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 100, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>201</ent_seq><k_ele><keb>一気</keb></k_ele>"
+            "<r_ele><reb>いっき</reb></r_ele><sense><pos>n</pos><gloss>разом</gloss></sense>"
+            "<sense><pos>int</pos><gloss>ну</gloss></sense></entry>"
+            "<entry><ent_seq>202</ent_seq><k_ele><keb>各々</keb></k_ele>"
+            "<r_ele><reb>おのおの</reb></r_ele><sense><pos>n</pos><pos>adv</pos>"
+            "<gloss>каждый</gloss></sense><sense><pos>pn</pos><gloss>каждый</gloss></sense></entry>"
+            "<entry><ent_seq>203</ent_seq><k_ele><keb>遠回り</keb></k_ele>"
+            "<r_ele><reb>とおまわり</reb></r_ele><sense><pos>n</pos><gloss>обход</gloss></sense></entry>"
+            "<entry><ent_seq>204</ent_seq><k_ele><keb>ホームシック</keb></k_ele>"
+            "<r_ele><reb>ほーむしっく</reb></r_ele><sense><pos>n</pos><gloss>тоска</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        adverb = analyzer.analyze(Request("一気", reading="いっき", pos="副詞"))
+        assert adverb.status == "complete"
+        assert adverb.identity is not None
+        assert adverb.identity.pos == "名詞-普通名詞-一般"
+        pronoun = analyzer.analyze(Request("各々", reading="おのおの", pos="代名詞"))
+        assert pronoun.status == "complete"
+        assert pronoun.identity is not None
+        assert pronoun.identity.pos == "名詞-普通名詞-副詞可能"
+        suru = analyzer.analyze(Request("遠回り", reading="とおまわり", pos="サ変"))
+        assert suru.status == "complete"
+        assert suru.identity is not None
+        assert suru.identity.pos == "名詞-普通名詞-一般"
+        contradiction = analyzer.analyze(
+            Request("ホームシック", reading="ほーむしっく", pos="形状詞")
+        )
+        assert contradiction.status == "unresolved"
+        assert contradiction.candidates == ()
+
+
+def test_suru_hint_without_reading_keeps_direct_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    written = (
+        "1\tハヤリ\t流行\t名詞-普通名詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\tリュウコウ\t流行\t名詞-普通名詞-サ変可能\t\t和\t50\t\t2\t50\t\n"
+        "3\t\t\t\t\t\t99850\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tハヤリ\t流行\t名詞-普通名詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\tリュウコウ\t流行\t名詞-普通名詞-サ変可能\t\t和\t51\t\t2\t51\t\n"
+        "3\t\t\t\t\t\t99848\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 100, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>205</ent_seq><k_ele><keb>流行</keb></k_ele>"
+            "<r_ele><reb>りゅうこう</reb></r_ele><sense><pos>n</pos><pos>vs</pos><pos>vi</pos>"
+            "<gloss>мода</gloss></sense></entry>"
+            "<entry><ent_seq>206</ent_seq><k_ele><keb>流行</keb></k_ele>"
+            "<r_ele><reb>はやり</reb></r_ele><sense><pos>n</pos><pos>adj-no</pos>"
+            "<gloss>модный</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("流行", pos="サ変"))
+        assert result.status == "complete"
+        assert result.identity is not None
+        assert result.identity.reading == "りゅうこう"
+
+
+def test_counter_construction_is_a_word_and_uses_corpus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    written = (
+        "1\tヒトツ\t一つ\t名詞-数詞\t\t和\t100\t\t1\t100\t\n"
+        "2\tツイタチ\t一日\t名詞-普通名詞-副詞可能\t\t和\t80\t\t2\t80\t\n"
+        "3\t\t\t\t\t\t99820\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tヒトツ\t一つ\t名詞-数詞\t\t和\t101\t\t1\t101\t\n"
+        "2\tツイタチ\t一日\t名詞-普通名詞-副詞可能\t\t和\t81\t\t2\t81\t\n"
+        "3\t\t\t\t\t\t100818\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 100, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>207</ent_seq><k_ele><keb>一つ</keb></k_ele>"
+            "<r_ele><reb>ひとつ</reb></r_ele><sense><pos>num</pos><gloss>один</gloss></sense>"
+            "<sense><pos>n</pos><gloss>одно</gloss></sense></entry>"
+            "<entry><ent_seq>208</ent_seq><k_ele><keb>一日</keb></k_ele>"
+            "<r_ele><reb>ついたち</reb></r_ele><sense><pos>n</pos><gloss>первое число</gloss>"
+            "</sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for term, reading in (("一つ", "ひとつ"), ("一日", "ついたち")):
+            result = analyzer.analyze(Request(term, reading=reading, pos="名詞-数詞"))
+            assert result.unit == "word"
+            assert result.status == "complete"
+            assert result.identity is not None
+            assert result.identity.lemma == term
+
+
+def test_counter_fallback_uses_contextual_tokenization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 100)
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text(
+        "1\tjpn\t四日が過ぎた。\n2\tjpn\t四日が過ぎた。\n",
+        encoding="utf8",
+    )
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("四日", reading="よっか", pos="名詞-数詞"))
+        assert result.unit == "word"
+        assert result.status == "preliminary"
+        assert result.reference == "tatoeba-sudachi-a"
+        assert result.occurrences is not None
+        assert result.occurrences.count == 2
+        assert result.preliminary is not None
+
+
+def test_transitivity_uses_documented_lemma_subtype(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    written = (
+        "1\tサス\t差す\t動詞-一般\t他動詞\t和\t100\t\t1\t100\t\n"
+        "2\tサス\t差す\t動詞-一般\t自動詞\t和\t50\t\t2\t50\t\n"
+        "3\t\t\t\t\t\t99850\t\t3\t0\t\n"
+    )
+    spoken = (
+        "1\tサス\t差す\t動詞-一般\t他動詞\t和\t101\t\t1\t101\t\n"
+        "2\tサス\t差す\t動詞-一般\t自動詞\t和\t51\t\t2\t51\t\n"
+        "3\t\t\t\t\t\t99848\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 100, spoken)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>209</ent_seq><k_ele><keb>差す</keb></k_ele>"
+            "<r_ele><reb>さす</reb></r_ele><sense><pos>v5s</pos><pos>vt</pos>"
+            "<gloss>поднимать</gloss></sense><sense><pos>v5s</pos><pos>vi</pos>"
+            "<gloss>подниматься</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        transitive = analyzer.analyze(Request("差す", reading="さす", pos="他動詞"))
+        assert transitive.status == "complete"
+        assert transitive.identity is not None
+        assert transitive.identity.sublemma == "他動詞"
+        intransitive = analyzer.analyze(Request("差す", reading="さす", pos="自動詞"))
+        assert intransitive.status == "complete"
+        assert intransitive.identity is not None
+        assert intransitive.identity.sublemma == "自動詞"
+
+
+def test_request_sublemma_normalization() -> None:
+    assert Request("語", pos="代名詞", sublemma=" 代名詞 ").sublemma is None
+    assert Identity("語", None, "名詞", " pinch ").sublemma == "pinch"
