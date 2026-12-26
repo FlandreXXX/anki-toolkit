@@ -968,9 +968,19 @@ class Analyzer:
         if result.identity != matching[0] and (result.identity or len(options) > 1):
             return result
         sequence = tuple(map(token, self.tokenizer.tokenize(lemma)))
-        estimate = self._expression(
-            replace(result, sequence=sequence, identity=matching[0], reference="tatoeba-sudachi-a")
-        )
+        try:
+            estimate = self._expression(
+                replace(
+                    result,
+                    sequence=sequence,
+                    identity=matching[0],
+                    reference="tatoeba-sudachi-a",
+                )
+            )
+        except DictionaryError as error:
+            if error.kind == ErrorKind.CANCELLED:
+                raise
+            return result
         if estimate.preliminary is None:
             return result
         return replace(estimate, evidence=(*result.evidence, *estimate.evidence))

@@ -14,6 +14,7 @@ from anki_toolkit.cli.main import main
 from anki_toolkit.dictionaries import (
     DictionaryError,
     DictionaryService,
+    ErrorKind,
     Operation,
     frequency,
     storage,
@@ -833,6 +834,51 @@ def test_candidate_uses_tatoeba_fallback_for_matching_variant(
         assert selected.preliminary is not None
         other = next(candidate for candidate in result.candidates if candidate.reading == "けん")
         assert analyzer.candidate(result, other).preliminary is None
+
+
+@pytest.mark.parametrize("kind", (ErrorKind.STORAGE_UNAVAILABLE, ErrorKind.INVALID_INPUT))
+def test_word_tatoeba_index_failure_preserves_original_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: ErrorKind
+):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text("1\tjpn\t犬と猫がいる。\n", encoding="utf8")
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+
+        def fail(*_args, **_kwargs):
+            raise DictionaryError(kind, "Сбой индекса Tatoeba.")
+
+        monkeypatch.setattr(frequency_module, "Positions", fail)
+        result = analyzer.analyze(Request("猫"))
+        assert result.status == "not_listed"
+        assert result.score is None
+        assert result.preliminary is None
+        from anki_toolkit.anki import batch
+
+        assert batch.evaluate(analyzer, "猫")["status"] == "not_listed"
+
+
+def test_word_tatoeba_index_failure_does_not_swallow_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    install(tmp_path, monkeypatch, "cejc-suw", 101)
+    sentences = tmp_path / "sentences.tsv"
+    sentences.write_text("1\tjpn\t犬と猫がいる。\n", encoding="utf8")
+    service.import_archive(sentences, source_id="tatoeba-jpn")
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+
+        def cancel(*_args, **_kwargs):
+            raise DictionaryError(ErrorKind.CANCELLED, "Отменено.")
+
+        monkeypatch.setattr(frequency_module, "Positions", cancel)
+        with pytest.raises(DictionaryError) as caught:
+            analyzer.analyze(Request("猫"))
+        assert caught.value.kind == ErrorKind.CANCELLED
 
 
 def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch):
