@@ -288,7 +288,29 @@ def _estimate(result: Result) -> Result:
         for e in result.evidence
         if e.count is not None and e.tokens
     )
-    if len(data) != 2:
+    if len(data) == 1:
+        sample = data[0]
+        single = (Sample(sample.count, sample.tokens, 1),)
+        calc = calculate(single)
+        source = next(e.source for e in result.evidence if e.count is not None and e.tokens)
+        return replace(
+            result,
+            status="preliminary",
+            reason="Измерен один корпус.",
+            reference=source,
+            calculation=calc,
+            preliminary=calc.points,
+            removal_floor=removal_floor(single) if sample.count else None,
+            evidence=tuple(
+                replace(
+                    e,
+                    weight=float(e.source == source),
+                    contribution=calc.pmw if e.source == source else None,
+                )
+                for e in result.evidence
+            ),
+        )
+    if not data:
         statuses = {e.status for e in result.evidence}
         if statuses == {"unavailable"}:
             return replace(result, status="unavailable", reason="Нет источников.")
@@ -765,6 +787,7 @@ class Analyzer:
         try:
             self._dictionary = Dictionary(dict="core")
             self.tokenizer = self._dictionary.tokenizer(mode=SplitMode.A)
+            self.compounds = self._dictionary.tokenizer(mode=SplitMode.C)
         except SudachiError as error:
             raise DictionaryError(
                 ErrorKind.STORAGE_UNAVAILABLE,
@@ -835,7 +858,7 @@ class Analyzer:
         records = self._candidate_records(result, identity)
         if records:
             return _personal(result, records)
-        head = next(iter(self.tokenizer.tokenize(result.normalized)))
+        head = self._parts(result.normalized)[0]
         return _word(self.view, self, result, head, identity)
 
     def _candidate_records(self, result: Result, identity: Identity) -> list[tuple[Identity, int]]:
@@ -847,9 +870,23 @@ class Analyzer:
                     matches.append((record, value))
         return matches
 
+    def _parts(self, key: str) -> list[Morpheme]:
+        parts = list(self.tokenizer.tokenize(key))
+        if len(parts) > 1:
+            whole = list(self.compounds.tokenize(key))
+            if (
+                len(whole) == 1
+                and not whole[0].is_oov()
+                and whole[0].part_of_speech()[0] in {"動詞", "形容詞", "形状詞"}
+            ):
+                return whole
+        return parts
+
     def _resolve(self, request: Request) -> Result:
         key = term_key(strip_japanese_field(request.text))
-        parts = list(self.tokenizer.tokenize(key))
+        parts = (
+            list(self.tokenizer.tokenize(key)) if request.unit == "expression" else self._parts(key)
+        )
         word = len(parts) == 1 or (
             bool(parts)
             and parts[0].part_of_speech()[0] in {"動詞", "形容詞", "形状詞"}
@@ -878,13 +915,50 @@ class Analyzer:
         if self._punctuated(parts):
             return result
         resolved = _word(self.view, self, result, parts[0])
-        return self._override(resolved, term_key(parts[0].dictionary_form()))
+        resolved = self._override(resolved, term_key(parts[0].dictionary_form()))
+        return self._word_fallback(resolved, parts[0])
+
+    def _word_fallback(self, result: Result, head: Morpheme) -> Result:
+        item = self.view.sources.get("tatoeba-jpn")
+        if (
+            result.status not in {"not_listed", "incomplete", "unavailable"}
+            or item is None
+            or not item.origin_confirmed
+            or head.is_oov()
+        ):
+            return result
+        lemma, *levels, reading = token(head)
+        identity = Identity(
+            term_key(lemma), reading_key(reading), _sudachi_pos(tuple(levels)), None
+        )
+        options = result.candidates or tuple(
+            Identity(identity.lemma, r, p, None) for r, p in self.lexicon(identity.lemma)
+        )
+        if not options:
+            options = (identity,)
+        matching = [
+            i
+            for i in options
+            if i.lemma == identity.lemma
+            and reading_key(i.reading or "") == identity.reading
+            and _pos_compatible(i.pos, identity.pos)
+        ]
+        if len(matching) != 1 or not _matches(matching[0], result.request) or matching[0].sublemma:
+            return result
+        if result.identity != matching[0] and (result.identity or len(options) > 1):
+            return result
+        sequence = tuple(map(token, self.tokenizer.tokenize(lemma)))
+        estimate = self._expression(
+            replace(result, sequence=sequence, identity=matching[0], reference="tatoeba-sudachi-a")
+        )
+        if estimate.preliminary is None:
+            return result
+        return replace(estimate, evidence=(*result.evidence, *estimate.evidence))
 
     def _expression_result(self, result: Result, key: str, parts: list, automatic: bool) -> Result:
         request = result.request
         if (
-            request.reading
-            or request.pos
+            ((request.reading or request.pos) and not automatic)
             or request.sublemma
             or request.exact_sublemma
             or request.lemma

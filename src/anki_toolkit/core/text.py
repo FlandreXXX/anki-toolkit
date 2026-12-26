@@ -199,6 +199,13 @@ _pos_alias("空白", "whitespace", "space", "blank", "пробел", "空格")
 _pos_alias("連語", "phrase", "collocation", "словосочетание", "词组")
 
 
+def known_pos(value: str) -> str | None:
+    normalized = normalize_pos(value)
+    if normalized and normalized.partition("-")[0] in _POS_ALIASES.values():
+        return normalized
+    return None
+
+
 def normalize_pos(value: str | None) -> str | None:
     """Привести локализованное обозначение части речи к каноническому виду."""
     if not isinstance(value, str):

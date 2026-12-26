@@ -134,6 +134,10 @@ class Transport:
                 case "noteTypes":
                     value = {
                         "collection": "test",
+                        "decks": [
+                            {"id": "7", "name": "日本語", "models": ["1", "2"]},
+                            {"id": "8", "name": "日本語::語彙", "models": ["1"]},
+                        ],
                         "types": [
                             {
                                 "name": "基本",

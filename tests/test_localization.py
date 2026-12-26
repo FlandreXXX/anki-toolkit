@@ -73,16 +73,15 @@ def test_review_english_wording_is_consistent() -> None:
         "reviewSkipCount": "To skip: {skipped}",
         "reviewKeepCount": "Keeping existing values: {kept}",
         "reviewConfirm": "Notes to change: {changes} · Notes with replacements: {replaced}",
-        "batchChoices": "Ambiguous: {ambiguous} · Preliminary: {preliminary}",
+        "batchChoices": "Complete: {complete} · Personal: {personal}"
+        " · Preliminary: {preliminary} · Ambiguous: {ambiguous}",
         "batchSkipped": "Unchanged: {same} · Protected: {protected} · Unscored: {missing}",
         "reviewDictionary": "Install JMdict from the Dictionaries section to view definitions.",
         "reviewLimit": "Command length limit: {limit} characters.",
     }
     for key, text in expected.items():
         assert label(key, "en") == text
-    assert "снимок актуальности" in label("reviewHelp", "ru")
-    assert "freshness snapshot" in label("reviewHelp", "en")
-    assert "快照校验" in label("reviewHelp", "zh-Hans")
+    assert "Без подколод" in label("deckHelp", "ru")
 
 
 def test_undo_failure_message_does_not_promise_single_step() -> None:

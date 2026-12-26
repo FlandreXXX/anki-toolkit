@@ -18,7 +18,6 @@ function omission(draft: Draft<FrequencyAction>): 'skip' | 'keep' | undefined {
 function categories(): Record<Conflict['category'], string> {
   return {
     ambiguous: t('reviewAmbiguous'),
-    preliminary: t('reviewPreliminary'),
     missing: t('reviewMissing'),
     protected: t('reviewProtected'),
   };

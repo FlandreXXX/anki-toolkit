@@ -15,7 +15,7 @@ from typing import Any, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 from anki_toolkit.core.config import FrequencyConfig, FrequencyRule
-from anki_toolkit.core.text import strip_japanese_field
+from anki_toolkit.core.text import known_pos, strip_japanese_field, term_key
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind, Operation
 from anki_toolkit.dictionaries.model import Progress
 
@@ -219,6 +219,15 @@ class BatchCounts(TypedDict, total=False):
     same: int
     protected: int
     ambiguous: int
+    complete: int
+    personal: int
+    unavailable: int
+    unconfirmed: int
+    insufficient: int
+    incomplete: int
+    unresolved: int
+    not_listed: int
+    overlap: int
     preliminary: int
     missing: int
     empty: int
@@ -256,7 +265,10 @@ class BatchAnalysisResult(TypedDict):
     identity: NotRequired[BatchIdentity | None]
     preliminary: NotRequired[int | None]
     score: NotRequired[int | None]
+    reference: NotRequired[str]
     request: NotRequired[str]
+    reading: NotRequired[str | None]
+    pos: NotRequired[str | None]
 
 
 class ProjectionData(TypedDict):
@@ -273,7 +285,9 @@ class BatchRule(TypedDict):
     source: str
     targets: list[str]
     prefix: str | None
-    context: str | None
+    deck: str | None
+    reading: str | None
+    pos: str | None
 
 
 class BatchNoteResult(TypedDict):
@@ -311,7 +325,7 @@ def _prefix_key(value: str) -> str:
 
 
 def project(
-    rule: FrequencyRule, source: str, fields: tuple[str, ...], tags: list[str], context: str = ""
+    rule: FrequencyRule, source: str, fields: tuple[str, ...], tags: list[str], *hints: str
 ) -> Projection:
     relevant = []
     if rule.prefix:
@@ -326,8 +340,8 @@ def project(
             ):
                 relevant.append(tag)
     digest = sha256(source.encode())
-    if rule.context:
-        digest.update(sha256(context.encode()).digest())
+    for hint in hints:
+        digest.update(sha256(hint.encode()).digest())
     return Projection(digest.hexdigest(), fields, tuple(sorted(relevant)))
 
 
@@ -350,13 +364,29 @@ def decide(
     return ("ready" if changes else "same"), changes, replacements
 
 
-def evaluate(analyzer: Any, text: str) -> BatchAnalysisResult:
+def _reading(text: str, value: str) -> str | None:
+    from anki_toolkit.modules.pitch_accent.reading import parse_request
+
+    if not value or len(value) > 512:
+        return None
+    try:
+        pair = parse_request(value if "{" in value else f"{value}{{{text}}}")
+    except ValueError:
+        return None
+    if pair.mode == "single" and pair.inputs[0].normalized_term == term_key(text):
+        return pair.inputs[0].display_reading
+    return None
+
+
+def evaluate(
+    analyzer: Any, text: str, reading: str | None = None, pos: str | None = None
+) -> BatchAnalysisResult:
     from anki_toolkit.modules.frequency import Request
 
     if not text:
         return {"status": "empty"}
     try:
-        request = Request(text)
+        request = Request(text, reading=reading, pos=pos)
     except DictionaryError as exc:
         return {"status": "invalid", "reason": str(exc)}
     try:
@@ -365,11 +395,15 @@ def evaluate(analyzer: Any, text: str) -> BatchAnalysisResult:
         if exc.kind != ErrorKind.INVALID_INPUT or exc.__cause__:
             raise
         return {"status": "error", "reason": str(exc)}
-    score = result.score
-    eligible = (result.status == "complete" and result.automatic) or result.status == "personal"
+    score = result.preliminary if result.status == "preliminary" else result.score
+    eligible = (result.status == "complete" and result.automatic) or result.status in {
+        "personal",
+        "preliminary",
+    }
     return {
         "status": result.status,
         "reason": result.reason,
+        "reference": result.reference,
         "normalized": result.normalized,
         "unit": result.unit,
         "candidates": cast(list[BatchIdentity], [asdict(i) for i in result.candidates]),
@@ -387,7 +421,7 @@ class Plan:
         self.config = config
         self.id = uuid4().hex
         self.collection = context["collection"]
-        self.rules = {r.model: r for r in config.rules if r.collection == self.collection}
+        self.rules = {r.key: r for r in config.rules if r.collection == self.collection and r.deck}
         if not self.rules:
             raise ValueError("Нет правил для текущей коллекции.")
         self.models = {m["model"]: m for m in context["types"]}
@@ -423,8 +457,8 @@ class Plan:
                 or model["schema"] != rule.schema
                 or model["name"] != rule.name
                 or not (rule.targets or rule.prefix)
-                or (rule.context and rule.context not in model["fields"])
-                or not {rule.source, *rule.targets} <= set(model["fields"])
+                or not any(d["id"] == rule.deck for d in context["decks"])
+                or not {rule.source, *rule.hints, *rule.targets} <= set(model["fields"])
             ):
                 raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
 
@@ -623,57 +657,94 @@ class Plan:
         )
         return {row[0]: dict(zip(indexes, row[1:], strict=True)) for row in rows}
 
+    def _scope(self, rule: FrequencyRule) -> tuple[str, list[int]]:
+        decks = [int(r.deck) for r in self.rules.values() if r.model == rule.model and r.deck]
+        marks = ",".join("?" for _ in decks)
+        # Одна строка на исходную колоду. Минимальный ID учитывает пересечение ровно один раз.
+        return (
+            "(SELECT DISTINCT coalesce(nullif(odid,0),did) AS home FROM cards "
+            f"WHERE nid=notes.id AND coalesce(nullif(odid,0),did) IN ({marks}))",
+            decks,
+        )
+
     def read(self, rule: FrequencyRule, after: int, upper: int):
         fields = self.models[rule.model]["fields"]
-        columns = ",".join(
-            "field_at_index(flds,?)" for _ in range(1 + len(rule.targets) + bool(rule.context))
-        )
-        indices = [fields.index(f) for f in (rule.source, *rule.targets)]
-        if rule.context:
-            indices.append(fields.index(rule.context))
+        indices = [fields.index(f) for f in (rule.source, *rule.targets, *rule.hints)]
+        columns = ",".join("field_at_index(flds,?)" for _ in indices)
         tags = "tags" if rule.prefix else "''"
+        scope, decks = self._scope(rule)
         rows = self.col.db.all(
-            f"SELECT id,{tags},{columns} FROM notes "
-            "WHERE mid=? AND id>? AND id<=? ORDER BY id LIMIT ?",
+            f"SELECT id,{tags},{columns},(SELECT count(*) FROM {scope}) FROM notes "
+            f"WHERE mid=? AND id>? AND id<=? AND (SELECT min(home) FROM {scope})=? "
+            "ORDER BY id LIMIT ?",
             *indices,
+            *decks,
             int(rule.model),
             after,
             upper,
+            *decks,
+            int(rule.deck or 0),
             SIZE,
         )
         return rows, self.risky_cards(rule, [r[0] for r in rows]) if rows else set()
 
     def _scan_bounds(self, run: Callable[..., Any]):
-        return run(
-            lambda: {
-                m: self.col.db.first("SELECT count(*),max(id) FROM notes WHERE mid=?", int(m))
-                for m in self.rules
-            }
-        )
+        def bounds():
+            result = {}
+            for key, rule in self.rules.items():
+                scope, decks = self._scope(rule)
+                result[key] = self.col.db.first(
+                    "SELECT count(*),max(id) FROM notes WHERE mid=? "
+                    f"AND (SELECT min(home) FROM {scope})=?",
+                    int(rule.model),
+                    *decks,
+                    int(rule.deck or 0),
+                )
+            return result
+
+        return run(bounds)
 
     def _scan_rows(
         self,
         rule: FrequencyRule,
         rows: list[Any],
         risky: set[int],
-        analyze: Callable[[str], BatchAnalysisResult],
+        analyze: Callable[..., BatchAnalysisResult],
         strip: Callable[[str], str],
         op: Operation,
     ) -> None:
-        for nid, tags, source, *fields in rows:
+        for nid, tags, source, *fields, matches in rows:
             op.check()
-            context = fields.pop() if rule.context else ""
-            row = project(rule, source, tuple(fields), tags.split(), context)
+            hints = fields[len(rule.targets) :]
+            row = project(rule, source, tuple(fields[: len(rule.targets)]), tags.split(), *hints)
+            if matches != 1:
+                self.record(nid, rule, row, {"status": "overlap"})
+                continue
             text = strip_japanese_field(strip(_strip_ruby_annotations(source))).strip()
-            answer: BatchAnalysisResult = (
-                analyze(text) if len(text) <= 512 else {"status": "invalid"}
+            clean = [strip_japanese_field(strip(_strip_ruby_annotations(v))).strip() for v in hints]
+            reading = (
+                _reading(text, clean[0])
+                if rule.reading and "data-atk-pitch" not in hints[0]
+                else None
             )
-            self.record(nid, rule, row, {**answer, "request": text[:512]}, nid in risky)
+            pos = known_pos(clean[-1]) if rule.pos and len(clean[-1]) <= 512 else None
+            answer: BatchAnalysisResult = (
+                analyze(text, reading, pos) if len(text) <= 512 else {"status": "invalid"}
+            )
+            self.record(
+                nid,
+                rule,
+                row,
+                {**answer, "request": text[:512], "reading": reading, "pos": pos},
+                nid in risky,
+            )
 
     def scan(self, analyzer: Any, op: Operation, run: Callable[..., Any]):
         self.revisions = analyzer.revisions.copy()
         self.generations = analyzer.view.generations()
-        analyze = lru_cache(maxsize=4096)(lambda text: evaluate(analyzer, text))
+        analyze = lru_cache(maxsize=4096)(
+            lambda text, reading, pos: evaluate(analyzer, text, reading, pos)
+        )
         strip = import_module("anki.utils").strip_html
         bounds = self._scan_bounds(run)
         total = sum(v[0] for v in bounds.values())
@@ -704,15 +775,17 @@ class Plan:
         status = answer["status"]
         changes = replacements = 0
         if answer.get("score") is not None:
+            self.counts[status] += 1
             status, changes, replacements = decide(
                 rule, row, answer["score"], self.config.overwrite
             )
             if status == "ready" and risky:
                 status, changes, replacements = "protected", 0, 0
                 answer = {**answer, "reason": "Назначение может создать карточку."}
-        elif status not in {"empty", "invalid", "error", "preliminary", "ambiguous"}:
+        elif status not in {"empty", "invalid", "error", "overlap", "ambiguous"}:
+            self.counts[status] += 1
             status = "missing"
-        review = status if status in {"ambiguous", "missing", "preliminary", "protected"} else None
+        review = status if status in {"ambiguous", "missing", "protected"} else None
         if review and risky:
             status = "protected"
             self.counts["unsafe"] += 1
@@ -724,7 +797,7 @@ class Plan:
             "INSERT INTO notes VALUES(?,?,?,?,?,?,?)",
             (
                 nid,
-                rule.model,
+                rule.key,
                 json.dumps(asdict(row), ensure_ascii=False),
                 json.dumps(answer, ensure_ascii=False),
                 status,
@@ -737,17 +810,25 @@ class Plan:
         self.counts["replacements"] += replacements
 
     def writable_ids(self, rows: list[Any]) -> set[int]:
-        existing = set(
-            self.col.db.list(
-                "SELECT id FROM notes WHERE id IN (" + ",".join("?" for _ in rows) + ")",
-                *(r[0] for r in rows),
-            )
-        )
+        existing: set[int] = set()
         groups: dict[str, list[int]] = {}
         for nid, model, *_ in rows:
             groups.setdefault(model, []).append(nid)
         for model, ids in groups.items():
-            existing.difference_update(self.risky_cards(self.rules[model], ids))
+            rule = self.rules[model]
+            scope, decks = self._scope(rule)
+            marks = ",".join("?" for _ in ids)
+            existing.update(
+                self.col.db.list(
+                    f"SELECT id FROM notes WHERE id IN ({marks}) AND mid=? "
+                    f"AND (SELECT CASE WHEN count(*)=1 THEN min(home) END FROM {scope})=?",
+                    *ids,
+                    int(rule.model),
+                    *decks,
+                    int(rule.deck or 0),
+                )
+            )
+            existing.difference_update(self.risky_cards(rule, ids))
         return existing
 
     def prepare(self, rows: list, op: Operation):
@@ -757,7 +838,7 @@ class Plan:
             op.check()
             rule = self.rules[model]
             note = self.col.get_note(nid) if nid in existing else None
-            if note is None or str(note.mid) != model or self.current(note, rule) != data:
+            if note is None or str(note.mid) != rule.model or self.current(note, rule) != data:
                 self.db.execute("UPDATE notes SET outcome='stale' WHERE id=?", (nid,))
                 self.counts["stale"] += 1
                 self.counts["ready"] -= 1
@@ -784,7 +865,7 @@ class Plan:
             note[rule.source],
             tuple(note[t] for t in rule.targets),
             note.tags,
-            note[rule.context] if rule.context else "",
+            *(note[field] for field in rule.hints),
         )
         return json.dumps(asdict(row), ensure_ascii=False)
 

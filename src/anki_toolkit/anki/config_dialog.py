@@ -258,7 +258,7 @@ def _failure(error: Exception) -> dict[str, Any]:
     }
 
 
-def _note_types() -> dict[str, Any]:
+def _note_types(*, discover: bool = True) -> dict[str, Any]:
     mw = _aqt.mw
     col = mw.col
     collection = sha256(f"{mw.pm.profileFolder()}|{col.crt}".encode()).hexdigest()
@@ -274,7 +274,18 @@ def _note_types() -> dict[str, Any]:
                 "fields": [name for _, name in fields],
             }
         )
-    return {"collection": collection, "types": types}
+    decks: dict[str, dict[str, Any]] = {
+        str(d.id): {"id": str(d.id), "name": d.name, "models": []}
+        for d in col.decks.all_names_and_ids(include_filtered=False)
+    }
+    if discover:
+        for deck, mid in col.db.all(
+            "SELECT DISTINCT coalesce(nullif(c.odid,0),c.did), n.mid "
+            "FROM cards c JOIN notes n ON n.id=c.nid"
+        ):
+            if str(deck) in decks:
+                decks[str(deck)]["models"].append(str(mid))
+    return {"collection": collection, "types": types, "decks": list(decks.values())}
 
 
 def _validate_rules(old: Config, new: Config) -> None:
@@ -295,8 +306,8 @@ def _validate_rules(old: Config, new: Config) -> None:
             not model
             or rule.name != model["name"]
             or rule.schema != model["schema"]
-            or (rule.context and rule.context not in model["fields"])
-            or not {rule.source, *rule.targets} <= set(model["fields"])
+            or not any(d["id"] == rule.deck and rule.model in d["models"] for d in context["decks"])
+            or not {rule.source, *rule.hints, *rule.targets} <= set(model["fields"])
         ):
             raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
 
@@ -337,9 +348,16 @@ class ConfigDialog(_qt.QDialog):
         self.web.set_bridge_command(self._bridge, self)
         prefix = f"/_addons/{quote(addon, safe='')}/{quote(asset_dir)}"
         css, script = _ASSET_NAMES
+        theme = "dark" if _theme.theme_manager.night_mode else "light"
+        color = _qt.QColor("#1b1b20" if theme == "dark" else "#ffffff")
+        palette = self.palette()
+        palette.setColor(_qt.QPalette.ColorRole.Window, color)
+        self.setPalette(palette)
+        self.web.page().setBackgroundColor(color)
         self.web.stdHtml(
             '<div id="app"></div>',
             head=(
+                f'<script>document.documentElement.dataset.theme="{theme}"</script>'
                 '<meta name="anki-toolkit-host" content="anki">'
                 f'<meta name="anki-toolkit-locale" content="{self.locale}">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -477,7 +495,7 @@ class ConfigDialog(_qt.QDialog):
         stored = Config.from_mapping(mw.addonManager.getConfig(self.addon) or {})
         if stored.frequency != plan.config or stored.dictionaries != self.config.dictionaries:
             raise ValueError(batch.STALE)
-        plan.validate(_note_types())
+        plan.validate(_note_types(discover=False))
 
     def _scan(self, plan: batch.Plan, op: Operation) -> Any:
         taskman = _aqt.mw.taskman

@@ -525,6 +525,7 @@ def _batch_contract(dialog, snapshot):
         rules.append(
             dict(
                 collection=context["collection"],
+                deck=str(col.decks.id("Проверка")) if model is reverse else "1",
                 model=item["model"],
                 schema=item["schema"],
                 name=item["name"],
@@ -534,7 +535,6 @@ def _batch_contract(dialog, snapshot):
             )
         )
     config["frequency"] = dict(rules=rules, overwrite=True)
-    dialog._local("saveConfig", {"config": config})
     service = dialog.model.service
     validated = import_module("anki_toolkit.dictionaries.user").validated
     zero = validated("学校", "", (), 0)
@@ -553,6 +553,7 @@ def _batch_contract(dialog, snapshot):
         note.tags = ["F::1", "F::2", "F::3::4", "F::101", "контроль"]
         col.add_note(note, col.decks.id("Проверка") if model is reverse else 1)
         notes.append(note)
+    dialog._local("saveConfig", {"config": config})
     assert len(notes[1].card_ids()) == 2
     before = snapshot()
     dialog._batch(-1, "scan", {})
@@ -607,6 +608,7 @@ def _batch_contract(dialog, snapshot):
     fields = item["fields"]
     cloze_rule = dict(
         collection=context["collection"],
+        deck="1",
         model=item["model"],
         schema=item["schema"],
         name=item["name"],
@@ -616,7 +618,6 @@ def _batch_contract(dialog, snapshot):
     )
     cloze_config = dialog.config.to_mapping()
     cloze_config["frequency"] = dict(rules=[cloze_rule], overwrite=True)
-    dialog._local("saveConfig", {"config": cloze_config})
     cloze_notes = []
     for text, word, extra, tags in (
         ("A {{c1::x}} B {{c2::y}}", "学校", "старое", ["F::1"]),
@@ -629,6 +630,7 @@ def _batch_contract(dialog, snapshot):
         note.tags = tags
         col.add_note(note, 1)
         cloze_notes.append(note)
+    dialog._local("saveConfig", {"config": cloze_config})
     second = col.get_note(cloze_notes[1].id)
     removed = next(card for card in second.cards() if card.ord == 1)
     col.remove_cards_and_orphaned_notes([removed.id])
@@ -682,22 +684,22 @@ def _review_contract(dialog, snapshot, js, click, wait, frame):
         rules=[
             dict(
                 collection=context["collection"],
+                deck="1",
                 model=item["model"],
                 schema=item["schema"],
                 name=item["name"],
                 source=first,
-                context=second,
+                pos=second,
                 targets=[third],
                 prefix="F",
             )
         ],
     )
-    dialog._local("saveConfig", {"config": config})
     notes = []
     for term, detail, old in [
         ("今日", "<b>Нынешние времена</b>", ""),
         ("今日", "Сегодня", ""),
-        ("人気", "Следы присутствия", ""),
+        ("人気", "Следы присутствия", "42"),
         ("記憶", "Память", "42"),
     ]:
         note = col.new_note(model)
@@ -705,6 +707,7 @@ def _review_contract(dialog, snapshot, js, click, wait, frame):
         note.tags = ["F::1::2", "контроль"]
         col.add_note(note, 1)
         notes.append(note)
+    dialog._local("saveConfig", {"config": config})
     before = snapshot()
     click("[data-scan]")
     wait("!!document.querySelector('[data-batch=scanned]')", 120)
@@ -1012,6 +1015,12 @@ def _frequency(dialog) -> dict:
         note.fields[0] = "今日"
         note.tags = ["контроль"]
         col.add_note(note, 1)
+    basic = next(m for m in col.models.all() if m["type"] == 0 and len(m["tmpls"]) == 1)
+    seed = None
+    if not col.db.scalar("SELECT 1 FROM notes WHERE mid=?", basic["id"]):
+        seed = col.new_note(basic)
+        seed.fields[0] = "あああいうえお"
+        col.add_note(seed, 1)
     before = snapshot()
     assert before[0]
 
@@ -1108,14 +1117,14 @@ def _frequency(dialog) -> dict:
             js(f"""(()=>{{const e=document.querySelectorAll('[role=alertdialog] select')[{index}];
             e.selectedIndex=1;e.dispatchEvent(new Event('change',{{bubbles:true}}))}})()""")
 
-        basic = next(m for m in col.models.all() if m["type"] == 0 and len(m["tmpls"]) == 1)
+        select(0)
         js(
-            "(()=>{const e=document.querySelectorAll('[role=alertdialog] select')[0];"
+            "(()=>{const e=document.querySelectorAll('[role=alertdialog] select')[1];"
             f"e.value={json.dumps(str(basic['id']))};"
             "e.dispatchEvent(new Event('change',{bubbles:true}))})()"
         )
-        wait("!document.querySelectorAll('[role=alertdialog] select')[1].disabled")
-        select(1)
+        wait("!document.querySelectorAll('[role=alertdialog] select')[2].disabled")
+        select(2)
         click("fieldset input:not(:disabled)")
         frame("rule", "[role=alertdialog]")
         click("[role=alertdialog] input[type=checkbox]")
@@ -1125,6 +1134,9 @@ def _frequency(dialog) -> dict:
         click("main section:first-of-type input[type=checkbox]")
         click(".footer-actions button:nth-child(3)")
         _wait_until(lambda: dialog.config.frequency.rules)
+    if seed is not None and PHASE == "frequency":
+        col.remove_notes([seed.id])
+        before = snapshot()
     assert dialog.config.frequency.overwrite
     assert len(dialog.config.frequency.rules) == 1
     wait("document.querySelector('[data-scan]')?.disabled===false")
@@ -1155,9 +1167,9 @@ def _frequency(dialog) -> dict:
         assert js("document.querySelector('[data-fill]').disabled")
         col.undo()
         assert snapshot() == original
-        col.remove_notes([sample.id])
         _batch_contract(dialog, snapshot)
         _review_contract(dialog, snapshot, js, click, wait, frame)
+        col.remove_notes([sample.id])
         _batch_measure(dialog, rule, click, wait)
         assert snapshot() == before
     assert check("記憶", "complete") == "記憶"
@@ -1282,7 +1294,7 @@ def _frequency(dialog) -> dict:
         wait("!!document.querySelector('[data-install=cejc-suw]')")
         click("[data-section=tools]")
         wait("!!document.querySelector('main form input')")
-        check("記憶", "incomplete")
+        check("記憶", "preliminary")
     assert snapshot() == before
     return {
         "seconds": times,

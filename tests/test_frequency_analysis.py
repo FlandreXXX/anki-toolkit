@@ -145,9 +145,10 @@ def test_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
     with service.frequency_snapshot() as view:
         partial = Analyzer(view).analyze(Request("食べる"))
-        assert partial.status == "incomplete"
+        assert partial.status == "preliminary"
         assert partial.score is None
-        assert partial.evidence[0].weight == 0.7
+        assert partial.evidence[0].weight == 1
+        assert partial.reference == "bccwj-suw" and partial.preliminary == 80
     install(tmp_path, monkeypatch, "cejc-suw", 101)
     service.import_archive(
         jmdict_file(
@@ -576,6 +577,10 @@ def test_zero_count_is_not_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     written = "1\tハタ\t端\t名詞\t\t和\t0\t\t1\t0\t\n2\t\t\t\t\t\t1000\t\t2\t0\t\n"
     spoken = "1\tハタ\t端\t名詞\t\t和\t0\t\t1\t0\t\n2\t\t\t\t\t\t1001\t\t2\t0\t\n"
     service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    with service.frequency_snapshot() as view:
+        one = Analyzer(view).analyze(Request("端", reading="はた", pos="名詞"))
+        assert one.preliminary == 0 and one.reference == "bccwj-suw"
+        assert one.evidence[1].count is None
     install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
     with service.frequency_snapshot() as view:
         result = Analyzer(view).analyze(Request("端", reading="はた", pos="名詞"))
@@ -645,9 +650,9 @@ def test_partial_coverage_statuses(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         assert not mixed.automatic
         assert [e.status for e in mixed.evidence] == ["not_listed", "unavailable"]
         observed = Analyzer(view).analyze(Request("猫"))
-        assert observed.status == "incomplete"
+        assert observed.status == "preliminary"
         assert observed.score is None
-        assert observed.preliminary is None
+        assert observed.preliminary is not None
         assert not observed.automatic
         assert [e.status for e in observed.evidence] == ["match", "unavailable"]
     install(
@@ -660,7 +665,7 @@ def test_partial_coverage_statuses(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with service.frequency_snapshot() as view:
         a = Analyzer(view)
         only_written = a.analyze(Request("猫"))
-        assert only_written.status == "incomplete"
+        assert only_written.status == "preliminary"
         assert not only_written.automatic
         assert only_written.score is None
         listed = a.analyze(Request("犬"))
@@ -706,6 +711,14 @@ def test_phrases(tmp_path: Path):
         assert snow.score is None
         assert not snow.automatic
         index = a.positions
+        verb = a.analyze(Request("食べる"))
+        assert verb.preliminary == 100 and verb.reference == "tatoeba-sudachi-a"
+        assert verb.occurrences and verb.occurrences.count == 2
+        assert a.analyze(Request("食べる", reading="ちがう")).preliminary is None
+        assert a.analyze(Request("食べる", pos="noun")).preliminary is None
+        assert a.analyze(Request("乗り換える")).unit == "word"
+        explicit = a.analyze(Request("乗り換える", "expression"))
+        assert len(explicit.sequence) == 2 and explicit.status == "insufficient"
         rain = a.analyze(Request("雨が降る"))
         assert rain.occurrences
         assert rain.occurrences.count == 1
@@ -720,8 +733,9 @@ def test_phrases(tmp_path: Path):
         entered = a.analyze(Request("入った人"))
         assert entered.occurrences
         assert entered.occurrences.count == 1
+        assert a.analyze(Request("雨が降る", pos="名詞")).preliminary == rain.preliminary
         with pytest.raises(DictionaryError):
-            a.analyze(Request("雨が降る", pos="名詞"))
+            a.analyze(Request("雨が降る", "expression", pos="名詞"))
         with pytest.raises(DictionaryError) as error:
             a.analyze(Request("雨が降る", sublemma="A"))
         assert error.value.kind == "invalid_input"

@@ -32,6 +32,8 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
             self.setWindowTitle = Mock()
             self.setMinimumSize = Mock()
             self.resize = Mock()
+            self.palette = Mock()
+            self.setPalette = Mock()
 
         def done(self, result: int) -> None:
             self.result = result
@@ -39,6 +41,8 @@ def dialog_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         def parentWidget(self) -> Any:
             return getattr(self, "parent", None)
 
+    monkeypatch.setattr(qt, "QPalette", Mock(), raising=False)
+    monkeypatch.setattr(qt, "QColor", Mock(), raising=False)
     monkeypatch.setattr(qt, "QDialog", Dialog, raising=False)
     spec = spec_from_file_location(
         "anki_toolkit.anki.config_dialog",
@@ -129,6 +133,8 @@ def test_native_language_and_theme_lifetime(
     monkeypatch.setattr(module._qt, "QFileDialog", picker, raising=False)
     dialog = module.ConfigDialog("addon", "assets", tmp_path, default_config(), lambda: False)
     head = dialog.web.stdHtml.call_args.kwargs["head"]
+    assert 'dataset.theme="dark"' in head
+    dialog.web.page().setBackgroundColor.assert_called_once()
     assert 'name="anki-toolkit-locale" content="zh-Hans"' in head
     assert hooks.theme_did_change == [dialog._theme_changed]
     hooks.theme_did_change[0]()
@@ -645,7 +651,14 @@ def test_note_types_and_rule_validation_use_the_active_collection(
         ],
     }
     mw = SimpleNamespace(
-        col=SimpleNamespace(crt=123, models=SimpleNamespace(all=lambda: [model])),
+        col=SimpleNamespace(
+            crt=123,
+            models=SimpleNamespace(all=lambda: [model]),
+            decks=SimpleNamespace(
+                all_names_and_ids=lambda **kw: [SimpleNamespace(id=7, name="日本語")]
+            ),
+            db=SimpleNamespace(all=lambda *_: [(7, 10)]),
+        ),
         pm=SimpleNamespace(profileFolder=lambda: r"C:\profiles\study"),
     )
     monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
@@ -657,6 +670,7 @@ def test_note_types_and_rule_validation_use_the_active_collection(
     scope = context["collection"]
     raw = {
         "collection": scope,
+        "deck": "7",
         "model": "10",
         "name": "Японский",
         "schema": note_type["schema"],
@@ -704,6 +718,8 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     mw = Mock()
     monkeypatch.setattr(module._aqt, "mw", mw, raising=False)
     mw.col.crt = 1
+    mw.col.decks.all_names_and_ids.return_value = [SimpleNamespace(id=7, name="日本語")]
+    mw.col.db.all.return_value = [(7, 1)]
     model = dict(
         id=1, name="Тест", type=0, req=[[0, "any", [0]]], flds=[dict(name="表"), dict(name="裏")]
     )
@@ -712,6 +728,7 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     context = module._note_types()
     rule = dict(
         collection=context["collection"],
+        deck="7",
         model="1",
         name="Тест",
         schema=context["types"][0]["schema"],
@@ -722,9 +739,13 @@ def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     dialog.config = module.Config.from_mapping({"frequency": {"rules": [rule]}})
     mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
     mw.col.db.first.return_value = (2, 2)
-    rows = [(1, "", "学校", ""), (2, "", "学校", "0")]
+    rows = [(1, "", "学校", "", 1), (2, "", "学校", "0", 1)]
 
     def db_all(query, *_args):
+        if "SELECT DISTINCT coalesce" in query and "JOIN notes" in query:
+            return [(7, 1)]
+        if "WHERE mid=?" in query:
+            return rows
         if "FROM cards" in query:
             return [(1, 0), (2, 0)]
         if "FROM notes WHERE id IN" in query:

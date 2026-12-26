@@ -108,12 +108,23 @@ class FrequencyRule:
     source: str
     targets: tuple[str, ...]
     prefix: str | None
-    context: str | None = None
+    deck: str | None = None
+    reading: str | None = None
+    pos: str | None = None
+
+    @property
+    def key(self) -> str:
+        return f"{self.deck}:{self.model}"
+
+    @property
+    def hints(self) -> tuple[str, ...]:
+        return tuple(field for field in (self.reading, self.pos) if field)
 
     def to_mapping(self) -> dict[str, Any]:
         data = asdict(self)
-        if self.context is None:
-            del data["context"]
+        for key in ("deck", "reading", "pos"):
+            if data[key] is None:
+                del data[key]
         data["targets"] = list(self.targets)
         return data
 
@@ -124,12 +135,12 @@ class FrequencyConfig:
     overwrite: bool = False
 
 
-def _valid_rule_targets(fields: list[Any], prefix: Any, context: Any, source: Any) -> bool:
+def _valid_rule_targets(
+    fields: list[Any], prefix: Any, hints: tuple[Any, ...], source: Any
+) -> bool:
     if (not fields and prefix is None) or len(set(fields)) != len(fields) or source in fields:
         return False
-    if context is None:
-        return True
-    return isinstance(context, str) and bool(context.strip()) and context not in fields
+    return all(v is None or (isinstance(v, str) and v.strip() and v not in fields) for v in hints)
 
 
 def _rule(raw: Any) -> FrequencyRule:
@@ -138,6 +149,8 @@ def _rule(raw: Any) -> FrequencyRule:
     )
     if not isinstance(raw, dict):
         raise invalid
+    raw = raw.copy()
+    raw.pop("context", None)
     names = set(FrequencyRule.__dataclass_fields__)
     unknown = sorted(set(raw) - names, key=_safe_text)
     if unknown:
@@ -145,9 +158,16 @@ def _rule(raw: Any) -> FrequencyRule:
             "неизвестный ключ конфигурации",
             parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}",
         )
-    if set(raw) | {"context"} != names:
+    if set(raw) | {"deck", "pos", "reading"} != names:
         raise invalid
-    context = raw.get("context")
+    deck = raw.get("deck")
+    if deck is not None and (
+        not isinstance(deck, str)
+        or not re.fullmatch("[1-9][0-9]{0,18}", deck)
+        or int(deck) > 2**63 - 1
+    ):
+        raise invalid
+    hints = raw.get("reading"), raw.get("pos")
     fields = raw["targets"]
     if not isinstance(fields, list) or any(not isinstance(v, str) or not v.strip() for v in fields):
         raise invalid
@@ -157,7 +177,7 @@ def _rule(raw: Any) -> FrequencyRule:
     prefix = raw["prefix"]
     if prefix is not None and not _tag_prefix(prefix):
         raise invalid
-    if not _valid_rule_targets(fields, prefix, context, raw["source"]):
+    if not _valid_rule_targets(fields, prefix, hints, raw["source"]):
         raise invalid
     return FrequencyRule(
         raw["collection"],
@@ -167,7 +187,8 @@ def _rule(raw: Any) -> FrequencyRule:
         raw["source"],
         tuple(fields),
         raw["prefix"],
-        context,
+        deck,
+        *hints,
     )
 
 
@@ -188,7 +209,7 @@ def _frequency(data: Mapping[str, Any]) -> FrequencyConfig:
     if not isinstance(rows, (list, tuple)):
         raise ConfigValueError("Ожидался список правил.", parameter=FREQUENCY_RULES)
     rules = tuple(map(_rule, rows))
-    if len({(r.collection, r.model) for r in rules}) != len(rules):
+    if len({(r.collection, r.deck, r.model) for r in rules}) != len(rules):
         raise ConfigValueError("Правило для типа заметки уже есть.", parameter=FREQUENCY_RULES)
     return FrequencyConfig(rules, _bool(data["overwrite"], "frequency.overwrite"))
 

@@ -2416,8 +2416,20 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     page.get_by_role("button", name="Добавить").click()
     dialog = page.get_by_role("alertdialog")
     selects = dialog.locator("select")
-    selects.nth(0).select_option("1")
-    selects.nth(1).select_option("表")
+    expect(selects.nth(1)).to_be_disabled()
+    selects.nth(0).select_option("7")
+    selects.nth(1).select_option("2")
+    selects.nth(2).select_option("Слово")
+    selects.nth(0).select_option("8")
+    expect(selects.nth(1)).to_have_value("")
+    expect(selects.nth(1).locator('option[value="2"]')).to_have_count(0)
+    expect(selects.nth(2)).to_be_disabled()
+    selects.nth(0).select_option("7")
+    selects.nth(1).select_option("1")
+    selects.nth(2).select_option("表")
+    selects.nth(3).select_option("補足")
+    expect(dialog.get_by_role("checkbox", name="補足")).to_be_disabled()
+    selects.nth(3).select_option("")
     dialog.get_by_role("checkbox", name="裏").check()
     expect(dialog.get_by_text("78", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Сохранить").click()
@@ -2426,9 +2438,10 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     page.get_by_role("button", name="Добавить").click()
     dialog = page.get_by_role("alertdialog")
     selects = dialog.locator("select")
-    assert selects.nth(0).locator('option[value="1"]').is_disabled()
-    selects.nth(0).select_option("2")
-    selects.nth(1).select_option("Слово")
+    selects.nth(0).select_option("7")
+    assert selects.nth(1).locator('option[value="1"]').is_disabled()
+    selects.nth(1).select_option("2")
+    selects.nth(2).select_option("Слово")
     dialog.get_by_role("checkbox", name="Частотность").check()
     dialog.get_by_label("Расширенный режим").check()
     dialog.get_by_label("Записывать в поля заметки").uncheck()
@@ -2448,8 +2461,9 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     expect(page.get_by_role("button", name="Заполнить", exact=True)).to_be_disabled()
     page.get_by_role("button", name="Добавить").click()
     dialog = page.get_by_role("alertdialog")
-    assert dialog.locator("select").nth(0).locator('option[value="1"]').is_disabled()
-    assert dialog.locator("select").nth(0).locator('option[value="2"]').is_disabled()
+    dialog.locator("select").nth(0).select_option("7")
+    assert dialog.locator("select").nth(1).locator('option[value="1"]').is_disabled()
+    assert dialog.locator("select").nth(1).locator('option[value="2"]').is_disabled()
     dialog.get_by_role("button", name="Отмена").click()
 
     page.get_by_label("Переопределять существующие значения").check()
@@ -2469,11 +2483,9 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
     cards = page.locator("main section article")
     expect(cards).to_have_count(2)
-    expect(cards.first.locator("dd")).to_have_text(["表", "裏", "Поле контекста не выбрано"])
-    expect(cards.last.locator("dt")).to_have_text(["Исходное поле", "Контекст", "Тег"])
-    expect(cards.last.locator("dd")).to_have_text(
-        ["Слово", "Поле контекста не выбрано", "Частотность::…"]
-    )
+    expect(cards.first.locator("dd")).to_have_text(["表", "裏"])
+    expect(cards.last.locator("dt")).to_have_text(["Исходное поле", "Тег"])
+    expect(cards.last.locator("dd")).to_have_text(["Слово", "Частотность::…"])
     cards.first.get_by_role("button", name="Удалить").click()
     page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
     expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
@@ -2504,6 +2516,7 @@ def _batch_rule_config() -> Config:
                 "rules": [
                     {
                         "collection": "test",
+                        "deck": "7",
                         "model": "1",
                         "name": "基本",
                         "schema": "test",
@@ -2733,9 +2746,9 @@ def test_manual_frequency_uses_real_analysis_and_personal_override(
     transport.model.service.remove("cejc-suw")
     field.fill("食べた")
     submit.click()
-    expect(article).to_have_attribute("data-frequency", "incomplete")
+    expect(article).to_have_attribute("data-frequency", "preliminary")
     expect(article).to_contain_text("CEJC недоступен")
-    expect(article.locator("[data-score] strong")).to_have_count(0)
+    expect(article.locator("[data-score] strong")).to_have_text("80")
 
 
 def test_frequency_only_entry_create_edit_and_list(

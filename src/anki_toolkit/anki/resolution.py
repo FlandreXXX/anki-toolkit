@@ -16,7 +16,7 @@ from anki_toolkit.dictionaries.model import Progress
 
 from .batch import SIZE, STALE, Plan, Projection, WriteConfirmationError, decide, has_value
 
-CATEGORIES = ("ambiguous", "preliminary", "missing", "protected")
+CATEGORIES = ("ambiguous", "missing", "protected")
 _LOG = logging.getLogger(__name__)
 _POS = {
     "名詞": ("noun", ("n", "n-adv", "n-t", "n-pr", "n-pref", "n-suf")),
@@ -106,7 +106,9 @@ def options(analyzer: Any, answer: dict, nid: int, session: str) -> list[dict]:
 
     items = []
     if answer["status"] == "ambiguous":
-        result = analyzer.analyze(Request(answer["request"]))
+        result = analyzer.analyze(
+            Request(answer["request"], reading=answer.get("reading"), pos=answer.get("pos"))
+        )
         if (
             result.status != "ambiguous"
             or [asdict(i) for i in result.candidates] != answer["candidates"]
@@ -159,7 +161,7 @@ def current(plan: Plan, row: tuple, existing: set[int]):
     nid, model, data, _, _ = row
     rule = plan.rules[model]
     note = plan.col.get_note(nid) if nid in existing else None
-    if note is None or str(note.mid) != model or plan.current(note, rule) != data:
+    if note is None or str(note.mid) != rule.model or plan.current(note, rule) != data:
         return None
     return note
 
