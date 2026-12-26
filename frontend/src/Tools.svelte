@@ -78,7 +78,7 @@
   const rules = $derived(config.frequency.rules);
   const local = $derived(rules.filter(rule => rule.collection === context?.collection));
   const validPrefix = $derived(/^[^\s\p{C}:]+(?:::[^\s\p{C}:]+)*$/u.test(prefix));
-  const valid = $derived(selected && source && (fields || tag) && (!fields || targets.length)
+  const valid = $derived(currentDeck && selected && source && (fields || tag) && (!fields || targets.length)
     && (!fields || (!targets.includes(reading) && !targets.includes(pos))) && (!tag || validPrefix));
   const outdated = (rule: Rule) => !context?.types.some(item => item.model === rule.model
     && item.schema === rule.schema && item.name === rule.name);

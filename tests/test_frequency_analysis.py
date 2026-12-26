@@ -847,8 +847,11 @@ def test_word_tatoeba_index_failure_preserves_original_result(
     service.import_archive(sentences, source_id="tatoeba-jpn")
     with service.frequency_snapshot() as view:
         analyzer = Analyzer(view)
+        calls = 0
 
         def fail(*_args, **_kwargs):
+            nonlocal calls
+            calls += 1
             raise DictionaryError(kind, "Сбой индекса Tatoeba.")
 
         monkeypatch.setattr(frequency_module, "Positions", fail)
@@ -859,6 +862,7 @@ def test_word_tatoeba_index_failure_preserves_original_result(
         from anki_toolkit.anki import batch
 
         assert batch.evaluate(analyzer, "猫")["status"] == "not_listed"
+        assert calls == 1
 
 
 def test_word_tatoeba_index_failure_does_not_swallow_cancellation(

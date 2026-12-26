@@ -1084,8 +1084,9 @@ class Analyzer:
             try:
                 self.positions = Positions(self.view.sentences(), self.tokenizer, self.operation)
             except DictionaryError as error:
-                if error.kind == ErrorKind.INVALID_INPUT:
-                    self._positions_error = (error.kind, error.message, error.location)
+                if error.kind == ErrorKind.CANCELLED:
+                    raise
+                self._positions_error = (error.kind, error.message, error.location)
                 raise
         hits = self.positions.lookup(result.sequence, self.operation)
         item_data = Evidence(

@@ -2471,11 +2471,11 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
     assert transport.config.frequency.overwrite is True
     assert [
-        (rule.model, rule.source, rule.targets, rule.prefix)
+        (rule.deck, rule.model, rule.source, rule.targets, rule.prefix)
         for rule in transport.config.frequency.rules
     ] == [
-        ("1", "表", ("裏",), None),
-        ("2", "Слово", (), "Частотность"),
+        ("7", "1", "表", ("裏",), None),
+        ("7", "2", "Слово", (), "Частотность"),
     ]
 
     page.reload()
@@ -2489,7 +2489,7 @@ def test_frequency_rules_validate_persist_and_do_not_duplicate(
     cards.first.get_by_role("button", name="Удалить").click()
     page.locator(".footer-actions").get_by_role("button", name="Сохранить").click()
     expect(page.locator(".footer-actions").get_by_role("button", name="Сохранить")).to_have_count(0)
-    assert [rule.model for rule in transport.config.frequency.rules] == ["2"]
+    assert [(rule.deck, rule.model) for rule in transport.config.frequency.rules] == [("7", "2")]
     delay_bridge(page, "scan")
     page.locator("[data-scan]").click()
     page.evaluate("""heldRequests[0].receive({ok:true,value:{id:"plan",valid:true,
@@ -2524,6 +2524,24 @@ def test_frequency_rule_stays_usable_without_cards_of_its_type(
     card.get_by_role("button", name="Изменить").click()
     dialog = page.get_by_role("alertdialog")
     expect(dialog.locator("select").nth(1)).to_have_value("1")
+
+
+def test_legacy_rule_requires_deck_before_save(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    data = _batch_rule_config().to_mapping()
+    del data["frequency"]["rules"][0]["deck"]
+    transport.config = Config.from_mapping(data)
+    page.reload()
+    page.locator("[data-ready]").wait_for()
+    page.get_by_role("navigation").get_by_role("button", name="Инструменты").click()
+    page.locator("main section article").first.get_by_role("button", name="Изменить").click()
+    dialog = page.get_by_role("alertdialog")
+    save = dialog.get_by_role("button", name="Сохранить")
+    expect(save).to_be_disabled()
+    dialog.locator("select").nth(0).select_option("7")
+    expect(save).to_be_enabled()
 
 
 def _batch_rule_config() -> Config:

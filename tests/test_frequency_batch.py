@@ -1130,6 +1130,7 @@ def test_unrecognized_pos_hint_is_ignored(plan):
 
 def test_known_pos_accepts_only_known_prefixes():
     assert known_pos("名詞-普通名詞-一般") == "名詞-普通名詞-一般"
+    assert known_pos("名詞-固有名詞-組織") == "名詞-固有名詞-組織"
     assert known_pos("形容動詞-一般") == "形状詞-一般"
     assert known_pos("phrase") == "連語"
     assert known_pos("名詞-ошибка") is None
