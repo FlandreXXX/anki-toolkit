@@ -4,7 +4,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from copy import replace
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import version
 from typing import Literal
 
@@ -123,6 +123,7 @@ class _Candidate:
     pos: tuple[str, ...]
     anchors: set[tuple[str, int]]
     rows: dict[str, dict[Identity, FrequencyEntry]]
+    seen: dict[str, dict[Identity, list[FrequencyEntry]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -489,16 +490,16 @@ def _add_observed(
     for candidate in candidates:
         if candidate.identity != identity:
             continue
-        previous = candidate.rows.setdefault(source, {}).get(identity)
-        if previous is not None:
-            combined = _same_identity_row(previous, row)
-            if combined is None:
-                return identity
-            candidate.rows[source][identity] = combined
+        seen = candidate.seen.setdefault(source, {}).setdefault(identity, [])
+        if row in seen:
             candidate.keys.add(key)
             candidate.anchors.update(anchors)
             return None
-        candidate.rows[source][identity] = row
+        combined = _combined_identity_rows([*seen, row])
+        if combined is None:
+            return identity
+        seen.append(row)
+        candidate.rows.setdefault(source, {})[identity] = combined
         candidate.keys.add(key)
         candidate.anchors.update(anchors)
         return None
@@ -510,30 +511,33 @@ def _add_observed(
             lexical_pos,
             set(anchors),
             {source: {identity: row}},
+            {source: {identity: [row]}},
         )
     )
     return None
 
 
-def _same_identity_row(previous: FrequencyEntry, row: FrequencyEntry) -> FrequencyEntry | None:
-    if previous == row:
-        return previous
-    one, two = _total(previous), _total(row)
-    if (
-        one.tokens is None
-        or one.tokens != two.tokens
-        or one.count is None
-        or two.count is None
-        or one.count + two.count > one.tokens
-    ):
+def _combined_identity_rows(rows: list[FrequencyEntry]) -> FrequencyEntry | None:
+    if len(rows) == 1:
+        return rows[0]
+    first = _total(rows[0])
+    if first.tokens is None or first.count is None:
+        return None
+    count = 0
+    for row in rows:
+        total = _total(row)
+        if total.tokens != first.tokens or total.count is None:
+            return None
+        count += total.count
+    if count > first.tokens:
         return None
     return FrequencyEntry(
-        previous.term,
-        previous.reading,
-        previous.pos,
-        previous.sublemma,
+        rows[0].term,
+        rows[0].reading,
+        rows[0].pos,
+        rows[0].sublemma,
         None,
-        (Observation("total", one.count + two.count, one.tokens, None, None),),
+        (Observation("total", count, first.tokens, None, None),),
     )
 
 
@@ -584,8 +588,17 @@ def _merge_observed(candidates: list[_Candidate], base_key: str) -> list[_Candid
             merged.append(candidate)
             continue
         target.keys.update(candidate.keys)
-        for source, entries in candidate.rows.items():
-            target.rows.setdefault(source, {}).update(entries)
+        for source, entries in candidate.seen.items():
+            target_seen = target.seen.setdefault(source, {})
+            target_rows = target.rows.setdefault(source, {})
+            for identity, rows in entries.items():
+                bucket = target_seen.setdefault(identity, [])
+                for row in rows:
+                    if row not in bucket:
+                        bucket.append(row)
+                combined = _combined_identity_rows(bucket)
+                if combined is not None:
+                    target_rows[identity] = combined
         if (
             term_key(candidate.identity.lemma) == base_key
             and term_key(target.identity.lemma) != base_key
@@ -1212,6 +1225,31 @@ class Analyzer:
         reading = reading_key(request.reading) if request.reading else None
         return Identity(key, reading, pos, None)
 
+    def _counter_fallback_allowed(self, request: Request, identity: Identity) -> bool:
+        if request.pos is not None and not _pos_matches("名詞-数詞", request.pos):
+            return False
+        if request.reading is None:
+            return True
+        allowed = {
+            reading
+            for entry in self.view.lexical(identity.lemma)
+            for reading in _facts(identity.lemma, entry)
+        }
+        if not allowed:
+            allowed = {reading_key(reading) for reading, _ in self.lexicon(identity.lemma)}
+        if not allowed:
+            parsed = self.tokenizer.tokenize(f"{identity.lemma}。")
+            allowed = {
+                reading_key(
+                    "".join(
+                        part.reading_form()
+                        for part in parsed
+                        if part.part_of_speech()[0] not in {"補助記号", "記号"}
+                    )
+                )
+            }
+        return reading_key(request.reading) in allowed
+
     def _resolve(self, request: Request) -> Result:
         key = term_key(strip_japanese_field(request.text))
         parts = (
@@ -1315,6 +1353,8 @@ class Analyzer:
             or item is None
             or not item.origin_confirmed
         ):
+            return result
+        if allow_identity and not self._counter_fallback_allowed(result.request, identity):
             return result
         options = self._fallback_options(result, identity, allow_identity)
         chosen = self._fallback_identity(result, options, identity)

@@ -1465,6 +1465,38 @@ def test_review_rejects_changed_reading_hint(plan, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("inferred", "expected"),
+    [(True, None), (False, "freqHintMismatch")],
+)
+def test_review_reason_accounts_for_inferred_reading(plan, monkeypatch, inferred, expected):
+    monkeypatch.setitem(sys.modules, "anki.utils", SimpleNamespace(strip_html=lambda value: value))
+    rule = replace(RULE, targets=("A",), prefix=None, reading="B")
+    plan.rules[rule.key] = rule
+    note = Note(600)
+    note["原文"] = "空く"
+    note["A"] = ""
+    note["B"] = ""
+    note.tags = []
+    plan.col.get_note.side_effect = lambda nid: note if nid == 600 else None
+    plan.col.db.list.side_effect = lambda query, *_args: (
+        [600] if "SELECT id FROM notes WHERE id IN" in query else []
+    )
+    answer = {
+        "status": "unresolved",
+        "reason": "Недостаточно данных для разбора.",
+        "unit": "word",
+        "request": "空く",
+        "reading": "あく",
+        **({"inferred": True} if inferred else {}),
+    }
+    plan.record(600, rule, project(rule, "空く", ("",), [], ""), answer)
+    plan.state = "scanned"
+    resolution.prepare(plan, Mock(), Operation())
+    case = resolution.page(plan, Mock(), 0, "", Operation())["cases"][0]
+    assert case["reason"] == expected
+
+
+@pytest.mark.parametrize(
     ("source", "hint"),
     [
         ("あく{空く}", "すく{空く}"),

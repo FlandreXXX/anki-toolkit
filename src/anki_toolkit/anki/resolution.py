@@ -247,11 +247,8 @@ def _page_cases(
         answer = json.loads(raw)
         choices = _choices(plan, nid)
         reason = answer.get("reason") if answer.get("conflict") else None
-        if (
-            answer["status"] == "unresolved"
-            and answer.get("unit") == "word"
-            and (answer.get("reading") or answer.get("pos"))
-        ):
+        hint = answer.get("pos") or (answer.get("reading") and not answer.get("inferred"))
+        if answer["status"] == "unresolved" and answer.get("unit") == "word" and hint:
             reason = "freqHintMismatch"
         cases.append(
             _page_case(plan, rule, note, nid, kind, answer["status"], data, choices, reason)

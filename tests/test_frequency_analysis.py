@@ -1815,7 +1815,8 @@ def test_same_identity_rows_are_aggregated_once(tmp_path: Path, monkeypatch: pyt
     written = (
         "1\tトモダチ\t友達\t名詞-普通名詞-一般\t\t和\t500\t\t1\t500\t\n"
         "2\tトモダチ\t友達\t名詞-普通名詞-一般\t\t外\t3\t\t2\t3\t\n"
-        "3\t\t\t\t\t\t999497\t\t3\t0\t\n"
+        "1\tトモダチ\t友達\t名詞-普通名詞-一般\t\t和\t500\t\t1\t500\t\n"
+        "4\t\t\t\t\t\t998997\t\t4\t0\t\n"
     )
     spoken = (
         "1\tトモダチ\t友達\t名詞-普通名詞-一般\t\t和\t200\t\t1\t200\t\n"
@@ -1965,15 +1966,30 @@ def test_counter_fallback_uses_contextual_tokenization(
         "1\tjpn\t四日が過ぎた。\n2\tjpn\t四日が過ぎた。\n",
         encoding="utf8",
     )
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>210</ent_seq><k_ele><keb>四日</keb></k_ele>"
+            "<r_ele><reb>よっか</reb></r_ele><sense><pos>n</pos><gloss>четвёртое число</gloss>"
+            "</sense></entry>",
+        )
+    )
     service.import_archive(sentences, source_id="tatoeba-jpn")
     with service.frequency_snapshot() as view:
-        result = Analyzer(view).analyze(Request("四日", reading="よっか", pos="名詞-数詞"))
+        analyzer = Analyzer(view)
+        result = analyzer.analyze(Request("四日", reading="よっか", pos="名詞-数詞"))
         assert result.unit == "word"
         assert result.status == "preliminary"
         assert result.reference == "tatoeba-sudachi-a"
         assert result.occurrences is not None
         assert result.occurrences.count == 2
         assert result.preliminary is not None
+        wrong_pos = analyzer.analyze(Request("四日", reading="よっか", pos="動詞"))
+        assert wrong_pos.preliminary is None
+        assert wrong_pos.score is None
+        wrong_reading = analyzer.analyze(Request("四日", reading="よんか", pos="名詞-数詞"))
+        assert wrong_reading.preliminary is None
+        assert wrong_reading.score is None
 
 
 def test_transitivity_uses_documented_lemma_subtype(
