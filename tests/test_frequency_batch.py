@@ -1628,7 +1628,7 @@ def test_single_pitch_field_uses_only_unique_readings(plan):
     rows = [item["result"] for item in plan.page(499)["rows"]]
     assert [item["reading"] for item in rows] == ["あく", "すく", None, None]
     assert [bool(item.get("inferred")) for item in rows] == [True, False, False, False]
-    infer.assert_called_once_with("空く")
+    infer.assert_called_once_with("空く", None)
 
 
 def test_prepared_page_never_reopens_lexicon(plan, queue, monkeypatch):

@@ -457,7 +457,7 @@ def _scan_answer(
     pos: str | None,
     analyze: Callable[..., BatchAnalysisResult],
     reading_matches: Callable[[str, str], bool] | None,
-    infer: Callable[[str], str | None] | None,
+    infer: Callable[[str, str | None], str | None] | None,
 ) -> tuple[BatchAnalysisResult, str, str | None]:
     parsed = _source(text)
     if parsed.invalid:
@@ -487,7 +487,7 @@ def _scan_answer(
         and not reading
         and not parsed.readings
         and (parsed.auto or _auto_hint(rule, clean, hints, parsed.text))
-        and (inferred := infer(parsed.text))
+        and (inferred := infer(parsed.text, pos))
     ):
         return {**analyze(parsed.text, inferred, pos), "inferred": True}, parsed.text, inferred
     return analyze(parsed.text, reading, pos), parsed.text, reading
@@ -855,7 +855,7 @@ class Plan:
         strip: Callable[[str], str],
         op: Operation,
         reading_matches: Callable[[str, str], bool] | None = None,
-        infer: Callable[[str], str | None] | None = None,
+        infer: Callable[[str, str | None], str | None] | None = None,
     ) -> None:
         for nid, tags, source, *fields, matches in rows:
             op.check()
@@ -890,8 +890,17 @@ class Plan:
         )
 
         @lru_cache(maxsize=4096)
-        def infer(term: str) -> str | None:
-            return unique_reading(analyzer.view.lookup_readings(term))
+        def infer(term: str, pos: str | None) -> str | None:
+            lookup = analyzer.view.lookup_readings(term)
+            if reading := unique_reading(lookup):
+                return reading
+            answer = analyze(term, None, pos)
+            if answer["status"] != "ambiguous":
+                return None
+            # Часть речи может исключить чтения, допустимые в других значениях слова.
+            return unique_reading(
+                lookup, {item["reading"] for item in answer.get("candidates", [])}
+            )
 
         reading_matches = getattr(analyzer, "reading_matches", None)
         strip = import_module("anki.utils").strip_html

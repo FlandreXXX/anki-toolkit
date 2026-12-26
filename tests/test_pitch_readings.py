@@ -735,3 +735,19 @@ def test_frequency_does_not_choose_between_two_restricted_readings() -> None:
         for kana in ("あく", "すく")
     )
     assert unique_reading(ReadingLookup("found", readings)) is None
+
+
+def test_frequency_rechecks_only_known_readings_after_pos_filter() -> None:
+    lookup = ReadingLookup(
+        "found",
+        (
+            ReadingFacts("test", "1", "かれ", entry_id="1"),
+            ReadingFacts("test", "1", "かの", entry_id="2"),
+            ReadingFacts("test", "1", "あれ", entry_id="3", reading_info=("rk",)),
+        ),
+    )
+    assert unique_reading(lookup) is None
+    assert unique_reading(lookup, {"かれ", "あれ"}) == "かれ"
+    assert unique_reading(lookup, {"かれ", "かの"}) is None
+    assert unique_reading(lookup, {"かれ", "ほか"}) is None
+    assert unique_reading(lookup, {"かれ", None}) is None

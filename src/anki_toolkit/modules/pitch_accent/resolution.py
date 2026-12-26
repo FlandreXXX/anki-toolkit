@@ -238,9 +238,16 @@ def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Can
     return tuple(decisions), reason
 
 
-def unique_reading(lookup: ReadingLookup) -> str | None:
+def unique_reading(
+    lookup: ReadingLookup, alternatives: set[str | None] | None = None
+) -> str | None:
     """Учитываем отсев автоматического режима, но не выбираем победителя по рангу."""
     candidates, _ = _candidates(lookup, all_readings=False)
+    if alternatives is not None:
+        known = {reading_key(item.reading) for item in candidates}
+        if len(alternatives) < 2 or not alternatives.issubset(known):
+            return None
+        candidates = tuple(item for item in candidates if reading_key(item.reading) in alternatives)
     active = [item for item in candidates if item.decision != "limited"]
     if len(active) != 1 or (len(candidates) > 1 and active[0].usage == "limited"):
         return None
