@@ -401,10 +401,19 @@ def _lexical_match(view: FrequencySnapshot, identity: Identity, request: Request
     )
 
 
+def _matching_options(
+    view: FrequencySnapshot, options: tuple[Identity, ...], request: Request
+) -> list[Identity]:
+    matches = [item for item in options if _lexical_match(view, item, request)]
+    # Переход между таксономиями нужен лишь там, где нет прямого соответствия.
+    direct = {item.reading for item in matches if _matches(item, request)}
+    return [item for item in matches if item.reading not in direct or _matches(item, request)]
+
+
 def _choose(
     view: FrequencySnapshot, result: Result, options: dict[Identity, dict[str, FrequencyEntry]]
 ) -> Result:
-    choices = [i for i in options if _lexical_match(view, i, result.request)]
+    choices = _matching_options(view, tuple(options), result.request)
     if len(choices) != 1:
         return replace(
             result,
@@ -618,11 +627,54 @@ def _covered(
     for candidate in candidates:
         if candidate.reading != reading or candidate.pos != parts:
             continue
-        if anchors and candidate.anchors and anchors == candidate.anchors:
+        if anchors and anchors == candidate.anchors:
             return True
         if not anchors and not candidate.anchors and key in candidate.keys:
             return True
     return False
+
+
+def _extra_spelling(item: _Candidate, exact: list[_Candidate]) -> bool:
+    # У альтернативы без строки учитываем только значения, общие с исходным написанием.
+    return not item.rows and any(
+        item.reading == base.reading
+        and item.pos == base.pos
+        and item.identity.sublemma == base.identity.sublemma
+        and item.anchors & base.anchors
+        and len({entry for entry, _ in base.anchors}) == 1
+        for base in exact
+    )
+
+
+def _noun_choices(
+    view: FrequencySnapshot, choices: list[_Candidate], base_key: str
+) -> list[_Candidate]:
+    """Для уточнения «существительное» проверяем тип в статье исходного написания."""
+    names = [item for item in choices if _pos_matches(item.identity.pos, "名詞-固有名詞")]
+    if not names:
+        return choices
+    ordinary = set()
+    for item in choices:
+        if not item.anchors or not _pos_matches(item.identity.pos, _COMMON_NOUN):
+            continue
+        tags = _lexical_tags(view, replace(item.identity, lemma=base_key))
+        if "n" in tags and "n-pr" not in tags:
+            ordinary.add(item.reading)
+    return [item for item in choices if item not in names or item.reading not in ordinary]
+
+
+def _refine_variants(
+    analyzer: "Analyzer", candidates: list[_Candidate], request: Request, base_key: str
+) -> list[_Candidate]:
+    if len(candidates) < 2 or request.lemma or request.exact_sublemma or request.sublemma:
+        return candidates
+    if any(("word", key) in analyzer.personal for key in (base_key, term_key(request.text))):
+        return candidates
+    exact = [item for item in candidates if base_key in item.keys]
+    choices = [
+        item for item in candidates if base_key in item.keys or not _extra_spelling(item, exact)
+    ]
+    return _noun_choices(analyzer.view, choices, base_key) if request.pos == "名詞" else choices
 
 
 def _add_lexical(
@@ -787,6 +839,7 @@ def _word(
         return _missing(replace(result, candidates=()))
     candidates = _merge_observed(candidates, base_key)
     _add_lexical(candidates, analyzer, variants, base_key)
+    candidates = _refine_variants(analyzer, candidates, result.request, base_key)
     if not candidates:
         return _missing(replace(result, candidates=()))
     options: dict[Identity, dict[str, FrequencyEntry]] = {}
@@ -1146,7 +1199,7 @@ class Analyzer:
         options = result.candidates or tuple(
             Identity(target, r, p, request.sublemma) for r, p in self.lexicon(target)
         )
-        selected = [i for i in options if _lexical_match(self.view, i, request)]
+        selected = _matching_options(self.view, options, request)
         if len(selected) > 1:
             return replace(
                 result,

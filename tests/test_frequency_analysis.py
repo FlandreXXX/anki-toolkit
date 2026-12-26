@@ -1687,3 +1687,85 @@ def test_exact_noun_survives_verb_segmentation(tmp_path, monkeypatch):
         assert result.identity is not None
         assert result.identity.lemma == "行い"
         assert result.preliminary is not None
+
+
+@pytest.mark.parametrize("proper_tag", [False, True])
+@pytest.mark.parametrize("observed_name", [False, True])
+def test_noun_hint_checks_dictionary_before_adding_a_name(
+    tmp_path, monkeypatch, proper_tag, observed_name
+):
+    rows = "1\tマユ\t繭\t名詞-普通名詞-一般\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t900\t\t2\t0\t\n"
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
+    if observed_name:
+        spoken = (
+            "1\tマユ\t繭\t名詞-固有名詞-人名-名\t\t和\t101\t\t1\t101\t\n"
+            "2\t\t\t\t\t\t899\t\t2\t0\t\n"
+        )
+        install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    name = "<sense><pos>n-pr</pos><gloss>имя</gloss></sense>" if proper_tag else ""
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>1</ent_seq><k_ele><keb>繭</keb></k_ele>"
+            "<r_ele><reb>まゆ</reb></r_ele><sense><pos>n</pos><gloss>кокон</gloss></sense>"
+            f"{name}</entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        assert analyzer.analyze(Request("繭")).status == "ambiguous"
+        result = analyzer.analyze(Request("繭", reading="まゆ", pos="名詞"))
+        if proper_tag:
+            assert result.status == "ambiguous"
+        else:
+            assert result.preliminary is not None
+            assert result.identity is not None
+            assert result.identity.pos == "名詞-普通名詞-一般"
+        name_result = analyzer.analyze(Request("繭", pos="名詞-固有名詞"))
+        assert name_result.status == ("preliminary" if observed_name else "incomplete")
+        assert name_result.identity is not None
+        assert name_result.identity.pos == "名詞-固有名詞-人名-名"
+        assert (name_result.preliminary is not None) == observed_name
+
+
+def test_narrower_unobserved_spelling_adds_no_new_sense(tmp_path, monkeypatch):
+    rows = "1\tイカス\t生かす\t動詞-一般\t\t和\t100\t\t1\t100\t\n2\t\t\t\t\t\t900\t\t2\t0\t\n"
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>2</ent_seq><k_ele><keb>生かす</keb></k_ele>"
+            "<k_ele><keb>活かす</keb></k_ele><r_ele><reb>いかす</reb></r_ele>"
+            "<sense><pos>vt</pos><gloss>применять</gloss></sense>"
+            "<sense><stagk>生かす</stagk><pos>vt</pos><gloss>щадить</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        result = Analyzer(view).analyze(Request("生かす", pos="他動詞"))
+        assert result.preliminary is not None
+        assert result.identity is not None
+        assert result.identity.lemma == "生かす"
+        assert not result.aggregated
+
+
+def test_direct_suru_hint_precedes_noun_fallback(tmp_path, monkeypatch):
+    rows = (
+        "1\tデザイン\tデザイン\t名詞-普通名詞-サ変可能\t\t外\t100\t\t1\t100\t\n"
+        "2\tデザイン\tデザイン\t名詞-普通名詞-一般\t\t外\t300\t\t2\t300\t\n"
+        "3\t\t\t\t\t\t600\t\t3\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, rows)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>3</ent_seq><r_ele><reb>デザイン</reb></r_ele>"
+            "<sense><pos>n</pos><pos>vs</pos><gloss>дизайн</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        assert analyzer.analyze(Request("デザイン", pos="名詞")).status == "ambiguous"
+        result = analyzer.analyze(Request("デザイン", pos="サ変"))
+        assert result.identity is not None
+        assert result.identity.pos == "名詞-普通名詞-サ変可能"
+        assert result.evidence[0].count == 100

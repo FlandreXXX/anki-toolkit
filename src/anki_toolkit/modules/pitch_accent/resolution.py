@@ -239,10 +239,12 @@ def _candidates(lookup: ReadingLookup, *, all_readings: bool) -> tuple[tuple[Can
 
 
 def unique_reading(lookup: ReadingLookup) -> str | None:
-    """Ранг и приоритет словаря сами по себе не исключают другое чтение."""
-    candidates, _ = _candidates(lookup, all_readings=True)
-    usable = [item.reading for item in candidates if item.decision == "selected"]
-    return usable[0] if len(usable) == 1 else None
+    """Учитываем отсев автоматического режима, но не выбираем победителя по рангу."""
+    candidates, _ = _candidates(lookup, all_readings=False)
+    active = [item for item in candidates if item.decision != "limited"]
+    if len(active) != 1 or (len(candidates) > 1 and active[0].usage == "limited"):
+        return None
+    return active[0].reading
 
 
 def _readings(
