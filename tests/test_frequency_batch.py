@@ -952,9 +952,10 @@ def test_scope_and_hints_are_shared_by_scan_and_write(monkeypatch):
         CREATE TABLE cards(nid INT,did INT,odid INT,ord INT);
         INSERT INTO notes VALUES(1,1,'空く||<b>あく{空く}</b>|глагол'),
           (2,1,'空く||ｽｸ|动词'),(3,1,'空く||あく|verb'),(4,1,'空く||すく|動詞'),
-          (5,1,'空く||あく|動詞'),(6,2,'空く||あく|動詞'),(7,1,'空く||あく|verb');
+          (5,1,'空く||あく|動詞'),(6,2,'空く||あく|動詞'),(7,1,'空く||あく|verb'),
+          (8,1,'空く||<b>あく{明く}</b>|глагол');
         INSERT INTO cards VALUES(1,7,0,0),(1,7,0,1),(2,99,7,0),(3,7,0,0),(3,8,0,1),
-          (4,8,0,0),(5,9,0,0),(6,7,0,0),(7,7,0,0);
+          (4,8,0,0),(5,9,0,0),(6,7,0,0),(7,7,0,0),(8,7,0,0);
     """)
     col = Mock()
     col.db.all.side_effect = lambda q, *args: connection.execute(q, args).fetchall()
@@ -962,29 +963,31 @@ def test_scope_and_hints_are_shared_by_scan_and_write(monkeypatch):
     col.db.list.side_effect = lambda q, *args: [r[0] for r in connection.execute(q, args)]
     col.models.get.return_value = {"type": 0, "tmpls": [{"ord": 0, "qfmt": "{{原文}}"}]}
     analyzer = Mock()
+    analyzer.reading_matches.side_effect = lambda text, term: (text, term) == ("空く", "明く")
     analyzer.analyze.side_effect = lambda r: Result(
         r, r.text, "word", (), {}, "preliminary", "", preliminary=63
     )
     plan = Plan(col, FrequencyConfig((rule, other)), context)
     try:
         plan.scan(analyzer, Operation(), lambda fn, *args: fn(*args))
-        assert plan.counts["total"] == 5
+        assert plan.counts["total"] == 6
         assert plan.counts["overlap"] == 1
-        assert plan.counts["preliminary"] == plan.counts["ready"] == 4
+        assert plan.counts["preliminary"] == plan.counts["ready"] == 5
         assert plan.counts["review"] == 0
+        analyzer.reading_matches.assert_called_once_with("空く", "明く")
         assert [(c.args[0].reading, c.args[0].pos) for c in analyzer.analyze.call_args_list] == [
             ("あく", "動詞"),
             ("スク", "動詞"),
             (None, None),
         ]
         rows = plan.db.execute("SELECT id,model FROM notes WHERE outcome='ready'").fetchall()
-        assert plan.writable_ids(rows) == {1, 2, 4, 7}
+        assert plan.writable_ids(rows) == {1, 2, 4, 7, 8}
         connection.executescript("""
             UPDATE cards SET did=9 WHERE nid=1;
             INSERT INTO cards VALUES(2,8,0,1);
             DELETE FROM cards WHERE nid=4;
         """)
-        assert plan.writable_ids(rows) == {7}
+        assert plan.writable_ids(rows) == {7, 8}
         assert col.db.first.call_count == 2
     finally:
         plan.close()

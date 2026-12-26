@@ -364,7 +364,11 @@ def decide(
     return ("ready" if changes else "same"), changes, replacements
 
 
-def _reading(text: str, value: str) -> str | None:
+def _reading(
+    text: str,
+    value: str,
+    matches: Callable[[str, str], bool] | None = None,
+) -> str | None:
     from anki_toolkit.modules.pitch_accent.reading import parse_request
 
     if not value or len(value) > 512:
@@ -373,7 +377,10 @@ def _reading(text: str, value: str) -> str | None:
         pair = parse_request(value if "{" in value else f"{value}{{{text}}}")
     except ValueError:
         return None
-    if pair.mode == "single" and pair.inputs[0].normalized_term == term_key(text):
+    if pair.mode != "single":
+        return None
+    term = pair.inputs[0].normalized_term
+    if term == term_key(text) or (matches is not None and matches(text, term)):
         return pair.inputs[0].display_reading
     return None
 
@@ -712,6 +719,7 @@ class Plan:
         analyze: Callable[..., BatchAnalysisResult],
         strip: Callable[[str], str],
         op: Operation,
+        reading_matches: Callable[[str, str], bool] | None = None,
     ) -> None:
         for nid, tags, source, *fields, matches in rows:
             op.check()
@@ -723,7 +731,7 @@ class Plan:
             text = strip_japanese_field(strip(_strip_ruby_annotations(source))).strip()
             clean = [strip_japanese_field(strip(_strip_ruby_annotations(v))).strip() for v in hints]
             reading = (
-                _reading(text, clean[0])
+                _reading(text, clean[0], reading_matches)
                 if rule.reading and "data-atk-pitch" not in hints[0]
                 else None
             )
@@ -745,6 +753,7 @@ class Plan:
         analyze = lru_cache(maxsize=4096)(
             lambda text, reading, pos: evaluate(analyzer, text, reading, pos)
         )
+        reading_matches = getattr(analyzer, "reading_matches", None)
         strip = import_module("anki.utils").strip_html
         bounds = self._scan_bounds(run)
         total = sum(v[0] for v in bounds.values())
@@ -756,7 +765,7 @@ class Plan:
                 rows, risky = run(self.read, rule, after, upper)
                 if not rows:
                     break
-                self._scan_rows(rule, rows, risky, analyze, strip, op)
+                self._scan_rows(rule, rows, risky, analyze, strip, op, reading_matches)
                 after = rows[-1][0]
         op.check()
         self.db.commit()

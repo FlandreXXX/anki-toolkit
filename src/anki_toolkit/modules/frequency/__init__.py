@@ -796,6 +796,7 @@ class Analyzer:
             ) from error
         self._lexicon: dict[str, tuple[tuple[str, str], ...]] = {}
         self._word_cache: _WordCache = {}
+        self._reading_variants: dict[str, frozenset[str]] = {}
         self.personal: dict[tuple[str, str], list[tuple[Identity, int]]] = {}
         seen_personal: set[tuple[Identity, int]] = set()
         for e in view.personal:
@@ -831,6 +832,23 @@ class Analyzer:
                 self._lexicon.clear()
             self._lexicon[key] = tuple(sorted(items))
         return self._lexicon[key]
+
+    def reading_matches(self, text: str, term: str) -> bool:
+        """Подтверждает исходное написание или подтверждённый словарный вариант."""
+        key = term_key(text)
+        requested = term_key(term)
+        if requested == key:
+            return True
+        variants = self._reading_variants.get(key)
+        if variants is None:
+            parts = self._parts(key)
+            if not parts:
+                return False
+            variants = frozenset(_variants(self.view, parts[0]))
+            if len(self._reading_variants) >= 1024:
+                self._reading_variants.clear()
+            self._reading_variants[key] = variants
+        return requested in variants
 
     def analyze(self, request: Request) -> Result:
         self.view.check_active()
@@ -875,9 +893,11 @@ class Analyzer:
         if len(parts) > 1:
             whole = list(self.compounds.tokenize(key))
             if (
-                len(whole) == 1
+                bool(whole)
+                and len(whole) < len(parts)
                 and not whole[0].is_oov()
                 and whole[0].part_of_speech()[0] in {"動詞", "形容詞", "形状詞"}
+                and all(m.part_of_speech()[0] == "助動詞" for m in whole[1:])
             ):
                 return whole
         return parts

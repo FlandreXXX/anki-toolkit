@@ -184,6 +184,54 @@ def test_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             assert a.analyze(Request(text)).score == 80
 
 
+def test_conjugated_compound_verb_uses_dictionary_lemma(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    written = (
+        "1\tノリカエル\t乗り換える\t動詞-一般\t\t和\t100\t\t1\t100\t\n"
+        "2\t\t\t\t\t\t999900\t\t2\t0\t\n"
+    )
+    spoken = (
+        "1\tノリカエル\t乗り換える\t動詞-一般\t\t和\t101\t\t1\t101\t\n"
+        "2\t\t\t\t\t\t999899\t\t2\t0\t\n"
+    )
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100, written)
+    install(tmp_path, monkeypatch, "cejc-suw", 101, spoken)
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        base = a.analyze(Request("乗り換える"))
+        assert base.automatic
+        for text in ("乗り換えた", "乗り換えます"):
+            result = a.analyze(Request(text))
+            assert result.unit == "word"
+            assert result.status == "complete"
+            assert result.automatic
+            assert result.score == base.score
+            assert result.identity
+            assert result.identity.lemma == "乗り換える"
+            assert [e.count for e in result.evidence] == [100, 101]
+
+
+def test_reading_matches_confirmed_spelling_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    service = install(tmp_path, monkeypatch, "bccwj-suw", 100)
+    service.import_archive(
+        jmdict_file(
+            tmp_path / "dict.gz",
+            "<entry><ent_seq>80</ent_seq><k_ele><keb>空く</keb></k_ele>"
+            "<k_ele><keb>明く</keb></k_ele><r_ele><reb>あく</reb></r_ele>"
+            "<r_ele><reb>すく</reb></r_ele><sense><gloss>освобождаться</gloss></sense></entry>",
+        )
+    )
+    with service.frequency_snapshot() as view:
+        a = Analyzer(view)
+        assert a.reading_matches("空く", "空く")
+        assert a.reading_matches("空く", "明く")
+        assert not a.reading_matches("空く", "開く")
+        assert not a.reading_matches("空く", "ねこ")
+
+
 @pytest.mark.parametrize(
     ("text", "lemma", "reading"),
     (("静かだった", "静か", "しずか"), ("きれいだった", "きれい", "きれい")),
