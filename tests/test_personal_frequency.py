@@ -1442,3 +1442,25 @@ def test_morphology_versions_match_messages():
     for text in MESSAGES["morphInfo"].values():
         assert f"SudachiPy {morphology.SUDACHIPY_VERSION}" in text
         assert f"SudachiDict-core {morphology.SUDACHIDICT_VERSION}" in text
+
+
+def test_personal_word_record_requires_matching_hints_for_automatic_expression(
+    tmp_path: Path,
+):
+    service = DictionaryService(tmp_path)
+    service.save_user_entries(
+        [
+            validated("電源を切る", "でんげんをきる", (), 42, pos="名詞"),
+            validated("雪が降る", "", (), 35, unit="expression"),
+        ]
+    )
+    with service.frequency_snapshot() as view:
+        analyzer = Analyzer(view)
+        for reading, pos in (("ちがう", "名詞"), ("でんげんをきる", "動詞")):
+            mismatched = analyzer.analyze(Request("電源を切る", reading=reading, pos=pos))
+            assert mismatched.status != "personal"
+            assert mismatched.score is None
+        matched = analyzer.analyze(Request("電源を切る", reading="でんげんをきる", pos="名詞"))
+        assert (matched.status, matched.score) == ("personal", 42)
+        expression = analyzer.analyze(Request("雪が降る", reading="ゆき", pos="名詞"))
+        assert (expression.status, expression.score) == ("personal", 35)

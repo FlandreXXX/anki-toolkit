@@ -46,6 +46,7 @@ _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
+_PLAN_JOBS = {"scan", "fill", "reviewPage"}
 _BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
     "sources": "sources",
@@ -258,7 +259,7 @@ def _failure(error: Exception) -> dict[str, Any]:
     }
 
 
-def _note_types() -> dict[str, Any]:
+def _note_types(*, discover: bool = True) -> dict[str, Any]:
     mw = _aqt.mw
     col = mw.col
     collection = sha256(f"{mw.pm.profileFolder()}|{col.crt}".encode()).hexdigest()
@@ -274,13 +275,30 @@ def _note_types() -> dict[str, Any]:
                 "fields": [name for _, name in fields],
             }
         )
-    return {"collection": collection, "types": types}
+    decks: dict[str, dict[str, Any]] = {
+        str(d.id): {"id": str(d.id), "name": d.name, "models": []}
+        for d in col.decks.all_names_and_ids(include_filtered=False)
+    }
+    if discover:
+        direct: dict[str, set[str]] = {}
+        for deck, mid in col.db.all(
+            "SELECT DISTINCT coalesce(nullif(c.odid,0),c.did), n.mid "
+            "FROM cards c JOIN notes n ON n.id=c.nid"
+        ):
+            if str(deck) in decks:
+                direct.setdefault(str(deck), set()).add(str(mid))
+        scopes = batch.deck_scopes(list(decks.values()))
+        for deck_id, item in decks.items():
+            item["models"] = sorted(
+                {model for member in scopes[deck_id] for model in direct.get(member, ())}
+            )
+    return {"collection": collection, "types": types, "decks": list(decks.values())}
 
 
 def _validate_rules(old: Config, new: Config) -> None:
     if old.frequency.rules == new.frequency.rules:
         return
-    context = _note_types()
+    context = _note_types(discover=False)
     scope = context["collection"]
     if [r for r in old.frequency.rules if r.collection != scope] != [
         r for r in new.frequency.rules if r.collection != scope
@@ -295,8 +313,8 @@ def _validate_rules(old: Config, new: Config) -> None:
             not model
             or rule.name != model["name"]
             or rule.schema != model["schema"]
-            or (rule.context and rule.context not in model["fields"])
-            or not {rule.source, *rule.targets} <= set(model["fields"])
+            or not any(d["id"] == rule.deck for d in context["decks"])
+            or not {rule.source, *rule.hints, *rule.targets} <= set(model["fields"])
         ):
             raise ValueError("Тип заметки или его поля изменились. Откройте настройки заново.")
 
@@ -337,9 +355,11 @@ class ConfigDialog(_qt.QDialog):
         self.web.set_bridge_command(self._bridge, self)
         prefix = f"/_addons/{quote(addon, safe='')}/{quote(asset_dir)}"
         css, script = _ASSET_NAMES
+        theme = self._apply_theme()
         self.web.stdHtml(
             '<div id="app"></div>',
             head=(
+                f'<script>document.documentElement.dataset.theme="{theme}"</script>'
                 '<meta name="anki-toolkit-host" content="anki">'
                 f'<meta name="anki-toolkit-locale" content="{self.locale}">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -351,7 +371,17 @@ class ConfigDialog(_qt.QDialog):
 
         _aqt.gui_hooks.theme_did_change.append(self._theme_changed)
 
+    def _apply_theme(self) -> str:
+        theme = "dark" if _theme.theme_manager.night_mode else "light"
+        color = _qt.QColor("#1b1b20" if theme == "dark" else "#ffffff")
+        palette = self.palette()
+        palette.setColor(_qt.QPalette.ColorRole.Window, color)
+        self.setPalette(palette)
+        self.web.page().setBackgroundColor(color)
+        return theme
+
     def _theme_changed(self) -> None:
+        self._apply_theme()
         self._send("theme", bool(_theme.theme_manager.night_mode))
 
     def reject(self) -> None:
@@ -382,7 +412,7 @@ class ConfigDialog(_qt.QDialog):
                 self._finish_job(rid, failed)
             else:
                 self._unblock_windows()
-        if not self._busy("scan") and not self._busy("fill"):
+        if not self._plan_busy():
             self._forget()
         self._dismiss_import()
         self.web.cleanup()
@@ -441,6 +471,9 @@ class ConfigDialog(_qt.QDialog):
             if action in _BACKGROUND:
                 self._start(rid, _BACKGROUND[action], lambda op: self.model.run(action, args, op))
                 return None
+            if action == "noteTypes":
+                self._start(rid, "noteTypes", lambda op: _note_types())
+                return None
             if action == "import":
                 if self._busy("mutation"):
                     raise ValueError("Дождитесь завершения текущего изменения словаря.")
@@ -477,7 +510,7 @@ class ConfigDialog(_qt.QDialog):
         stored = Config.from_mapping(mw.addonManager.getConfig(self.addon) or {})
         if stored.frequency != plan.config or stored.dictionaries != self.config.dictionaries:
             raise ValueError(batch.STALE)
-        plan.validate(_note_types())
+        plan.validate(_note_types(discover=False))
 
     def _scan(self, plan: batch.Plan, op: Operation) -> Any:
         taskman = _aqt.mw.taskman
@@ -504,6 +537,7 @@ class ConfigDialog(_qt.QDialog):
 
         with morphology.series(self.model.service, op) as analyzer:
             summary = plan.scan(analyzer, op, run)
+            resolution.prepare(plan, analyzer, op)
         run(op.check)
         self._sources_current(plan)
         return summary
@@ -528,22 +562,22 @@ class ConfigDialog(_qt.QDialog):
             self._sources_current(plan)
 
         check()
-        with morphology.series(self.model.service, op) as analyzer:
+        with self.model.service.frequency_snapshot() as view:
             if (
-                analyzer.view.generations() != plan.generations
-                or analyzer.revisions != plan.revisions
+                view.generations() != plan.generations
+                or not morphology.installed()
+                or (view.revisions() | {"sudachi": morphology.VERSIONS}) != plan.revisions
             ):
                 raise ValueError(batch.STALE)
             if "actions" in args:
                 return resolution.apply(
                     plan,
-                    analyzer,
                     args["actions"],
                     op,
                     check,
                     translate("Заполнение частотности", self.locale),
                 )
-            return resolution.page(plan, analyzer, args["after"], args["category"], op, check=check)
+            return resolution.page(plan, view, args["after"], args["category"], op, check=check)
 
     def _edit_note(self, plan: batch.Plan, nid: int) -> None:
         if not self.alive or self.plan is not plan:
@@ -590,11 +624,11 @@ class ConfigDialog(_qt.QDialog):
         )
 
     def _batch(self, rid: int, action: str, args: dict[str, Any]) -> Any:
-        if any(self._busy(group) for group in ("mutation", "scan", "fill")):
+        if self._busy("mutation") or self._plan_busy():
             raise ValueError(_WAIT)
         if action == "scan" and not args:
             self._forget()
-            plan = batch.Plan(_aqt.mw.col, self.config.frequency, _note_types())
+            plan = batch.Plan(_aqt.mw.col, self.config.frequency, _note_types(discover=False))
             self.plan = plan
             self._start(rid, "scan", lambda op: self._scan(plan, op))
             return None
@@ -606,7 +640,11 @@ class ConfigDialog(_qt.QDialog):
             if mode == "reviewEdit":
                 _qt.QTimer.singleShot(0, partial(self._edit_note, current, args["note"]))
                 return {"ok": True, "value": None}
-            self._start(rid, "fill", lambda op: self._review(current, args, op))
+            self._start(
+                rid,
+                "reviewPage" if mode == "reviewPage" else "fill",
+                lambda op: self._review(current, args, op),
+            )
             return None
         if action == "batchPage" and args.keys() <= {"id", "after", "limit"}:
             return {"ok": True, "value": current.page(args.get("after", 0), args.get("limit", 50))}
@@ -661,7 +699,7 @@ class ConfigDialog(_qt.QDialog):
                 raise ValueError("Неизвестная операция.")
 
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self._busy("scan") or self._busy("fill"):
+        if self._plan_busy():
             raise ValueError(_WAIT)
         data = args.get("config")
         if not isinstance(data, dict):
@@ -703,13 +741,16 @@ class ConfigDialog(_qt.QDialog):
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
-            if item[0] == "fill" and self.pending_fill == rid:
+            if item[0] in _PLAN_JOBS and self.pending_fill == rid:
                 self.pending_fill = None
                 failed: Future[Any] = Future()
                 failed.set_exception(
                     DictionaryError(ErrorKind.CANCELLED, "Словарная операция отменена.")
                 )
                 self._finish(rid, item[1], trace, failed)
+
+    def _plan_busy(self) -> bool:
+        return any(group in _PLAN_JOBS for group, _ in self.jobs.values())
 
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())
@@ -732,7 +773,7 @@ class ConfigDialog(_qt.QDialog):
         if group in {"mutation", "updates"} and self._busy(group):
             raise ValueError(_WAIT)
         if group == "mutation":
-            if self._busy("scan") or self._busy("fill"):
+            if self._plan_busy():
                 raise ValueError(_WAIT)
             self._forget()
         cancelled = Event()
@@ -746,7 +787,7 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
-            if group == "fill":
+            if group in _PLAN_JOBS:
                 if self.pending_fill == rid:
                     self.pending_fill = None
                 self._unblock_windows()
@@ -822,6 +863,8 @@ class ConfigDialog(_qt.QDialog):
             self._unblock_windows()
             return
         self.pending_fill = None
+        if self.jobs[rid][0] != "fill":
+            self._unblock_windows()
         try:
             run()
         except Exception as error:
@@ -880,19 +923,24 @@ class ConfigDialog(_qt.QDialog):
             taskman.run_in_background(
                 partial(copy_context().run, work),
                 partial(self._finish, rid, cancelled, trace),
-                uses_collection=group == "fill",
+                uses_collection=group in {"fill", "reviewPage", "noteTypes"},
             )
 
-        if group != "fill":
+        if group not in _PLAN_JOBS:
             run()
             return
-        # Запись монопольна: незавершённые правки открытых редакторов ложатся
-        # в коллекцию раньше неё, а ввод в другие окна закрыт до конца задания.
-        self._block_windows()
+        # Перед записью и новым сканированием незавершённые правки открытых редакторов
+        # ложатся в коллекцию раньше чтения, а ввод в другие окна закрыт на это время.
         editors = [editor for editor in self._note_editors() if self._editor_has_note(editor)]
+        if not editors and group == "reviewPage":
+            run()
+            return
+        self._block_windows()
         if editors:
             self._submit_fill(rid, editors, run, cancelled, trace)
         else:
+            if group == "scan":
+                self._unblock_windows()
             run()
 
     def _reload_note_editors(self) -> None:
@@ -915,7 +963,7 @@ class ConfigDialog(_qt.QDialog):
         if getattr(self, "pending_fill", None) == rid:
             self.pending_fill = None
         try:
-            if job and job[0] in {"scan", "fill"} and self.plan:
+            if job and job[0] in _PLAN_JOBS and self.plan:
                 plan = self.plan
                 if plan.changes is not None and _aqt.mw.col is plan.col:
                     import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
@@ -924,7 +972,7 @@ class ConfigDialog(_qt.QDialog):
                 if not self.alive or (job[0] == "scan" and task.exception()):
                     self._forget()
         finally:
-            if job and job[0] == "fill":
+            if job and job[0] in _PLAN_JOBS:
                 self._unblock_windows()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:

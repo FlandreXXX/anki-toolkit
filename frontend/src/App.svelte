@@ -92,7 +92,7 @@
   const immediate = $derived(current === 'words' || current === 'dictionaries' || Boolean(editor));
 
   $effect(() => {
-    document.documentElement.dataset.theme = initial?.dark ? 'dark' : 'light';
+    if (initial) document.documentElement.dataset.theme = initial.dark ? 'dark' : 'light';
   });
 
   onMount(() => {

@@ -210,7 +210,7 @@ const protectedRow = {
   choices: [{id: 's', identity: null, meanings: [], score: 0, preliminary: null}]
 };
 const expressionRow = {
-  id: 202, category: 'preliminary', status: 'preliminary', source: '犬',
+  id: 202, category: 'protected', status: 'preliminary', source: '犬',
   fields: [{name: 'A', value: '0', filled: true}], prefix: 'F', tags: ['F::0'], overwrite: true,
   choices: [{
     id: 'p', identity: {unit: 'expression', origin: 'user', lemma: '犬', reading: 'いぬ', pos: null, sublemma: null},

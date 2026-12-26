@@ -7,8 +7,8 @@ export type Tone = 'H' | 'L';
 export type Position = number | string;
 
 export type NoteType = { model: string; name: string; schema: string; fields: string[] };
-export type Collection = { collection: string; types: NoteType[] };
-export type Rule = Omit<NoteType, 'fields'> & { collection: string; source: string; context?: string | null; targets: string[]; prefix: string | null };
+export type Collection = { collection: string; decks: {id:string; name:string; models:string[]}[]; types: NoteType[] };
+export type Rule = Omit<NoteType, 'fields'> & { collection: string; source: string; deck?: string | null; reading?: string | null; pos?: string | null; targets: string[]; prefix: string | null };
 export type Identity = { unit: 'word' | 'expression'; origin: string; lemma: string; reading: string | null; pos: string | null; sublemma: string | null };
 export type Frequency = {
   status: string; normalized: string; unit: string; score: number | null; preliminary: number | null;
@@ -78,6 +78,7 @@ export type Progress = {
 type NoArgs = Record<string, never>;
 export type BatchCountKey =
   | 'total' | 'ready' | 'written' | 'writtenAssignments' | 'assignments' | 'replacements'
+  | 'complete' | 'personal' | 'unconfirmed' | 'overlap' | 'unavailable' | 'incomplete' | 'not_listed' | 'unresolved' | 'insufficient'
   | 'same' | 'protected' | 'ambiguous' | 'preliminary' | 'missing' | 'empty' | 'invalid'
   | 'error' | 'stale' | 'review' | 'kept' | 'skipped' | 'unsafe';
 export type BatchCounts = Partial<Record<BatchCountKey, number>>;
@@ -86,21 +87,19 @@ export type Batch = {
   id: string; valid: boolean; state: BatchState; counts: BatchCounts;
 };
 export type ProjectionData = { source_digest: string; fields: string[]; tags: string[] };
-export type BatchRule = {
-  collection: string; model: string; name: string; schema: string; source: string;
-  targets: string[]; prefix: string | null;
-};
+export type BatchRule = Required<Rule>;
 export type BatchAnalysisResult = {
   status: string; reason?: string | null; normalized?: string; unit?: string;
   candidates?: Identity[]; identity?: Identity | null; preliminary?: number | null;
-  score?: number | null; request?: string;
+  score?: number | null; request?: string; reference?: string; reading?: string | null; pos?: string | null;
 };
 export type BatchNoteResult = {
   id: number; rule: BatchRule; current: ProjectionData; result: BatchAnalysisResult;
   outcome: string;
 };
 export type Conflict = {
-  id: number; category: 'ambiguous' | 'missing' | 'protected' | 'preliminary'; status: string;
+  id: number; category: 'ambiguous' | 'missing' | 'protected'; status: string;
+  reason?: string | null;
   source: string; overwrite: boolean;
   fields: {name: string; value: string; filled: boolean}[]; prefix: string | null; tags: string[];
   choices: {id: string; identity: Identity | null; meanings: string[]; score: number | null; preliminary: number | null}[];

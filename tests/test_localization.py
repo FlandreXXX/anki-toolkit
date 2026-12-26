@@ -73,22 +73,38 @@ def test_review_english_wording_is_consistent() -> None:
         "reviewSkipCount": "To skip: {skipped}",
         "reviewKeepCount": "Keeping existing values: {kept}",
         "reviewConfirm": "Notes to change: {changes} · Notes with replacements: {replaced}",
-        "batchChoices": "Ambiguous: {ambiguous} · Preliminary: {preliminary}",
+        "batchChoices": "Complete: {complete} · Personal: {personal}"
+        " · Preliminary: {preliminary} · Ambiguous: {ambiguous}",
         "batchSkipped": "Unchanged: {same} · Protected: {protected} · Unscored: {missing}",
         "reviewDictionary": "Install JMdict from the Dictionaries section to view definitions.",
         "reviewLimit": "Command length limit: {limit} characters.",
     }
     for key, text in expected.items():
         assert label(key, "en") == text
-    assert "снимок актуальности" in label("reviewHelp", "ru")
-    assert "freshness snapshot" in label("reviewHelp", "en")
-    assert "快照校验" in label("reviewHelp", "zh-Hans")
+    assert label("deckHelp", "ru") == (
+        "Колода и все её подколоды. Для фильтрованных карточек учитывается исходная колода. "
+        "Поля общие для всех карточек заметки."
+    )
+    assert label("ruleReading", "ru") == "Чтение или тональный акцент (необязательно)"
+    assert label("ruleReading", "en") == "Reading or pitch accent (optional)"
+    assert label("ruleReading", "zh-Hans") == "读音或音高重音（可选）"
 
 
 def test_undo_failure_message_does_not_promise_single_step() -> None:
     assert "несколько действий" in label("batchFailed", "ru")
     assert "several steps" in label("batchFailed", "en")
     assert "多步撤销" in label("batchFailed", "zh-Hans")
+
+
+def test_frequency_conflict_reason_is_localized() -> None:
+    expected = {
+        "ru": "Явные чтения в исходном и дополнительном полях не совпадают.",
+        "en": "The explicit readings in the source field and the additional field do not match.",
+        "zh-Hans": "源字段与附加字段中的显式读音不一致。",
+    }
+    for locale, text in expected.items():
+        reply = {"ok": True, "value": {"cases": [{"reason": "freqReadingConflict"}]}}
+        assert localize(reply, locale)["value"]["cases"][0]["reason"] == text
 
 
 def test_illustrative_braces_are_never_substituted() -> None:

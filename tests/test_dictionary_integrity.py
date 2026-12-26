@@ -145,7 +145,9 @@ def test_snapshot_migrates_archive_hash_index_before_measuring_state(
             assert snapshot.lookup("文句", "もんく").matches
     else:
         with service.frequency_snapshot() as view:
-            assert view.generations() == {}
+            assert set(view.generations()) == {"one"}
+            assert view.generations() == service.frequency_generations()
+            assert view.lookup_readings("文句").readings[0].reading == "もんく"
     with closing(sqlite3.connect(root / ARCHIVES_NAME)) as db:
         assert (
             db.execute(

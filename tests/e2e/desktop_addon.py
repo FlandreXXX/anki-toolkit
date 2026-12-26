@@ -8,7 +8,7 @@ import traceback
 from dataclasses import asdict
 from hashlib import file_digest, sha256
 from importlib import import_module
-from importlib.metadata import version
+from importlib.metadata import distributions
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -72,7 +72,12 @@ def _run(config: dict[str, Any], phase: str) -> dict[str, Any]:
     assert dictionary_directory(addon) == data_dir
     reports = Path(config["reports"])
     toolkit = import_module("anki_toolkit")
-    assert __version__ == version("anki-toolkit") == config["version"]
+    installed = [
+        item.version
+        for item in distributions(path=[config["site_packages"]])
+        if (item.metadata.get("Name") or "").lower().replace("_", "-") == "anki-toolkit"
+    ]
+    assert __version__ == config["version"] and installed == [config["version"]]
     module_file = toolkit.__file__
     assert module_file is not None
     assert Path(module_file).is_relative_to(Path(config["site_packages"]))
