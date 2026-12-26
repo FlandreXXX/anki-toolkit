@@ -204,26 +204,16 @@ def _page_case(
     }
 
 
-def page(
+def _page_cases(
     plan: Plan,
     analyzer: Any,
-    after: int,
-    category: str,
+    rows: list[Any],
+    existing: set[int],
     op: Operation,
-    check: Callable[[], None] | None = None,
-) -> dict:
-    _check_page_args(after, category)
-    condition = "review=?" if category else "review IS NOT NULL"
-    rows = plan.db.execute(
-        "SELECT id,model,data,analysis,review FROM notes WHERE id>? AND "
-        + condition
-        + " ORDER BY id LIMIT 9",
-        (after, category) if category else (after,),
-    ).fetchall()
-    cases = []
-    stale = []
+) -> tuple[list[dict], list[int], list[tuple[int, str]]]:
+    cases: list[dict] = []
+    stale: list[int] = []
     stale_rows: list[tuple[int, str]] = []
-    existing = plan.writable_ids(rows) if rows else set()
     for index, row in enumerate(rows[:8]):
         op.report(Progress("scan", index, min(len(rows), 8), "notes"))
         op.check()
@@ -242,6 +232,27 @@ def page(
         cases.append(
             _page_case(plan, rule, note, nid, kind, answer["status"], data, choices, reason)
         )
+    return cases, stale, stale_rows
+
+
+def page(
+    plan: Plan,
+    analyzer: Any,
+    after: int,
+    category: str,
+    op: Operation,
+    check: Callable[[], None] | None = None,
+) -> dict:
+    _check_page_args(after, category)
+    condition = "review=?" if category else "review IS NOT NULL"
+    rows = plan.db.execute(
+        "SELECT id,model,data,analysis,review FROM notes WHERE id>? AND "
+        + condition
+        + " ORDER BY id LIMIT 9",
+        (after, category) if category else (after,),
+    ).fetchall()
+    existing = plan.writable_ids(rows) if rows else set()
+    cases, stale, stale_rows = _page_cases(plan, analyzer, rows, existing, op)
     op.check()
     if check is not None:
         check()

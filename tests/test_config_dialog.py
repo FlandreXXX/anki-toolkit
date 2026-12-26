@@ -1643,7 +1643,9 @@ def test_scan_waits_for_all_open_editors_to_save_before_reading(
     assert seen == []
     assert dialog.pending_fill == 30
     assert len(browser_callbacks) == len(current_callbacks) == 1
-    assert not browser.enabled and not current.enabled and not other.enabled
+    assert not browser.enabled
+    assert not current.enabled
+    assert not other.enabled
     state["value"] = "сохранено из браузера"
     browser_callbacks[0]()
     assert seen == []
@@ -1651,12 +1653,15 @@ def test_scan_waits_for_all_open_editors_to_save_before_reading(
     state["value"] = "сохранено из текущего редактора"
     current_callbacks[0]()
     assert seen == [("сохранено из текущего редактора", False)]
-    assert browser.enabled and current.enabled and other.enabled
+    assert browser.enabled
+    assert current.enabled
+    assert other.enabled
     assert dialog.pending_fill is None
     assert not dialog.jobs
     event, reply = dialog._send.call_args.args
     assert event == "reply"
-    assert reply["id"] == 30 and reply["ok"] is True
+    assert reply["id"] == 30
+    assert reply["ok"] is True
 
 
 def test_scan_without_open_editors_starts_immediately_without_blocking(
@@ -1676,7 +1681,8 @@ def test_scan_without_open_editors_starts_immediately_without_blocking(
     )
     dialog._start(31, "scan", lambda op: None)
     taskman.run_in_background.assert_called_once()
-    assert browser.enabled and other.enabled
+    assert browser.enabled
+    assert other.enabled
     assert dialog.pending_fill is None
 
 
@@ -1699,18 +1705,21 @@ def test_scan_pending_save_cancel_unblocks_and_ignores_late_callback(
     dialog._start(32, "scan", lambda op: None)
     assert dialog.pending_fill == 32
     assert dialog._local("cancel", {"id": 32}) is None
-    assert browser.enabled and other.enabled
+    assert browser.enabled
+    assert other.enabled
     assert not dialog.blocked_windows
     assert dialog.pending_fill is None
     assert not dialog.jobs
     taskman.run_in_background.assert_not_called()
     event, reply = dialog._send.call_args.args
     assert event == "reply"
-    assert reply["id"] == 32 and reply["ok"] is False
+    assert reply["id"] == 32
+    assert reply["ok"] is False
     assert reply["error"]["kind"] == "cancelled"
     callbacks[0]()
     taskman.run_in_background.assert_not_called()
-    assert browser.enabled and other.enabled
+    assert browser.enabled
+    assert other.enabled
     assert dialog._send.call_count == 1
 
 
@@ -1740,7 +1749,8 @@ def test_scan_pending_save_done_unblocks_and_ignores_late_callback(
     dialog.web = Mock()
     dialog.done(0)
     assert not dialog.alive
-    assert browser.enabled and other.enabled
+    assert browser.enabled
+    assert other.enabled
     assert not dialog.blocked_windows
     assert dialog.pending_fill is None
     assert not dialog.jobs
@@ -1776,7 +1786,8 @@ def test_scan_save_registration_failure_restores_windows_and_does_not_start(
         dialog._start(34, "scan", lambda op: None)
     assert not dialog.jobs
     assert dialog.pending_fill is None
-    assert browser.enabled and other.enabled
+    assert browser.enabled
+    assert other.enabled
     assert not dialog.blocked_windows
     taskman.run_in_background.assert_not_called()
     assert "Не удалось сохранить правки редактора перед записью." in caplog.text

@@ -1561,8 +1561,10 @@ def test_source_pitch_syntax_end_to_end_with_real_analyzer(tmp_path, monkeypatch
             assert rows[5]["status"] == "ambiguous"
             assert rows[5]["candidates"] == rows[1]["candidates"]
             conflict = rows[6]
-            assert conflict["status"] == "ambiguous" and conflict["conflict"] is True
-            assert conflict.get("score") is None and conflict.get("preliminary") is None
+            assert conflict["status"] == "ambiguous"
+            assert conflict["conflict"] is True
+            assert conflict.get("score") is None
+            assert conflict.get("preliminary") is None
             assert plan.counts["complete"] == 2
             assert plan.counts["preliminary"] == 1
             assert plan.counts["ambiguous"] == 4

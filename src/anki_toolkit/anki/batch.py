@@ -429,6 +429,51 @@ def _source(text: str) -> _Source:
     )
 
 
+def _resolve_reading(parsed: _Source, extra: str | None) -> tuple[str | None, bool]:
+    if extra is not None and parsed.readings:
+        if reading_key(extra) in {reading_key(item) for item in parsed.readings}:
+            return extra, False
+        return None, True
+    if len(parsed.readings) == 1:
+        return parsed.readings[0], False
+    return (extra if not parsed.readings else None), False
+
+
+def _scan_answer(
+    rule: FrequencyRule,
+    text: str,
+    clean: list[str],
+    hints: list[str],
+    pos: str | None,
+    analyze: Callable[..., BatchAnalysisResult],
+    reading_matches: Callable[[str, str], bool] | None,
+) -> tuple[BatchAnalysisResult, str, str | None]:
+    parsed = _source(text)
+    if parsed.invalid:
+        answer: BatchAnalysisResult = {
+            "status": "invalid",
+            "reason": "Некорректный синтаксис тонального акцента в исходном поле.",
+        }
+        return answer, text[:512], None
+    if len(parsed.text) > 512:
+        return {"status": "invalid"}, parsed.text[:512], None
+    extra = (
+        _reading(parsed.text, clean[0], reading_matches)
+        if rule.reading and "data-atk-pitch" not in hints[0]
+        else None
+    )
+    reading, conflict = _resolve_reading(parsed, extra)
+    if conflict:
+        answer = {
+            "status": "ambiguous",
+            "reason": "Явные чтения в исходном и дополнительном полях не совпадают.",
+            "candidates": [],
+            "conflict": True,
+        }
+        return answer, parsed.text, None
+    return analyze(parsed.text, reading, pos), parsed.text, reading
+
+
 def evaluate(
     analyzer: Any, text: str, reading: str | None = None, pos: str | None = None
 ) -> BatchAnalysisResult:
@@ -801,44 +846,9 @@ class Plan:
             text = strip_japanese_field(strip(_strip_ruby_annotations(source))).strip()
             clean = [strip_japanese_field(strip(_strip_ruby_annotations(v))).strip() for v in hints]
             pos = known_pos(clean[-1]) if rule.pos and len(clean[-1]) <= 512 else None
-            parsed = _source(text)
-            reading: str | None = None
-            conflict = False
-            if parsed.invalid:
-                answer: BatchAnalysisResult = {
-                    "status": "invalid",
-                    "reason": "Некорректный синтаксис тонального акцента в исходном поле.",
-                }
-                request_text = text[:512]
-            elif len(parsed.text) > 512:
-                answer = {"status": "invalid"}
-                request_text = parsed.text[:512]
-            else:
-                spelling = parsed.text
-                extra = (
-                    _reading(spelling, clean[0], reading_matches)
-                    if rule.reading and "data-atk-pitch" not in hints[0]
-                    else None
-                )
-                if extra is not None and parsed.readings:
-                    if reading_key(extra) in {reading_key(item) for item in parsed.readings}:
-                        reading = extra
-                    else:
-                        conflict = True
-                elif len(parsed.readings) == 1:
-                    reading = parsed.readings[0]
-                elif not parsed.readings:
-                    reading = extra
-                if conflict:
-                    answer = {
-                        "status": "ambiguous",
-                        "reason": "Явные чтения в исходном и дополнительном полях не совпадают.",
-                        "candidates": [],
-                        "conflict": True,
-                    }
-                else:
-                    answer = analyze(spelling, reading, pos)
-                request_text = spelling
+            answer, request_text, reading = _scan_answer(
+                rule, text, clean, hints, pos, analyze, reading_matches
+            )
             self.record(
                 nid,
                 rule,
