@@ -41,6 +41,7 @@ LIVE_TIMEOUT = 5.0
 STOP_GRACE = 10.0
 KILL_GRACE = 5.0
 JOURNAL_TIMEOUT = 2.0
+FILE_CONFIRM_TIMEOUT = 60.0
 CONNECT_PROBE_TIMEOUT = 0.5
 GPU_LOG_CHUNK = 64 * 1024
 GPU_MARKER = b"Using GPU ("
@@ -355,71 +356,100 @@ def _journal_run(run_data: object) -> Running:
     return run
 
 
+def _optional_text(value: object) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _journal_text(item: dict[str, Any]) -> tuple[str, str, str, str | None, str | None]:
+    action = item.get("action")
+    uid = item.get("uuid")
+    endpoint = item.get("endpoint")
+    baseline = item.get("baseline")
+    expected = item.get("expected")
+    if (
+        not isinstance(action, str)
+        or action not in DANGEROUS_VOICES
+        or not isinstance(uid, str)
+        or not isinstance(endpoint, str)
+        or not _optional_text(baseline)
+        or not _optional_text(expected)
+    ):
+        raise TypeError
+    return action, uid, endpoint, baseline, expected
+
+
+def _baseline_stat_consistent(
+    action: str,
+    size: object,
+    digest: object,
+    baseline: str | None,
+    expected: str | None,
+) -> bool:
+    return (
+        action == "add"
+        and size is not None
+        and digest is not None
+        and baseline is not None
+        and baseline == expected
+    )
+
+
+def _journal_snapshot(
+    item: dict[str, Any], action: str, baseline: str | None, expected: str | None
+) -> tuple[int | None, str | None, tuple[int, ...] | None]:
+    size = item.get("size")
+    digest = item.get("digest")
+    baseline_stat = item.get("baseline_stat")
+    if not _snapshot_confirmation_valid(size, digest) or not _baseline_stat_valid(baseline_stat):
+        raise TypeError
+    if baseline_stat is not None and not _baseline_stat_consistent(
+        action, size, digest, baseline, expected
+    ):
+        raise TypeError
+    return (
+        size if isinstance(size, int) else None,
+        digest if isinstance(digest, str) else None,
+        tuple(baseline_stat) if isinstance(baseline_stat, (list, tuple)) else None,
+    )
+
+
+def _journal_endpoint_matches(endpoint: str, run: Running) -> bool:
+    try:
+        parsed = urlsplit(endpoint)
+        port = parsed.port
+    except ValueError:
+        return False
+    return parsed.scheme == HTTP_SCHEME and parsed.hostname == LOOPBACK_HOST and port == run.port
+
+
+def _journal_entry(item: object) -> ModelOperation:
+    if not isinstance(item, dict):
+        raise TypeError
+    action, uid, endpoint, baseline, expected = _journal_text(item)
+    size, digest, baseline_stat = _journal_snapshot(item, action, baseline, expected)
+    run = _journal_run(item.get("run"))
+    if not _journal_endpoint_matches(endpoint, run):
+        raise TypeError
+    return ModelOperation(
+        action, uid, endpoint, run, baseline, expected, size, digest, baseline_stat
+    )
+
+
+def _journal_entries(data: object) -> list[ModelOperation]:
+    if not isinstance(data, list):
+        raise TypeError
+    return [_journal_entry(item) for item in data]
+
+
 def _journal_read() -> list[ModelOperation]:
     try:
         text = _journal_path().read_text("utf8")
     except FileNotFoundError:
         return []
     try:
-        data = json.loads(text)
-        if not isinstance(data, list):
-            raise TypeError
-        entries: list[ModelOperation] = []
-        for item in data:
-            if not isinstance(item, dict):
-                raise TypeError
-            action = item.get("action")
-            uid = item.get("uuid")
-            endpoint = item.get("endpoint")
-            run_data = item.get("run")
-            baseline = item.get("baseline")
-            expected = item.get("expected")
-            size = item.get("size")
-            digest = item.get("digest")
-            baseline_stat = item.get("baseline_stat")
-            if (
-                not isinstance(action, str)
-                or action not in DANGEROUS_VOICES
-                or not isinstance(uid, str)
-                or not isinstance(endpoint, str)
-                or (baseline is not None and not isinstance(baseline, str))
-                or (expected is not None and not isinstance(expected, str))
-                or not _snapshot_confirmation_valid(size, digest)
-                or not _baseline_stat_valid(baseline_stat)
-            ):
-                raise TypeError
-            if baseline_stat is not None and (
-                action != "add"
-                or size is None
-                or digest is None
-                or baseline is None
-                or baseline != expected
-            ):
-                raise TypeError
-            run = _journal_run(run_data)
-            parsed = urlsplit(endpoint)
-            if (
-                parsed.scheme != HTTP_SCHEME
-                or parsed.hostname != LOOPBACK_HOST
-                or parsed.port != run.port
-            ):
-                raise TypeError
-            entries.append(
-                ModelOperation(
-                    action,
-                    uid,
-                    endpoint,
-                    run,
-                    baseline,
-                    expected,
-                    size,
-                    digest,
-                    tuple(baseline_stat) if baseline_stat is not None else None,
-                )
-            )
+        return _journal_entries(json.loads(text))
     except (ValueError, TypeError, KeyError) as exc:
         raise AudioError("integrity", JOURNAL_CORRUPT_MESSAGE) from exc
-    return entries
 
 
 def _journal_save(entries: list[ModelOperation]) -> None:
@@ -464,7 +494,22 @@ def _model_state(endpoint: str, timeout: float = JOURNAL_TIMEOUT) -> dict[str, s
     return versions
 
 
-def _model_confirmed(entry: ModelOperation) -> bool:
+def _skip_file_confirmation(entry: ModelOperation, allow_file: bool) -> bool:
+    return not allow_file and entry.action == "add" and entry.baseline == entry.expected
+
+
+def _same_version_confirmed(entry: ModelOperation) -> bool:
+    if entry.size is None or entry.digest is None or entry.baseline_stat is None:
+        return False
+    file_path = _installed_file_path(entry)
+    return file_path is not None and _file_matches(
+        file_path, entry.size, entry.digest, entry.baseline_stat
+    )
+
+
+def _model_confirmed(entry: ModelOperation, *, allow_file: bool = True) -> bool:
+    if _skip_file_confirmation(entry, allow_file):
+        return False
     versions = _model_state(entry.endpoint)
     current = versions.get(entry.uuid)
     if entry.action == "add":
@@ -474,12 +519,7 @@ def _model_confirmed(entry: ModelOperation) -> bool:
             return True
         # Перезапись той же версии нельзя подтвердить по совпадению версии:
         # API может отдавать старую метаинформацию до завершения записи.
-        if entry.size is None or entry.digest is None or entry.baseline_stat is None:
-            return False
-        file_path = _installed_file_path(entry)
-        return file_path is not None and _file_matches(
-            file_path, entry.size, entry.digest, entry.baseline_stat
-        )
+        return _same_version_confirmed(entry)
     if entry.action == "update":
         return entry.baseline is not None and current is not None and current != entry.baseline
     if entry.action == "delete":
@@ -536,28 +576,67 @@ def _installed_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[in
         return None
 
 
-def _file_matches(path: Path, size: int, digest: str, baseline_stat: tuple[int, ...]) -> bool:
+def _required_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int, ...]:
+    stat = _installed_baseline_stat(endpoint, uid, expected)
+    if stat is None:
+        raise AudioError(
+            "model",
+            "Не удалось зафиксировать исходный файл установленной модели; "
+            "перезапись той же версии отменена",
+        )
+    return stat
+
+
+def _snapshot_stream_digest(stream: Any, size: int, deadline: float) -> str | None:
+    actual = hashlib.sha256()
+    count = 0
+    while count < size:
+        if time.monotonic() >= deadline:
+            return None
+        chunk = stream.read(min(CHUNK, size - count))
+        if not chunk:
+            return None
+        actual.update(chunk)
+        count += len(chunk)
+    if time.monotonic() >= deadline:
+        return None
+    return actual.hexdigest()
+
+
+def _matching_signature(
+    before: os.stat_result, after: os.stat_result, baseline_stat: tuple[int, ...]
+) -> bool:
+    before_sig = _file_signature(before)
+    after_sig = _file_signature(after)
+    return before_sig != baseline_stat and after_sig == before_sig and after_sig != baseline_stat
+
+
+def _file_matches(
+    path: Path,
+    size: int,
+    digest: str,
+    baseline_stat: tuple[int, ...],
+    *,
+    timeout: float | None = None,
+) -> bool:
     try:
+        budget = FILE_CONFIRM_TIMEOUT if timeout is None else timeout
+        deadline = time.monotonic() + max(0.0, budget)
+        if time.monotonic() >= deadline:
+            return False
         if not path.is_absolute() or not path.is_file():
             return False
         before = path.stat()
         if before.st_size != size or _file_signature(before) == baseline_stat:
             return False
         with path.open("rb") as stream:
-            actual = hashlib.sha256()
-            count = 0
-            while chunk := stream.read(CHUNK):
-                actual.update(chunk)
-                count += len(chunk)
-        after = path.stat()
-        if (
-            count != size
-            or after.st_size != size
-            or _file_signature(after) != _file_signature(before)
-            or _file_signature(after) == baseline_stat
-        ):
+            actual = _snapshot_stream_digest(stream, size, deadline)
+        if actual is None:
             return False
-        return actual.hexdigest() == digest
+        after = path.stat()
+        if after.st_size != size or not _matching_signature(before, after, baseline_stat):
+            return False
+        return actual == digest
     except (OSError, ValueError):
         return False
 
@@ -572,9 +651,9 @@ def _snapshot_confirmation(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
-def _confirmed_pending(entry: ModelOperation) -> bool:
+def _confirmed_pending(entry: ModelOperation, *, allow_file: bool = True) -> bool:
     try:
-        return _model_confirmed(entry)
+        return _model_confirmed(entry, allow_file=allow_file)
     except AudioError:
         return False
 
@@ -597,7 +676,21 @@ def _request_not_sent(exc: Exception) -> bool:
     return False
 
 
-def _settle_pending() -> list[ModelOperation]:
+def _preflight_pending() -> None:
+    entries = _journal_read()
+    if not entries:
+        return
+    confirmed = [entry for entry in entries if _entry_alive(entry) and _confirmed_pending(entry)]
+    if not confirmed:
+        return
+    with _lock(CONTROL_DB):
+        remaining = _journal_read()
+        kept = [entry for entry in remaining if entry not in confirmed]
+        if len(kept) != len(remaining):
+            _journal_save(kept)
+
+
+def _settle_pending(*, allow_file: bool = True) -> list[ModelOperation]:
     entries = _journal_read()
     if not entries:
         return []
@@ -607,7 +700,7 @@ def _settle_pending() -> list[ModelOperation]:
         if not _entry_alive(entry):
             changed = True
             continue
-        if _confirmed_pending(entry):
+        if _confirmed_pending(entry, allow_file=allow_file):
             changed = True
             continue
         kept.append(entry)
@@ -617,7 +710,7 @@ def _settle_pending() -> list[ModelOperation]:
 
 
 def _ensure_no_pending() -> None:
-    if _settle_pending():
+    if _settle_pending(allow_file=False):
         raise AudioError("busy", PENDING_MESSAGE)
 
 
@@ -633,7 +726,7 @@ def _finish_pending(
         or responded
         or (error is not None and _server_responded(error))
         or (error is not None and _request_not_sent(error))
-        or _confirmed_pending(entry)
+        or _confirmed_pending(entry, allow_file=False)
     ):
         _journal_forget(entry)
 
@@ -672,7 +765,7 @@ def _guarded_add(
             if confirmation is None:
                 raise AudioError("model", "Не подготовлено подтверждение снимка модели")
             size, digest = confirmation
-            baseline_stat = _installed_baseline_stat(endpoint, uid, expected)
+            baseline_stat = _required_baseline_stat(endpoint, uid, expected)
         created = ModelOperation(
             "add",
             uid,
@@ -1385,6 +1478,8 @@ def _voices_locked(
 ) -> dict[str, Any]:
     if action in READ_ONLY_VOICES:
         return _dispatch_voice(config, action, value, notify, prepared, confirmation)
+    if action in DANGEROUS_VOICES:
+        _preflight_pending()
     with _lock(VOICES_DB):
         return _dispatch_voice(config, action, value, notify, prepared, confirmation)
 
@@ -1480,22 +1575,25 @@ def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
     return runtime.inspect(path) | {"state": "stopped"}
 
 
-def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
-    run = _owned_state()
-    _ensure_no_pending()
-    process = run.process() if run and run.pid else None
-    if action in ("stop", "restart"):
-        if action == "restart" and _port_reserved(config.port):
-            raise AudioError("busy", RESERVED_MESSAGE)
-        if run:
-            run.stop()
-        if action == "stop":
-            return {"state": "stopped"}
-        return start(config, notify)
-    if action in ("install", "update-engine", "remove"):
-        if process:
-            raise AudioError("running", "Сначала выполните audio stop")
-        return installation(action, notify)
+def _stop_or_restart(
+    config: AudioConfig, action: str, notify: Notify, run: Running | None
+) -> dict[str, Any]:
+    if action == "restart" and _port_reserved(config.port):
+        raise AudioError("busy", RESERVED_MESSAGE)
+    if run:
+        run.stop()
+    if action == "stop":
+        return {"state": "stopped"}
+    return start(config, notify)
+
+
+def _live_or_start(
+    config: AudioConfig,
+    action: str,
+    notify: Notify,
+    run: Running | None,
+    process: psutil.Process | None,
+) -> dict[str, Any]:
     if run and not run.pid:
         return {"state": "starting"}
     if run and process:
@@ -1503,6 +1601,19 @@ def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[st
     if action == "start":
         return start(config, notify)
     return _idle(config, run)
+
+
+def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
+    run = _owned_state()
+    _ensure_no_pending()
+    process = run.process() if run and run.pid else None
+    if action in ("stop", "restart"):
+        return _stop_or_restart(config, action, notify, run)
+    if action in ("install", "update-engine", "remove"):
+        if process:
+            raise AudioError("running", "Сначала выполните audio stop")
+        return installation(action, notify)
+    return _live_or_start(config, action, notify, run, process)
 
 
 def _execute_unlocked(config: AudioConfig, action: str, value: str) -> dict[str, Any]:
@@ -1591,6 +1702,8 @@ def execute(
             return _execute_unlocked(config, action, value)
         if config.endpoint and action in CONTROLS:
             raise AudioError("external", "Внешним экземпляром управляет владелец")
+        if action in CONTROLS:
+            _preflight_pending()
         if action in VOICES:
             return _voices(config, action, value, notify)
         with _lock(CONTROL_DB):

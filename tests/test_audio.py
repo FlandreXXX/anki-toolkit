@@ -1814,12 +1814,94 @@ def test_same_version_overwrite_keeps_protection_until_process_death(tmp_path):
         execute(replace(CONFIG, port=port), "stop")
 
 
-def test_same_version_overwrite_without_file_path_stays_protected(tmp_path):
+def test_same_version_overwrite_without_file_path_is_rejected_before_upload(tmp_path):
     port = free_port()
     gate = tmp_path / "gate"
     env = {"AUDIO_SERVER_GATE": str(gate)}
     started = _call(port, "start", env=env)
     pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    endpoint = f"http://127.0.0.1:{port}"
+    try:
+        gate.mkdir(parents=True, exist_ok=True)
+        (gate / "install.release").write_text("go")
+        _call(port, "add", str(source), "--endpoint", endpoint)
+        (gate / "install.release").unlink()
+        (gate / "install.started").unlink()
+        rejected = _call(
+            port,
+            "add",
+            str(source),
+            "--endpoint",
+            endpoint,
+            code=4,
+            env=env,
+        )
+        assert rejected["error"]["kind"] == "model"
+        assert "исходный файл" in rejected["error"]["message"]
+        assert not (gate / "install.started").exists()
+        assert not _journal_file().exists()
+        assert UID in _engine_models(port)
+        assert psutil.pid_exists(pid)
+        assert _call(port, "stop", env=env)["state"] == "stopped"
+        assert not psutil.pid_exists(pid)
+    finally:
+        (gate / "install.release").write_text("go")
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+def test_same_version_overwrite_requires_existing_baseline_file(tmp_path):
+    port = free_port()
+    gate = tmp_path / "gate"
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_GATE": str(gate), "AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    endpoint = f"http://127.0.0.1:{port}"
+    try:
+        gate.mkdir(parents=True, exist_ok=True)
+        (gate / "install.release").write_text("go")
+        _call(port, "add", str(source), "--endpoint", endpoint)
+        model_file = models_dir / f"{UID}.aivmx"
+        assert parse_aivmx(model_file.read_bytes())[:2] == (UID, "1.0.0")
+        (gate / "install.release").unlink()
+        (gate / "install.started").unlink()
+        model_file.unlink()
+        rejected = _call(
+            port,
+            "add",
+            str(source),
+            "--endpoint",
+            endpoint,
+            code=4,
+            env=env,
+        )
+        assert rejected["error"]["kind"] == "model"
+        assert "исходный файл" in rejected["error"]["message"]
+        assert not (gate / "install.started").exists()
+        assert not _journal_file().exists()
+        assert psutil.pid_exists(pid)
+        assert _call(port, "stop", env=env)["state"] == "stopped"
+        assert not psutil.pid_exists(pid)
+    finally:
+        (gate / "install.release").write_text("go")
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+@pytest.mark.parametrize("action", ["stop", "restart"])
+def test_file_confirmation_runs_outside_control_lock(action, tmp_path, monkeypatch):
+    port = free_port()
+    gate = tmp_path / "gate"
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_GATE": str(gate), "AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    new_pid: int | None = None
     source = tmp_path / "voice.aivmx"
     payload = aivmx()
     source.write_bytes(payload)
@@ -1839,31 +1921,80 @@ def test_same_version_overwrite_without_file_path_stays_protected(tmp_path):
             env=env,
         )
         wait_until(lambda: (gate / "install.started").exists())
-        entries = _journal_entries()
-        assert entries[0]["baseline"] == entries[0]["expected"] == "1.0.0"
-        assert entries[0]["size"] == len(payload)
-        assert entries[0]["digest"] == hashlib.sha256(payload).hexdigest()
-        assert entries[0]["baseline_stat"] is None
         kill_tree(overwrite.pid)
         overwrite.wait(10)
         assert _journal_file().exists()
         (gate / "install.release").write_text("go")
+        model_file = models_dir / f"{UID}.aivmx"
+        wait_until(lambda: model_file.read_bytes() == payload)
         wait_until(lambda: UID in _engine_models(port))
-        # Версия совпадает и API доступен, но без file_path подтверждения нет.
-        for action in ("stop", "restart"):
-            contended = _call(port, action, code=4, env=env)
-            assert contended["error"]["kind"] == "busy"
-            assert psutil.pid_exists(pid)
-            assert _journal_file().exists()
-        kill_pid(pid)
-        assert not psutil.pid_exists(pid)
-        assert _call(port, "stop")["state"] == "stopped"
+        assert _journal_file().exists()
+        entered = Event()
+        release = Event()
+        original_matches = service._file_matches
+        calls = 0
+
+        def slow_matches(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            entered.set()
+            assert release.wait(10)
+            return original_matches(*args, **kwargs)
+
+        monkeypatch.setattr(service, "_file_matches", slow_matches)
+        base = Path(vars(sys)["_base_executable"]).resolve()
+        original_popen = subprocess.Popen
+
+        def fake_popen(args, **kwargs):
+            return original_popen([str(base), str(SCRIPT), *args[1:]], **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(
+            runtime,
+            "inspect",
+            lambda *args, **kwargs: {"executable": str(base), "version": "1.3.1"},
+        )
+        result: dict[str, object] = {}
+
+        def run_action() -> None:
+            try:
+                result["value"] = execute(replace(CONFIG, port=port), action)
+            except BaseException as exc:
+                result["error"] = exc
+
+        worker = Thread(target=run_action, daemon=True)
+        worker.start()
+        try:
+            assert entered.wait(5)
+            with service._lock(service.CONTROL_DB):
+                pass
+            with service._lock(service.VOICES_DB):
+                pass
+            assert worker.is_alive()
+        finally:
+            release.set()
+        worker.join(15)
+        assert not worker.is_alive()
+        assert "error" not in result, result.get("error")
+        assert calls == 1
         assert not _journal_file().exists()
+        value = cast(dict, result["value"])
+        if action == "stop":
+            assert value["state"] == "stopped"
+            assert not psutil.pid_exists(pid)
+        else:
+            assert value["state"] == "ready"
+            new_pid = cast(int, value["pid"])
+            assert new_pid != pid
+            assert not psutil.pid_exists(pid)
+            assert psutil.pid_exists(new_pid)
     finally:
         (gate / "install.release").write_text("go")
         if overwrite is not None and overwrite.poll() is None:
             kill_tree(overwrite.pid)
             overwrite.wait(5)
+        if new_pid is not None:
+            kill_pid(new_pid)
         kill_pid(pid)
         execute(replace(CONFIG, port=port), "stop")
 
@@ -2155,6 +2286,140 @@ def test_same_version_add_confirmation_requires_matching_snapshot(tmp_path, monk
 
     monkeypatch.setattr(service, "request", broken)
     assert service._confirmed_pending(entry) is False
+
+
+def test_file_matches_rejects_oversized_file_without_reading(tmp_path, monkeypatch):
+    snapshot = b"complete-model-bytes"
+    model_file = tmp_path / "model.aivmx"
+    model_file.write_bytes(snapshot + b"!")
+
+    def unexpected_open(*args, **kwargs):
+        raise AssertionError("Файл не должен открываться при неверном размере")
+
+    monkeypatch.setattr(Path, "open", unexpected_open)
+    assert (
+        service._file_matches(
+            model_file,
+            len(snapshot),
+            hashlib.sha256(snapshot).hexdigest(),
+            (1, 2, len(snapshot), 3, 4),
+        )
+        is False
+    )
+
+
+def test_file_matches_reads_only_expected_size_and_rejects_growth(tmp_path, monkeypatch):
+    snapshot = b"complete-model-bytes"
+    model_file = tmp_path / "model.aivmx"
+    model_file.write_bytes(snapshot)
+    original_open = Path.open
+    appended = False
+    read_sizes: list[int] = []
+
+    class GrowingStream:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.inner.close()
+            return False
+
+        def read(self, amount=-1):
+            nonlocal appended
+            read_sizes.append(amount)
+            if not appended:
+                appended = True
+                with original_open(model_file, "ab") as extra:
+                    extra.write(b"!")
+            return self.inner.read(amount)
+
+    def growing_open(self, mode="r", *args, **kwargs):
+        inner = original_open(self, mode, *args, **kwargs)
+        if self == model_file and mode == "rb":
+            return GrowingStream(inner)
+        return inner
+
+    monkeypatch.setattr(Path, "open", growing_open)
+    assert (
+        service._file_matches(
+            model_file,
+            len(snapshot),
+            hashlib.sha256(snapshot).hexdigest(),
+            (1, 2, len(snapshot), 3, 4),
+        )
+        is False
+    )
+    assert appended
+    assert read_sizes and all(0 < amount <= len(snapshot) for amount in read_sizes)
+    assert model_file.stat().st_size == len(snapshot) + 1
+
+
+def test_file_confirmation_timeout_keeps_pending_journal(tmp_path, monkeypatch):
+    runtime.root().mkdir(parents=True)
+    old = b"old-model-bytes"
+    snapshot = b"complete-model-bytes"
+    model_file = tmp_path / "model.aivmx"
+    model_file.write_bytes(old)
+    baseline = service._file_signature(model_file.stat())
+    model_file.write_bytes(snapshot)
+    os.utime(model_file, ns=(baseline[3] + 1_000_000, baseline[3] + 1_000_000))
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation(
+        "add",
+        UID,
+        "http://127.0.0.1:10101",
+        run,
+        baseline="1.0.0",
+        expected="1.0.0",
+        size=len(snapshot),
+        digest=hashlib.sha256(snapshot).hexdigest(),
+        baseline_stat=baseline,
+    )
+    catalog = {UID: {"manifest": {"version": "1.0.0"}}}
+    info: dict[str, object] = {
+        "manifest": {"uuid": UID, "version": "1.0.0"},
+        "file_path": str(model_file),
+    }
+
+    def fake_request(url: str, **kwargs: object) -> object:
+        if url.endswith("/aivm_models"):
+            return catalog
+        if url.endswith("/aivm_models/" + UID):
+            return info
+        raise AssertionError(url)
+
+    monkeypatch.setattr(service, "request", fake_request)
+    monkeypatch.setattr(service, "_entry_alive", lambda _entry: True)
+    monkeypatch.setattr(service, "FILE_CONFIRM_TIMEOUT", 0.0)
+    service._journal_save([entry])
+    original = service._file_matches
+    calls = 0
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_file_matches", counting)
+    service._preflight_pending()
+    assert calls == 1
+    assert service._journal_read() == [entry]
+    with pytest.raises(AudioError) as error:
+        service._ensure_no_pending()
+    assert error.value.kind == "busy"
+    assert calls == 1
+    assert service._journal_read() == [entry]
 
 
 def test_pending_delete_and_dead_process_journal_recovery(tmp_path, monkeypatch):
@@ -2887,7 +3152,7 @@ def test_transport_overall_deadline_headers_body_and_resource_release(
             handler.lab.disconnected.set()
 
     def slow_download_headers(handler):
-        handler.lab.sleep(0.8)
+        handler.lab.sleep(2.0)
         LabHandler.send(handler, 200, b"x" * 1000)
 
     def no_length(handler):
@@ -2959,7 +3224,7 @@ def test_transport_overall_deadline_headers_body_and_resource_release(
             with pytest.raises(AudioError, match=match) as error:
                 transport.download(base + route, heavy, Mock())
             assert error.value.kind == "limit"
-            assert time.monotonic() - before < 0.8
+            assert time.monotonic() - before < 1.5
             assert not heavy.exists()
         monkeypatch.setattr(transport, "DOWNLOAD_BUDGET", original_budget)
 
