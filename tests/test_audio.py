@@ -13,6 +13,7 @@ import sys
 import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
+from http.server import HTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ from .audio_http import CERTS
 from .audio_http import Handler as LabHandler
 from .audio_http import Server as LabServer
 from .audio_server import UID, Server, aivmx, parse_aivmx
+from .audio_server import Handler as StandHandler
 
 CONFIG = default_config().audio
 SCRIPT = Path(__file__).with_name("audio_server.py")
@@ -40,10 +42,14 @@ EXTERNAL_SERVERS: dict[int, Server] = {}
 BOOTSTRAP = """
 import os, subprocess, sys, time
 from pathlib import Path
-from anki_toolkit.audio import runtime, service
+from anki_toolkit.audio import models, runtime, service, transport
 from anki_toolkit.cli.main import main
 runtime.locations = lambda: []
 service.LOCK_TIMEOUT = 0.35
+model_timeout = os.environ.get("AUDIO_CLI_MODEL_TIMEOUT")
+if model_timeout:
+    models.MODEL_ACTION_TIMEOUT = float(model_timeout)
+    transport.UPLOAD_BUDGET = float(model_timeout)
 exe = sys._base_executable
 runtime.inspect = lambda *a, **kw: {"executable": exe, "version": "1.3.1"}
 launch = subprocess.Popen
@@ -95,6 +101,20 @@ def kill_pid(pid: int) -> None:
         except psutil.TimeoutExpired:
             process.kill()
             process.wait(3)
+    except psutil.Error:
+        pass
+
+
+def kill_tree(pid: int) -> None:
+    try:
+        process = psutil.Process(pid)
+        processes = [*process.children(recursive=True), process]
+        for item in processes:
+            try:
+                item.kill()
+            except psutil.Error:
+                continue
+        psutil.wait_procs(processes, timeout=5)
     except psutil.Error:
         pass
 
@@ -1581,6 +1601,535 @@ def test_update_blocks_restart_until_rewrite_completes(tmp_path):
         execute(replace(CONFIG, port=port), "stop")
 
 
+def _journal_file() -> Path:
+    return runtime.root() / service.MODEL_JOURNAL_FILE
+
+
+def _journal_entries() -> list[dict]:
+    return cast(list[dict], json.loads(_journal_file().read_text("utf8")))
+
+
+def _engine_models(port: int) -> dict:
+    try:
+        data = transport.request(
+            f"http://127.0.0.1:{port}/aivm_models", timeout=1.0, operation="list"
+        )
+    except AudioError:
+        return {}
+    return cast(dict, data) if isinstance(data, dict) else {}
+
+
+def test_pending_add_survives_client_timeout_and_blocks_lifecycle(tmp_path):
+    port = free_port()
+    gate = tmp_path / "gate"
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_GATE": str(gate), "AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    payload = aivmx()
+    source.write_bytes(payload)
+    add = _spawn_cli(
+        port,
+        "add",
+        str(source),
+        "--endpoint",
+        f"http://127.0.0.1:{port}",
+        env=env | {"AUDIO_CLI_MODEL_TIMEOUT": "0.4"},
+    )
+    try:
+        wait_until(lambda: (gate / "install.started").exists())
+        partial = models_dir / f"{UID}.aivmx"
+        assert partial.exists()
+        assert partial.read_bytes() != payload
+        out, err = add.communicate(timeout=30)
+        assert add.returncode == 4, (out, err)
+        assert json.loads(out)["error"]["kind"] == "unavailable"
+        entries = _journal_entries()
+        assert [
+            (item["action"], item["uuid"], item["expected"], item["baseline"]) for item in entries
+        ] == [("add", UID, "1.0.0", None)]
+        assert entries[0]["endpoint"] == f"http://127.0.0.1:{port}"
+        assert entries[0]["run"]["pid"] == pid
+        assert partial.read_bytes() != payload
+        time.sleep(service.JOURNAL_TIMEOUT + 0.2)
+        for action in ("stop", "restart"):
+            contended = _call(port, action, code=4, env=env)
+            assert contended["error"]["kind"] == "busy"
+            assert "Не подтверждено" in contended["error"]["message"]
+            assert psutil.pid_exists(pid)
+            assert partial.read_bytes() != payload
+            assert _journal_file().exists()
+        blocked = _call(port, "delete", UID, code=4, env=env)
+        assert blocked["error"]["kind"] == "busy"
+        assert "Не подтверждено" in blocked["error"]["message"]
+        assert psutil.pid_exists(pid)
+        assert partial.read_bytes() != payload
+        assert _journal_file().exists()
+        (gate / "install.release").write_text("go")
+        wait_until(lambda: UID in _engine_models(port))
+        assert _call(port, "list")["models"][0]["uuid"] == UID
+        assert _journal_file().exists()
+        assert _call(port, "stop")["state"] == "stopped"
+        assert not psutil.pid_exists(pid)
+        assert not _journal_file().exists()
+    finally:
+        (gate / "install.release").write_text("go")
+        if add.poll() is None:
+            add.kill()
+            add.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+def test_pending_update_survives_killed_cli_and_blocks_restart_until_confirmed(tmp_path):
+    port = free_port()
+    gate = tmp_path / "gate"
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_GATE": str(gate), "AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    update = None
+    try:
+        gate.mkdir(parents=True, exist_ok=True)
+        (gate / "install.release").write_text("go")
+        _call(port, "add", str(source), "--endpoint", f"http://127.0.0.1:{port}")
+        model_file = models_dir / f"{UID}.aivmx"
+        assert parse_aivmx(model_file.read_bytes())[:2] == (UID, "1.0.0")
+        (gate / "install.release").unlink()
+        update = _spawn_cli(port, "update", UID, "--endpoint", f"http://127.0.0.1:{port}", env=env)
+        wait_until(lambda: (gate / "update.started").exists())
+        partial = model_file.read_bytes()
+        assert partial != aivmx(version="2.0.0")
+        entries = _journal_entries()
+        assert [
+            (item["action"], item["uuid"], item["baseline"], item["expected"]) for item in entries
+        ] == [("update", UID, "1.0.0", None)]
+        kill_tree(update.pid)
+        update.wait(10)
+        assert _journal_file().exists()
+        time.sleep(0.3)
+        for action in ("stop", "restart"):
+            contended = _call(port, action, code=4, env=env)
+            assert contended["error"]["kind"] == "busy"
+            assert psutil.pid_exists(pid)
+            assert model_file.read_bytes() == partial
+        (gate / "update.release").write_text("go")
+        wait_until(
+            lambda: _engine_models(port).get(UID, {}).get("manifest", {}).get("version") == "2.0.0"
+        )
+        restarted = _call(port, "restart")
+        assert restarted["pid"] != pid
+        assert not _journal_file().exists()
+        assert parse_aivmx(model_file.read_bytes())[:2] == (UID, "2.0.0")
+        kill_pid(restarted["pid"])
+        kill_pid(pid)
+    finally:
+        (gate / "update.release").write_text("go")
+        if update is not None and update.poll() is None:
+            kill_tree(update.pid)
+            update.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+def test_same_version_overwrite_keeps_protection_until_process_death(tmp_path):
+    port = free_port()
+    gate = tmp_path / "gate"
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_GATE": str(gate), "AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    payload = aivmx()
+    source.write_bytes(payload)
+    overwrite = None
+    try:
+        gate.mkdir(parents=True, exist_ok=True)
+        (gate / "install.release").write_text("go")
+        _call(port, "add", str(source), "--endpoint", f"http://127.0.0.1:{port}")
+        model_file = models_dir / f"{UID}.aivmx"
+        assert parse_aivmx(model_file.read_bytes())[:2] == (UID, "1.0.0")
+        (gate / "install.release").unlink()
+        (gate / "install.started").unlink()
+        overwrite = _spawn_cli(
+            port,
+            "add",
+            str(source),
+            "--endpoint",
+            f"http://127.0.0.1:{port}",
+            env=env,
+        )
+        wait_until(lambda: (gate / "install.started").exists())
+        partial = model_file.read_bytes()
+        assert partial != payload
+        entries = _journal_entries()
+        assert [
+            (
+                item["action"],
+                item["uuid"],
+                item["baseline"],
+                item["expected"],
+                item["size"],
+                item["digest"],
+            )
+            for item in entries
+        ] == [("add", UID, "1.0.0", "1.0.0", len(payload), hashlib.sha256(payload).hexdigest())]
+        kill_tree(overwrite.pid)
+        overwrite.wait(10)
+        assert _journal_file().exists()
+        for action in ("stop", "restart"):
+            contended = _call(port, action, code=4, env=env)
+            assert contended["error"]["kind"] == "busy"
+            assert psutil.pid_exists(pid)
+            assert model_file.read_bytes() == partial
+            assert _journal_file().exists()
+        (gate / "install.release").write_text("go")
+        wait_until(lambda: model_file.read_bytes() == payload)
+        stopped = _call(port, "stop")
+        assert stopped["state"] == "stopped"
+        assert not psutil.pid_exists(pid)
+        assert not _journal_file().exists()
+        assert parse_aivmx(model_file.read_bytes())[:2] == (UID, "1.0.0")
+        restarted = _call(port, "start", env=env)
+        pid = restarted["pid"]
+        endpoint = f"http://127.0.0.1:{port}"
+        assert _call(port, "add", str(source), "--endpoint", endpoint)["installed"] == [UID]
+        assert _call(port, "add", str(source), "--endpoint", endpoint)["installed"] == [UID]
+        assert not _journal_file().exists()
+        assert _call(port, "stop")["state"] == "stopped"
+        assert not psutil.pid_exists(pid)
+    finally:
+        (gate / "install.release").write_text("go")
+        if overwrite is not None and overwrite.poll() is None:
+            kill_tree(overwrite.pid)
+            overwrite.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+def test_same_version_overwrite_without_file_path_stays_protected(tmp_path):
+    port = free_port()
+    gate = tmp_path / "gate"
+    env = {"AUDIO_SERVER_GATE": str(gate)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    payload = aivmx()
+    source.write_bytes(payload)
+    overwrite = None
+    try:
+        gate.mkdir(parents=True, exist_ok=True)
+        (gate / "install.release").write_text("go")
+        _call(port, "add", str(source), "--endpoint", f"http://127.0.0.1:{port}")
+        (gate / "install.release").unlink()
+        (gate / "install.started").unlink()
+        overwrite = _spawn_cli(
+            port,
+            "add",
+            str(source),
+            "--endpoint",
+            f"http://127.0.0.1:{port}",
+            env=env,
+        )
+        wait_until(lambda: (gate / "install.started").exists())
+        entries = _journal_entries()
+        assert entries[0]["baseline"] == entries[0]["expected"] == "1.0.0"
+        assert entries[0]["size"] == len(payload)
+        assert entries[0]["digest"] == hashlib.sha256(payload).hexdigest()
+        kill_tree(overwrite.pid)
+        overwrite.wait(10)
+        assert _journal_file().exists()
+        (gate / "install.release").write_text("go")
+        wait_until(lambda: UID in _engine_models(port))
+        # Версия совпадает и API доступен, но без file_path подтверждения нет.
+        for action in ("stop", "restart"):
+            contended = _call(port, action, code=4, env=env)
+            assert contended["error"]["kind"] == "busy"
+            assert psutil.pid_exists(pid)
+            assert _journal_file().exists()
+        kill_pid(pid)
+        assert not psutil.pid_exists(pid)
+        assert _call(port, "stop")["state"] == "stopped"
+        assert not _journal_file().exists()
+    finally:
+        (gate / "install.release").write_text("go")
+        if overwrite is not None and overwrite.poll() is None:
+            kill_tree(overwrite.pid)
+            overwrite.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        pytest.param("pid", "1", id="pid-text"),
+        pytest.param("created", "вчера", id="created-text"),
+        pytest.param("token", 7, id="token-number"),
+        pytest.param("token", "", id="token-empty"),
+        pytest.param("executable", 5, id="executable-number"),
+        pytest.param("port", "10101", id="port-text"),
+        pytest.param("device", 5, id="device-number"),
+        pytest.param("threads", "0", id="threads-text"),
+        pytest.param("log_dev", "x", id="log-dev-text"),
+        pytest.param("log_ino", [], id="log-ino-list"),
+    ],
+)
+def test_corrupt_journal_run_fields_report_integrity(tmp_path, field, bad):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation("add", UID, "http://127.0.0.1:10101", run, expected="1.0.0")
+    data = [asdict(entry)]
+    data[0]["run"][field] = bad
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._settle_pending()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        pytest.param("https://127.0.0.1:10101", id="scheme"),
+        pytest.param("http://example.com:10101", id="host"),
+        pytest.param("http://127.0.0.1:10102", id="port"),
+    ],
+)
+def test_corrupt_journal_endpoint_reports_integrity(tmp_path, endpoint):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation("add", UID, "http://127.0.0.1:10101", run, expected="1.0.0")
+    data = [asdict(entry)]
+    data[0]["endpoint"] = endpoint
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._settle_pending()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+@pytest.mark.parametrize(
+    ("size", "digest"),
+    [
+        pytest.param("10", "a" * 64, id="size-text"),
+        pytest.param(-1, "a" * 64, id="size-negative"),
+        pytest.param(True, "a" * 64, id="size-bool"),
+        pytest.param(10, None, id="digest-missing"),
+        pytest.param(None, "a" * 64, id="size-missing"),
+        pytest.param(10, "A" * 64, id="digest-upper"),
+        pytest.param(10, "a" * 63, id="digest-short"),
+        pytest.param(10, 5, id="digest-number"),
+        pytest.param(10, "g" * 64, id="digest-nonhex"),
+    ],
+)
+def test_corrupt_journal_snapshot_fields_report_integrity(tmp_path, size, digest):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation(
+        "add", UID, "http://127.0.0.1:10101", run, baseline="1.0.0", expected="1.0.0"
+    )
+    data = [asdict(entry)]
+    data[0]["size"] = size
+    data[0]["digest"] = digest
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._settle_pending()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+def test_legacy_journal_without_snapshot_fields_reads_as_none(tmp_path):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation(
+        "add", UID, "http://127.0.0.1:10101", run, baseline="1.0.0", expected="1.0.0"
+    )
+    data = [asdict(entry)]
+    data[0].pop("size")
+    data[0].pop("digest")
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    entries = service._journal_read()
+    assert entries == [entry]
+    assert entries[0].size is None
+    assert entries[0].digest is None
+
+
+def test_same_version_add_confirmation_requires_matching_snapshot(tmp_path, monkeypatch):
+    snapshot = b"complete-model-bytes"
+    model_file = tmp_path / "model.aivmx"
+    model_file.write_bytes(snapshot)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation(
+        "add",
+        UID,
+        "http://127.0.0.1:10101",
+        run,
+        baseline="1.0.0",
+        expected="1.0.0",
+        size=len(snapshot),
+        digest=hashlib.sha256(snapshot).hexdigest(),
+    )
+    catalog = {UID: {"manifest": {"version": "1.0.0"}}}
+    info: dict[str, object] = {
+        "manifest": {"uuid": UID, "version": "1.0.0"},
+        "file_path": str(model_file),
+    }
+    calls: list[str] = []
+
+    def fake_request(url: str, **kwargs: object) -> object:
+        calls.append(url)
+        if url.endswith("/aivm_models"):
+            return catalog
+        if url.endswith("/aivm_models/" + UID):
+            return info
+        raise AssertionError(url)
+
+    monkeypatch.setattr(service, "request", fake_request)
+    assert service._model_confirmed(entry) is True
+    assert calls.count("http://127.0.0.1:10101/aivm_models/" + UID) == 1
+    model_file.write_bytes(snapshot[: len(snapshot) // 2])
+    assert service._model_confirmed(entry) is False
+    model_file.write_bytes(b"x" * len(snapshot))
+    assert service._model_confirmed(entry) is False
+    model_file.write_bytes(snapshot)
+    info["file_path"] = "model.aivmx"
+    assert service._model_confirmed(entry) is False
+    info["file_path"] = str(tmp_path / "missing.aivmx")
+    assert service._model_confirmed(entry) is False
+    info.pop("file_path")
+    assert service._model_confirmed(entry) is False
+    info["file_path"] = str(tmp_path)
+    assert service._model_confirmed(entry) is False
+    info["file_path"] = str(model_file)
+    info["manifest"] = {"uuid": UID, "version": "0.9.0"}
+    assert service._model_confirmed(entry) is False
+    info["manifest"] = {"uuid": UID, "version": "1.0.0"}
+    assert service._model_confirmed(replace(entry, size=None, digest=None)) is False
+    calls.clear()
+    assert service._model_confirmed(replace(entry, baseline=None, size=None, digest=None)) is True
+    assert calls == ["http://127.0.0.1:10101/aivm_models"]
+    calls.clear()
+    assert (
+        service._model_confirmed(replace(entry, baseline="0.9.0", size=None, digest=None)) is True
+    )
+    assert calls == ["http://127.0.0.1:10101/aivm_models"]
+
+    def broken(url: str, **kwargs: object) -> object:
+        if url.endswith("/aivm_models"):
+            return catalog
+        raise AudioError("unavailable", transport.UNREACHABLE)
+
+    monkeypatch.setattr(service, "request", broken)
+    assert service._confirmed_pending(entry) is False
+
+
+def test_pending_delete_and_dead_process_journal_recovery(tmp_path, monkeypatch):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        424242,
+        1.0,
+        "no-such-engine-token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation("delete", UID, "http://127.0.0.1:10101", run)
+    request = Mock(side_effect=AssertionError("API не должен запрашиваться у мёртвого процесса"))
+    monkeypatch.setattr(service, "request", request)
+    service._journal_save([entry])
+    assert service._settle_pending() == []
+    assert not _journal_file().exists()
+    alive = replace(entry, run=replace(run, token="live-token"))
+    service._journal_save([alive])
+    monkeypatch.setattr(service, "_entry_alive", lambda _entry: True)
+    request = Mock(return_value={UID: {"manifest": {"version": "1.0.0"}}})
+    monkeypatch.setattr(service, "request", request)
+    assert service._settle_pending() == [alive]
+    assert _journal_file().exists()
+    request.return_value = {}
+    assert service._settle_pending() == []
+    assert not _journal_file().exists()
+
+
+def test_dead_engine_clears_pending_journal_on_stop(tmp_path):
+    port = free_port()
+    gate = tmp_path / "gate"
+    env = {"AUDIO_SERVER_GATE": str(gate)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    add = _spawn_cli(port, "add", str(source), env=env)
+    try:
+        wait_until(lambda: (gate / "install.started").exists())
+        entries = _journal_entries()
+        assert [(item["action"], item["uuid"], item["expected"]) for item in entries] == [
+            ("add", UID, "1.0.0")
+        ]
+        kill_tree(add.pid)
+        add.wait(10)
+        kill_pid(pid)
+        assert not psutil.pid_exists(pid)
+        stopped = _call(port, "stop")
+        assert stopped["state"] == "stopped"
+        assert not _journal_file().exists()
+    finally:
+        (gate / "install.release").write_text("go")
+        if add.poll() is None:
+            kill_tree(add.pid)
+            add.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
 def test_independent_external_mutation_does_not_block_local_lifecycle(tmp_path, monkeypatch):
     gate = tmp_path / "gate"
     models_dir = tmp_path / "models"
@@ -1610,6 +2159,10 @@ def test_independent_external_mutation_does_not_block_local_lifecycle(tmp_path, 
             assert elapsed < 3.0
             assert not psutil.pid_exists(pid)
             assert add.poll() is None
+            restarted = _call(port, "restart")
+            assert restarted["pid"] != pid
+            assert psutil.pid_exists(restarted["pid"])
+            assert add.poll() is None
             (gate / "install.release").write_text("go")
             out, err = add.communicate(timeout=30)
             assert add.returncode == 0, (out, err)
@@ -1624,6 +2177,178 @@ def test_independent_external_mutation_does_not_block_local_lifecycle(tmp_path, 
             execute(replace(CONFIG, port=port), "stop")
             external_server.shutdown()
             thread.join()
+
+
+def test_external_mutation_reserves_loopback_port_against_start(tmp_path, monkeypatch):
+    port = free_port()
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    config = replace(CONFIG, endpoint=f"http://127.0.0.1:{port}", port=port)
+    paused = Event()
+    release = Event()
+    original_probe = service.probe
+
+    def slow_probe(endpoint, timeout, *, deadline=None):
+        paused.set()
+        assert release.wait(10)
+        return original_probe(endpoint, timeout, deadline=deadline)
+
+    monkeypatch.setattr(service, "probe", slow_probe)
+    result: dict[str, object] = {}
+
+    def run_add() -> None:
+        try:
+            result["value"] = execute(config, "add", str(source))
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = Thread(target=run_add, daemon=True)
+    worker.start()
+    try:
+        assert paused.wait(5)
+        assert service._port_reserved(port)
+        contested = _call(port, "start", code=4)
+        assert contested["error"]["kind"] == "busy"
+        assert "Порт зарезервирован" in contested["error"]["message"]
+        assert not service.state().exists()
+        assert not _journal_file().exists()
+    finally:
+        release.set()
+    worker.join(15)
+    assert not worker.is_alive()
+    assert isinstance(result.get("error"), AudioError)
+    assert cast(AudioError, result["error"]).kind == "unavailable"
+    assert not service._port_reserved(port)
+    assert not (runtime.root() / f"{service.PORT_RESERVATION_PREFIX}{port}.sqlite").exists()
+    assert not service.state().exists()
+
+
+def test_stale_port_reservation_is_removed_without_owner(tmp_path):
+    port = free_port()
+    script = (
+        "import sys, time\n"
+        "from anki_toolkit.audio import service\n"
+        "service._reserve_port(int(sys.argv[1]))\n"
+        "print('reserved', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", script, str(port)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "reserved"
+        assert service._port_reserved(port)
+        assert _call(port, "start", code=4)["error"]["kind"] == "busy"
+    finally:
+        kill_tree(child.pid)
+        child.wait(10)
+    wait_until(lambda: not service._port_reserved(port))
+    assert not (runtime.root() / f"{service.PORT_RESERVATION_PREFIX}{port}.sqlite").exists()
+
+
+class IPv6Server(Server):
+    address_family = socket.AF_INET6
+
+    def __init__(self, port: int):
+        HTTPServer.__init__(self, ("::1", port), StandHandler)
+        self.models = {}
+        self.files = {}
+        self.requests = []
+        gate = os.environ.get("AUDIO_SERVER_GATE")
+        model_dir = os.environ.get("AUDIO_SERVER_MODEL_DIR")
+        self.gate_dir = Path(gate) if gate else None
+        self.model_dir = Path(model_dir) if model_dir else None
+
+
+def free_dual_port() -> int:
+    if not socket.has_ipv6:
+        pytest.skip("IPv6 недоступен в этой среде")
+    for _ in range(50):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ipv4:
+            ipv4.bind(("127.0.0.1", 0))
+            port = int(ipv4.getsockname()[1])
+            try:
+                with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as ipv6:
+                    ipv6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    ipv6.bind(("::1", port))
+            except OSError:
+                continue
+            return port
+    pytest.skip("Нет свободного порта для IPv4 и IPv6 loopback")
+
+
+def test_localhost_ipv6_external_mutation_does_not_block_local_stop(tmp_path, monkeypatch):
+    port = free_dual_port()
+    started = _call(port, "start")
+    pid = started["pid"]
+    gate = tmp_path / "gate"
+    models_dir = tmp_path / "models"
+    server = None
+    thread = None
+    worker = None
+    try:
+        monkeypatch.setenv("AUDIO_SERVER_GATE", str(gate))
+        monkeypatch.setenv("AUDIO_SERVER_MODEL_DIR", str(models_dir))
+        try:
+            server = IPv6Server(port)
+        except OSError:
+            pytest.skip("IPv6 loopback ::1 недоступен в этой среде")
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        real_getaddrinfo = socket.getaddrinfo
+
+        def ipv6_first(host, port, family=0, type=0, proto=0, flags=0):
+            infos = real_getaddrinfo(host, port, family, type, proto, flags)
+            if isinstance(host, str) and host.lower() == "localhost":
+                infos = sorted(infos, key=lambda info: info[0] != socket.AF_INET6)
+            return infos
+
+        monkeypatch.setattr(socket, "getaddrinfo", ipv6_first)
+        source = tmp_path / "voice.aivmx"
+        source.write_bytes(aivmx())
+        config = replace(CONFIG, endpoint=f"http://localhost:{port}", port=port)
+        result: dict[str, object] = {}
+
+        def run_add() -> None:
+            try:
+                result["value"] = execute(config, "add", str(source))
+            except BaseException as exc:
+                result["error"] = exc
+
+        worker = Thread(target=run_add, daemon=True)
+        worker.start()
+        wait_until(lambda: (gate / "install.started").exists())
+        before = time.monotonic()
+        stopped = _call(port, "stop")
+        elapsed = time.monotonic() - before
+        assert stopped["state"] == "stopped"
+        assert elapsed < 3.0
+        assert not psutil.pid_exists(pid)
+        assert worker.is_alive()
+        assert not _journal_file().exists()
+        (gate / "install.release").write_text("go")
+        worker.join(15)
+        assert not worker.is_alive()
+        assert "error" not in result, result.get("error")
+        assert cast(dict, result["value"])["installed"] == [UID]
+        assert UID in server.models
+        assert parse_aivmx((models_dir / f"{UID}.aivmx").read_bytes())[:2] == (UID, "1.0.0")
+        assert not _journal_file().exists()
+    finally:
+        (gate / "install.release").write_text("go")
+        if worker is not None:
+            worker.join(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(5)
 
 
 def test_slow_model_download_does_not_hold_voice_or_control_locks(external, tmp_path, monkeypatch):
@@ -2132,3 +2857,46 @@ def test_probe_ready_wait_single_deadline_with_real_requests(monkeypatch, config
         with pytest.raises(AudioError) as error:
             service.wait(run, 1.0)
         assert error.value.kind == "crashed"
+
+
+def test_wait_retries_after_hung_attempt_within_overall_timeout(monkeypatch, config):
+    release = Event()
+    calls: list[int] = []
+
+    def version_route(handler):
+        calls.append(1)
+        if len(calls) == 1:
+            release.wait(5)
+        LabHandler.send_json(handler, 200, "1.3.1")
+
+    routes = {
+        "/version": version_route,
+        "/engine_manifest": _json_route({"uuid": runtime.ENGINE_ID}),
+        "/supported_devices": _json_route({"cpu": True, "cuda": False, "dml": False}),
+    }
+    with LabServer(routes) as lab:
+        process = _gpu_process(config, port=lab.port)
+        run = service.Running(
+            1, 1.0, "token", str(Path(sys.executable).resolve()), lab.port, "cpu", 0
+        )
+        monkeypatch.setattr(service.Running, "process", lambda self: process)
+        monkeypatch.setattr(service, "ATTEMPT_TIMEOUT", 0.2)
+        before = time.monotonic()
+        result = service.wait(run, 3.0)
+        elapsed = time.monotonic() - before
+        release.set()
+        assert result["state"] == "ready"
+        assert len(calls) >= 2
+        assert elapsed < 1.5
+
+        def slow_version(handler):
+            handler.lab.sleep(1.5)
+            LabHandler.send_json(handler, 200, "1.3.1")
+
+        routes["/version"] = slow_version
+        lab.routes = routes
+        before = time.monotonic()
+        with pytest.raises(AudioError) as error:
+            service.probe(run.endpoint, 0.2, deadline=time.monotonic() + 3.0)
+        assert error.value.kind == "unavailable"
+        assert time.monotonic() - before < 0.8

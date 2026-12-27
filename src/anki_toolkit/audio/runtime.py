@@ -29,6 +29,10 @@ FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CHECKSUM_SUFFIX = ".sha256"
 STAGING_PREFIX = "staging-"
 MAX_ARCHIVE = 1024**3
+MAX_ARCHIVE_ENTRIES = 50_000
+MAX_UNPACKED_SIZE = 4 * 1024**3
+ENGINE_HELP_TIMEOUT = 60
+ARCHIVER_TIMEOUT = 300
 
 
 def root() -> Path:
@@ -175,7 +179,7 @@ def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
             executable=resolved / RUN,
             cwd=resolved,
             capture_output=True,
-            timeout=60,
+            timeout=ENGINE_HELP_TIMEOUT,
             creationflags=FLAGS,
             stdin=subprocess.DEVNULL,
         )
@@ -212,7 +216,7 @@ def layout(listing: str) -> int:
             or ":" in name
             or ntpath.isreserved(name)
             or path in seen
-            or len(seen) >= 50000
+            or len(seen) >= MAX_ARCHIVE_ENTRIES
             or path.parts[0] != target()
             or any(p.endswith((" ", ".")) for p in path.parts)
         ):
@@ -225,7 +229,7 @@ def layout(listing: str) -> int:
             links.add(path)
         seen.add(path)
         size = int(fields["Size"])
-        if size < 0 or total + size > 4 * 1024**3:
+        if size < 0 or total + size > MAX_UNPACKED_SIZE:
             raise AudioError("archive", "Превышен размер распакованного движка")
         total += size
     if any(link in links for path in seen for link in path.parents):
@@ -239,7 +243,7 @@ def unpack(tool: str, archive: Path) -> Path:
             ["7z", *args, "-sccUTF-8", archive],
             executable=tool,
             capture_output=True,
-            timeout=300,
+            timeout=ARCHIVER_TIMEOUT,
             creationflags=FLAGS,
             stdin=subprocess.DEVNULL,
         )

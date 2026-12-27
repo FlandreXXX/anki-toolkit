@@ -93,7 +93,7 @@ def parse_multipart(headers, body):
     return data
 
 
-def make_entry(uid, version="1.0.0", name="Тест"):
+def make_entry(uid, version="1.0.0", name="Тест", file_path=None):
     entry = copy.deepcopy(ENTRY)
     entry["manifest"]["uuid"] = uid
     entry["manifest"]["version"] = version
@@ -102,6 +102,8 @@ def make_entry(uid, version="1.0.0", name="Тест"):
     entry["is_update_available"] = version != "2.0.0"
     entry["speakers"][0]["speaker"]["speaker_uuid"] = uid
     entry["manifest"]["speakers"][0]["uuid"] = uid
+    if file_path is not None:
+        entry["file_path"] = str(file_path)
     return entry
 
 
@@ -174,7 +176,11 @@ class Handler(BaseHTTPRequestHandler):
         if length > 2 * 1024**3:
             self.reject(413, "Слишком большой запрос")
             return None
-        return self.rfile.read(length)
+        data = self.rfile.read(length)
+        if len(data) != length:
+            self.reject(400, "Тело запроса оборвано")
+            return None
+        return data
 
     def install(self):
         body = self.read_body()
@@ -189,7 +195,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reject(422, f"Модель отклонена: {exc}")
             return
         self.gate("install", uid, uploaded)
-        self.catalog.models[uid] = make_entry(uid, version, name)
+        directory = self.catalog.model_dir
+        file_path = directory / f"{uid}.aivmx" if directory is not None else None
+        self.catalog.models[uid] = make_entry(uid, version, name, file_path=file_path)
         self.catalog.files[uid] = uploaded
         self.answer(204)
 
@@ -212,6 +220,9 @@ class Handler(BaseHTTPRequestHandler):
             entry["manifest"]["version"] = "2.0.0"
             entry["latest_version"] = "2.0.0"
             entry["is_update_available"] = False
+            directory = self.catalog.model_dir
+            if directory is not None:
+                entry["file_path"] = str(directory / f"{uid}.aivmx")
             self.catalog.files[uid] = data
         elif action == "load":
             entry["is_loaded"] = True

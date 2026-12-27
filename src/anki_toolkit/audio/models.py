@@ -16,11 +16,16 @@ from .transport import CHUNK, MODEL_LIMIT, AudioError, Notify, Progress, downloa
 HUB = "https://hub.aivis-project.com/aivm-models/"
 API = "https://api.aivis-project.com/v1/aivm-models/"
 ARCHITECTURES = ("Style-Bert-VITS2", "Style-Bert-VITS2 (JP-Extra)")
+AIVMX_HEADER_LIMIT = 100 * 1024**2
 MODEL_INFO_TIMEOUT = 60.0
 MODEL_ACTION_TIMEOUT = 600.0
 Prepared = tuple[Path, dict[str, str], str]
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _METADATA_ERROR = "Некорректные метаданные модели в AivisHub"
+
+
+def _meaningful(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 def identifier(value: str) -> str:
@@ -59,11 +64,10 @@ def _license_fields(selected: dict[str, Any]) -> bool:
     version = selected.get("version")
     license_type = selected.get("license_type")
     license_text = selected.get("license_text")
-    nonempty = isinstance(name, str) and bool(name) and isinstance(version, str) and bool(version)
     return (
-        nonempty
-        and isinstance(license_type, str)
-        and bool(license_type)
+        _meaningful(name)
+        and _meaningful(version)
+        and _meaningful(license_type)
         and (license_text is None or isinstance(license_text, str))
     )
 
@@ -115,39 +119,78 @@ class Model:
 
 
 def model(data: dict[str, Any], uid: str) -> Model:
-    m = data["manifest"]
-    if (
-        m["uuid"] != uid
-        or m["model_format"] != "ONNX"
-        or m["model_architecture"] not in ARCHITECTURES
-        or type(data["is_loaded"]) is not bool
-        or type(data["is_update_available"]) is not bool
-    ):
-        raise AudioError("model", "Несовместимые данные модели")
-    languages = {s["uuid"]: s.get("supported_languages") for s in m["speakers"]}
-    speakers = []
-    for item in data["speakers"]:
-        s = item["speaker"]
-        speakers.append(
-            {
-                "uuid": s["speaker_uuid"],
-                "name": s["name"],
-                "styles": s["styles"],
-                "languages": languages.get(s["speaker_uuid"]),
-            }
+    try:
+        m = data["manifest"]
+        if not isinstance(m, dict):
+            raise TypeError
+        name = m["name"]
+        version = m["version"]
+        model_uuid = m["uuid"]
+        if not (_meaningful(name) and _meaningful(version) and _meaningful(model_uuid)):
+            raise ValueError
+        architecture = m["model_architecture"]
+        if (
+            model_uuid != uid
+            or m["model_format"] != "ONNX"
+            or architecture not in ARCHITECTURES
+            or type(data["is_loaded"]) is not bool
+            or type(data["is_update_available"]) is not bool
+        ):
+            raise AudioError("model", "Несовместимые данные модели")
+        manifest_speakers = m["speakers"]
+        raw_speakers = data["speakers"]
+        if not isinstance(manifest_speakers, list) or not isinstance(raw_speakers, list):
+            raise TypeError
+        languages: dict[str, Any] = {}
+        for entry in manifest_speakers:
+            if not isinstance(entry, dict) or not isinstance(entry["uuid"], str):
+                raise TypeError
+            languages[entry["uuid"]] = entry.get("supported_languages")
+        speakers = []
+        for item in raw_speakers:
+            if not isinstance(item, dict) or not isinstance(item["speaker"], dict):
+                raise TypeError
+            s = item["speaker"]
+            speaker_uuid = s["speaker_uuid"]
+            speaker_name = s["name"]
+            styles = s["styles"]
+            if (
+                not isinstance(speaker_uuid, str)
+                or not isinstance(speaker_name, str)
+                or not isinstance(styles, list)
+            ):
+                raise TypeError
+            speakers.append(
+                {
+                    "uuid": speaker_uuid,
+                    "name": speaker_name,
+                    "styles": styles,
+                    "languages": languages.get(speaker_uuid),
+                }
+            )
+        license_value = m.get("license")
+        latest_version = data.get("latest_version")
+        file_path = data.get("file_path")
+        if (
+            (license_value is not None and not isinstance(license_value, str))
+            or (latest_version is not None and not isinstance(latest_version, str))
+            or (file_path is not None and not isinstance(file_path, str))
+        ):
+            raise TypeError
+        return Model(
+            uid,
+            name,
+            version,
+            architecture,
+            license_value,
+            speakers,
+            data["is_loaded"],
+            data["is_update_available"],
+            latest_version,
+            file_path,
         )
-    return Model(
-        uid,
-        m["name"],
-        m["version"],
-        m["model_architecture"],
-        m.get("license"),
-        speakers,
-        data["is_loaded"],
-        data["is_update_available"],
-        data.get("latest_version"),
-        data.get("file_path"),
-    )
+    except (KeyError, TypeError, AttributeError, ValueError, RecursionError) as exc:
+        raise AudioError("model", "Несовместимые данные модели") from exc
 
 
 def installed(endpoint: str) -> dict[str, Model]:
@@ -162,13 +205,13 @@ def manifest(path: Path) -> dict[str, str]:
     try:
         with path.open("rb") as stream:
             size = int.from_bytes(stream.read(8), "little")
-            if not 0 < size <= 100 * 1024**2:
+            if not 0 < size <= AIVMX_HEADER_LIMIT:
                 raise ValueError
             header = json.loads(stream.read(size).decode("utf8"))
         data = json.loads(header["__metadata__"]["aivm_manifest"])
         uid = identifier(data["uuid"])
         version = data["version"]
-        if not isinstance(version, str) or not version:
+        if not _meaningful(version):
             raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
         raise AudioError("model", "Не удалось прочитать манифест AIVMX") from exc
@@ -256,12 +299,6 @@ def _snapshot_local(path: Path, snapshot: Path) -> None:
         raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
 
 
-def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
-    with prepare(source, notify) as (path, info, label):
-        upload(endpoint, path, notify)
-    return info | {"source": label}
-
-
 def install_prepared(
     endpoint: str,
     path: Path,
@@ -286,17 +323,6 @@ def install_prepared(
     }
 
 
-def install(
-    endpoint: str,
-    source: str,
-    notify: Notify,
-    *,
-    check_engine: Callable[[], object] | None = None,
-) -> dict[str, Any]:
-    with prepare(source, notify) as (path, info, label):
-        return install_prepared(endpoint, path, info, label, notify, check_engine=check_engine)
-
-
 def manage(
     endpoint: str,
     action: str,
@@ -309,10 +335,10 @@ def manage(
     if action == "list":
         return {"models": [asdict(m) for m in installed(endpoint).values()]}
     if action == "add":
-        if prepared is not None:
-            path, info, label = prepared
-            return install_prepared(endpoint, path, info, label, notify, check_engine=check_engine)
-        return install(endpoint, value, notify, check_engine=check_engine)
+        if prepared is None:
+            raise AudioError("model", "Модель не подготовлена к установке")
+        path, info, label = prepared
+        return install_prepared(endpoint, path, info, label, notify, check_engine=check_engine)
     uid = identifier(value)
     url = endpoint + "/aivm_models/" + uid
     current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)

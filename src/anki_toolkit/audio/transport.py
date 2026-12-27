@@ -24,6 +24,7 @@ from urllib.request import (
     ProxyHandler,
     Request,
     build_opener,
+    proxy_bypass,
 )
 from uuid import uuid4
 
@@ -39,6 +40,7 @@ DETAIL_LIMIT = 500
 ERROR_BODY_LIMIT = 4096
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
+API_INCOMPLETE = "Ответ API получен не полностью: размер не совпадает с Content-Length"
 UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
 TRUNCATED_MESSAGE = "Файл загружен не полностью"
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
@@ -347,6 +349,8 @@ class _Redirect(HTTPRedirectHandler):
 
 class _Proxy(ProxyHandler):
     def proxy_open(self, req, proxy, type):
+        if req.host and proxy_bypass(req.host):
+            return None
         match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://", proxy)
         scheme = match.group(1) if match else type
         if scheme.lower() == "https":
@@ -684,26 +688,48 @@ def _read_chunk(response: Any, deadline: float) -> bytes:
 def _read_api(response: Any, deadline: float) -> bytes:
     headers = getattr(response, "headers", None)
     getter = getattr(headers, "get", None)
-    length = getter("Content-Length") if callable(getter) else None
-    if isinstance(length, str) and length.isdigit() and int(length) > LIMIT:
-        raise AudioError("incompatible", API_ERROR)
+    raw_length = getter("Content-Length") if callable(getter) else None
+    declared: int | None = None
+    if raw_length is not None:
+        if not isinstance(raw_length, str) or not re.fullmatch(r"[0-9]+", raw_length):
+            raise AudioError("incompatible", API_ERROR)
+        try:
+            declared = int(raw_length)
+        except ValueError as exc:
+            raise AudioError("incompatible", API_ERROR) from exc
+        if declared > LIMIT:
+            raise AudioError("incompatible", API_ERROR)
     data = bytearray()
-    while True:
+    while declared is None or len(data) < declared:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AudioError("unavailable", UNREACHABLE)
         _set_timeout(response, remaining)
+        size = CHUNK if declared is None else min(CHUNK, declared - len(data))
         try:
-            chunk = response.read1(CHUNK)
+            chunk = response.read1(size)
+        except IncompleteRead as exc:
+            if time.monotonic() >= deadline:
+                raise AudioError("unavailable", UNREACHABLE) from exc
+            raise AudioError("unavailable", API_INCOMPLETE) from exc
         except (OSError, HTTPException) as exc:
             raise AudioError("unavailable", UNREACHABLE) from exc
         if not chunk:
             if time.monotonic() >= deadline:
                 raise AudioError("unavailable", UNREACHABLE)
-            return bytes(data)
+            if declared is not None and len(data) < declared:
+                raise AudioError("unavailable", API_INCOMPLETE)
+            break
         data.extend(chunk)
+        if declared is not None and len(data) > declared:
+            raise AudioError("unavailable", API_INCOMPLETE)
         if len(data) > LIMIT:
             raise AudioError("incompatible", API_ERROR)
+    if time.monotonic() >= deadline:
+        raise AudioError("unavailable", UNREACHABLE)
+    if declared is not None and len(data) != declared:
+        raise AudioError("unavailable", API_INCOMPLETE)
+    return bytes(data)
 
 
 def upload(endpoint: str, file: Path, notify: Notify) -> None:
