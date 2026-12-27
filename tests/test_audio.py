@@ -620,6 +620,28 @@ def test_remove_recovers_interrupted_deletion():
     assert not (runtime.root() / "current").exists()
 
 
+def test_remove_refuses_unowned_directories():
+    runtime.root().mkdir(parents=True)
+    folder = runtime.root() / ("runtime-" + "e" * 32)
+    folder.mkdir()
+    (folder / "keep.txt").write_text("keep")
+    runtime.save(runtime.root() / "current", folder.name)
+    with pytest.raises(AudioError, match="указатель"):
+        execute(CONFIG, "remove")
+    assert (folder / "keep.txt").read_text() == "keep"
+    assert (runtime.root() / "current").exists()
+
+    current = _managed_runtime("runtime-" + "f" * 32)
+    runtime.save(runtime.root() / "current", current.name)
+    shutil.rmtree(current)
+    current.with_suffix(runtime.CHECKSUM_SUFFIX).unlink()
+    runtime.save(runtime.root() / "previous", folder.name)
+    with pytest.raises(AudioError, match="указатель"):
+        execute(CONFIG, "remove")
+    assert (folder / "keep.txt").read_text() == "keep"
+    assert (runtime.root() / "previous").exists()
+
+
 def test_managed_inspection_resolves_explicit_path(monkeypatch):
     folder = _managed_runtime("runtime-" + "1" * 32)
     runtime.save(runtime.root() / "current", folder.name)

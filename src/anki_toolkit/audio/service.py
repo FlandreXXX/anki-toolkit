@@ -307,16 +307,17 @@ def _cleanup_previous() -> None:
     if pending:
         if runtime.owned(pending):
             runtime.remove(pending)
+        elif pending.exists():
+            raise AudioError("integrity", "Недействительный указатель установки")
         else:
-            runtime.discard(pending)
+            pending.with_suffix(runtime.CHECKSUM_SUFFIX).unlink(missing_ok=True)
     previous.unlink()
 
 
 def _recover_removal() -> dict[str, Any]:
     folder = runtime.pointer("current")
-    if folder is None or runtime.owned(folder):
+    if folder is None or runtime.owned(folder) or folder.exists():
         raise AudioError("integrity", "Недействительный указатель установки")
-    runtime.discard(folder)
     _cleanup_previous()
     (runtime.root() / "current").unlink()
     return {"removed": True}
