@@ -26,6 +26,9 @@ from .transport import UNREACHABLE, AudioError, Notify, Progress, request
 LOCK_TIMEOUT = 2.0
 PENDING_GRACE = 5.0
 POLL_INTERVAL = 0.25
+LOG_FILE = "engine.log"
+CONTROL_DB = "control.sqlite"
+VOICES_DB = "voices.sqlite"
 ATTEMPT_TIMEOUT = 2.0
 LIVE_TIMEOUT = 5.0
 STOP_GRACE = 10.0
@@ -171,13 +174,33 @@ def _with_log_identity(run: Running) -> Running:
     if run.log_dev is not None and run.log_ino is not None:
         return run
     try:
-        info = (runtime.root() / "engine.log").stat()
+        info = (runtime.root() / LOG_FILE).stat()
     except OSError:
         return run
-    return replace(
-        run,
+    return Running(
+        run.pid,
+        run.created,
+        run.token,
+        run.executable,
+        run.port,
+        run.device,
+        run.threads,
         log_dev=run.log_dev if run.log_dev is not None else info.st_dev,
         log_ino=run.log_ino if run.log_ino is not None else info.st_ino,
+    )
+
+
+def _spawned(run: Running, p: psutil.Process) -> Running:
+    return Running(
+        p.pid,
+        p.create_time(),
+        run.token,
+        run.executable,
+        run.port,
+        run.device,
+        run.threads,
+        run.log_dev,
+        run.log_ino,
     )
 
 
@@ -196,7 +219,7 @@ def _snapshot() -> Running | None:
             fresh = False
         return run if fresh else None
     try:
-        recovered = replace(run, pid=p.pid, created=p.create_time())
+        recovered = _spawned(run, p)
     except psutil.NoSuchProcess:
         return run
     return _with_log_identity(recovered)
@@ -214,7 +237,7 @@ def _owned_state() -> Running | None:
         state().unlink(missing_ok=True)
         return None
     try:
-        run = replace(run, pid=p.pid, created=p.create_time())
+        run = _spawned(run, p)
     except psutil.NoSuchProcess:
         state().unlink(missing_ok=True)
         return None
@@ -226,7 +249,7 @@ def _owned_state() -> Running | None:
 def read(*, persist: bool = True) -> Running | None:
     if not persist:
         return _snapshot()
-    with _lock("control.sqlite"):
+    with _lock(CONTROL_DB):
         return _owned_state()
 
 
@@ -282,43 +305,39 @@ def check_port(port: int) -> None:
 
 
 def _gpu_log_state(run: Running, path: Path, deadline: float) -> Literal["gpu", "cpu", "unknown"]:
+    def matches(info: os.stat_result) -> bool:
+        if run.log_dev is None or run.log_ino is None:
+            return False
+        return info.st_dev == run.log_dev and info.st_ino == run.log_ino
+
+    def scan(stream: Any) -> Literal["gpu", "cpu", "unknown"]:
+        gpu = False
+        cpu = False
+        carry = b""
+        window = max(len(GPU_MARKER), len(CPU_MARKER))
+        while True:
+            _check_deadline(deadline)
+            chunk = stream.read(GPU_LOG_CHUNK)
+            if not chunk:
+                break
+            data = carry + chunk
+            gpu = gpu or GPU_MARKER in data
+            cpu = cpu or CPU_MARKER in data
+            if cpu:
+                return "cpu"
+            carry = data[-window:]
+        return "gpu" if gpu else "unknown"
+
     try:
         info = path.stat()
-    except OSError:
-        return "unknown"
-    if run.log_dev is not None and info.st_dev != run.log_dev:
-        return "unknown"
-    if run.log_ino is not None and info.st_ino != run.log_ino:
-        return "unknown"
-    if run.log_dev is None or run.log_ino is None:
-        return "unknown"
-    gpu = False
-    cpu = False
-    carry = b""
-    window = max(len(GPU_MARKER), len(CPU_MARKER))
-    try:
+        if not matches(info):
+            return "unknown"
         with path.open("rb") as stream:
-            while True:
-                _check_deadline(deadline)
-                chunk = stream.read(GPU_LOG_CHUNK)
-                if not chunk:
-                    break
-                data = carry + chunk
-                if not gpu and GPU_MARKER in data:
-                    gpu = True
-                if not cpu and CPU_MARKER in data:
-                    cpu = True
-                carry = data[-window:]
-                if cpu:
-                    break
+            state = scan(stream)
     except OSError:
         return "unknown"
     _check_deadline(deadline)
-    if cpu:
-        return "cpu"
-    if gpu:
-        return "gpu"
-    return "unknown"
+    return state
 
 
 def ready(
@@ -334,7 +353,7 @@ def ready(
     if run.device == "gpu":
         if not (info["devices"]["cuda"] or info["devices"]["dml"]):
             raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
-        if _gpu_log_state(run, runtime.root() / "engine.log", deadline) != "gpu":
+        if _gpu_log_state(run, runtime.root() / LOG_FILE, deadline) != "gpu":
             raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
     _check_deadline(deadline)
     return info | {
@@ -349,25 +368,18 @@ def ready(
 
 def wait(run: Running, timeout: int | float) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
-    while True:
-        if time.monotonic() >= deadline:
-            raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE)
+    while time.monotonic() < deadline:
         p = run.process()
         if not p:
             raise AudioError("crashed", "Движок завершился. Проверьте engine.log и доступ к сети")
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE) from None
         try:
             return ready(run, p, min(ATTEMPT_TIMEOUT, remaining), deadline=deadline)
         except AudioError as exc:
             if exc.kind not in ("starting", "unavailable"):
                 raise
-            if time.monotonic() >= deadline:
-                raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE) from exc
-        pause = min(POLL_INTERVAL, deadline - time.monotonic())
-        if pause > 0:
-            time.sleep(pause)
+        time.sleep(max(0.0, min(POLL_INTERVAL, deadline - time.monotonic())))
+    raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE)
 
 
 def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
@@ -398,7 +410,7 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
     runtime.save(state(), asdict(run))
     proc = None
     try:
-        with (runtime.root() / "engine.log").open("wb") as log:
+        with (runtime.root() / LOG_FILE).open("wb") as log:
             log_stat = os.fstat(log.fileno())
             proc = subprocess.Popen(
                 [
@@ -528,17 +540,17 @@ def _managed_voice(
 
 
 def _voices(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
-    with _lock("voices.sqlite"):
+    with _lock(VOICES_DB):
         if config.endpoint:
             if action in DANGEROUS_VOICES:
-                with _lock("control.sqlite"):
+                with _lock(CONTROL_DB):
                     run = _owned_state()
                     if _endpoint_is_own(config.endpoint, run):
                         return _run_voice(config, action, value, notify, config.endpoint)
                 return _run_voice(config, action, value, notify, config.endpoint)
             return _run_voice(config, action, value, notify, config.endpoint)
         if action in DANGEROUS_VOICES:
-            with _lock("control.sqlite"):
+            with _lock(CONTROL_DB):
                 return _managed_voice(config, action, value, notify, protected=True)
         return _managed_voice(config, action, value, notify, protected=False)
 
@@ -644,9 +656,7 @@ def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[st
     return _idle(config, run)
 
 
-def _execute_unlocked(
-    config: AudioConfig, action: str, value: str, notify: Notify
-) -> dict[str, Any]:
+def _execute_unlocked(config: AudioConfig, action: str, value: str) -> dict[str, Any]:
     if action == "hub":
         return models.catalog(value)
     if action in ("discover", "verify"):
@@ -729,12 +739,12 @@ def execute(
         if action not in (*CONTROLS, *VOICES, "status", "discover", "verify", "hub"):
             raise AudioError("operation", "Неизвестная операция")
         if action in ("status", "discover", "verify", "hub"):
-            return _execute_unlocked(config, action, value, notify)
+            return _execute_unlocked(config, action, value)
         if config.endpoint and action in CONTROLS:
             raise AudioError("external", "Внешним экземпляром управляет владелец")
         if action in VOICES:
             return _voices(config, action, value, notify)
-        with _lock("control.sqlite"):
+        with _lock(CONTROL_DB):
             return _managed_action(config, action, notify)
     except sqlite3.Error as exc:
         raise AudioError("busy", BUSY_MESSAGE) from exc

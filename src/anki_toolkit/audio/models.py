@@ -27,44 +27,51 @@ def identifier(value: str) -> str:
     return str(UUID(value.rstrip("/")))
 
 
-def catalog(value: str) -> dict[str, Any]:
-    uid = identifier(value)
-    data = request(API + uid, public=True, operation="hub")
+def _compatible_file(file: Any, uid: str) -> bool:
+    if not isinstance(file, dict):
+        return False
+    raw_uuid = file.get("aivm_model_uuid")
+    try:
+        file_uid = identifier(raw_uuid) if isinstance(raw_uuid, str) else None
+    except ValueError:
+        file_uid = None
+    return (
+        file_uid == uid
+        and file.get("model_type") == "AIVMX"
+        and file.get("model_format") == "ONNX"
+        and file.get("model_architecture") in ARCHITECTURES
+    )
+
+
+def _selected_file(data: Any, uid: str) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("model_files"), list):
         raise AudioError("model", "Некорректный ответ каталога AivisHub")
-    selected: dict[str, Any] | None = None
     for file in data["model_files"]:
-        if not isinstance(file, dict):
-            continue
-        raw_uuid = file.get("aivm_model_uuid")
-        try:
-            file_uid = identifier(raw_uuid) if isinstance(raw_uuid, str) else None
-        except ValueError:
-            file_uid = None
-        if (
-            file_uid == uid
-            and file.get("model_type") == "AIVMX"
-            and file.get("model_format") == "ONNX"
-            and file.get("model_architecture") in ARCHITECTURES
-        ):
-            selected = file
-            break
-    if selected is None:
-        raise AudioError("model", "В AivisHub нет совместимого AIVMX")
+        if _compatible_file(file, uid):
+            return file
+    raise AudioError("model", "В AivisHub нет совместимого AIVMX")
+
+
+def _license_fields(selected: dict[str, Any]) -> bool:
+    name = selected.get("name")
+    version = selected.get("version")
+    license_text = selected.get("license_text")
+    nonempty = isinstance(name, str) and bool(name) and isinstance(version, str) and bool(version)
+    return (
+        nonempty
+        and isinstance(selected.get("license_type"), str)
+        and (license_text is None or isinstance(license_text, str))
+    )
+
+
+def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
     name = selected.get("name")
     version = selected.get("version")
     license_type = selected.get("license_type")
     license_text = selected.get("license_text")
     file_size = selected.get("file_size")
     checksum = selected.get("checksum")
-    if (
-        not isinstance(name, str)
-        or not name
-        or not isinstance(version, str)
-        or not version
-        or not isinstance(license_type, str)
-        or (license_text is not None and not isinstance(license_text, str))
-    ):
+    if not _license_fields(selected):
         raise AudioError("model", f"{_METADATA_ERROR}: имя, версия или лицензия")
     if type(file_size) is not int or not 0 < file_size <= MODEL_LIMIT:
         raise AudioError("model", f"{_METADATA_ERROR}: недопустимый размер файла")
@@ -81,6 +88,12 @@ def catalog(value: str) -> dict[str, Any]:
         "uuid": uid,
         "source": HUB + uid,
     }
+
+
+def catalog(value: str) -> dict[str, Any]:
+    uid = identifier(value)
+    data = request(API + uid, public=True, operation="hub")
+    return _metadata(_selected_file(data, uid), uid)
 
 
 @dataclass(frozen=True)

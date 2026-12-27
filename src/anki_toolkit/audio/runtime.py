@@ -129,35 +129,47 @@ def fingerprint(folder: Path) -> str:
     return digest.hexdigest()
 
 
-def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
-    if path is None or not path.is_file() or path.name != RUN or path.is_symlink():
-        raise AudioError("missing", f"Укажите {RUN} или выполните audio install")
-    folder = path.parent
-    resolved = folder.resolve()
+def _engine_manifest(resolved: Path) -> dict[str, str]:
     manifest = json.loads((resolved / "engine_manifest.json").read_text("utf8"))
     if manifest["uuid"] != ENGINE_ID or not compatible(manifest["version"]):
         raise AudioError("incompatible", f"Требуется {ENGINE_REQUIREMENT}")
+    return manifest
+
+
+def _is_managed(resolved: Path) -> bool:
     current = active()
     try:
         previous = pointer("previous")
     except AudioError:
         previous = None
-    managed = (
+    return (
         (current is not None and resolved == current.resolve())
         or (previous is not None and resolved == previous.resolve())
         or owned(resolved)
     )
+
+
+def _verify_fingerprint(resolved: Path) -> None:
+    try:
+        expected = resolved.with_suffix(CHECKSUM_SUFFIX).read_text("ascii")
+    except (OSError, UnicodeError) as exc:
+        raise AudioError(
+            "integrity",
+            "Файлы движка изменены или отпечаток отсутствует. Повторите audio install",
+        ) from exc
+    if fingerprint(resolved) != expected:
+        raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
+
+
+def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
+    if path is None or not path.is_file() or path.name != RUN or path.is_symlink():
+        raise AudioError("missing", f"Укажите {RUN} или выполните audio install")
+    resolved = path.parent.resolve()
+    manifest = _engine_manifest(resolved)
+    managed = _is_managed(resolved)
     if probe:
         if managed:
-            try:
-                expected = resolved.with_suffix(CHECKSUM_SUFFIX).read_text("ascii")
-            except (OSError, UnicodeError) as exc:
-                raise AudioError(
-                    "integrity",
-                    "Файлы движка изменены или отпечаток отсутствует. Повторите audio install",
-                ) from exc
-            if fingerprint(resolved) != expected:
-                raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
+            _verify_fingerprint(resolved)
         result = subprocess.run(
             ["run", "--help"],
             executable=resolved / RUN,

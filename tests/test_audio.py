@@ -1658,7 +1658,8 @@ def test_transport_errors_have_russian_primary_and_bounded_server_detail(lab):
     with pytest.raises(AudioError) as error:
         transport.request(base + "/control", operation="update")
     detail = str(error.value).partition("Сведения сервера: ")[2]
-    assert "\x00" not in detail and "\n" not in detail
+    assert "\x00" not in detail
+    assert "\n" not in detail
     assert "bad message" in detail
 
 

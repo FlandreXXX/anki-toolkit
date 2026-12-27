@@ -41,6 +41,14 @@ LIMIT_ERROR = "Превышено ограничение объёма или в�
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
 UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
+_CONNECT_PENDING = frozenset(
+    {
+        errno.EINPROGRESS,
+        errno.EWOULDBLOCK,
+        errno.EALREADY,
+        getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK),
+    }
+)
 _ACTION_LABELS = {
     "add": "установку модели",
     "install": "установку модели",
@@ -150,6 +158,39 @@ class _TimedTLS(_TimedMixin, ssl.SSLSocket):
     pass
 
 
+def _wait_connected(sock: _TimedSocket, state: _DeadlineState) -> None:
+    while True:
+        remaining = state.remaining()
+        _, writable, failed = select.select(
+            [], [sock], [sock], min(remaining, SOCKET_POLL_INTERVAL)
+        )
+        if not (writable or failed):
+            continue
+        error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        if error:
+            raise OSError(error, "Не удалось подключиться")
+        return
+
+
+def _connect_one(
+    family: int, socktype: int, proto: int, address: Any, state: _DeadlineState
+) -> _TimedSocket:
+    sock = _TimedSocket(family, socktype, proto)
+    sock._deadline_state = state
+    try:
+        sock.setblocking(False)
+        result = sock.connect_ex(address)
+        if result != 0:
+            if result not in _CONNECT_PENDING:
+                raise OSError(result, "Не удалось подключиться")
+            _wait_connected(sock, state)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
 def _connect_socket(host: str, port: int, state: _DeadlineState) -> _TimedSocket:
     try:
         addresses = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
@@ -158,38 +199,10 @@ def _connect_socket(host: str, port: int, state: _DeadlineState) -> _TimedSocket
     last_error: OSError | None = None
     for family, socktype, proto, _, address in addresses:
         state.remaining()
-        sock = _TimedSocket(family, socktype, proto)
-        sock._deadline_state = state
         try:
-            sock.setblocking(False)
-            result = sock.connect_ex(address)
-            pending = {
-                errno.EINPROGRESS,
-                errno.EWOULDBLOCK,
-                errno.EALREADY,
-                getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK),
-            }
-            if result != 0 and result not in pending:
-                raise OSError(result, "Не удалось подключиться")
-            if result != 0:
-                while True:
-                    remaining = state.remaining()
-                    _, writable, failed = select.select(
-                        [], [sock], [sock], min(remaining, SOCKET_POLL_INTERVAL)
-                    )
-                    if writable or failed:
-                        error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                        if error:
-                            raise OSError(error, "Не удалось подключиться")
-                        break
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            return sock
-        except _Deadline:
-            sock.close()
-            raise
+            return _connect_one(family, socktype, proto, address, state)
         except OSError as exc:
             last_error = exc
-            sock.close()
     raise OSError(last_error.errno if last_error else None, UNREACHABLE) from last_error
 
 
@@ -370,50 +383,69 @@ def _sanitize_detail(raw: bytes) -> str:
     return text[:DETAIL_LIMIT].strip()
 
 
-def _primary_http_message(code: int, operation: str, public: bool) -> str:
-    if public:
-        if operation == "hub":
-            if code == 404:
-                return "AivisHub не нашёл модель (HTTP 404)"
-            return f"AivisHub не смог выдать сведения о модели (HTTP {code})"
-        if operation == "release":
-            return f"GitHub Releases недоступен (HTTP {code})"
-        if operation == "download":
-            if code == 404:
-                return "Сервер загрузки не нашёл файл (HTTP 404)"
-            if code in (401, 403):
-                return f"Сервер загрузки запретил доступ (HTTP {code})"
-            if code >= 500:
-                return f"Сервер загрузки временно недоступен (HTTP {code})"
-            return f"Сервер загрузки отклонил запрос (HTTP {code})"
-        return f"Внешний сервис вернул ошибку HTTP {code}"
+def _download_http_message(code: int) -> str:
+    if code == 404:
+        return "Сервер загрузки не нашёл файл (HTTP 404)"
+    if code in (401, 403):
+        return f"Сервер загрузки запретил доступ (HTTP {code})"
+    if code >= 500:
+        return f"Сервер загрузки временно недоступен (HTTP {code})"
+    return f"Сервер загрузки отклонил запрос (HTTP {code})"
+
+
+def _public_http_message(code: int, operation: str) -> str:
+    if operation == "hub":
+        if code == 404:
+            return "AivisHub не нашёл модель (HTTP 404)"
+        return f"AivisHub не смог выдать сведения о модели (HTTP {code})"
+    if operation == "release":
+        return f"GitHub Releases недоступен (HTTP {code})"
+    if operation == "download":
+        return _download_http_message(code)
+    return f"Внешний сервис вернул ошибку HTTP {code}"
+
+
+def _api_not_found(operation: str, label: str) -> str:
+    model_operations = ("add", "install", "update", "delete", "load", "unload", "info", "check")
+    if operation in model_operations:
+        return (
+            f"Движок не нашёл модель (HTTP 404) при операции «{label}». "
+            "Проверьте UUID и установленные модели"
+        )
+    return f"Движок не нашёл запрошенный ресурс API (HTTP 404) при операции «{label}»"
+
+
+def _api_unprocessable(operation: str, label: str) -> str:
+    hints = {
+        "add": "Проверьте формат AIVMX, архитектуру и версию манифеста",
+        "install": "Проверьте формат AIVMX, архитектуру и версию манифеста",
+        "update": "Возможно, новая версия недоступна или несовместима",
+        "delete": "Возможно, модель обязательна или защищена от удаления",
+        "load": "Проверьте файл модели и доступную память",
+        "unload": "Проверьте состояние модели в движке",
+    }
+    hint = hints.get(operation)
+    base = f"Движок отклонил {label} (HTTP 422)"
+    return f"{base}. {hint}" if hint else base
+
+
+def _api_denied(code: int, operation: str, label: str) -> str:
+    if operation == "delete":
+        return (
+            f"Движок запретил удаление модели (HTTP {code}). "
+            "Возможно, она обязательна или это последняя установленная модель"
+        )
+    return f"Движок отклонил {label} (HTTP {code}). Проверьте ограничения API и права доступа"
+
+
+def _api_http_message(code: int, operation: str) -> str:
     label = _ACTION_LABELS.get(operation, "запрос API")
     if code == 404:
-        if operation in ("add", "install", "update", "delete", "load", "unload", "info", "check"):
-            return (
-                f"Движок не нашёл модель (HTTP 404) при операции «{label}». "
-                "Проверьте UUID и установленные модели"
-            )
-        return f"Движок не нашёл запрошенный ресурс API (HTTP 404) при операции «{label}»"
+        return _api_not_found(operation, label)
     if code == 422:
-        hints = {
-            "add": "Проверьте формат AIVMX, архитектуру и версию манифеста",
-            "install": "Проверьте формат AIVMX, архитектуру и версию манифеста",
-            "update": "Возможно, новая версия недоступна или несовместима",
-            "delete": "Возможно, модель обязательна или защищена от удаления",
-            "load": "Проверьте файл модели и доступную память",
-            "unload": "Проверьте состояние модели в движке",
-        }
-        hint = hints.get(operation)
-        base = f"Движок отклонил {label} (HTTP 422)"
-        return f"{base}. {hint}" if hint else base
+        return _api_unprocessable(operation, label)
     if code in (400, 403, 409):
-        if operation == "delete":
-            return (
-                f"Движок запретил удаление модели (HTTP {code}). "
-                "Возможно, она обязательна или это последняя установленная модель"
-            )
-        return f"Движок отклонил {label} (HTTP {code}). Проверьте ограничения API и права доступа"
+        return _api_denied(code, operation, label)
     if code == 401:
         return f"Движок требует авторизацию для операции «{label}» (HTTP 401)"
     if code >= 500:
@@ -422,6 +454,12 @@ def _primary_http_message(code: int, operation: str, public: bool) -> str:
             "Повторите позже и проверьте engine.log"
         )
     return f"Движок вернул ошибку HTTP {code} при операции «{label}»"
+
+
+def _primary_http_message(code: int, operation: str, public: bool) -> str:
+    if public:
+        return _public_http_message(code, operation)
+    return _api_http_message(code, operation)
 
 
 def _http_message(code: int, operation: str, public: bool, detail: str) -> str:
@@ -449,7 +487,7 @@ def _open(request: Request, timeout: float, public: bool, deadline: float | None
             if exc.fp is not None:
                 try:
                     raw = exc.read(ERROR_BODY_LIMIT)
-                except (OSError, HTTPException, _Deadline):
+                except (OSError, HTTPException):
                     raw = b""
             if time.monotonic() >= state.value:
                 raise AudioError("unavailable", UNREACHABLE) from exc
@@ -499,6 +537,67 @@ def request(
     return data
 
 
+def _download_open(req: Request, deadline: float) -> Any:
+    try:
+        return _open(req, DOWNLOAD_BUDGET, True, deadline)
+    except AudioError as exc:
+        if exc.kind == "unavailable" and time.monotonic() >= deadline:
+            raise _limit() from exc
+        raise
+
+
+def _download_total(response: Any, size: int | None, limit: int) -> int | None:
+    length = response.headers.get("Content-Length")
+    if length is not None:
+        if not length.isdigit():
+            raise AudioError("truncated", "Некорректный размер загрузки")
+        total = int(length)
+    else:
+        total = size
+    if total is not None and not 0 < total <= limit:
+        raise AudioError("size", "Недопустимый размер загрузки")
+    return total
+
+
+def _read_download(
+    response: Any,
+    out: Any,
+    total: int | None,
+    notify: Notify,
+    deadline: float,
+    limit: int,
+    actual: Any,
+) -> int:
+    count = 0
+    while chunk := _read_chunk(response, deadline):
+        count += len(chunk)
+        if count > limit:
+            raise _limit()
+        if time.monotonic() >= deadline:
+            raise _limit()
+        actual.update(chunk)
+        out.write(chunk)
+        notify(Progress("Загрузка", count, total))
+    return count
+
+
+def _confirm_download(
+    count: int,
+    size: int | None,
+    total: int | None,
+    digest: str | None,
+    actual: Any,
+) -> None:
+    if not count:
+        raise AudioError("truncated", "Файл загружен не полностью")
+    if size is not None and size != count:
+        raise AudioError("truncated", "Файл загружен не полностью")
+    if total is not None and total != count:
+        raise AudioError("truncated", "Файл загружен не полностью")
+    if digest is not None and digest.lower() != actual.hexdigest():
+        raise AudioError("checksum", "Не совпадает SHA-256")
+
+
 def download(
     url: str,
     target: Path,
@@ -516,43 +615,20 @@ def download(
     if digest is not None and (not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest)):
         raise AudioError("checksum", "Некорректная контрольная сумма SHA-256")
     actual = hashlib.sha256()
-    count = 0
     deadline = time.monotonic() + DOWNLOAD_BUDGET
     created = False
     req_any = cast(Any, Request(url))
     req_any.operation = "download"
     req = cast(Request, req_any)
     try:
-        try:
-            response = _open(req, DOWNLOAD_BUDGET, True, deadline)
-        except AudioError as exc:
-            if exc.kind == "unavailable" and time.monotonic() >= deadline:
-                raise _limit() from exc
-            raise
+        response = _download_open(req, deadline)
         with response, target.open("xb") as out:
             created = True
-            length = response.headers.get("Content-Length")
-            if length is not None:
-                if not length.isdigit():
-                    raise AudioError("truncated", "Некорректный размер загрузки")
-                total = int(length)
-            else:
-                total = size
-            if total is not None and not 0 < total <= limit:
-                raise AudioError("size", "Недопустимый размер загрузки")
-            while chunk := _read_chunk(response, deadline):
-                count += len(chunk)
-                if count > limit or time.monotonic() >= deadline:
-                    raise _limit()
-                actual.update(chunk)
-                out.write(chunk)
-                notify(Progress("Загрузка", count, total))
+            total = _download_total(response, size, limit)
+            count = _read_download(response, out, total, notify, deadline, limit, actual)
         if time.monotonic() >= deadline:
             raise _limit()
-        if not count or any(n is not None and n != count for n in (size, total)):
-            raise AudioError("truncated", "Файл загружен не полностью")
-        if digest is not None and digest.lower() != actual.hexdigest():
-            raise AudioError("checksum", "Не совпадает SHA-256")
+        _confirm_download(count, size, total, digest, actual)
     except BaseException:
         if created:
             target.unlink(missing_ok=True)
@@ -606,7 +682,7 @@ def _read_api(response: Any, deadline: float) -> bytes:
         _set_timeout(response, remaining)
         try:
             chunk = response.read1(CHUNK)
-        except (OSError, HTTPException, _Deadline) as exc:
+        except (OSError, HTTPException) as exc:
             raise AudioError("unavailable", UNREACHABLE) from exc
         if not chunk:
             if time.monotonic() >= deadline:
