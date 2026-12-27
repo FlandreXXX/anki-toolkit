@@ -470,6 +470,10 @@ def test_redirect_respects_deadline(monkeypatch):
     assert request.timeout == pytest.approx(6.0)
     assert redirected is not None
     assert redirected.full_url == "https://example.org/new"
+    request.timeout = 4.0
+    monkeypatch.setattr(transport.time, "monotonic", lambda: 1.0)
+    handler.redirect_request(request, Mock(), 302, "", Mock(), "https://example.org/next")
+    assert request.timeout == pytest.approx(4.0)
     monkeypatch.setattr(transport.time, "monotonic", lambda: 11.0)
     with pytest.raises(AudioError) as error:
         handler.redirect_request(request, Mock(), 302, "", Mock(), "https://example.org/new")

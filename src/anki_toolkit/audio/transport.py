@@ -49,7 +49,8 @@ class _Redirect(HTTPRedirectHandler):
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 raise AudioError("unavailable", UNREACHABLE)
-            req.timeout = remaining
+            current = req.timeout
+            req.timeout = remaining if current is None else min(current, remaining)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
