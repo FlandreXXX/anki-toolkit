@@ -106,6 +106,7 @@ SCENARIOS = {
     "about": "О дополнении",
     **ISOLATED_SCENARIOS,
 }
+REPORT_SCENARIOS = {"report-viewer": "Обозреватель отчёта"}
 BROWSER_SCENARIOS = {"progress": "Загрузка словаря с известным объёмом"}
 NATIVE_SCENARIOS = {
     "card-front": "Лицевая сторона исходной карточки",

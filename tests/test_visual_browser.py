@@ -2829,3 +2829,85 @@ def test_frequency_only_entry_create_edit_and_list(
     expect(reading.locator('span[lang="ja"]')).to_have_text("ねこ")
     expect(reading.locator('span[lang="ja"] .text-meta')).to_have_count(0)
     expect(reading.locator(".text-meta")).to_have_text("Акцент не задан")
+
+
+def test_offline_visual_report(
+    browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from zipfile import ZipFile
+
+    from tests.e2e import visual_report
+    from tests.test_visual_report import NEW, OLD, capture, report
+
+    monkeypatch.setattr(visual_report, "LOCAL", tmp_path)
+    monkeypatch.setattr(visual_report, "revision", lambda ref: dict(head=ref, version="1.0"))
+    first = capture(tmp_path, OLD)
+    last = capture(tmp_path, NEW, pixel=3)
+    args = []
+    for index in range(275):
+        args.extend(["--before", f"Снимок {index}={first}", "--after", f"Снимок {index}={last}"])
+    folder = report(
+        tmp_path,
+        *args,
+        "--after",
+        capture(tmp_path, NEW, "words"),
+        "--added",
+        "words",
+        "--before",
+        capture(tmp_path, OLD, "analysis"),
+    )
+    unpacked = tmp_path / "Новая папка 日本"
+    with ZipFile(visual_report.archive(folder)) as archive:
+        archive.extractall(unpacked)
+    with browser.new_context(offline=True, viewport={"width": 1280, "height": 800}) as context:
+        page = context.new_page()
+        errors = []
+        requests = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: requests.append(request.url))
+        page.goto((unpacked / "index.html").as_uri())
+        expect(page.locator("#list button")).to_have_count(277)
+        expect(page.locator("#stage img")).to_have_count(2)
+        assert len([url for url in requests if url.endswith(".png")]) == 2
+        page.locator("#in").click()
+        stage = page.locator("#stage")
+        stage.hover()
+        page.mouse.down()
+        page.mouse.move(600, 450)
+        page.mouse.up()
+        transforms = stage.locator("img").evaluate_all("imgs => imgs.map(i=>i.style.transform)")
+        assert transforms[0] == transforms[1] and "scale(1.25)" in transforms[0]
+        assert "translate(0px, 0px)" not in transforms[0]
+        page.get_by_text("Граница", exact=True).first.click()
+        page.locator("#amount").press("ArrowRight")
+        expect(page.locator("#mask")).to_have_css("clip-path", "inset(0px 0px 0px 51%)")
+        page.get_by_text("Наложение", exact=True).click()
+        expect(page.locator("#mask")).to_have_css("opacity", "0.51")
+        for mode, part in (("После", "after/"), ("До", "before/"), ("Различия", "diff.png")):
+            page.locator("#modes").get_by_text(mode, exact=True).click()
+            expect(stage.locator("img")).to_have_attribute("src", re.compile(part))
+        page.locator("#full").click()
+        expect(page.locator("#review:fullscreen")).to_have_count(1)
+        page.locator("#full").click()
+        expect(page.locator("#review:fullscreen")).to_have_count(0)
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#title")).to_contain_text("Снимок 1")
+        for field in ("Все языки", "Все темы", "Все окна", "Все среды", "Все разделы"):
+            page.get_by_label(field).select_option(index=1)
+        page.locator("#search").fill("Снимок 274")
+        expect(page.locator("#list button")).to_have_count(1)
+        page.locator("#reset").click()
+        page.get_by_label("Все статусы").select_option("added")
+        expect(stage.locator("img")).to_have_count(1)
+        expect(page.locator("#links a")).to_have_attribute("href", re.compile("after/"))
+        with context.expect_page() as opened:
+            page.locator("#links a").click()
+        expect(opened.value.locator("img")).to_have_js_property("naturalWidth", 10)
+        page.get_by_label("Все статусы").select_option("missing")
+        expect(page.locator("#reason")).to_be_visible()
+        expect(page.locator("#modes button").last).to_be_disabled()
+        page.set_viewport_size({"width": 680, "height": 540})
+        page.locator("#toggle").click()
+        expect(page.locator("#search")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors and all(url.startswith("file:") for url in requests)

@@ -35,7 +35,7 @@ Permanent skills live in `.agents/skills/`, permanent agent context in `.codex/c
 
 - `prompt/` — the owner's prompts; `pr/<name>/` — a meaningful directory of the task/PR, not a PR number, SHA, session or iteration. In it, `meta/body.md` is the single canonical PR description, `scripts/` holds helpers, `coderabbit/` holds review iterations, `reports/` holds plans, reports, evidence and images; `worktrees/` is a nominal category for future permitted isolated Git operations.
 - A continuation uses the previous directory; several independent tasks in one PR use its branch, directory and a single `meta/body.md`. The search and usage order is in [`pr-lifecycle.md`](../../.agents/skills/git-workflow/references/pr-lifecycle.md), § 2.
-- Create only the needed categories; do not introduce mandatory manifests, action logs, generators or state formats. A local task without Git may also use this area.
+- Create only the needed categories; except for the final export owned by [visual-reporting](../../.agents/skills/visual-reporting/SKILL.md), do not introduce mandatory manifests, action logs, generators or state formats. A local task without Git may also use this area.
 - `.codex/local/` is ignored by Git; `AGENTS.md`, `.agents/` and `.codex/context/` are tracked. Do not place secrets, third-party materials or permanent product and test logic in the local area.
 
 ## Find the owner before changing

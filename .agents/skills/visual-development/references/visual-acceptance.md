@@ -99,7 +99,7 @@ conditions, what problems were found and how the fix was confirmed. A folder of
 PNGs without the conditions and without the findings is not evidence of
 acceptance.
 
-Use the existing structure. Do not introduce mandatory manifests, action logs,
+Use the existing structure. The final report and manifest belong to [visual-reporting](../../visual-reporting/SKILL.md), including when acceptance remains open. During iterations do not introduce mandatory manifests, action logs,
 generators or state formats; do not build a new reporting pipeline for the loop.
 
 This area is local and is not published with the repository. The durable record

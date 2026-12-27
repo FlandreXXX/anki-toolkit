@@ -40,6 +40,7 @@ def compare(
     after_path: Path,
     output: Path,
     *,
+    save_copies: bool = True,
     snapshots: tuple[bytes, bytes] | None = None,
 ) -> dict[str, object]:
     inputs = (before_path, after_path)
@@ -66,8 +67,9 @@ def compare(
     total = before.width * before.height
     changed = total - histogram[0]
     output.mkdir(parents=True, exist_ok=True)
-    before.save(output / "before.png")
-    after.save(output / "after.png")
+    if save_copies:
+        before.save(output / "before.png")
+        after.save(output / "after.png")
     difference.save(output / "diff.png")
     side = Image.new("RGB", (before.width * 2, before.height))
     side.paste(before, (0, 0))
