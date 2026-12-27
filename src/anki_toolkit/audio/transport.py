@@ -64,6 +64,9 @@ _ACTION_LABELS = {
     "info": "получение сведений о модели",
     "check": "проверку обновления модели",
     "probe": "проверку API",
+    "audio_query": "анализ текста",
+    "accent_phrases": "разбор акцента",
+    "synthesis": "синтез речи",
     "api": "запрос API",
 }
 
@@ -525,7 +528,8 @@ def request(
     *,
     timeout: float = 10,
     public: bool = False,
-    body: Iterator[bytes] | None = None,
+    body: Iterator[bytes] | bytes | None = None,
+    binary: bool = False,
     headers: dict[str, str] | None = None,
     operation: str = "api",
 ) -> Any:
@@ -546,6 +550,8 @@ def request(
             close()
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
+    if binary:
+        return raw
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError) as exc:

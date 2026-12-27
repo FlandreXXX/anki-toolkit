@@ -194,7 +194,8 @@ def build_parser() -> argparse.ArgumentParser:
         edit.set_defaults(data_dir=None)
     _add_common_options(commands.add_parser("doctor", help="проверить локальное окружение"))
     audio.add_commands(
-        commands.add_parser("audio", help="движок и голосовые модели"), _add_common_options
+        commands.add_parser("audio", help="движок, голоса, синтез и обработка аудио"),
+        _add_common_options,
     )
     dictionary.add_commands(
         commands.add_parser("dictionary", help="работа с локальными словарями"),
@@ -414,7 +415,7 @@ def _run(args: argparse.Namespace) -> int:
         return result
     config = result
     if args.command == "audio":
-        return audio.run(args, config.audio)
+        return audio.run(args, config)
     if args.command == "dictionary":
         return _run_dictionary(args, config, as_json=as_json)
 

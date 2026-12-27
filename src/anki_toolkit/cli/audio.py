@@ -6,7 +6,9 @@ import sys
 from collections.abc import Callable
 
 from anki_toolkit.audio.transport import AudioError, Progress
-from anki_toolkit.core.config import AudioConfig
+from anki_toolkit.core.config import Config
+
+from . import speech
 
 
 def add_commands(
@@ -14,6 +16,7 @@ def add_commands(
 ) -> None:
     commands = parser.add_subparsers(dest="action", required=True)
     for name, description in {
+        **speech.COMMANDS,
         "discover": "найти движок",
         "verify": "проверить установку и зависимости",
         "install": "установить официальный движок",
@@ -37,6 +40,9 @@ def add_commands(
     }.items():
         command = commands.add_parser(name, help=description)
         common(command)
+        if name in speech.COMMANDS:
+            speech.options(command, name)
+            continue
         if name in ("info", "hub", "add", "check", "update", "delete", "load", "unload"):
             command.add_argument("value", metavar="SOURCE" if name == "add" else "UUID")
         for key in ("endpoint", "executable", "port", "threads", "device", "timeout"):
@@ -56,13 +62,21 @@ def progress(event: Progress) -> None:
     print(event.stage + suffix, file=sys.stderr)
 
 
-def run(args: argparse.Namespace, config: AudioConfig) -> int:
+def run(args: argparse.Namespace, config: Config) -> int:
     from anki_toolkit.audio.service import execute
 
     try:
-        result = execute(config, args.action, getattr(args, "value", ""), notify=progress)
-    except (AudioError, KeyboardInterrupt) as exc:
-        kind = exc.kind if isinstance(exc, AudioError) else "cancelled"
+        if args.action in speech.COMMANDS:
+            result = speech.run(args, config)
+        else:
+            result = execute(config.audio, args.action, getattr(args, "value", ""), notify=progress)
+    except (AudioError, KeyboardInterrupt, ValueError, OSError) as exc:
+        if isinstance(exc, AudioError):
+            kind = exc.kind
+        elif isinstance(exc, KeyboardInterrupt):
+            kind = "cancelled"
+        else:
+            kind = "file" if isinstance(exc, OSError) else "input"
         result = {"error": {"kind": kind, "message": str(exc) or "Операция прервана"}}
         print(
             json.dumps(result, ensure_ascii=args.json), file=sys.stdout if args.json else sys.stderr

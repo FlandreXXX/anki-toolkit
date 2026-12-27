@@ -1,16 +1,14 @@
 """Явная проверка уже запущенного тестового движка и выбранной модели."""
 
-import io
-import json
 import os
-import wave
-from urllib.parse import urlencode
-from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
+from anki_toolkit.audio.dsp import pcm
 from anki_toolkit.audio.service import execute
+from anki_toolkit.audio.speech import analyze, prepare, synthesize
 from anki_toolkit.core.config import Config
+from anki_toolkit.core.speech import Profile
 
 
 @pytest.mark.skipif(
@@ -18,27 +16,26 @@ from anki_toolkit.core.config import Config
 )
 def test_live_japanese_wave():
     endpoint = os.environ["ANKI_TOOLKIT_LIVE_ENDPOINT"]
-    config = Config.from_mapping({"audio": {"endpoint": endpoint}}).audio
-    model = execute(config, "info", os.environ["ANKI_TOOLKIT_LIVE_MODEL"])
-    speaker = model["speakers"][0]["styles"][0]["id"]
-    opener = build_opener(ProxyHandler({}))
-    query = urlencode({"text": "こんにちは", "speaker": speaker})
-    with opener.open(
-        Request(endpoint + "/audio_query?" + query, method="POST"), timeout=120
-    ) as response:
-        data = response.read()
-        assert json.loads(data)["accent_phrases"]
-    req = Request(
-        f"{endpoint}/synthesis?speaker={speaker}", data, {"Content-Type": "application/json"}
+    config = Config.from_mapping({"audio": {"endpoint": endpoint}})
+    model = execute(config.audio, "info", os.environ["ANKI_TOOLKIT_LIVE_MODEL"])
+    style = next(
+        style
+        for speaker in model["speakers"]
+        for style in speaker["styles"]
+        if style["type"] == "talk"
     )
-    with (
-        opener.open(req, timeout=120) as response,
-        wave.open(io.BytesIO(response.read()), "rb") as wav,
+    profile = Profile(model=model["uuid"], style_id=style["id"])
+    for value, accent, position in (
+        ("あめ{雨}", 1, 1),
+        ("あめ{飴}", 0, 2),
+        ("あめ{雨}", 2, 2),
+        ("きゃくせき{客席}", 2, 2),
+        ("コーヒー{珈琲}", 3, 3),
     ):
-        frames = wav.getnframes()
-        samples = wav.readframes(frames)
-        assert frames > 0
-        assert wav.getframerate() > 0
-        assert len(samples) == frames * wav.getnchannels() * wav.getsampwidth()
-        assert any(samples)
-        print(model["name"], model["version"], speaker, wav.getparams(), len(samples))
+        plan = prepare(config, analyze(config, value, accent=accent), profile)
+        assert plan.query["accent_phrases"][0]["accent"] == position
+        rate, channels, samples = pcm(synthesize(plan))
+        assert (rate, channels) == (44100, 1) and samples
+        print(
+            model["name"], model["version"], style["id"], plan.pronunciation.notation, len(samples)
+        )

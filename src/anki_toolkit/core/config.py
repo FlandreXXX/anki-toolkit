@@ -25,6 +25,7 @@ from anki_toolkit.core.errors import (
     ConfigValueError,
     Message,
 )
+from anki_toolkit.core.speech import Profile
 
 SCHEMA_VERSION: int = 1
 FREQUENCY_RULES = "frequency.rules"
@@ -70,6 +71,9 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
                 "device": "cpu",
                 "threads": 0,
                 "timeout": 180,
+                "profiles": None,
+                "word_profile": None,
+                "sentence_profile": None,
             }
         ),
         "appearance": MappingProxyType({"theme": "inherit"}),
@@ -238,6 +242,34 @@ class AudioConfig:
     device: str
     threads: int
     timeout: int
+    profiles: dict[str, Profile] | None = None
+    word_profile: str | None = None
+    sentence_profile: str | None = None
+
+    def to_mapping(self) -> dict[str, Any]:
+        data = asdict(self)
+        for profile in (data["profiles"] or {}).values():
+            profile["eq"] = list(profile["eq"])
+        return data
+
+    def profile(self, mode: str, name: str | None = None) -> Profile:
+        if mode not in ("word", "sentence"):
+            raise ValueError("Укажите режим word или sentence")
+        if name is None:
+            name = self.word_profile if mode == "word" else self.sentence_profile
+        if name is None:
+            return Profile()
+        if not isinstance(name, str) or name not in (self.profiles or {}):
+            raise ValueError("Нет такого профиля озвучивания")
+        return (self.profiles or {})[name]
+
+
+def _profiles(raw: Any) -> dict[str, Profile] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not all(isinstance(k, str) and k.strip() for k in raw):
+        raise ValueError("Ожидается объект с непустыми именами профилей")
+    return {name: Profile().updated(values) for name, values in raw.items()}
 
 
 def _audio(data: Mapping[str, Any]) -> AudioConfig:
@@ -251,7 +283,15 @@ def _audio(data: Mapping[str, Any]) -> AudioConfig:
         raise ConfigValueError("ожидается cpu или gpu", parameter="audio.device")
     endpoint = _endpoint(data["endpoint"])
     _data_dir(data["executable"], "audio.executable")
-    return AudioConfig(**({**data, "endpoint": endpoint}))
+    try:
+        result = AudioConfig(
+            **{**data, "endpoint": endpoint, "profiles": _profiles(data["profiles"])}
+        )
+        result.profile("word")
+        result.profile("sentence")
+        return result
+    except ValueError as exc:
+        raise ConfigValueError(str(exc), parameter="audio.profiles") from exc
 
 
 def _endpoint(value: Any) -> str | None:
@@ -382,7 +422,7 @@ class Config:
                 "padding": self.display.padding,
                 "font_scale": self.display.font_scale,
             },
-            "audio": asdict(self.audio),
+            "audio": self.audio.to_mapping(),
             "appearance": {"theme": self.appearance.theme},
             "frequency": {
                 "rules": [r.to_mapping() for r in self.frequency.rules],

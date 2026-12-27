@@ -1,0 +1,242 @@
+"""Обработка коротких записей. Измерительные ветви не меняют выходной сигнал."""
+
+import io
+import json
+import math
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import wave
+from array import array
+from dataclasses import dataclass
+from pathlib import Path
+
+from anki_toolkit.core.speech import Profile
+
+from .transport import AudioError
+
+
+@dataclass(frozen=True)
+class Track:
+    format: str
+    rate: int
+    channels: int
+    seconds: float
+    lufs: float
+    peak_dbtp: float
+    envelope: list[tuple[float, float]]
+
+
+@dataclass(frozen=True)
+class Processing:
+    source: Track
+    output: Track
+    profile: Profile
+    gain_db: float
+    deviation_lu: float | None
+    attempts: int
+
+
+def pcm(data: bytes) -> tuple[int, int, bytes]:
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            rate, channels, count = wav.getframerate(), wav.getnchannels(), wav.getnframes()
+            if (
+                wav.getsampwidth() != 2
+                or channels not in (1, 2)
+                or not 8000 <= rate <= 96000
+                or count > rate * 120
+            ):
+                raise ValueError
+            samples = wav.readframes(count)
+            if len(samples) != 2 * count * channels or not any(samples):
+                raise ValueError
+            return rate, channels, samples
+    except (wave.Error, EOFError, ValueError) as exc:
+        raise AudioError(
+            "wav", "Нужен целый непустой WAV PCM16 до 120 с, 8–96 кГц, mono/stereo"
+        ) from exc
+
+
+def _track(
+    fmt: str, rate: int, channels: int, raw: bytes, levels: tuple[float, float], bins: int
+) -> Track:
+    if type(bins) is not int or not 0 <= bins <= 4096:
+        raise AudioError("input", "Число интервалов должно быть от 0 до 4096")
+    samples = array("h" if fmt == "wav-source" else "f")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    frames = len(samples) // channels
+    if not frames or len(samples) % channels:
+        raise AudioError("signal", "Пустая или неполная дорожка")
+    scale = 32768 if samples.typecode == "h" else 1
+    bins = min(frames, bins)
+    envelope = []
+    for i in range(bins):
+        block = samples[i * frames // bins * channels : (i + 1) * frames // bins * channels]
+        envelope.append((min(block) / scale, max(block) / scale))
+    return Track(fmt.removesuffix("-source"), rate, channels, frames / rate, *levels, envelope)
+
+
+def _filters(p: Profile) -> str:
+    layout = "mono" if p.channels == 1 else "stereo"
+    chain = [f"aformat=sample_fmts=fltp:sample_rates={p.rate}:channel_layouts={layout}"]
+    chain.extend(f"equalizer=f={b.hz}:t=q:w={b.q}:g={b.db}" for b in p.eq)
+    if c := p.compressor:
+        chain.append(
+            f"acompressor=threshold={c.threshold}:ratio={c.ratio}:attack={c.attack_ms}"
+            f":release={c.release_ms}:knee={c.knee}:makeup={c.makeup}:detection=rms"
+        )
+    return ",".join(chain)
+
+
+def _meter(label: str) -> str:
+    return (
+        f"[{label}]aresample=192000,apad=whole_dur=0.5,loudnorm@{label}=print_format=json,anullsink"
+    )
+
+
+def _levels(log: str, label: str) -> tuple[float, float]:
+    match = re.search(rf"\[loudnorm@{label} @ [^\]]+\]\s*(\{{[^{{}}]+\}})", log)
+    if not match:
+        raise AudioError("measurement", "FFmpeg не вернул измерение loudnorm")
+    result = json.loads(match[1])
+    loudness, peak = float(result["input_i"]), float(result["input_tp"])
+    if not math.isfinite(loudness) or not math.isfinite(peak):
+        raise AudioError("signal", "Тишина или сигнал ниже порога измерения LUFS")
+    return loudness, peak
+
+
+class Processor:
+    def __init__(self, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe"):
+        self.ffmpeg = ffmpeg
+        self.ffprobe = ffprobe
+
+    @staticmethod
+    def _run(tool: str, args: list[str], data: bytes = b"") -> tuple[bytes, str]:
+        exe = shutil.which(tool)
+        if not exe:
+            raise AudioError("tool", f"Не найден инструмент {tool}")
+        try:
+            run = subprocess.run(
+                [exe, *args], input=data, capture_output=True, timeout=90, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
+        log = run.stderr.decode("utf8", "replace")
+        if run.returncode:
+            raise AudioError("processing", f"{tool}: проверьте фильтры, кодек и файл. {log[-750:]}")
+        return run.stdout, log
+
+    def _decode(self, args: list[str], graph: str, data: bytes = b"") -> tuple[bytes, str]:
+        return self._run(
+            self.ffmpeg,
+            [
+                "-hide_banner",
+                "-nostats",
+                "-xerror",
+                *args,
+                "-filter_complex",
+                graph,
+                "-map",
+                "[out]",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            data,
+        )
+
+    def measure(self, path: Path, bins: int = 128) -> Track:
+        info, _ = self._run(
+            self.ffprobe,
+            [
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                "wav,mp3",
+                "-show_entries",
+                "stream=codec_name,sample_rate,channels",
+                "-select_streams",
+                "a:0",
+                "-of",
+                "json",
+                str(path.absolute()),
+            ],
+        )
+        streams = json.loads(info)["streams"]
+        if not streams or streams[0]["codec_name"] not in ("mp3", "pcm_s16le"):
+            raise AudioError("format", "Нужен MP3 или PCM16 WAV")
+        stream = streams[0]
+        fmt = "mp3" if stream["codec_name"] == "mp3" else "wav"
+        rate, channels = int(stream["sample_rate"]), stream["channels"]
+        if channels not in (1, 2) or not 8000 <= rate <= 96000:
+            raise AudioError("format", "Нужен mono/stereo, 8–96 кГц")
+        raw, log = self._decode(
+            ["-f", fmt, "-t", "121", "-i", str(path.absolute())],
+            "[0:a]asplit[out][final];" + _meter("final"),
+        )
+        if len(raw) > 120 * rate * channels * 4:
+            raise AudioError("duration", "Дорожка длиннее 120 с")
+        return _track(fmt, rate, channels, raw, _levels(log, "final"), bins)
+
+    def process(self, data: bytes, p: Profile, bins: int = 128) -> tuple[bytes, Processing]:
+        rate, channels, samples = pcm(data)
+        if any(b.hz >= rate / 2 for b in p.eq):
+            raise AudioError("eq", "Частота EQ слишком высока для исходного WAV")
+        graph = (
+            "[0:a]asplit[src][d];"
+            + _meter("src")
+            + ";[d]"
+            + _filters(p)
+            + ",asplit[out][mix];"
+            + _meter("mix")
+        )
+        audio, log = self._decode(["-f", "wav", "-i", "pipe:0"], graph, data)
+        source = _track("wav-source", rate, channels, samples, _levels(log, "src"), bins)
+        loudness, peak = _levels(log, "mix")
+        gain = min(p.lufs - loudness, p.peak_dbtp - peak) if p.normalize else 0
+        codec = (
+            ["-c:a", "libmp3lame", "-b:a", f"{p.kbps}k"]
+            if p.format == "mp3"
+            else ["-c:a", "pcm_s16le"]
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / f"clip.{p.format}"
+            for attempt in range(1, 4):
+                self._run(
+                    self.ffmpeg,
+                    [
+                        "-v",
+                        "error",
+                        "-y",
+                        "-f",
+                        "f32le",
+                        "-ar",
+                        str(p.rate),
+                        "-ac",
+                        str(p.channels),
+                        "-i",
+                        "pipe:0",
+                        "-af",
+                        f"volume={gain}dB",
+                        *codec,
+                        str(path),
+                    ],
+                    audio,
+                )
+                output = self.measure(path, bins)
+                if abs(output.seconds - source.seconds) > 0.01:
+                    raise AudioError("duration", "Изменилась длительность записи")
+                if (output.format, output.rate, output.channels) != (p.format, p.rate, p.channels):
+                    raise AudioError("format", "Формат готовой записи отличается от заданного")
+                if not p.normalize or output.peak_dbtp <= p.peak_dbtp:
+                    delta = round(output.lufs - p.lufs, 2) if p.normalize else None
+                    return path.read_bytes(), Processing(source, output, p, gain, delta, attempt)
+                gain -= output.peak_dbtp - p.peak_dbtp + 0.2
+        raise AudioError("peak", "Не удалось соблюсти потолок True Peak после кодирования")

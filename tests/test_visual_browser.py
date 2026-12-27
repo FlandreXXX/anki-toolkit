@@ -1408,6 +1408,8 @@ def test_compact_actions_shared_style_and_main_overflow(
 def test_defaults_preserve_audio_settings(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     audio = {
+        "profiles": {"учебный": {"speed": 0.9}},
+        "word_profile": "учебный",
         "endpoint": None,
         "executable": None,
         "port": 10202,
@@ -1418,6 +1420,7 @@ def test_defaults_preserve_audio_settings(visual_page: tuple[Page, Transport]) -
     mapping = transport.config.to_mapping()
     mapping["display"]["outline_width"] = 4
     transport.config = Config.from_mapping(mapping | {"audio": audio})
+    expected_audio = transport.config.to_mapping()["audio"]
     page.reload()
     page.wait_for_selector("[data-ready]")
     page.get_by_role("button", name="По умолчанию").click()
@@ -1425,7 +1428,7 @@ def test_defaults_preserve_audio_settings(visual_page: tuple[Page, Transport]) -
     page.get_by_role("button", name="Сохранить", exact=True).click()
     expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
     stored = transport.config.to_mapping()
-    assert stored["audio"] == audio
+    assert stored["audio"] == expected_audio
     assert stored["display"]["outline_width"] == 2.5
 
 

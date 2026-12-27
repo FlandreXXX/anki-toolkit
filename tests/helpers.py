@@ -30,6 +30,9 @@ DEFAULT_JSON: dict[str, Any] = {
         "device": "cpu",
         "threads": 0,
         "timeout": 180,
+        "profiles": None,
+        "word_profile": None,
+        "sentence_profile": None,
     },
     "appearance": {"theme": "inherit"},
 }

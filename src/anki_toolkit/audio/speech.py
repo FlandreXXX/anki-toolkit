@@ -1,0 +1,257 @@
+"""Подготовка произношения и синтез через уже работающий AivisSpeech."""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+from anki_toolkit.core.config import Config
+from anki_toolkit.core.speech import Profile
+from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.modules.pitch_accent import (
+    Analysis,
+    Contour,
+    Mora,
+    RequestAnalysis,
+    analyze_request,
+    interpret,
+)
+from anki_toolkit.modules.pitch_accent.reading import parse_request
+
+from . import models, service
+from .dsp import pcm
+from .transport import AudioError, request
+
+
+@dataclass(frozen=True)
+class Pronunciation:
+    text: str
+    analysis: Analysis | RequestAnalysis | None = None
+    reading: str | None = None
+    variant: int | None = None
+    notation: str | None = None
+    limitation: str | None = None
+    accent: int | str | None = None
+
+
+@dataclass(frozen=True)
+class Prepared:
+    endpoint: str
+    version: str
+    voice: dict[str, Any]
+    pronunciation: Pronunciation
+    query: dict[str, Any]
+    profile: Profile
+    timeout: int
+
+
+_KATA = str.maketrans({n: n + 96 for n in range(0x3041, 0x3097)})
+_VOWELS = {
+    c: v
+    for v, row in (
+        ("ア", "アカガサザタダナハバパマヤラワャァヮ"),
+        ("イ", "イキギシジチヂニヒビピミリィ"),
+        ("ウ", "ウクグスズツヅヌフブプムユルヴュゥ"),
+        ("エ", "エケゲセゼテデネヘベペメレェ"),
+        ("オ", "オコゴソゾトドノホボポモヨロヲョォ"),
+    )
+    for c in row
+}
+
+
+def _kana(morae: tuple[Mora, ...]) -> list[str]:
+    parts = []
+    for mora in morae:
+        text = mora.text.translate(_KATA)
+        if text == "ー":
+            if not parts or parts[-1][-1] not in _VOWELS:
+                raise AudioError("reading", "Укажите долгий гласный явно")
+            text = _VOWELS[parts[-1][-1]]
+        parts.append(text)
+    return parts
+
+
+def _position(contour: Contour, count: int) -> int:
+    for position in (0, *contour.downsteps[:1], count):
+        standard = interpret(position, count)
+        if standard.tones == contour.tones and contour.following_tone in (
+            None,
+            standard.following_tone,
+        ):
+            return position or count
+    raise AudioError(
+        "contour", "Контур нельзя передать одной фразой. Укажите --accent или --engine-accent"
+    )
+
+
+def _word(
+    result: Analysis | RequestAnalysis,
+    term: str,
+    accent: int | None,
+    variant: int | None,
+    engine_accent: bool,
+) -> Pronunciation:
+    item = result if isinstance(result, Analysis) else next(iter(result.analyses), None)
+    if not item or not item.parsed or not item.morae:
+        if accent is not None or variant is not None:
+            raise AudioError("reading", "Для выбора акцента укажите чтение{написание}")
+        return Pronunciation(term, result, limitation="Чтение и акцент определяет движок")
+    parts = _kana(item.morae)
+    reading = "".join(parts)
+    selected = item.selected if variant is None else variant
+    if engine_accent or (accent is None and selected is None):
+        return Pronunciation(reading, result, reading, limitation="Акцент определяет движок")
+    if accent is not None:
+        position = accent
+        contour = interpret(accent, len(parts))
+        selected = None
+    else:
+        if type(selected) is not int or not 0 <= selected < len(item.variants):
+            raise AudioError("variant", "Нет такого варианта акцента")
+        position = item.variants[selected].match.pitch["position"]
+        contour = item.variants[selected].contour
+        if contour is None:
+            raise AudioError("contour", "Вариант непригоден. Укажите --accent или --engine-accent")
+    pos = _position(contour, len(parts))
+    parts[pos - 1] += "'"
+    note = None
+    if pos == len(parts):
+        note = "В изоляции нет различия хэйбан и одака. Для одной моры API задаёт высокий тон."
+    return Pronunciation(term, result, reading, selected, "".join(parts), note, position)
+
+
+def analyze(
+    config: Config,
+    text: str,
+    mode: str = "word",
+    *,
+    accent: int | None = None,
+    variant: int | None = None,
+    engine_accent: bool = False,
+) -> Pronunciation:
+    if not text.strip() or len(text) > 300 or "\x00" in text:
+        raise AudioError("input", "Нужно 1–300 символов. Разделите длинный текст по смыслу")
+    choices = sum((accent is not None, variant is not None, engine_accent))
+    if choices > 1 or (mode == "sentence" and choices):
+        raise AudioError("input", "Выберите один способ задания акцента только для слова")
+    if mode == "sentence":
+        return Pronunciation(text)
+    if mode != "word":
+        raise AudioError("input", "Укажите режим word или sentence")
+    value = text if "{" in text or "}" in text else "{" + text + "}"
+    parsed = parse_request(value)
+    if parsed.mode not in ("auto", "single"):
+        raise AudioError("input", "Для синтеза выберите одно чтение")
+    directory = config.dictionaries.data_dir
+    result = analyze_request(value, DictionaryService(Path(directory) if directory else None))
+    if result.status == "invalid_input":
+        raise AudioError("input", "Некорректное чтение или написание")
+    return _word(result, parsed.term, accent, variant, engine_accent)
+
+
+def _voice(endpoint: str, p: Profile) -> dict[str, Any]:
+    if p.style_id is None:
+        raise AudioError("voice", "Укажите style_id из audio list")
+    matches = [
+        {
+            "model": m.uuid,
+            "name": m.name,
+            "version": m.version,
+            "speaker": speaker["uuid"],
+            "speaker_name": speaker["name"],
+            "style": style,
+        }
+        for m in models.installed(endpoint).values()
+        for speaker in m.speakers
+        for style in speaker["styles"]
+        if isinstance(style, dict) and style.get("id") == p.style_id and style.get("type") == "talk"
+    ]
+    if len(matches) != 1 or (p.model and matches[0]["model"] != p.model):
+        raise AudioError(
+            "voice", "Модель или стиль недоступны либо ID неоднозначен. Проверьте audio list"
+        )
+    return matches[0]
+
+
+def _phrases(data: Any) -> list[dict[str, Any]]:
+    try:
+        if not isinstance(data, list) or not data:
+            raise ValueError
+        for phrase in data:
+            moras = phrase["moras"]
+            accent = phrase["accent"]
+            if (
+                not isinstance(moras, list)
+                or type(accent) is not int
+                or not 1 <= accent <= len(moras)
+            ):
+                raise ValueError
+            if not all(isinstance(m["text"], str) and m["text"] for m in moras):
+                raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise AudioError("incompatible", "Некорректные акцентные фразы AivisSpeech") from exc
+    return data
+
+
+def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> Prepared:
+    state = service.status(config.audio)
+    if state["state"] != "ready" and state["state"] != "external":
+        raise AudioError(
+            "unavailable", "Запустите движок командой audio start или задайте --endpoint"
+        )
+    endpoint = state["endpoint"]
+    voice = _voice(endpoint, profile)
+    timeout = config.audio.timeout
+
+    def post(route: str, text: str, **extra: str) -> Any:
+        params = urlencode({"speaker": profile.style_id, "text": text, **extra})
+        return request(f"{endpoint}/{route}?{params}", "POST", timeout=timeout, operation=route)
+
+    query = post("audio_query", pronunciation.text)
+    if not isinstance(query, dict):
+        raise AudioError("incompatible", "Ожидался AudioQuery")
+    phrases = _phrases(query.get("accent_phrases"))
+    if notation := pronunciation.notation:
+        phrases = _phrases(post("accent_phrases", notation, is_kana="true"))
+        if (
+            len(phrases) != 1
+            or "".join(m["text"] for m in phrases[0]["moras"][: phrases[0]["accent"]])
+            != notation.split("'")[0]
+        ):
+            raise AudioError("accent", "Движок изменил заданную позицию акцента")
+    actual = "".join(m["text"] for phrase in phrases for m in phrase["moras"])
+    if pronunciation.reading and actual != pronunciation.reading:
+        raise AudioError("reading", f"Движок вернул {actual}. Проверьте чтение и задайте --accent")
+    query.update(
+        accent_phrases=phrases,
+        kana=pronunciation.text,
+        speedScale=profile.speed,
+        tempoDynamicsScale=profile.tempo,
+        intonationScale=profile.expression,
+        pitchScale=profile.pitch,
+        volumeScale=profile.volume,
+        prePhonemeLength=profile.before,
+        postPhonemeLength=profile.after,
+        outputSamplingRate=profile.source_rate,
+        outputStereo=profile.source_channels == 2,
+    )
+    return Prepared(endpoint, state["version"], voice, pronunciation, query, profile, timeout)
+
+
+def synthesize(plan: Prepared) -> bytes:
+    data = request(
+        f"{plan.endpoint}/synthesis?speaker={plan.profile.style_id}",
+        "POST",
+        body=json.dumps(plan.query, allow_nan=False).encode(),
+        headers={"Content-Type": "application/json"},
+        binary=True,
+        timeout=plan.timeout,
+        operation="synthesis",
+    )
+    if not isinstance(data, bytes):
+        raise AudioError("wav", "Нет WAV в ответе движка")
+    rate, channels, _ = pcm(data)
+    if (rate, channels) != (plan.profile.source_rate, plan.profile.source_channels):
+        raise AudioError("wav", "Движок изменил частоту или число каналов")
+    return data
