@@ -34,6 +34,10 @@ class Status(TypedDict):
     restart_required: NotRequired[bool]
 
 
+CONTROLS = ("start", "restart", "stop", "install", "update-engine", "remove")
+VOICES = ("list", "add", "check", "info", "load", "unload", "update", "delete")
+
+
 @dataclass(frozen=True)
 class Running:
     pid: int
@@ -107,7 +111,7 @@ def _pending(token: str) -> psutil.Process | None:
     return None
 
 
-def read() -> Running | None:
+def read(*, persist: bool = True) -> Running | None:
     if not state().exists():
         return None
     run = Running(**json.loads(state().read_text("utf8")))
@@ -115,14 +119,17 @@ def read() -> Running | None:
         return run
     p = _pending(run.token)
     if p is None:
-        state().unlink(missing_ok=True)
+        if persist:
+            state().unlink(missing_ok=True)
         return None
     try:
         run = replace(run, pid=p.pid, created=p.create_time())
     except psutil.NoSuchProcess:
-        state().unlink(missing_ok=True)
+        if persist:
+            state().unlink(missing_ok=True)
         return None
-    runtime.save(state(), asdict(run))
+    if persist:
+        runtime.save(state(), asdict(run))
     return run
 
 
@@ -198,7 +205,10 @@ def wait(run: Running, timeout: int) -> dict[str, Any]:
 def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
     check_port(config.port)
     path = runtime.discover(config.executable)
-    managed = path is not None and path.parent == runtime.active()
+    current = runtime.active()
+    managed = (
+        path is not None and current is not None and path.parent.resolve() == current.resolve()
+    )
     try:
         info = runtime.inspect(path, probe=True)
         result = launch(config, notify, info)
@@ -270,21 +280,19 @@ def local(config: AudioConfig) -> dict[str, Any]:
 
 
 def _execute(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
-    controls = ("start", "restart", "stop", "install", "update-engine", "remove")
-    voices = ("list", "add", "check", "info", "load", "unload", "update", "delete")
-    if action not in (*controls, *voices, "status", "discover", "verify", "hub"):
+    if action not in (*CONTROLS, *VOICES, "status", "discover", "verify", "hub"):
         raise AudioError("operation", "Неизвестная операция")
     if action == "hub":
         return models.catalog(value)
     if action in ("discover", "verify"):
         return runtime.inspect(runtime.discover(config.executable), probe=action == "verify")
     if config.endpoint:
-        if action in controls:
+        if action in CONTROLS:
             raise AudioError("external", "Внешним экземпляром управляет владелец")
         info = probe(config.endpoint, config.timeout) | {"state": "external"}
     else:
         info = managed(config, action, notify)
-    if action in voices:
+    if action in VOICES:
         if "endpoint" not in info:
             raise AudioError("stopped", "Сначала выполните audio start")
         return models.manage(info["endpoint"], action, value, notify)
@@ -294,18 +302,27 @@ def _execute(config: AudioConfig, action: str, value: str, notify: Notify) -> di
 def installation(action: str, notify: Notify) -> dict[str, Any]:
     if action == "install":
         return runtime.install(notify)
-    folder = runtime.active()
-    if folder is None:
-        marker = runtime.root() / "current"
-        if action == "remove" and marker.is_file():
-            marker.unlink()
-            previous = runtime.root() / "previous"
-            if previous.is_file():
-                pending = runtime.active("previous")
-                if pending:
+    try:
+        folder = runtime.active()
+    except AudioError as exc:
+        if action != "remove" or exc.kind != "integrity":
+            raise
+        folder = runtime.pointer("current")
+        if folder is None or runtime.owned(folder):
+            raise
+        runtime.discard(folder)
+        previous = runtime.root() / "previous"
+        if previous.exists():
+            pending = runtime.pointer("previous")
+            if pending:
+                if runtime.owned(pending):
                     runtime.remove(pending)
-                previous.unlink()
-            return {"removed": True}
+                else:
+                    runtime.discard(pending)
+            previous.unlink()
+        (runtime.root() / "current").unlink()
+        return {"removed": True}
+    if folder is None:
         raise AudioError("missing", "Нет управляемой установки")
     if action != "remove":
         return runtime.install(notify)
@@ -332,7 +349,7 @@ def finalize(run: Running, result: dict[str, Any]) -> None:
 
 
 def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
-    run = read()
+    run = read(persist=action != "status")
     process = run.process() if run else None
     if action in ("stop", "restart"):
         if run:
@@ -371,9 +388,10 @@ def execute(
     try:
         folder = runtime.root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if config.endpoint or action in ("status", "discover", "hub"):
+        if action in ("status", "discover", "hub") or (config.endpoint and action not in VOICES):
             return _execute(config, action, value, notify)
-        with closing(sqlite3.connect(folder / "control.sqlite", timeout=2)) as db:
+        database = "voices.sqlite" if config.endpoint else "control.sqlite"
+        with closing(sqlite3.connect(folder / database, timeout=2)) as db:
             db.execute("BEGIN IMMEDIATE")
             return _execute(config, action, value, notify)
     except sqlite3.Error as exc:

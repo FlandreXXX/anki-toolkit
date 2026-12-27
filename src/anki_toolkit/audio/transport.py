@@ -106,7 +106,12 @@ def download(
             if remaining <= 0:
                 raise AudioError("limit", "Превышено ограничение объёма или времени загрузки")
             _set_timeout(response, min(60, remaining))
-            chunk = response.read1(1024**2)
+            try:
+                chunk = response.read1(1024**2)
+            except TimeoutError as exc:
+                raise AudioError(
+                    "limit", "Превышено ограничение объёма или времени загрузки"
+                ) from exc
             if not chunk:
                 break
             count += len(chunk)

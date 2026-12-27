@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
@@ -256,14 +257,28 @@ def _audio(data: Mapping[str, Any]) -> AudioConfig:
             ):
                 raise ValueError
             url = urlsplit(endpoint)
-            if not url.hostname or url.port == 0 or endpoint.endswith(":"):
+            host = url.hostname
+            if not host or url.port == 0 or endpoint.endswith(":"):
                 raise ValueError
         except ValueError as exc:
             raise ConfigValueError(
                 "ожидается адрес http(s)://хост[:порт]", parameter="audio.endpoint"
             ) from exc
+        if url.scheme == "http" and not _loopback(host):
+            raise ConfigValueError(
+                "для адреса вне loopback нужен HTTPS", parameter="audio.endpoint"
+            )
     _data_dir(data["executable"], "audio.executable")
     return AudioConfig(**data)
+
+
+def _loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True, slots=True)

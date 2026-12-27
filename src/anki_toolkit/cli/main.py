@@ -228,9 +228,12 @@ def _resolve_config(args: argparse.Namespace) -> Config:
     """Прочитать файл (если задан) и наложить явные переопределения CLI."""
     overrides = {} if args.data_dir is None else {"dictionaries": {"data_dir": str(args.data_dir)}}
     if args.command == "audio":
-        overrides["audio"] = {
+        audio = {
             k: v for k, v in vars(args).items() if k in DEFAULT_MAPPING["audio"] and v is not None
         }
+        if audio.get("endpoint") == "":
+            audio["endpoint"] = None
+        overrides["audio"] = audio
     if args.config is None:
         return Config.from_mapping(default_config().to_mapping() | overrides, source="<cli>")
     # Переопределение применяется до валидации: иначе корректный --data-dir не смог бы

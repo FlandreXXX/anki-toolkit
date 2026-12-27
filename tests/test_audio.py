@@ -65,11 +65,25 @@ def external():
         ("endpoint", "file:///tmp"),
         ("endpoint", "http://user@host"),
         ("endpoint", "http://localhost:65536"),
+        ("endpoint", "http://example.org:10101"),
     ],
 )
 def test_invalid_config(key, bad):
     with pytest.raises(ConfigError):
         Config.from_mapping({"audio": {key: bad}})
+
+
+def test_remote_endpoint_requires_https():
+    assert Config.from_mapping({"audio": {"endpoint": "https://example.org"}}).audio.endpoint
+    assert Config.from_mapping({"audio": {"endpoint": "http://localhost:10101"}}).audio.endpoint
+    assert Config.from_mapping({"audio": {"endpoint": "http://[::1]:10101"}}).audio.endpoint
+
+
+def test_empty_endpoint_override_returns_to_managed(tmp_path, capsys):
+    path = tmp_path / "external.json"
+    path.write_text('{"audio":{"endpoint":"http://127.0.0.1:9"}}')
+    assert main(["audio", "status", "-c", str(path), "--json", "--endpoint", ""]) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "missing"}
 
 
 def test_defaults_and_cli(tmp_path, capsys):
@@ -278,6 +292,8 @@ def test_network_install(external, monkeypatch):
         if url.startswith(models.API):
             assert url.endswith(f"{UID}/download?model_type=AIVMX")
             assert kwargs == {"digest": metadata["checksum"], "size": 7}
+        else:
+            assert url == "https://example.org/model.aivmx"
         path.write_bytes(aivmx())
 
     monkeypatch.setattr(models, "request", request)
@@ -328,11 +344,26 @@ def test_release_manifest_and_parts(tmp_path, monkeypatch):
 def test_unpack(tmp_path, monkeypatch):
     archive = tmp_path / "engine.7z.001"
     listing = f"Path = {runtime.target()}/run\nSize = 42\n".encode()
-    tool = Mock(return_value=SimpleNamespace(returncode=0, stdout=listing))
+    status = {"code": 0}
+    calls = []
+
+    def tool(args, **kwargs):
+        calls.append(args)
+        if args[1] == "l":
+            return SimpleNamespace(returncode=status["code"], stdout=listing)
+        assert args[1] == "x"
+        destination = tmp_path / "extracted"
+        assert f"-o{destination}" in args
+        folder = destination / runtime.target()
+        folder.mkdir(parents=True)
+        (folder / "run").write_text("engine")
+        return SimpleNamespace(returncode=status["code"], stdout=b"")
+
     monkeypatch.setattr(runtime.subprocess, "run", tool)
     assert runtime.unpack("7zz", archive) == tmp_path / "extracted" / runtime.target()
-    assert [c.args[0][1] for c in tool.call_args_list] == ["l", "x"]
-    tool.return_value.returncode = 2
+    assert [c[1] for c in calls] == ["l", "x"]
+    assert (tmp_path / "extracted" / runtime.target() / "run").is_file()
+    status["code"] = 2
     with pytest.raises(AudioError, match="7-Zip"):
         runtime.unpack("7zz", archive)
     oversized = f"Path = {runtime.target()}/run\nSize = {5 * 1024**3}"
@@ -452,6 +483,19 @@ def test_download_reads_available_chunks_until_deadline(monkeypatch, tmp_path):
         transport.download("https://example.org/model", tmp_path / "slow", Mock())
 
 
+def test_download_timeout_reports_limit(monkeypatch, tmp_path):
+    class Stalled(io.BytesIO):
+        status = 200
+        headers: ClassVar = {"Content-Length": "10"}
+
+        def read1(self, size: int | None = -1) -> bytes:
+            raise TimeoutError
+
+    monkeypatch.setattr(transport, "_open", lambda *args: Stalled(b"0123456789"))
+    with pytest.raises(AudioError, match="ограничение"):
+        transport.download("https://example.org/model", tmp_path / "stalled", Mock())
+
+
 def test_needs_restart_uses_normalized_selection(monkeypatch, tmp_path):
     exe = tmp_path / "run.exe"
     exe.write_bytes(b"")
@@ -518,6 +562,10 @@ def test_pending_launch_is_recovered_by_token(monkeypatch):
     assert service.read() is None
     assert not service.state().exists()
 
+    runtime.save(service.state(), asdict(pending))
+    assert service.read(persist=False) is None
+    assert service.state().exists()
+
 
 def _managed_runtime(name: str) -> Path:
     folder = runtime.root() / name
@@ -564,9 +612,22 @@ def test_remove_recovers_interrupted_deletion():
     runtime.save(runtime.root() / "current", folder.name)
     shutil.rmtree(folder)
     folder.with_suffix(runtime.CHECKSUM_SUFFIX).unlink()
-    assert runtime.active() is None
+    with pytest.raises(AudioError, match="указатель"):
+        runtime.active()
     assert execute(CONFIG, "remove") == {"removed": True}
     assert not (runtime.root() / "current").exists()
+
+
+def test_managed_inspection_resolves_explicit_path(monkeypatch):
+    folder = _managed_runtime("runtime-" + "1" * 32)
+    runtime.save(runtime.root() / "current", folder.name)
+    explicit = runtime.root() / folder.name / ".." / folder.name / runtime.RUN
+    folder.with_suffix(runtime.CHECKSUM_SUFFIX).write_text("wrong", "ascii")
+    with pytest.raises(AudioError, match="изменены"):
+        runtime.inspect(explicit, probe=True)
+    folder.with_suffix(runtime.CHECKSUM_SUFFIX).unlink()
+    with pytest.raises(AudioError, match="указатель"):
+        runtime.inspect(folder / runtime.RUN, probe=True)
 
 
 def test_install_requires_confirmed_model(external, monkeypatch, tmp_path):
@@ -583,6 +644,13 @@ def test_install_requires_confirmed_model(external, monkeypatch, tmp_path):
     bad.write_bytes(b"not an aivmx")
     with pytest.raises(AudioError, match="манифест"):
         execute(external, "add", str(bad))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Символ ? недопустим в имени файла Windows")
+def test_local_source_keeps_question_mark(external, tmp_path):
+    question = tmp_path / "voice?.aivmx"
+    question.write_bytes(aivmx())
+    assert execute(external, "add", str(question))["source"] == str(question)
 
 
 def test_external_operations_do_not_take_control_lock(external):

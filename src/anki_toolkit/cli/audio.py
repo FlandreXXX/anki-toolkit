@@ -41,7 +41,11 @@ def add_commands(
             command.add_argument(
                 "--" + key,
                 type=int if key in ("port", "threads", "timeout") else str,
-                help=f"переопределить audio.{key}",
+                help=(
+                    'переопределить audio.endpoint ("" сбрасывает сохранённый адрес)'
+                    if key == "endpoint"
+                    else f"переопределить audio.{key}"
+                ),
             )
 
 

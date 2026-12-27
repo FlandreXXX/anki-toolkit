@@ -40,7 +40,7 @@ def compatible(version: str) -> bool:
     return bool(re.fullmatch(r"1\.3\.[1-9]\d*", version))
 
 
-def active(marker_name: str = "current") -> Path | None:
+def pointer(marker_name: str = "current") -> Path | None:
     marker = root() / marker_name
     if not marker.exists():
         return None
@@ -48,8 +48,15 @@ def active(marker_name: str = "current") -> Path | None:
     path = root() / name if isinstance(name, str) else None
     if path is None or name != path.name or not valid(path):
         raise AudioError("integrity", "Недействительный указатель установки")
-    if not path.with_suffix(CHECKSUM_SUFFIX).is_file():
-        return None
+    return path
+
+
+def active(marker_name: str = "current") -> Path | None:
+    path = pointer(marker_name)
+    if path is not None and not owned(path):
+        if marker_name == "previous":
+            return None
+        raise AudioError("integrity", "Недействительный указатель установки")
     return path
 
 
@@ -98,7 +105,8 @@ def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
     manifest = json.loads((folder / "engine_manifest.json").read_text("utf8"))
     if manifest["uuid"] != ENGINE_ID or not compatible(manifest["version"]):
         raise AudioError("incompatible", "Требуется AivisSpeech Engine 1.3.x от 1.3.1")
-    managed = folder == active()
+    current = active()
+    managed = current is not None and folder.resolve() == current.resolve()
     if probe:
         if managed and fingerprint(folder) != (folder.with_suffix(CHECKSUM_SUFFIX)).read_text(
             "ascii"
@@ -236,12 +244,16 @@ def owned(folder: Path) -> bool:
     return valid(folder) and folder.with_suffix(CHECKSUM_SUFFIX).is_file()
 
 
-def remove(folder: Path) -> None:
-    if not owned(folder):
-        raise AudioError("ownership", "Каталог не принадлежит Toolkit")
+def discard(folder: Path) -> None:
     if folder.exists():
         shutil.rmtree(folder)
     folder.with_suffix(CHECKSUM_SUFFIX).unlink(missing_ok=True)
+
+
+def remove(folder: Path) -> None:
+    if not owned(folder):
+        raise AudioError("ownership", "Каталог не принадлежит Toolkit")
+    discard(folder)
 
 
 def finish_update(*, rollback: bool) -> None:

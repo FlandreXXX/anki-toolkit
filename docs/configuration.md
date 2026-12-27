@@ -48,7 +48,7 @@
 | `display.padding` | number | конечное число, `0.0 ≤ x ≤ 32.0` | `10.0` |
 | `display.font_scale` | number | конечное число, `0.5 ≤ x ≤ 3.0` | `1.0` |
 | `appearance.theme` | str | `"inherit"`, `"light"` или `"dark"` | `"inherit"` |
-| `audio.endpoint` | str или null | явный HTTP(S) адрес сервера без пути и пароля, null для управляемого процесса | `null` |
+| `audio.endpoint` | str или null | явный HTTPS-адрес сервера без пути и пароля (HTTP только для loopback), null для управляемого процесса | `null` |
 | `audio.executable` | str или null | абсолютный путь к движку или автоматический поиск | `null` |
 | `audio.port` | int | порт loopback от 1 до 65535 | `10101` |
 | `audio.threads` | int | от 0 до 1024, 0 передаёт выбор движку | `0` |

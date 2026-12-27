@@ -139,11 +139,13 @@ def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
             if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
                 raise AudioError("model", "Манифест модели не совпадает с AivisHub")
             upload(endpoint, path, notify)
+        origin = listed["source"] if listed else source.split("?")[0]
     else:
         path = Path(source)
         info = manifest(path)
         upload(endpoint, path, notify)
-    return info | {"source": listed["source"] if listed else source.split("?")[0]}
+        origin = source
+    return info | {"source": origin}
 
 
 def install(endpoint: str, source: str, notify: Notify) -> dict[str, Any]:
