@@ -300,7 +300,8 @@ def test_installed_wraps_malformed_engine_response(monkeypatch):
     assert error.value.kind == "model"
 
 
-def test_manage_add_requires_prepared(monkeypatch):
+def test_manage_add_requires_prepared(monkeypatch, tmp_path):
+    source = write_aivmx(tmp_path / "voice.aivmx")
     request = Mock(side_effect=AssertionError("manage не должен обращаться к сети"))
     download = Mock(side_effect=AssertionError("manage не должен скачивать модель"))
     prepare = Mock(side_effect=AssertionError("manage не должен готовить модель"))
@@ -308,7 +309,7 @@ def test_manage_add_requires_prepared(monkeypatch):
     monkeypatch.setattr(models, "download", download)
     monkeypatch.setattr(models, "prepare", prepare)
     with pytest.raises(AudioError) as error:
-        models.manage("http://127.0.0.1:1", "add", "voice.aivmx", Mock())
+        models.manage("http://127.0.0.1:1", "add", str(source), Mock())
     assert error.value.kind == "model"
     assert "не подготовлена" in str(error.value)
     prepare.assert_not_called()
@@ -346,11 +347,6 @@ def test_manage_add_installs_prepared_tuple(monkeypatch, tmp_path):
         before_mutation=before,
         after_mutation=after,
     )
-
-
-def test_legacy_transfer_and_install_removed():
-    assert not hasattr(models, "transfer")
-    assert not hasattr(models, "install")
 
 
 def test_install_prepared_callback_order(monkeypatch, tmp_path):

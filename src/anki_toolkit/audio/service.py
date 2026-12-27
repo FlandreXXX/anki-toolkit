@@ -2,7 +2,6 @@
 
 import errno
 import hashlib
-import ipaddress
 import json
 import math
 import os
@@ -13,19 +12,19 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psutil
 
-from anki_toolkit.core.config import AudioConfig
+from anki_toolkit.core.config import AudioConfig, canonical_ip_address
 
 from . import models, runtime
-from .transport import CHUNK, UNREACHABLE, AudioError, Notify, Progress, request
+from .transport import CHUNK, MODEL_LIMIT, UNREACHABLE, AudioError, Notify, Progress, request
 
 LOCK_TIMEOUT = 2.0
 PENDING_GRACE = 5.0
@@ -51,8 +50,10 @@ GPU_UNAVAILABLE_MESSAGE = "GPU не подтверждён. Проверьте �
 BUSY_MESSAGE = "Движок занят операцией с моделью или процессом. Дождитесь её завершения и повторите"
 PENDING_MESSAGE = (
     "Не подтверждено завершение предыдущей операции с моделью. "
-    "Дождитесь окончания записи и повторите команду; если движок уже не пишет, "
-    "audio stop очистит запись. Автоматически по времени защита не снимается"
+    "Проверьте audio pending; дождитесь окончания записи и повторите команду. "
+    "Если движок уже не пишет, "
+    "завершите его средствами ОС и повторите audio stop или audio recover. "
+    "Автоматически по времени защита не снимается"
 )
 RESERVED_MESSAGE = "Порт зарезервирован внешней операцией с моделью. Повторите позже"
 JOURNAL_CORRUPT_MESSAGE = "Повреждён журнал незавершённых операций с моделями"
@@ -175,6 +176,7 @@ class ModelOperation:
     size: int | None = None
     digest: str | None = None
     baseline_stat: tuple[int, ...] | None = None
+    operation_id: str = field(default_factory=lambda: str(uuid4()))
 
 
 type SnapshotConfirmation = tuple[int, str]
@@ -308,25 +310,42 @@ def _journal_path() -> Path:
     return runtime.root() / MODEL_JOURNAL_FILE
 
 
-def _snapshot_confirmation_valid(size: object, digest: object) -> bool:
-    if size is None and digest is None:
-        return True
-    return (
-        type(size) is int
-        and size >= 0
-        and isinstance(digest, str)
-        and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
-    )
+def _uuid_text(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError
+    if str(UUID(value)) != value:
+        raise ValueError
+    return value
 
 
-def _baseline_stat_valid(value: object) -> bool:
+def _version_text(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise TypeError
+    return value
+
+
+def _optional_version(value: object) -> str | None:
+    return None if value is None else _version_text(value)
+
+
+def _snapshot_pair(size: object, digest: object) -> tuple[int, str]:
+    if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= MODEL_LIMIT:
+        raise TypeError
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise TypeError
+    return size, digest
+
+
+def _baseline_stat(value: object) -> tuple[int, ...] | None:
     if value is None:
-        return True
-    return (
-        isinstance(value, (list, tuple))
-        and len(value) == 5
-        and all(type(item) is int for item in value)
-    )
+        return None
+    if (
+        not isinstance(value, (list, tuple))
+        or len(value) != 5
+        or any(type(item) is not int for item in value)
+    ):
+        raise TypeError
+    return tuple(int(item) for item in value)
 
 
 def _journal_run(run_data: object) -> Running:
@@ -356,99 +375,97 @@ def _journal_run(run_data: object) -> Running:
     return run
 
 
-def _optional_text(value: object) -> bool:
-    return value is None or isinstance(value, str)
-
-
-def _journal_text(item: dict[str, Any]) -> tuple[str, str, str, str | None, str | None]:
-    action = item.get("action")
-    uid = item.get("uuid")
-    endpoint = item.get("endpoint")
-    baseline = item.get("baseline")
-    expected = item.get("expected")
-    if (
-        not isinstance(action, str)
-        or action not in DANGEROUS_VOICES
-        or not isinstance(uid, str)
-        or not isinstance(endpoint, str)
-        or not _optional_text(baseline)
-        or not _optional_text(expected)
-    ):
+def _journal_text(
+    item: dict[str, Any],
+) -> tuple[str, str, str, str | None, str | None, str]:
+    if set(item) != set(ModelOperation.__dataclass_fields__):
         raise TypeError
-    return action, uid, endpoint, baseline, expected
-
-
-def _baseline_stat_consistent(
-    action: str,
-    size: object,
-    digest: object,
-    baseline: str | None,
-    expected: str | None,
-) -> bool:
-    return (
-        action == "add"
-        and size is not None
-        and digest is not None
-        and baseline is not None
-        and baseline == expected
-    )
+    action = item.get("action")
+    if not isinstance(action, str) or action not in DANGEROUS_VOICES:
+        raise TypeError
+    uid = _uuid_text(item.get("uuid"))
+    operation_id = _uuid_text(item.get("operation_id"))
+    endpoint = item.get("endpoint")
+    if not isinstance(endpoint, str):
+        raise TypeError
+    baseline_raw = item.get("baseline")
+    expected_raw = item.get("expected")
+    if action == "add":
+        return (
+            action,
+            uid,
+            endpoint,
+            _optional_version(baseline_raw),
+            _version_text(expected_raw),
+            operation_id,
+        )
+    if expected_raw is not None:
+        raise TypeError
+    if action == "update":
+        baseline, expected = _version_text(baseline_raw), None
+    else:
+        if baseline_raw is not None:
+            raise TypeError
+        baseline = expected = None
+    return action, uid, endpoint, baseline, expected, operation_id
 
 
 def _journal_snapshot(
     item: dict[str, Any], action: str, baseline: str | None, expected: str | None
 ) -> tuple[int | None, str | None, tuple[int, ...] | None]:
-    size = item.get("size")
-    digest = item.get("digest")
-    baseline_stat = item.get("baseline_stat")
-    if not _snapshot_confirmation_valid(size, digest) or not _baseline_stat_valid(baseline_stat):
+    size_raw = item.get("size")
+    digest_raw = item.get("digest")
+    stat_raw = item.get("baseline_stat")
+    overwrite = action == "add" and baseline == expected
+    if not overwrite:
+        if size_raw is not None or digest_raw is not None or stat_raw is not None:
+            raise TypeError
+        return None, None, None
+    size, digest = _snapshot_pair(size_raw, digest_raw)
+    baseline_stat = _baseline_stat(stat_raw)
+    if baseline_stat is None:
         raise TypeError
-    if baseline_stat is not None and not _baseline_stat_consistent(
-        action, size, digest, baseline, expected
-    ):
-        raise TypeError
-    return (
-        size if isinstance(size, int) else None,
-        digest if isinstance(digest, str) else None,
-        tuple(baseline_stat) if isinstance(baseline_stat, (list, tuple)) else None,
-    )
-
-
-def _journal_endpoint_matches(endpoint: str, run: Running) -> bool:
-    try:
-        parsed = urlsplit(endpoint)
-        port = parsed.port
-    except ValueError:
-        return False
-    return parsed.scheme == HTTP_SCHEME and parsed.hostname == LOOPBACK_HOST and port == run.port
+    return size, digest, baseline_stat
 
 
 def _journal_entry(item: object) -> ModelOperation:
     if not isinstance(item, dict):
         raise TypeError
-    action, uid, endpoint, baseline, expected = _journal_text(item)
+    action, uid, endpoint, baseline, expected, operation_id = _journal_text(item)
     size, digest, baseline_stat = _journal_snapshot(item, action, baseline, expected)
     run = _journal_run(item.get("run"))
-    if not _journal_endpoint_matches(endpoint, run):
+    if endpoint != run.endpoint:
         raise TypeError
     return ModelOperation(
-        action, uid, endpoint, run, baseline, expected, size, digest, baseline_stat
+        action,
+        uid,
+        endpoint,
+        run,
+        baseline,
+        expected,
+        size,
+        digest,
+        baseline_stat,
+        operation_id,
     )
 
 
 def _journal_entries(data: object) -> list[ModelOperation]:
     if not isinstance(data, list):
         raise TypeError
-    return [_journal_entry(item) for item in data]
+    entries = [_journal_entry(item) for item in data]
+    if len({entry.operation_id for entry in entries}) != len(entries):
+        raise ValueError
+    return entries
 
 
 def _journal_read() -> list[ModelOperation]:
     try:
         text = _journal_path().read_text("utf8")
+        return _journal_entries(json.loads(text))
     except FileNotFoundError:
         return []
-    try:
-        return _journal_entries(json.loads(text))
-    except (ValueError, TypeError, KeyError) as exc:
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise AudioError("integrity", JOURNAL_CORRUPT_MESSAGE) from exc
 
 
@@ -462,7 +479,9 @@ def _journal_save(entries: list[ModelOperation]) -> None:
 
 def _journal_forget(entry: ModelOperation) -> None:
     entries = _journal_read()
-    remaining = [item for item in entries if item != entry]
+    remaining = [
+        item for item in entries if item.operation_id != entry.operation_id or item != entry
+    ]
     if len(remaining) != len(entries):
         _journal_save(remaining)
 
@@ -680,12 +699,16 @@ def _preflight_pending() -> None:
     entries = _journal_read()
     if not entries:
         return
-    confirmed = [entry for entry in entries if _entry_alive(entry) and _confirmed_pending(entry)]
+    confirmed = {
+        entry.operation_id: entry
+        for entry in entries
+        if _entry_alive(entry) and _confirmed_pending(entry)
+    }
     if not confirmed:
         return
     with _lock(CONTROL_DB):
         remaining = _journal_read()
-        kept = [entry for entry in remaining if entry not in confirmed]
+        kept = [entry for entry in remaining if confirmed.get(entry.operation_id) != entry]
         if len(kept) != len(remaining):
             _journal_save(kept)
 
@@ -712,6 +735,46 @@ def _settle_pending(*, allow_file: bool = True) -> list[ModelOperation]:
 def _ensure_no_pending() -> None:
     if _settle_pending(allow_file=False):
         raise AudioError("busy", PENDING_MESSAGE)
+
+
+def _pending_diagnostic(entry: ModelOperation) -> dict[str, Any]:
+    alive = _entry_alive(entry)
+    return {
+        "operation_id": entry.operation_id,
+        "action": entry.action,
+        "uuid": entry.uuid,
+        "endpoint": entry.endpoint,
+        "pid": entry.run.pid,
+        "process_alive": alive,
+        "completion_confirmed": alive and _confirmed_pending(entry),
+    }
+
+
+def _pending_report() -> dict[str, Any]:
+    return {
+        "journal": str(_journal_path()),
+        "operations": [_pending_diagnostic(entry) for entry in _journal_read()],
+    }
+
+
+def _recover_pending() -> dict[str, Any]:
+    recoverable = {
+        entry.operation_id: entry
+        for entry in _journal_read()
+        if not _entry_alive(entry) or _confirmed_pending(entry)
+    }
+    recovered: list[str] = []
+    if recoverable:
+        with _lock(CONTROL_DB):
+            kept: list[ModelOperation] = []
+            for entry in _journal_read():
+                if recoverable.get(entry.operation_id) == entry:
+                    recovered.append(entry.operation_id)
+                else:
+                    kept.append(entry)
+            if recovered:
+                _journal_save(kept)
+    return {"recovered": recovered, **_pending_report()}
 
 
 def _finish_pending(
@@ -1205,10 +1268,9 @@ def _normalize_peer_ip(family: int, ip: str) -> str:
     if family != socket.AF_INET6:
         return ip
     try:
-        mapped = ipaddress.IPv6Address(ip).ipv4_mapped
+        return str(canonical_ip_address(ip))
     except ValueError:
         return ip
-    return str(mapped) if mapped is not None else ip
 
 
 def _fallback_peer(addresses: list[tuple[int, int, int, str, Any]], port: int) -> tuple[str, int]:
@@ -1249,7 +1311,7 @@ def _endpoint_peer(endpoint: str) -> tuple[str, int] | None:
     if host.lower() == "localhost":
         return _localhost_peer(port)
     try:
-        address = ipaddress.ip_address(host)
+        address = canonical_ip_address(host)
     except ValueError:
         return None
     if not address.is_loopback:
@@ -1479,7 +1541,9 @@ def _voices_locked(
     if action in READ_ONLY_VOICES:
         return _dispatch_voice(config, action, value, notify, prepared, confirmation)
     if action in DANGEROUS_VOICES:
-        _preflight_pending()
+        endpoint = config.endpoint
+        if endpoint is None or _target_is_own(_endpoint_peer(endpoint), _snapshot()):
+            _preflight_pending()
     with _lock(VOICES_DB):
         return _dispatch_voice(config, action, value, notify, prepared, confirmation)
 
@@ -1621,6 +1685,8 @@ def _execute_unlocked(config: AudioConfig, action: str, value: str) -> dict[str,
         return models.catalog(value)
     if action in ("discover", "verify"):
         return runtime.inspect(runtime.discover(config.executable), probe=action == "verify")
+    if action == "pending":
+        return _pending_report()
     if action == "status":
         if config.endpoint:
             return probe(config.endpoint, config.timeout) | {"state": "external"}
@@ -1696,10 +1762,21 @@ def execute(
     try:
         folder = runtime.root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if action not in (*CONTROLS, *VOICES, "status", "discover", "verify", "hub"):
+        if action not in (
+            *CONTROLS,
+            *VOICES,
+            "status",
+            "discover",
+            "verify",
+            "hub",
+            "pending",
+            "recover",
+        ):
             raise AudioError("operation", "Неизвестная операция")
-        if action in ("status", "discover", "verify", "hub"):
+        if action in ("status", "discover", "verify", "hub", "pending"):
             return _execute_unlocked(config, action, value)
+        if action == "recover":
+            return _recover_pending()
         if config.endpoint and action in CONTROLS:
             raise AudioError("external", "Внешним экземпляром управляет владелец")
         if action in CONTROLS:

@@ -279,9 +279,17 @@ def _loopback(host: str) -> bool:
     if host.lower() == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        return canonical_ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def canonical_ip_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Единое представление адреса: IPv4-mapped IPv6 сводится к IPv4."""
+    address = ipaddress.ip_address(host)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
 
 
 @dataclass(frozen=True, slots=True)

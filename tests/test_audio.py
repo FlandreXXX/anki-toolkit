@@ -19,6 +19,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from typing import ClassVar, cast
 from unittest.mock import Mock
+from uuid import uuid4
 
 import psutil
 import pytest
@@ -73,6 +74,28 @@ def run_popen(args, **kw):
         time.sleep(60)
     return proc
 subprocess.Popen = run_popen
+pause_model = os.environ.get("AUDIO_CLI_PAUSE_BEFORE_MODEL_REQUEST")
+if pause_model:
+    pause_dir = Path(pause_model)
+    def wait_model_request():
+        pause_dir.mkdir(parents=True, exist_ok=True)
+        (pause_dir / "model.waiting").write_text("1")
+        deadline = time.monotonic() + 30
+        while not (pause_dir / "model.release").exists():
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+    original_request = models.request
+    def gated_request(url, method="GET", **kw):
+        if method in ("POST", "DELETE"):
+            wait_model_request()
+        return original_request(url, method, **kw)
+    models.request = gated_request
+    original_upload = models.upload
+    def gated_upload(*args, **kw):
+        wait_model_request()
+        return original_upload(*args, **kw)
+    models.upload = gated_upload
 sys.exit(main(sys.argv[2:]))
 """
 
@@ -81,6 +104,22 @@ def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def mapped_loopback_available() -> bool:
+    if not socket.has_ipv6:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ipv4:
+        ipv4.bind(("127.0.0.1", 0))
+        ipv4.listen()
+        port = int(ipv4.getsockname()[1])
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as mapped:
+                mapped.settimeout(1.0)
+                mapped.connect(("::ffff:127.0.0.1", port))
+        except OSError:
+            return False
+    return True
 
 
 def wait_until(predicate, timeout: float = 8.0) -> None:
@@ -258,6 +297,11 @@ def test_remote_endpoint_requires_https():
     assert Config.from_mapping({"audio": {"endpoint": "HTTPS://example.org"}}).audio.endpoint
     assert Config.from_mapping({"audio": {"endpoint": "http://localhost:10101"}}).audio.endpoint
     assert Config.from_mapping({"audio": {"endpoint": "http://[::1]:10101"}}).audio.endpoint
+    assert Config.from_mapping(
+        {"audio": {"endpoint": "http://[::ffff:127.0.0.1]:10101"}}
+    ).audio.endpoint
+    with pytest.raises(ConfigError):
+        Config.from_mapping({"audio": {"endpoint": "http://[::ffff:8.8.8.8]:10101"}})
 
 
 def test_empty_endpoint_override_returns_to_managed(tmp_path, capsys):
@@ -306,6 +350,18 @@ def test_external(external, tmp_path):
     assert execute(external, "update", UID)["version"] == "2.0.0"
     assert execute(external, "delete", UID) == {"removed": UID}
     assert execute(external, "list") == {"models": []}
+
+
+def test_external_mutations_ignore_corrupt_local_journal(external, tmp_path):
+    runtime.root().mkdir(parents=True, exist_ok=True)
+    corrupted = "{not valid json"
+    _journal_file().write_text(corrupted, encoding="utf8")
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    assert execute(external, "add", str(source))["installed"] == [UID]
+    assert execute(external, "update", UID)["version"] == "2.0.0"
+    assert execute(external, "delete", UID) == {"removed": UID}
+    assert _journal_file().read_text("utf8") == corrupted
 
 
 def test_stale_pid_and_busy_port(config):
@@ -1549,6 +1605,46 @@ def test_explicit_own_add_blocks_stop_until_write_completes(tmp_path):
         execute(replace(CONFIG, port=port), "stop")
 
 
+def test_ipv4_mapped_ipv6_own_add_blocks_stop(tmp_path):
+    if not mapped_loopback_available():
+        pytest.skip("IPv4-mapped IPv6 loopback недоступен в этой среде")
+    port = free_port()
+    gate = tmp_path / "gate"
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_GATE": str(gate), "AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    payload = aivmx()
+    source.write_bytes(payload)
+    endpoint = f"http://[::ffff:127.0.0.1]:{port}"
+    add = _spawn_cli(port, "add", str(source), "--endpoint", endpoint, env=env)
+    try:
+        wait_until(lambda: (gate / "install.started").exists())
+        partial = models_dir / f"{UID}.aivmx"
+        assert partial.exists()
+        assert partial.read_bytes() != payload
+        assert _journal_file().exists()
+        contended = _call(port, "stop", code=4, env=env)
+        assert contended["error"]["kind"] == "busy"
+        assert psutil.pid_exists(pid)
+        assert partial.read_bytes() != payload
+        (gate / "install.release").write_text("go")
+        out, err = add.communicate(timeout=30)
+        assert add.returncode == 0, (out, err)
+        assert json.loads(out)["installed"] == [UID]
+        assert partial.read_bytes() == payload
+        assert _call(port, "stop", env=env)["state"] == "stopped"
+        assert not psutil.pid_exists(pid)
+    finally:
+        (gate / "install.release").write_text("go")
+        if add.poll() is None:
+            add.kill()
+            add.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
 def test_update_blocks_restart_until_rewrite_completes(tmp_path):
     port = free_port()
     gate = tmp_path / "gate"
@@ -1617,6 +1713,24 @@ def _engine_models(port: int) -> dict:
     except AudioError:
         return {}
     return cast(dict, data) if isinstance(data, dict) else {}
+
+
+def _journal_operation(action: str) -> service.ModelOperation:
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    endpoint = "http://127.0.0.1:10101"
+    if action == "add":
+        return service.ModelOperation("add", UID, endpoint, run, expected="1.0.0")
+    if action == "update":
+        return service.ModelOperation("update", UID, endpoint, run, baseline="1.0.0")
+    return service.ModelOperation("delete", UID, endpoint, run)
 
 
 def test_pending_add_survives_client_timeout_and_blocks_lifecycle(tmp_path):
@@ -2071,6 +2185,8 @@ def test_corrupt_journal_endpoint_reports_integrity(tmp_path, endpoint):
     [
         pytest.param("10", "a" * 64, id="size-text"),
         pytest.param(-1, "a" * 64, id="size-negative"),
+        pytest.param(0, "a" * 64, id="size-zero"),
+        pytest.param(transport.MODEL_LIMIT + 1, "a" * 64, id="size-too-large"),
         pytest.param(True, "a" * 64, id="size-bool"),
         pytest.param(10, None, id="digest-missing"),
         pytest.param(None, "a" * 64, id="size-missing"),
@@ -2092,7 +2208,13 @@ def test_corrupt_journal_snapshot_fields_report_integrity(tmp_path, size, digest
         0,
     )
     entry = service.ModelOperation(
-        "add", UID, "http://127.0.0.1:10101", run, baseline="1.0.0", expected="1.0.0"
+        "add",
+        UID,
+        "http://127.0.0.1:10101",
+        run,
+        baseline="1.0.0",
+        expected="1.0.0",
+        baseline_stat=(1, 2, 3, 4, 5),
     )
     data = [asdict(entry)]
     data[0]["size"] = size
@@ -2172,30 +2294,115 @@ def test_journal_baseline_stat_requires_snapshot_pair(tmp_path):
     assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
 
 
-def test_legacy_journal_without_snapshot_fields_reads_as_none(tmp_path):
+@pytest.mark.parametrize("missing", ["operation_id", "size", "digest", "baseline_stat"])
+def test_journal_missing_required_fields_report_integrity(tmp_path, missing):
     runtime.root().mkdir(parents=True)
-    run = service.Running(
-        os.getpid(),
-        1.0,
-        "token",
-        str(Path(sys.executable).resolve()),
-        10101,
-        "cpu",
-        0,
-    )
-    entry = service.ModelOperation(
-        "add", UID, "http://127.0.0.1:10101", run, baseline="1.0.0", expected="1.0.0"
+    data = [asdict(_journal_operation("add"))]
+    data[0].pop(missing)
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+@pytest.mark.parametrize("missing", ["size", "digest", "baseline_stat"])
+def test_same_version_overwrite_requires_confirmation_data(tmp_path, missing):
+    runtime.root().mkdir(parents=True)
+    entry = replace(
+        _journal_operation("add"),
+        baseline="1.0.0",
+        expected="1.0.0",
+        size=10,
+        digest="a" * 64,
+        baseline_stat=(1, 2, 3, 4, 5),
     )
     data = [asdict(entry)]
-    data[0].pop("size")
-    data[0].pop("digest")
-    data[0].pop("baseline_stat")
+    data[0].pop(missing)
     _journal_file().write_text(json.dumps(data), encoding="utf8")
-    entries = service._journal_read()
-    assert entries == [entry]
-    assert entries[0].size is None
-    assert entries[0].digest is None
-    assert entries[0].baseline_stat is None
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+@pytest.mark.parametrize("action", ["add", "update", "delete"])
+@pytest.mark.parametrize("bad_uuid", ["not-a-uuid", "", UID.upper(), "{" + UID + "}"])
+def test_corrupt_journal_model_uuid_reports_integrity(tmp_path, action, bad_uuid):
+    runtime.root().mkdir(parents=True)
+    data = [asdict(_journal_operation(action))]
+    data[0]["uuid"] = bad_uuid
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+@pytest.mark.parametrize("bad_id", ["not-a-uuid", "", UID.upper()])
+def test_corrupt_journal_operation_id_reports_integrity(tmp_path, bad_id):
+    runtime.root().mkdir(parents=True)
+    data = [asdict(_journal_operation("delete"))]
+    data[0]["operation_id"] = bad_id
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+def test_journal_duplicate_operation_ids_report_integrity(tmp_path):
+    runtime.root().mkdir(parents=True)
+    entry = asdict(_journal_operation("delete"))
+    _journal_file().write_text(json.dumps([entry, entry]), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+@pytest.mark.parametrize(
+    ("action", "changes"),
+    [
+        ("add", {"expected": None}),
+        ("add", {"expected": " \t"}),
+        ("add", {"baseline": "  "}),
+        (
+            "add",
+            {"baseline": "0.9.0", "expected": "1.0.0", "size": 10, "digest": "a" * 64},
+        ),
+        ("update", {"baseline": None}),
+        ("update", {"expected": "1.0.0"}),
+        ("update", {"size": 10}),
+        ("delete", {"baseline": "1.0.0"}),
+        ("delete", {"expected": "1.0.0"}),
+    ],
+)
+def test_journal_rejects_fields_inconsistent_with_operation(tmp_path, action, changes):
+    runtime.root().mkdir(parents=True)
+    data = [asdict(replace(_journal_operation(action), **changes))]
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+def test_non_utf8_journal_reports_integrity(tmp_path):
+    runtime.root().mkdir(parents=True)
+    raw = b"\xff\xfe\x00"
+    _journal_file().write_bytes(raw)
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().read_bytes() == raw
 
 
 def test_same_version_add_confirmation_requires_matching_snapshot(tmp_path, monkeypatch):
@@ -2450,6 +2657,141 @@ def test_pending_delete_and_dead_process_journal_recovery(tmp_path, monkeypatch)
     request.return_value = {}
     assert service._settle_pending() == []
     assert not _journal_file().exists()
+
+
+def test_cli_crash_before_model_request_requires_safe_recovery(tmp_path):
+    port = free_port()
+    pause = tmp_path / "pause"
+    env = {"AUDIO_CLI_PAUSE_BEFORE_MODEL_REQUEST": str(pause)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    endpoint = f"http://127.0.0.1:{port}"
+    add = _spawn_cli(port, "add", str(source), "--endpoint", endpoint, env=env)
+    try:
+        wait_until(lambda: (pause / "model.waiting").exists())
+        assert _engine_models(port) == {}
+        entries = _journal_entries()
+        assert len(entries) == 1
+        operation_id = entries[0]["operation_id"]
+        kill_tree(add.pid)
+        add.wait(10)
+        assert _journal_file().exists()
+        for action in ("stop", "restart"):
+            blocked = _call(port, action, code=4, env=env)
+            assert blocked["error"]["kind"] == "busy"
+            assert "audio pending" in blocked["error"]["message"]
+            assert psutil.pid_exists(pid)
+        blocked = _call(port, "delete", UID, code=4, env=env)
+        assert blocked["error"]["kind"] == "busy"
+        diagnosis = _call(port, "pending")
+        assert diagnosis["journal"] == str(_journal_file())
+        assert diagnosis["operations"] == [
+            {
+                "operation_id": operation_id,
+                "action": "add",
+                "uuid": UID,
+                "endpoint": endpoint,
+                "pid": pid,
+                "process_alive": True,
+                "completion_confirmed": False,
+            }
+        ]
+        recovered = _call(port, "recover")
+        assert recovered["recovered"] == []
+        assert recovered["operations"] == diagnosis["operations"]
+        assert _journal_file().exists()
+        assert _engine_models(port) == {}
+        kill_pid(pid)
+        assert not psutil.pid_exists(pid)
+        diagnosis = _call(port, "pending")
+        assert diagnosis["operations"][0]["process_alive"] is False
+        recovered = _call(port, "recover")
+        assert recovered["recovered"] == [operation_id]
+        assert recovered["operations"] == []
+        assert not _journal_file().exists()
+        assert _call(port, "stop", env=env)["state"] == "stopped"
+    finally:
+        (pause / "model.release").write_text("go")
+        if add.poll() is None:
+            kill_tree(add.pid)
+            add.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+def test_recover_pending_removes_only_confirmed_operation(tmp_path, monkeypatch):
+    runtime.root().mkdir(parents=True)
+    confirmed = replace(_journal_operation("delete"), operation_id=str(uuid4()))
+    unconfirmed = replace(_journal_operation("update"), operation_id=str(uuid4()))
+    monkeypatch.setattr(service, "_entry_alive", lambda _entry: True)
+    monkeypatch.setattr(service, "_confirmed_pending", lambda entry, **kwargs: entry == confirmed)
+    service._journal_save([confirmed, unconfirmed])
+    report = service._recover_pending()
+    assert report["recovered"] == [confirmed.operation_id]
+    assert report["operations"] == [
+        {
+            "operation_id": unconfirmed.operation_id,
+            "action": "update",
+            "uuid": UID,
+            "endpoint": "http://127.0.0.1:10101",
+            "pid": os.getpid(),
+            "process_alive": True,
+            "completion_confirmed": False,
+        }
+    ]
+    assert service._journal_read() == [unconfirmed]
+
+
+def test_stale_confirmation_does_not_delete_new_identical_operation(tmp_path, monkeypatch):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    old = service.ModelOperation("delete", UID, "http://127.0.0.1:10101", run)
+    new = replace(old, operation_id=str(uuid4()))
+    confirmed = Event()
+    release = Event()
+
+    def gated_confirmation(entry, **kwargs):
+        assert entry == old
+        confirmed.set()
+        assert release.wait(10)
+        return True
+
+    monkeypatch.setattr(service, "_entry_alive", lambda _entry: True)
+    monkeypatch.setattr(service, "_confirmed_pending", gated_confirmation)
+    service._journal_save([old])
+    result: dict[str, object] = {}
+
+    def preflight() -> None:
+        try:
+            service._preflight_pending()
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = Thread(target=preflight, daemon=True)
+    worker.start()
+    try:
+        assert confirmed.wait(5)
+        service._journal_save([new])
+        release.set()
+    finally:
+        release.set()
+    worker.join(5)
+    assert not worker.is_alive()
+    assert "error" not in result, result.get("error")
+    assert _journal_file().exists()
+    assert service._journal_read() == [new]
+    service._journal_forget(old)
+    assert service._journal_read() == [new]
 
 
 def test_dead_engine_clears_pending_journal_on_stop(tmp_path):
@@ -2889,7 +3231,14 @@ def test_ownership_does_not_include_other_loopback_hosts(config):
     )
     assert service._endpoint_is_own(f"http://127.0.0.1:{config.port}", run)
     assert service._endpoint_is_own(f"http://localhost:{config.port}", run)
+    assert service._endpoint_is_own(f"http://[::ffff:127.0.0.1]:{config.port}", run)
+    assert service._endpoint_is_own(f"http://[::ffff:7f00:1]:{config.port}", run)
+    assert service._endpoint_peer(f"http://[::ffff:7f00:1]:{config.port}") == (
+        "127.0.0.1",
+        config.port,
+    )
     assert not service._endpoint_is_own(f"http://127.0.0.2:{config.port}", run)
+    assert not service._endpoint_is_own(f"http://[::ffff:127.0.0.2]:{config.port}", run)
     assert not service._endpoint_is_own(f"http://[::1]:{config.port}", run)
 
 
