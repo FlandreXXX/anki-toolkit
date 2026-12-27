@@ -1,16 +1,19 @@
 """Операции с одним управляемым процессом на профиль пользователя."""
 
+import ipaddress
 import json
 import os
 import socket
 import sqlite3
 import subprocess
 import time
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from http.client import HTTPException
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, TypedDict, cast
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import psutil
@@ -18,24 +21,63 @@ import psutil
 from anki_toolkit.core.config import AudioConfig
 
 from . import models, runtime
-from .transport import AudioError, Notify, Progress, request
+from .transport import UNREACHABLE, AudioError, Notify, Progress, request
+
+LOCK_TIMEOUT = 2.0
+PENDING_GRACE = 5.0
+POLL_INTERVAL = 0.25
+ATTEMPT_TIMEOUT = 2.0
+LIVE_TIMEOUT = 5.0
+STOP_GRACE = 10.0
+KILL_GRACE = 5.0
+GPU_LOG_CHUNK = 64 * 1024
+GPU_MARKER = b"Using GPU ("
+CPU_MARKER = b"Using CPU for inference"
+GPU_UNAVAILABLE_MESSAGE = "GPU не подтверждён. Проверьте драйверы или выберите cpu"
+BUSY_MESSAGE = "Движок занят операцией с моделью или процессом. Дождитесь её завершения и повторите"
+WAIT_TIMEOUT_MESSAGE = "Истекло ожидание API. Проверьте engine.log"
 
 
-class Status(TypedDict):
-    state: Literal["ready", "external", "stopped", "missing"]
-    version: NotRequired[str]
-    endpoint: NotRequired[str]
-    devices: NotRequired[dict[str, bool]]
-    port: NotRequired[int]
-    pid: NotRequired[int]
-    device: NotRequired[str]
-    threads: NotRequired[int]
-    executable: NotRequired[str]
-    restart_required: NotRequired[bool]
+class ReadyStatus(TypedDict):
+    state: Literal["ready"]
+    version: str
+    devices: dict[str, bool]
+    endpoint: str
+    pid: int
+    executable: str
+    port: int
+    device: str
+    threads: int
+    restart_required: bool
 
+
+class ExternalStatus(TypedDict):
+    state: Literal["external"]
+    version: str
+    devices: dict[str, bool]
+    endpoint: str
+
+
+class StoppedStatus(TypedDict):
+    state: Literal["stopped"]
+    executable: str
+    version: str
+    installation: Literal["managed", "existing"]
+
+
+class MissingStatus(TypedDict):
+    state: Literal["missing"]
+
+
+class StartingStatus(TypedDict):
+    state: Literal["starting"]
+
+
+type Status = ReadyStatus | ExternalStatus | StoppedStatus | MissingStatus | StartingStatus
 
 CONTROLS = ("start", "restart", "stop", "install", "update-engine", "remove")
 VOICES = ("list", "add", "check", "info", "load", "unload", "update", "delete")
+DANGEROUS_VOICES = frozenset({"add", "update", "delete"})
 
 
 @dataclass(frozen=True)
@@ -47,6 +89,8 @@ class Running:
     port: int
     device: str
     threads: int
+    log_dev: int | None = None
+    log_ino: int | None = None
 
     @property
     def endpoint(self) -> str:
@@ -84,10 +128,10 @@ class Running:
         if p := self.process():
             p.terminate()
             try:
-                p.wait(10)
+                p.wait(STOP_GRACE)
             except psutil.TimeoutExpired:
                 p.kill()
-                p.wait(5)
+                p.wait(KILL_GRACE)
         state().unlink(missing_ok=True)
 
 
@@ -101,50 +145,121 @@ def _same_start(p: psutil.Process, created: float) -> bool:
     return psutil.LINUX or p.create_time() == created
 
 
-def _pending(token: str) -> psutil.Process | None:
+def _pending(run: Running) -> psutil.Process | None:
     for p in psutil.process_iter():
         try:
-            if p.environ().get("ANKI_TOOLKIT_ENGINE") == token:
+            if (
+                run.token
+                and p.environ().get("ANKI_TOOLKIT_ENGINE") == run.token
+                and Path(p.exe()) == Path(run.executable)
+            ):
                 return p
         except psutil.Error:
             continue
     return None
 
 
-def read(*, persist: bool = True) -> Running | None:
-    if not state().exists():
+def _load() -> Running | None:
+    try:
+        text = state().read_text("utf8")
+    except FileNotFoundError:
         return None
-    run = Running(**json.loads(state().read_text("utf8")))
-    if run.pid:
+    return Running(**json.loads(text))
+
+
+def _with_log_identity(run: Running) -> Running:
+    if run.log_dev is not None and run.log_ino is not None:
         return run
-    p = _pending(run.token)
+    try:
+        info = (runtime.root() / "engine.log").stat()
+    except OSError:
+        return run
+    return replace(
+        run,
+        log_dev=run.log_dev if run.log_dev is not None else info.st_dev,
+        log_ino=run.log_ino if run.log_ino is not None else info.st_ino,
+    )
+
+
+def _snapshot() -> Running | None:
+    """Только чтение записи о процессе: без восстановления и очистки файла."""
+    run = _load()
+    if run is None:
+        return None
+    if run.pid:
+        return _with_log_identity(run)
+    p = _pending(run)
     if p is None:
-        if persist:
-            state().unlink(missing_ok=True)
-            return None
         try:
-            fresh = time.time() - state().stat().st_mtime <= 5
+            fresh = time.time() - state().stat().st_mtime <= PENDING_GRACE
         except OSError:
             fresh = False
         return run if fresh else None
     try:
+        recovered = replace(run, pid=p.pid, created=p.create_time())
+    except psutil.NoSuchProcess:
+        return run
+    return _with_log_identity(recovered)
+
+
+def _owned_state() -> Running | None:
+    """Восстановить или очистить запись под блокировкой control.sqlite."""
+    run = _load()
+    if run is None:
+        return None
+    if run.pid:
+        return _with_log_identity(run)
+    p = _pending(run)
+    if p is None:
+        state().unlink(missing_ok=True)
+        return None
+    try:
         run = replace(run, pid=p.pid, created=p.create_time())
     except psutil.NoSuchProcess:
-        if persist:
-            state().unlink(missing_ok=True)
-            return None
-        return run
-    if persist:
-        runtime.save(state(), asdict(run))
+        state().unlink(missing_ok=True)
+        return None
+    run = _with_log_identity(run)
+    runtime.save(state(), asdict(run))
     return run
 
 
-def probe(endpoint: str, timeout: float) -> dict[str, Any]:
-    version = request(endpoint + "/version", timeout=timeout)
+def read(*, persist: bool = True) -> Running | None:
+    if not persist:
+        return _snapshot()
+    with _lock("control.sqlite"):
+        return _owned_state()
+
+
+@contextmanager
+def _lock(database: str) -> Iterator[sqlite3.Connection]:
+    folder = runtime.root()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with closing(sqlite3.connect(folder / database, timeout=LOCK_TIMEOUT)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+def _check_deadline(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise AudioError("unavailable", UNREACHABLE)
+
+
+def probe(endpoint: str, timeout: float, *, deadline: float | None = None) -> dict[str, Any]:
+    if deadline is None:
+        deadline = time.monotonic() + timeout
+
+    def remaining() -> float:
+        _check_deadline(deadline)
+        return max(0.001, deadline - time.monotonic())
+
+    version = request(endpoint + "/version", timeout=remaining(), operation="probe")
+    _check_deadline(deadline)
     if not isinstance(version, str) or not runtime.compatible(version):
-        raise AudioError("incompatible", "Ожидается AivisSpeech Engine 1.3.x от 1.3.1")
-    manifest = request(endpoint + "/engine_manifest", timeout=timeout)
-    devices = request(endpoint + "/supported_devices", timeout=timeout)
+        raise AudioError("incompatible", f"Ожидается {runtime.ENGINE_REQUIREMENT}")
+    manifest = request(endpoint + "/engine_manifest", timeout=remaining(), operation="probe")
+    _check_deadline(deadline)
+    devices = request(endpoint + "/supported_devices", timeout=remaining(), operation="probe")
+    _check_deadline(deadline)
     if (
         not isinstance(manifest, dict)
         or manifest.get("uuid") != runtime.ENGINE_ID
@@ -166,22 +281,62 @@ def check_port(port: int) -> None:
             raise AudioError("port_busy", "Измените audio.port или задайте audio.endpoint") from exc
 
 
-def ready(run: Running, p: psutil.Process, timeout: float) -> dict[str, Any]:
+def _gpu_log_state(run: Running, path: Path, deadline: float) -> Literal["gpu", "cpu", "unknown"]:
+    try:
+        info = path.stat()
+    except OSError:
+        return "unknown"
+    if run.log_dev is not None and info.st_dev != run.log_dev:
+        return "unknown"
+    if run.log_ino is not None and info.st_ino != run.log_ino:
+        return "unknown"
+    if run.log_dev is None or run.log_ino is None:
+        return "unknown"
+    gpu = False
+    cpu = False
+    carry = b""
+    window = max(len(GPU_MARKER), len(CPU_MARKER))
+    try:
+        with path.open("rb") as stream:
+            while True:
+                _check_deadline(deadline)
+                chunk = stream.read(GPU_LOG_CHUNK)
+                if not chunk:
+                    break
+                data = carry + chunk
+                if not gpu and GPU_MARKER in data:
+                    gpu = True
+                if not cpu and CPU_MARKER in data:
+                    cpu = True
+                carry = data[-window:]
+                if cpu:
+                    break
+    except OSError:
+        return "unknown"
+    _check_deadline(deadline)
+    if cpu:
+        return "cpu"
+    if gpu:
+        return "gpu"
+    return "unknown"
+
+
+def ready(
+    run: Running, p: psutil.Process, timeout: float, *, deadline: float | None = None
+) -> dict[str, Any]:
+    if deadline is None:
+        deadline = time.monotonic() + timeout
     if not run.listening(p):
         raise AudioError("starting", "Процесс ещё не слушает порт")
-    info = probe(run.endpoint, timeout)
+    info = probe(run.endpoint, timeout, deadline=deadline)
     if not p.is_running() or not run.listening(p):
         raise AudioError("ownership", "Изменился владелец порта")
-    with (runtime.root() / "engine.log").open("rb") as stream:
-        log = stream.read(4 * 1024**2)
-    if run.device == "gpu" and (
-        not (info["devices"]["cuda"] or info["devices"]["dml"])
-        or b"Using GPU (" not in log
-        or b"Using CPU for inference" in log
-    ):
-        raise AudioError(
-            "gpu_unavailable", "GPU не подтверждён. Проверьте драйверы или выберите cpu"
-        )
+    if run.device == "gpu":
+        if not (info["devices"]["cuda"] or info["devices"]["dml"]):
+            raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
+        if _gpu_log_state(run, runtime.root() / "engine.log", deadline) != "gpu":
+            raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
+    _check_deadline(deadline)
     return info | {
         "state": "ready",
         "pid": run.pid,
@@ -192,20 +347,27 @@ def ready(run: Running, p: psutil.Process, timeout: float) -> dict[str, Any]:
     }
 
 
-def wait(run: Running, timeout: int) -> dict[str, Any]:
+def wait(run: Running, timeout: int | float) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while True:
+        if time.monotonic() >= deadline:
+            raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE)
         p = run.process()
         if not p:
             raise AudioError("crashed", "Движок завершился. Проверьте engine.log и доступ к сети")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE) from None
         try:
-            return ready(run, p, min(timeout, 2))
+            return ready(run, p, min(ATTEMPT_TIMEOUT, remaining), deadline=deadline)
         except AudioError as exc:
             if exc.kind not in ("starting", "unavailable"):
                 raise
             if time.monotonic() >= deadline:
-                raise AudioError("timeout", "Истекло ожидание API. Проверьте engine.log") from exc
-        time.sleep(0.25)
+                raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE) from exc
+        pause = min(POLL_INTERVAL, deadline - time.monotonic())
+        if pause > 0:
+            time.sleep(pause)
 
 
 def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
@@ -237,6 +399,7 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
     proc = None
     try:
         with (runtime.root() / "engine.log").open("wb") as log:
+            log_stat = os.fstat(log.fileno())
             proc = subprocess.Popen(
                 [
                     "run",
@@ -259,7 +422,13 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
                 creationflags=runtime.FLAGS,
                 start_new_session=os.name != "nt",
             )
-        run = replace(run, pid=proc.pid, created=psutil.Process(proc.pid).create_time())
+        run = replace(
+            run,
+            pid=proc.pid,
+            created=psutil.Process(proc.pid).create_time(),
+            log_dev=log_stat.st_dev,
+            log_ino=log_stat.st_ino,
+        )
         runtime.save(state(), asdict(run))
         result = wait(run, config.timeout)
         if result["version"] != info["version"]:
@@ -268,7 +437,7 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
     except BaseException:
         if proc is not None and proc.poll() is None:
             proc.kill()
-            proc.wait(10)
+            proc.wait(KILL_GRACE)
         state().unlink(missing_ok=True)
         raise
 
@@ -285,24 +454,93 @@ def local(config: AudioConfig) -> dict[str, Any]:
         return {"installed": False, "state": "invalid"}
 
 
-def _execute(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
-    if action not in (*CONTROLS, *VOICES, "status", "discover", "verify", "hub"):
-        raise AudioError("operation", "Неизвестная операция")
-    if action == "hub":
-        return models.catalog(value)
-    if action in ("discover", "verify"):
-        return runtime.inspect(runtime.discover(config.executable), probe=action == "verify")
-    if config.endpoint:
-        if action in CONTROLS:
-            raise AudioError("external", "Внешним экземпляром управляет владелец")
-        info = probe(config.endpoint, config.timeout) | {"state": "external"}
+def _managed_status(config: AudioConfig) -> dict[str, Any]:
+    run = _snapshot()
+    process = run.process() if run and run.pid else None
+    if run and not run.pid:
+        return {"state": "starting"}
+    if run and process:
+        return _live(config, run, process, "status")
+    return _idle(config, run)
+
+
+def _endpoint_is_own(endpoint: str, run: Running | None) -> bool:
+    if run is None:
+        return False
+    try:
+        parsed = urlsplit(endpoint)
+        host = parsed.hostname
+        if not host:
+            return False
+        loopback = host.lower() == "localhost" or ipaddress.ip_address(host).is_loopback
+        if not loopback:
+            return False
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    except ValueError:
+        return False
+    if port != run.port:
+        return False
+    if not run.pid:
+        return True
+    process = run.process()
+    if process is None:
+        return False
+    return bool(process.is_running())
+
+
+def _run_voice(
+    config: AudioConfig, action: str, value: str, notify: Notify, endpoint: str
+) -> dict[str, Any]:
+    if action == "add":
+        return models.manage(
+            endpoint,
+            action,
+            value,
+            notify,
+            check_engine=lambda: probe(endpoint, config.timeout),
+        )
+    probe(endpoint, config.timeout)
+    return models.manage(endpoint, action, value, notify)
+
+
+def _managed_voice(
+    config: AudioConfig, action: str, value: str, notify: Notify, *, protected: bool
+) -> dict[str, Any]:
+    run = _owned_state() if protected else _snapshot()
+    process = run.process() if run and run.pid else None
+    if run and not run.pid:
+        info: dict[str, Any] = {"state": "starting"}
+    elif run and process:
+        if action == "add":
+            return models.manage(
+                run.endpoint,
+                action,
+                value,
+                notify,
+                check_engine=lambda: _live(config, run, process, action),
+            )
+        info = _live(config, run, process, action)
     else:
-        info = managed(config, action, notify)
-    if action in VOICES:
-        if "endpoint" not in info:
-            raise AudioError("stopped", "Сначала выполните audio start")
-        return models.manage(info["endpoint"], action, value, notify)
-    return info
+        info = _idle(config, run)
+    if "endpoint" not in info:
+        raise AudioError("stopped", "Сначала выполните audio start")
+    return models.manage(info["endpoint"], action, value, notify)
+
+
+def _voices(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
+    with _lock("voices.sqlite"):
+        if config.endpoint:
+            if action in DANGEROUS_VOICES:
+                with _lock("control.sqlite"):
+                    run = _owned_state()
+                    if _endpoint_is_own(config.endpoint, run):
+                        return _run_voice(config, action, value, notify, config.endpoint)
+                return _run_voice(config, action, value, notify, config.endpoint)
+            return _run_voice(config, action, value, notify, config.endpoint)
+        if action in DANGEROUS_VOICES:
+            with _lock("control.sqlite"):
+                return _managed_voice(config, action, value, notify, protected=True)
+        return _managed_voice(config, action, value, notify, protected=False)
 
 
 def _cleanup_previous() -> None:
@@ -367,7 +605,7 @@ def finalize(run: Running, result: dict[str, Any]) -> None:
 def _live(
     config: AudioConfig, run: Running, process: psutil.Process, action: str
 ) -> dict[str, Any]:
-    result = ready(run, process, min(config.timeout, 5))
+    result = ready(run, process, min(config.timeout, LIVE_TIMEOUT))
     if action == "start":
         finalize(run, result)
     result["restart_required"] = run.needs_restart(config)
@@ -384,8 +622,8 @@ def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
     return runtime.inspect(path) | {"state": "stopped"}
 
 
-def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
-    run = read(persist=action != "status")
+def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
+    run = _owned_state()
     process = run.process() if run and run.pid else None
     if action in ("stop", "restart"):
         if run:
@@ -406,8 +644,80 @@ def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
     return _idle(config, run)
 
 
+def _execute_unlocked(
+    config: AudioConfig, action: str, value: str, notify: Notify
+) -> dict[str, Any]:
+    if action == "hub":
+        return models.catalog(value)
+    if action in ("discover", "verify"):
+        return runtime.inspect(runtime.discover(config.executable), probe=action == "verify")
+    if action == "status":
+        if config.endpoint:
+            return probe(config.endpoint, config.timeout) | {"state": "external"}
+        return _managed_status(config)
+    raise AudioError("operation", "Неизвестная операция")
+
+
+def _status_value(data: Any) -> Status:
+    def is_text(value: Any) -> bool:
+        return isinstance(value, str)
+
+    def is_bool(value: Any) -> bool:
+        return type(value) is bool
+
+    def is_int(value: Any) -> bool:
+        return type(value) is int
+
+    def is_devices(value: Any) -> bool:
+        return isinstance(value, dict) and all(
+            isinstance(key, str) and type(item) is bool for key, item in value.items()
+        )
+
+    def is_installation(value: Any) -> bool:
+        return value in ("managed", "existing")
+
+    def is_device(value: Any) -> bool:
+        return value in ("cpu", "gpu")
+
+    schemas: dict[str, dict[str, Callable[[Any], bool]]] = {
+        "missing": {"state": is_text},
+        "starting": {"state": is_text},
+        "external": {
+            "state": is_text,
+            "version": is_text,
+            "devices": is_devices,
+            "endpoint": is_text,
+        },
+        "stopped": {
+            "state": is_text,
+            "executable": is_text,
+            "version": is_text,
+            "installation": is_installation,
+        },
+        "ready": {
+            "state": is_text,
+            "version": is_text,
+            "devices": is_devices,
+            "endpoint": is_text,
+            "pid": is_int,
+            "executable": is_text,
+            "port": is_int,
+            "device": is_device,
+            "threads": is_int,
+            "restart_required": is_bool,
+        },
+    }
+    state_name = data.get("state") if isinstance(data, dict) else None
+    if not isinstance(state_name, str) or state_name not in schemas:
+        raise AudioError("invalid", "Некорректный ответ о состоянии движка")
+    schema = schemas[state_name]
+    if set(data) != set(schema) or not all(schema[key](data[key]) for key in schema):
+        raise AudioError("invalid", "Некорректный ответ о состоянии движка")
+    return cast(Status, data)
+
+
 def status(config: AudioConfig) -> Status:
-    return Status(**execute(config, "status"))
+    return _status_value(execute(config, "status"))
 
 
 def execute(
@@ -416,18 +726,18 @@ def execute(
     try:
         folder = runtime.root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if (
-            action in ("status", "discover", "hub")
-            or (config.endpoint and action not in VOICES)
-            or action not in (*CONTROLS, *VOICES, "verify")
-        ):
-            return _execute(config, action, value, notify)
-        database = "voices.sqlite" if action in VOICES else "control.sqlite"
-        with closing(sqlite3.connect(folder / database, timeout=2)) as db:
-            db.execute("BEGIN IMMEDIATE")
-            return _execute(config, action, value, notify)
+        if action not in (*CONTROLS, *VOICES, "status", "discover", "verify", "hub"):
+            raise AudioError("operation", "Неизвестная операция")
+        if action in ("status", "discover", "verify", "hub"):
+            return _execute_unlocked(config, action, value, notify)
+        if config.endpoint and action in CONTROLS:
+            raise AudioError("external", "Внешним экземпляром управляет владелец")
+        if action in VOICES:
+            return _voices(config, action, value, notify)
+        with _lock("control.sqlite"):
+            return _managed_action(config, action, notify)
     except sqlite3.Error as exc:
-        raise AudioError("busy", "Не удалось получить блокировку управления") from exc
+        raise AudioError("busy", BUSY_MESSAGE) from exc
     except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:
         raise AudioError("runtime", f"Ошибка доступа к ресурсу ({type(exc).__name__})") from exc
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError) as exc:

@@ -17,6 +17,13 @@ from .transport import AudioError, Notify, Progress, download, request
 
 ENGINE_ID = "1b4a5014-d9fd-11ee-b97d-83c170a68ed3"
 REPO = "Aivis-Project/AivisSpeech-Engine"
+ENGINE_MAJOR = 1
+ENGINE_MINOR = 3
+ENGINE_MIN_PATCH = 1
+ENGINE_SERIES = f"{ENGINE_MAJOR}.{ENGINE_MINOR}"
+ENGINE_MIN_VERSION = f"{ENGINE_SERIES}.{ENGINE_MIN_PATCH}"
+ENGINE_REQUIREMENT = f"AivisSpeech Engine {ENGINE_SERIES}.x от {ENGINE_MIN_VERSION}"
+_VERSION_RE = re.compile(rf"{ENGINE_MAJOR}\.{ENGINE_MINOR}\.([1-9]\d*)")
 RUN = "run.exe" if os.name == "nt" else "run"
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CHECKSUM_SUFFIX = ".sha256"
@@ -37,8 +44,11 @@ def save(path: Path, data: object) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def compatible(version: str) -> bool:
-    return bool(re.fullmatch(r"1\.3\.[1-9]\d*", version))
+def compatible(version: object) -> bool:
+    if not isinstance(version, str):
+        return False
+    match = _VERSION_RE.fullmatch(version)
+    return bool(match and int(match[1]) >= ENGINE_MIN_PATCH)
 
 
 def pointer(marker_name: str = "current") -> Path | None:
@@ -123,20 +133,35 @@ def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
     if path is None or not path.is_file() or path.name != RUN or path.is_symlink():
         raise AudioError("missing", f"Укажите {RUN} или выполните audio install")
     folder = path.parent
-    manifest = json.loads((folder / "engine_manifest.json").read_text("utf8"))
+    resolved = folder.resolve()
+    manifest = json.loads((resolved / "engine_manifest.json").read_text("utf8"))
     if manifest["uuid"] != ENGINE_ID or not compatible(manifest["version"]):
-        raise AudioError("incompatible", "Требуется AivisSpeech Engine 1.3.x от 1.3.1")
+        raise AudioError("incompatible", f"Требуется {ENGINE_REQUIREMENT}")
     current = active()
-    managed = current is not None and folder.resolve() == current.resolve()
+    try:
+        previous = pointer("previous")
+    except AudioError:
+        previous = None
+    managed = (
+        (current is not None and resolved == current.resolve())
+        or (previous is not None and resolved == previous.resolve())
+        or owned(resolved)
+    )
     if probe:
-        if managed and fingerprint(folder) != (folder.with_suffix(CHECKSUM_SUFFIX)).read_text(
-            "ascii"
-        ):
-            raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
+        if managed:
+            try:
+                expected = resolved.with_suffix(CHECKSUM_SUFFIX).read_text("ascii")
+            except (OSError, UnicodeError) as exc:
+                raise AudioError(
+                    "integrity",
+                    "Файлы движка изменены или отпечаток отсутствует. Повторите audio install",
+                ) from exc
+            if fingerprint(resolved) != expected:
+                raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
         result = subprocess.run(
             ["run", "--help"],
-            executable=path,
-            cwd=folder,
+            executable=resolved / RUN,
+            cwd=resolved,
             capture_output=True,
             timeout=60,
             creationflags=FLAGS,
@@ -222,10 +247,14 @@ def unpack(tool: str, archive: Path) -> Path:
 
 
 def release(folder: Path, notify: Notify) -> Path:
-    data = request(f"https://api.github.com/repos/{REPO}/releases/latest", public=True)
+    data = request(
+        f"https://api.github.com/repos/{REPO}/releases/latest",
+        public=True,
+        operation="release",
+    )
     tag = data["tag_name"]
     if data["draft"] or data["prerelease"] or not compatible(tag):
-        raise AudioError("release", "Нет проверенной стабильной версии в ветке 1.3.x")
+        raise AudioError("release", f"Нет проверенной стабильной версии в ветке {ENGINE_SERIES}.x")
     base = f"AivisSpeech-Engine-{target()}-{tag}.7z."
     assets = {a["name"]: a for a in data["assets"]}
     if base + "txt" not in assets:
@@ -256,7 +285,7 @@ def release(folder: Path, notify: Notify) -> Path:
 
 def valid(folder: Path) -> bool:
     return (
-        folder.parent == root()
+        (folder.parent == root() or folder.parent.resolve() == root().resolve())
         and bool(re.fullmatch("runtime-[0-9a-f]{32}", folder.name))
         and not folder.is_symlink()
         and not folder.is_junction()

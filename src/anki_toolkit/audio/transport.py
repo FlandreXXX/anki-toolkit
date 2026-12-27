@@ -1,24 +1,59 @@
 """Раздельные каналы API и публичных загрузок."""
 
 import contextlib
+import errno
 import hashlib
 import json
+import re
+import select
+import socket
+import ssl
+import string
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.parse import quote, urljoin, urlsplit, urlunparse
+from urllib.request import (
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
 from uuid import uuid4
 
+CHUNK = 1024**2
 LIMIT = 128 * 1024**2
 MODEL_LIMIT = 2 * 1024**3
+DOWNLOAD_BUDGET = 1800.0
+UPLOAD_BUDGET = 300.0
+SOCKET_POLL_INTERVAL = 0.05
+MAX_REDIRECTS = 10
+MAX_REPEATS = 4
+DETAIL_LIMIT = 500
+ERROR_BODY_LIMIT = 4096
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
 UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
+_DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
+_ACTION_LABELS = {
+    "add": "установку модели",
+    "install": "установку модели",
+    "update": "обновление модели",
+    "delete": "удаление модели",
+    "load": "загрузку модели в память",
+    "unload": "выгрузку модели из памяти",
+    "list": "получение списка моделей",
+    "info": "получение сведений о модели",
+    "check": "проверку обновления модели",
+    "probe": "проверку API",
+    "api": "запрос API",
+}
 
 
 class AudioError(Exception):
@@ -37,7 +72,207 @@ class Progress:
 Notify = Callable[[Progress], None]
 
 
+class _Deadline(TimeoutError):
+    """Истёк единый срок сетевой операции."""
+
+
+class _DeadlineState:
+    __slots__ = ("value",)
+
+    def __init__(self, value: float):
+        self.value = value
+
+    def remaining(self) -> float:
+        left = self.value - time.monotonic()
+        if left <= 0:
+            raise _Deadline("Истёк срок операции")
+        return left
+
+
+class _TimedMixin:
+    """Неблокирующие приём и отправка с одним сроком на всю операцию."""
+
+    _deadline_state: _DeadlineState
+
+    def _wait_ready(self, reading: bool) -> None:
+        state = self._deadline_state
+        while True:
+            remaining = state.remaining()
+            timeout = min(remaining, SOCKET_POLL_INTERVAL)
+            socket_self = cast(Any, self)
+            if reading:
+                ready, _, _ = select.select([socket_self], [], [], timeout)
+            else:
+                _, ready, _ = select.select([], [socket_self], [], timeout)
+            if ready:
+                return
+
+    def recv_into(self, buffer: Any, nbytes: int | None = None, flags: int = 0) -> int:
+        state = self._deadline_state
+        receive = cast(Any, super()).recv_into
+        length = len(buffer) if nbytes is None else nbytes
+        while True:
+            state.remaining()
+            try:
+                return receive(buffer, length, flags)
+            except (BlockingIOError, InterruptedError):
+                self._wait_ready(True)
+            except ssl.SSLWantReadError:
+                self._wait_ready(True)
+            except ssl.SSLWantWriteError:
+                self._wait_ready(False)
+
+    def sendall(self, data: Any, flags: int = 0) -> None:
+        state = self._deadline_state
+        send = cast(Any, self).send
+        with memoryview(data).cast("B") as view:
+            sent = 0
+            while sent < len(view):
+                state.remaining()
+                try:
+                    count = send(view[sent:], flags)
+                except (BlockingIOError, InterruptedError, ssl.SSLWantWriteError):
+                    self._wait_ready(False)
+                    continue
+                except ssl.SSLWantReadError:
+                    self._wait_ready(True)
+                    continue
+                if count <= 0:
+                    raise BrokenPipeError("Соединение закрыто")
+                sent += count
+
+
+class _TimedSocket(_TimedMixin, socket.socket):
+    pass
+
+
+class _TimedTLS(_TimedMixin, ssl.SSLSocket):
+    pass
+
+
+def _connect_socket(host: str, port: int, state: _DeadlineState) -> _TimedSocket:
+    try:
+        addresses = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    except OSError as exc:
+        raise AudioError("unavailable", UNREACHABLE) from exc
+    last_error: OSError | None = None
+    for family, socktype, proto, _, address in addresses:
+        state.remaining()
+        sock = _TimedSocket(family, socktype, proto)
+        sock._deadline_state = state
+        try:
+            sock.setblocking(False)
+            result = sock.connect_ex(address)
+            pending = {
+                errno.EINPROGRESS,
+                errno.EWOULDBLOCK,
+                errno.EALREADY,
+                getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK),
+            }
+            if result != 0 and result not in pending:
+                raise OSError(result, "Не удалось подключиться")
+            if result != 0:
+                while True:
+                    remaining = state.remaining()
+                    _, writable, failed = select.select(
+                        [], [sock], [sock], min(remaining, SOCKET_POLL_INTERVAL)
+                    )
+                    if writable or failed:
+                        error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                        if error:
+                            raise OSError(error, "Не удалось подключиться")
+                        break
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            return sock
+        except _Deadline:
+            sock.close()
+            raise
+        except OSError as exc:
+            last_error = exc
+            sock.close()
+    raise OSError(last_error.errno if last_error else None, UNREACHABLE) from last_error
+
+
+def _tls_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.sslsocket_class = _TimedTLS
+    return context
+
+
+def _wrap_tls(
+    context: ssl.SSLContext,
+    raw: _TimedSocket,
+    server_hostname: str,
+    state: _DeadlineState,
+) -> ssl.SSLSocket:
+    context.sslsocket_class = _TimedTLS
+    tls = context.wrap_socket(raw, server_hostname=server_hostname, do_handshake_on_connect=False)
+    tls._deadline_state = state  # type: ignore[attr-defined]
+    tls.setblocking(False)
+    try:
+        while True:
+            state.remaining()
+            try:
+                tls.do_handshake()
+                return tls
+            except ssl.SSLWantReadError:
+                select.select([tls], [], [], min(state.remaining(), SOCKET_POLL_INTERVAL))
+            except ssl.SSLWantWriteError:
+                select.select([], [tls], [], min(state.remaining(), SOCKET_POLL_INTERVAL))
+    except BaseException:
+        tls.close()
+        raise
+
+
+class _HTTPConnection(HTTPConnection):
+    _deadline_state: _DeadlineState
+
+    def connect(self) -> None:
+        self.sock = _connect_socket(self.host, self.port, self._deadline_state)
+        with contextlib.suppress(OSError):
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        connection = cast(Any, self)
+        if connection._tunnel_host:
+            connection._tunnel()
+
+
+class _HTTPSConnection(HTTPSConnection):
+    _deadline_state: _DeadlineState
+
+    def connect(self) -> None:
+        raw = _connect_socket(self.host, self.port, self._deadline_state)
+        with contextlib.suppress(OSError):
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock = raw
+        try:
+            connection = cast(Any, self)
+            if connection._tunnel_host:
+                connection._tunnel()
+            server_hostname = connection._tunnel_host or self.host
+            self.sock = _wrap_tls(connection._context, raw, server_hostname, self._deadline_state)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def _http_class(state: _DeadlineState) -> type[HTTPConnection]:
+    class Connection(_HTTPConnection):
+        _deadline_state = state
+
+    return Connection
+
+
+def _https_class(state: _DeadlineState) -> type[HTTPSConnection]:
+    class Connection(_HTTPSConnection):
+        _deadline_state = state
+
+    return Connection
+
+
 class _Redirect(HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+    max_repeats = MAX_REPEATS
+
     def __init__(self, public: bool, deadline: float | None = None):
         self.public = public
         self.deadline = deadline
@@ -53,18 +288,177 @@ class _Redirect(HTTPRedirectHandler):
             req.timeout = remaining if current is None else min(current, remaining)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
+    def http_error_302(self, req, fp, code, msg, headers):
+        if "location" in headers:
+            newurl = headers["location"]
+        elif "uri" in headers:
+            newurl = headers["uri"]
+        else:
+            fp.close()
+            return None
+        parts = urlsplit(newurl)
+        if parts.scheme not in ("http", "https", "ftp", ""):
+            fp.close()
+            raise AudioError("redirect", "Перенаправление запрещено")
+        if not parts.path and parts.netloc:
+            parts = parts._replace(path="/")
+            newurl = urlunparse(parts)
+        newurl = quote(newurl, encoding="iso-8859-1", safe=string.punctuation)
+        newurl = urljoin(req.full_url, newurl)
+        try:
+            new = self.redirect_request(req, fp, code, msg, headers, newurl)
+            if new is None:
+                fp.close()
+                return None
+            request_any = cast(Any, req)
+            new_any = cast(Any, new)
+            if hasattr(request_any, "redirect_dict"):
+                visited = new_any.redirect_dict = request_any.redirect_dict
+                if (
+                    visited.get(newurl, 0) >= self.max_repeats
+                    or len(visited) >= self.max_redirections
+                ):
+                    raise AudioError("redirect", "Слишком много перенаправлений")
+            else:
+                visited = new_any.redirect_dict = request_any.redirect_dict = {}
+            visited[newurl] = visited.get(newurl, 0) + 1
+        except BaseException:
+            fp.close()
+            raise
+        fp.close()
+        return self.parent.open(new, timeout=req.timeout)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+class _TimedHTTPHandler(HTTPHandler):
+    def __init__(self, state: _DeadlineState):
+        super().__init__()
+        self._deadline_state = state
+
+    def http_open(self, req):
+        return self.do_open(_http_class(self._deadline_state), req)
+
+
+class _TimedHTTPSHandler(HTTPSHandler):
+    def __init__(self, state: _DeadlineState):
+        super().__init__(context=_tls_context())
+        self._deadline_state = state
+
+    def https_open(self, req):
+        context = cast(Any, self)._context
+        return self.do_open(_https_class(self._deadline_state), req, context=context)
+
+
+def _sanitize_detail(raw: bytes) -> str:
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    detail = data.get("detail")
+    if detail is None:
+        return ""
+    if not isinstance(detail, str):
+        try:
+            detail = json.dumps(detail, ensure_ascii=False)
+        except (TypeError, ValueError, RecursionError):
+            return ""
+    text = "".join(char if char.isprintable() and char not in "\r\n\t" else " " for char in detail)
+    text = " ".join(text.split())
+    return text[:DETAIL_LIMIT].strip()
+
+
+def _primary_http_message(code: int, operation: str, public: bool) -> str:
+    if public:
+        if operation == "hub":
+            if code == 404:
+                return "AivisHub не нашёл модель (HTTP 404)"
+            return f"AivisHub не смог выдать сведения о модели (HTTP {code})"
+        if operation == "release":
+            return f"GitHub Releases недоступен (HTTP {code})"
+        if operation == "download":
+            if code == 404:
+                return "Сервер загрузки не нашёл файл (HTTP 404)"
+            if code in (401, 403):
+                return f"Сервер загрузки запретил доступ (HTTP {code})"
+            if code >= 500:
+                return f"Сервер загрузки временно недоступен (HTTP {code})"
+            return f"Сервер загрузки отклонил запрос (HTTP {code})"
+        return f"Внешний сервис вернул ошибку HTTP {code}"
+    label = _ACTION_LABELS.get(operation, "запрос API")
+    if code == 404:
+        if operation in ("add", "install", "update", "delete", "load", "unload", "info", "check"):
+            return (
+                f"Движок не нашёл модель (HTTP 404) при операции «{label}». "
+                "Проверьте UUID и установленные модели"
+            )
+        return f"Движок не нашёл запрошенный ресурс API (HTTP 404) при операции «{label}»"
+    if code == 422:
+        hints = {
+            "add": "Проверьте формат AIVMX, архитектуру и версию манифеста",
+            "install": "Проверьте формат AIVMX, архитектуру и версию манифеста",
+            "update": "Возможно, новая версия недоступна или несовместима",
+            "delete": "Возможно, модель обязательна или защищена от удаления",
+            "load": "Проверьте файл модели и доступную память",
+            "unload": "Проверьте состояние модели в движке",
+        }
+        hint = hints.get(operation)
+        base = f"Движок отклонил {label} (HTTP 422)"
+        return f"{base}. {hint}" if hint else base
+    if code in (400, 403, 409):
+        if operation == "delete":
+            return (
+                f"Движок запретил удаление модели (HTTP {code}). "
+                "Возможно, она обязательна или это последняя установленная модель"
+            )
+        return f"Движок отклонил {label} (HTTP {code}). Проверьте ограничения API и права доступа"
+    if code == 401:
+        return f"Движок требует авторизацию для операции «{label}» (HTTP 401)"
+    if code >= 500:
+        return (
+            f"Внутренняя ошибка движка (HTTP {code}) при операции «{label}». "
+            "Повторите позже и проверьте engine.log"
+        )
+    return f"Движок вернул ошибку HTTP {code} при операции «{label}»"
+
+
+def _http_message(code: int, operation: str, public: bool, detail: str) -> str:
+    primary = _primary_http_message(code, operation, public)
+    if detail:
+        primary = primary.rstrip(".") + f". Сведения сервера: {detail}"
+    return primary
+
 
 def _open(request: Request, timeout: float, public: bool, deadline: float | None = None):
-    handlers = [] if public else [ProxyHandler({})]
+    state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout)
+    operation = str(getattr(request, "operation", "api"))
+    handlers = [
+        ProxyHandler(None if public else {}),
+        _Redirect(public, deadline),
+        _TimedHTTPHandler(state),
+        _TimedHTTPSHandler(state),
+    ]
     try:
-        return build_opener(*handlers, _Redirect(public, deadline)).open(request, timeout=timeout)
+        opener = build_opener(*handlers)
+        return opener.open(request, timeout=min(timeout, state.remaining()))
     except HTTPError as exc:
         with exc:
-            detail = ""
-            if not public:
-                with contextlib.suppress(ValueError, TypeError, KeyError, RecursionError):
-                    detail = str(json.loads(exc.read(4096))["detail"])[:500]
-            raise AudioError("http", f"HTTP {exc.code} {detail}".strip()) from exc
+            raw = b""
+            if exc.fp is not None:
+                try:
+                    raw = exc.read(ERROR_BODY_LIMIT)
+                except (OSError, HTTPException, _Deadline):
+                    raw = b""
+            if time.monotonic() >= state.value:
+                raise AudioError("unavailable", UNREACHABLE) from exc
+            detail = _sanitize_detail(raw)
+            raise AudioError("http", _http_message(exc.code, operation, public, detail)) from exc
+    except AudioError:
+        raise
+    except _Deadline as exc:
+        raise AudioError("unavailable", UNREACHABLE) from exc
     except (OSError, HTTPException) as exc:
         raise AudioError("unavailable", UNREACHABLE) from exc
 
@@ -77,17 +471,32 @@ def request(
     public: bool = False,
     body: Iterator[bytes] | None = None,
     headers: dict[str, str] | None = None,
+    operation: str = "api",
 ) -> Any:
     deadline = time.monotonic() + timeout
-    req = Request(url, data=body, headers=headers or {}, method=method)
-    with _open(req, timeout, public, deadline) as response:
-        if response.status == 204:
-            return None
-        raw = _read_api(response, deadline)
+    req_any = cast(Any, Request(url, data=body, headers=headers or {}, method=method))
+    req_any.operation = operation
+    req = cast(Request, req_any)
     try:
-        return json.loads(raw)
+        with _open(req, timeout, public, deadline) as response:
+            if response.status == 204:
+                if time.monotonic() >= deadline:
+                    raise AudioError("unavailable", UNREACHABLE)
+                return None
+            raw = _read_api(response, deadline)
+    finally:
+        close = getattr(body, "close", None)
+        if callable(close):
+            close()
+    if time.monotonic() >= deadline:
+        raise AudioError("unavailable", UNREACHABLE)
+    try:
+        data = json.loads(raw)
     except (ValueError, RecursionError) as exc:
         raise AudioError("incompatible", API_ERROR) from exc
+    if time.monotonic() >= deadline:
+        raise AudioError("unavailable", UNREACHABLE)
+    return data
 
 
 def download(
@@ -100,36 +509,60 @@ def download(
     limit: int = MODEL_LIMIT,
 ) -> None:
     parsed = urlsplit(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
+    if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username is not None:
         raise AudioError("source", "Нужна прямая ссылка HTTPS")
+    if size is not None and (type(size) is not int or size <= 0):
+        raise AudioError("size", "Недопустимый ожидаемый размер загрузки")
+    if digest is not None and (not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest)):
+        raise AudioError("checksum", "Некорректная контрольная сумма SHA-256")
     actual = hashlib.sha256()
     count = 0
-    deadline = time.monotonic() + 1800
-    with (
-        _open(Request(url), 60, True, deadline) as response,
-        target.open("xb") as out,
-    ):
-        length = response.headers.get("Content-Length")
-        total = int(length) if length else size
-        if total is not None and not 0 < total <= limit:
-            raise AudioError("size", "Недопустимый размер загрузки")
-        while chunk := _read_chunk(response, deadline):
-            count += len(chunk)
-            if count > limit or time.monotonic() > deadline:
-                raise _limit()
-            actual.update(chunk)
-            out.write(chunk)
-            notify(Progress("Загрузка", count, total))
-    if not count or any(n is not None and n != count for n in (size, total)):
-        raise AudioError("truncated", "Файл загружен не полностью")
-    if digest is not None and digest.lower() != actual.hexdigest():
-        raise AudioError("checksum", "Не совпадает SHA-256")
+    deadline = time.monotonic() + DOWNLOAD_BUDGET
+    created = False
+    req_any = cast(Any, Request(url))
+    req_any.operation = "download"
+    req = cast(Request, req_any)
+    try:
+        try:
+            response = _open(req, DOWNLOAD_BUDGET, True, deadline)
+        except AudioError as exc:
+            if exc.kind == "unavailable" and time.monotonic() >= deadline:
+                raise _limit() from exc
+            raise
+        with response, target.open("xb") as out:
+            created = True
+            length = response.headers.get("Content-Length")
+            if length is not None:
+                if not length.isdigit():
+                    raise AudioError("truncated", "Некорректный размер загрузки")
+                total = int(length)
+            else:
+                total = size
+            if total is not None and not 0 < total <= limit:
+                raise AudioError("size", "Недопустимый размер загрузки")
+            while chunk := _read_chunk(response, deadline):
+                count += len(chunk)
+                if count > limit or time.monotonic() >= deadline:
+                    raise _limit()
+                actual.update(chunk)
+                out.write(chunk)
+                notify(Progress("Загрузка", count, total))
+        if time.monotonic() >= deadline:
+            raise _limit()
+        if not count or any(n is not None and n != count for n in (size, total)):
+            raise AudioError("truncated", "Файл загружен не полностью")
+        if digest is not None and digest.lower() != actual.hexdigest():
+            raise AudioError("checksum", "Не совпадает SHA-256")
+    except BaseException:
+        if created:
+            target.unlink(missing_ok=True)
+        raise
 
 
 def _set_timeout(response: Any, timeout: float) -> None:
     raw = getattr(getattr(response, "fp", None), "raw", None)
     sock = getattr(raw, "_sock", None)
-    if sock is not None:
+    if sock is not None and not isinstance(sock, _TimedMixin):
         sock.settimeout(max(0.01, timeout))
 
 
@@ -141,14 +574,30 @@ def _read_chunk(response: Any, deadline: float) -> bytes:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise _limit()
-    _set_timeout(response, min(60, remaining))
+    _set_timeout(response, remaining)
     try:
-        return response.read1(1024**2)
+        chunk = response.read1(CHUNK)
     except TimeoutError as exc:
         raise _limit() from exc
+    except IncompleteRead as exc:
+        if time.monotonic() >= deadline:
+            raise _limit() from exc
+        raise AudioError("truncated", "Файл загружен не полностью") from exc
+    except (OSError, HTTPException) as exc:
+        if time.monotonic() >= deadline:
+            raise _limit() from exc
+        raise AudioError("unavailable", UNREACHABLE) from exc
+    if chunk and time.monotonic() >= deadline:
+        raise _limit()
+    return chunk
 
 
 def _read_api(response: Any, deadline: float) -> bytes:
+    headers = getattr(response, "headers", None)
+    getter = getattr(headers, "get", None)
+    length = getter("Content-Length") if callable(getter) else None
+    if isinstance(length, str) and length.isdigit() and int(length) > LIMIT:
+        raise AudioError("incompatible", API_ERROR)
     data = bytearray()
     while True:
         remaining = deadline - time.monotonic()
@@ -156,10 +605,12 @@ def _read_api(response: Any, deadline: float) -> bytes:
             raise AudioError("unavailable", UNREACHABLE)
         _set_timeout(response, remaining)
         try:
-            chunk = response.read1(1024**2)
-        except OSError as exc:
+            chunk = response.read1(CHUNK)
+        except (OSError, HTTPException, _Deadline) as exc:
             raise AudioError("unavailable", UNREACHABLE) from exc
         if not chunk:
+            if time.monotonic() >= deadline:
+                raise AudioError("unavailable", UNREACHABLE)
             return bytes(data)
         data.extend(chunk)
         if len(data) > LIMIT:
@@ -181,7 +632,7 @@ def upload(endpoint: str, file: Path, notify: Notify) -> None:
         yield start
         sent = 0
         with file.open("rb") as stream:
-            while chunk := stream.read(1024**2):
+            while chunk := stream.read(CHUNK):
                 sent += len(chunk)
                 if sent > size:
                     raise AudioError("model", "Размер модели изменился при чтении")
@@ -194,10 +645,11 @@ def upload(endpoint: str, file: Path, notify: Notify) -> None:
     request(
         endpoint + "/aivm_models/install",
         "POST",
-        timeout=300,
+        timeout=UPLOAD_BUDGET,
         body=chunks(),
         headers={
             "Content-Type": f"multipart/form-data; boundary={boundary}",
             "Content-Length": str(len(start) + size + len(end)),
         },
+        operation="install",
     )

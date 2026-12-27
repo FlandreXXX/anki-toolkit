@@ -1,17 +1,24 @@
 """Каталог AivisHub и штатное хранилище движка."""
 
 import json
+import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import UUID
 
-from .transport import AudioError, Notify, Progress, download, request, upload
+from .transport import MODEL_LIMIT, AudioError, Notify, Progress, download, request, upload
 
 HUB = "https://hub.aivis-project.com/aivm-models/"
 API = "https://api.aivis-project.com/v1/aivm-models/"
 ARCHITECTURES = ("Style-Bert-VITS2", "Style-Bert-VITS2 (JP-Extra)")
+MODEL_INFO_TIMEOUT = 60.0
+MODEL_ACTION_TIMEOUT = 600.0
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_METADATA_ERROR = "Некорректные метаданные модели в AivisHub"
 
 
 def identifier(value: str) -> str:
@@ -22,27 +29,58 @@ def identifier(value: str) -> str:
 
 def catalog(value: str) -> dict[str, Any]:
     uid = identifier(value)
-    data = request(API + uid, public=True)
+    data = request(API + uid, public=True, operation="hub")
+    if not isinstance(data, dict) or not isinstance(data.get("model_files"), list):
+        raise AudioError("model", "Некорректный ответ каталога AivisHub")
+    selected: dict[str, Any] | None = None
     for file in data["model_files"]:
+        if not isinstance(file, dict):
+            continue
+        raw_uuid = file.get("aivm_model_uuid")
+        try:
+            file_uid = identifier(raw_uuid) if isinstance(raw_uuid, str) else None
+        except ValueError:
+            file_uid = None
         if (
-            file["aivm_model_uuid"] == uid
-            and file["model_type"] == "AIVMX"
-            and file["model_format"] == "ONNX"
-            and file["model_architecture"] in ARCHITECTURES
+            file_uid == uid
+            and file.get("model_type") == "AIVMX"
+            and file.get("model_format") == "ONNX"
+            and file.get("model_architecture") in ARCHITECTURES
         ):
-            return {
-                k: file[k]
-                for k in (
-                    "name",
-                    "version",
-                    "license_type",
-                    "license_text",
-                    "model_architecture",
-                    "file_size",
-                    "checksum",
-                )
-            } | {"uuid": uid, "source": HUB + uid}
-    raise AudioError("model", "В AivisHub нет совместимого AIVMX")
+            selected = file
+            break
+    if selected is None:
+        raise AudioError("model", "В AivisHub нет совместимого AIVMX")
+    name = selected.get("name")
+    version = selected.get("version")
+    license_type = selected.get("license_type")
+    license_text = selected.get("license_text")
+    file_size = selected.get("file_size")
+    checksum = selected.get("checksum")
+    if (
+        not isinstance(name, str)
+        or not name
+        or not isinstance(version, str)
+        or not version
+        or not isinstance(license_type, str)
+        or (license_text is not None and not isinstance(license_text, str))
+    ):
+        raise AudioError("model", f"{_METADATA_ERROR}: имя, версия или лицензия")
+    if type(file_size) is not int or not 0 < file_size <= MODEL_LIMIT:
+        raise AudioError("model", f"{_METADATA_ERROR}: недопустимый размер файла")
+    if not isinstance(checksum, str) or not _SHA256_HEX.fullmatch(checksum):
+        raise AudioError("model", f"{_METADATA_ERROR}: нет корректной контрольной суммы SHA-256")
+    return {
+        "name": name,
+        "version": version,
+        "license_type": license_type,
+        "license_text": license_text,
+        "model_architecture": selected["model_architecture"],
+        "file_size": file_size,
+        "checksum": checksum,
+        "uuid": uid,
+        "source": HUB + uid,
+    }
 
 
 @dataclass(frozen=True)
@@ -96,7 +134,7 @@ def model(data: dict[str, Any], uid: str) -> Model:
 
 
 def installed(endpoint: str) -> dict[str, Model]:
-    data = request(endpoint + "/aivm_models", timeout=60)
+    data = request(endpoint + "/aivm_models", timeout=MODEL_INFO_TIMEOUT, operation="list")
     if not isinstance(data, dict):
         raise AudioError("incompatible", "Ожидался каталог AIVMX")
     return {identifier(uid): model(item, uid) for uid, item in data.items()}
@@ -130,67 +168,100 @@ def _download_source(
     url: str, listed: dict[str, Any] | None, notify: Notify, temp: str
 ) -> tuple[Path, dict[str, str]]:
     path = Path(temp) / "download.aivmx"
-    download(
-        url,
-        path,
-        notify,
-        digest=listed["checksum"] if listed else None,
-        size=listed["file_size"] if listed else None,
-    )
+    if listed is None:
+        download(url, path, notify)
+    else:
+        digest = listed.get("checksum")
+        size = listed.get("file_size")
+        if (
+            not isinstance(digest, str)
+            or not _SHA256_HEX.fullmatch(digest)
+            or type(size) is not int
+            or not 0 < size <= MODEL_LIMIT
+        ):
+            raise AudioError("model", _METADATA_ERROR)
+        download(url, path, notify, digest=digest, size=size)
     info = manifest(path)
     if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
         raise AudioError("model", "Манифест модели не совпадает с AivisHub")
     return path, info
 
 
-def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
+@contextmanager
+def _source(source: str, notify: Notify) -> Iterator[tuple[Path, dict[str, str], str]]:
     if not (source.lower().startswith("https://") or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
-        upload(endpoint, path, notify)
-        return info | {"source": source}
+        yield path, info, source
+        return
     listed = _catalog_source(source)
-    url = API + listed["uuid"] + "/download?model_type=AIVMX" if listed else source
+    if listed is not None:
+        url = API + listed["uuid"] + "/download?model_type=AIVMX"
+        label = listed["source"]
+    else:
+        url = source
+        label = source.split("?")[0]
     with TemporaryDirectory() as temp:
         path, info = _download_source(url, listed, notify, temp)
+        yield path, info, label
+
+
+def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
+    with _source(source, notify) as (path, info, label):
         upload(endpoint, path, notify)
-    return info | {"source": listed["source"] if listed else source.split("?")[0]}
+    return info | {"source": label}
 
 
-def install(endpoint: str, source: str, notify: Notify) -> dict[str, Any]:
-    before = installed(endpoint)
-    info = transfer(endpoint, source, notify)
-    after = installed(endpoint)
-    installed_model = after.get(info["uuid"])
-    if installed_model is None or installed_model.version != info["version"]:
-        raise AudioError("model", "Движок не подтвердил установку модели")
-    return {
-        "source": info["source"],
-        "changed": [asdict(v) for k, v in after.items() if before.get(k) != v],
-        "installed": list(after),
-    }
+def install(
+    endpoint: str,
+    source: str,
+    notify: Notify,
+    *,
+    check_engine: Callable[[], object] | None = None,
+) -> dict[str, Any]:
+    with _source(source, notify) as (path, info, label):
+        if check_engine is not None:
+            check_engine()
+        before = installed(endpoint)
+        upload(endpoint, path, notify)
+        after = installed(endpoint)
+        installed_model = after.get(info["uuid"])
+        if installed_model is None or installed_model.version != info["version"]:
+            raise AudioError("model", "Движок не подтвердил установку модели")
+        return {
+            "source": label,
+            "changed": [asdict(v) for k, v in after.items() if before.get(k) != v],
+            "installed": list(after),
+        }
 
 
-def manage(endpoint: str, action: str, value: str, notify: Notify) -> dict[str, Any]:
+def manage(
+    endpoint: str,
+    action: str,
+    value: str,
+    notify: Notify,
+    *,
+    check_engine: Callable[[], object] | None = None,
+) -> dict[str, Any]:
     if action == "list":
         return {"models": [asdict(m) for m in installed(endpoint).values()]}
     if action == "add":
-        return install(endpoint, value, notify)
+        return install(endpoint, value, notify, check_engine=check_engine)
     uid = identifier(value)
     url = endpoint + "/aivm_models/" + uid
-    current = model(request(url), uid)
+    current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
     if action in ("info", "check"):
         return asdict(current)
     if action == "delete":
-        request(url + "/uninstall", "DELETE", timeout=60)
+        request(url + "/uninstall", "DELETE", timeout=MODEL_INFO_TIMEOUT, operation="delete")
         if uid in installed(endpoint):
             raise AudioError("model", "Удаление модели не подтверждено")
         return {"removed": uid}
     if action not in ("load", "unload", "update"):
         raise AudioError("operation", "Неизвестная операция с моделью")
     notify(Progress("Ожидание ответа движка"))
-    request(url + "/" + action, "POST", timeout=600)
-    result = model(request(url), uid)
+    request(url + "/" + action, "POST", timeout=MODEL_ACTION_TIMEOUT, operation=action)
+    result = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
     if (action == "update" and result.version == current.version) or (
         action != "update" and result.loaded != (action == "load")
     ):
