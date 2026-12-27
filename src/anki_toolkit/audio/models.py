@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import UUID
 
-from .transport import MODEL_LIMIT, AudioError, Notify, Progress, download, request, upload
+from .transport import CHUNK, MODEL_LIMIT, AudioError, Notify, Progress, download, request, upload
 
 HUB = "https://hub.aivis-project.com/aivm-models/"
 API = "https://api.aivis-project.com/v1/aivm-models/"
@@ -208,7 +208,12 @@ def prepare(source: str, notify: Notify) -> Iterator[Prepared]:
     if not (source.lower().startswith("https://") or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
-        yield path, info, source
+        with TemporaryDirectory() as temp:
+            snapshot = Path(temp) / "source.aivmx"
+            _snapshot_local(path, snapshot)
+            if manifest(snapshot) != info:
+                raise AudioError("model", "Файл модели изменился при подготовке")
+            yield snapshot, info, source
         return
     listed = _catalog_source(source)
     if listed is not None:
@@ -220,6 +225,18 @@ def prepare(source: str, notify: Notify) -> Iterator[Prepared]:
     with TemporaryDirectory() as temp:
         path, info = _download_source(url, listed, notify, temp)
         yield path, info, label
+
+
+def _snapshot_local(path: Path, snapshot: Path) -> None:
+    size = 0
+    with path.open("rb") as source, snapshot.open("xb") as destination:
+        while chunk := source.read(CHUNK):
+            size += len(chunk)
+            if size > MODEL_LIMIT:
+                raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
+            destination.write(chunk)
+    if not size:
+        raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
 
 
 def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:

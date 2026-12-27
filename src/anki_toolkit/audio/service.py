@@ -312,28 +312,36 @@ def _log_identity_matches(run: Running, info: os.stat_result) -> bool:
     return info.st_dev == run.log_dev and info.st_ino == run.log_ino
 
 
-def _gpu_cache_valid(run: Running, data: object) -> int | None:
+def _gpu_cache_meta_matches(data: dict[str, Any], info: os.stat_result) -> bool:
+    size = data.get("size")
+    mtime_ns = data.get("mtime_ns")
+    if type(size) is not int or size != info.st_size:
+        return False
+    return type(mtime_ns) is int and mtime_ns == info.st_mtime_ns
+
+
+def _gpu_cache_valid(run: Running, data: object, info: os.stat_result) -> int | None:
     if not isinstance(data, dict) or run.log_dev is None or run.log_ino is None:
         return None
     expected = (run.token, run.pid, run.created, run.log_dev, run.log_ino)
     actual = tuple(data.get(key) for key in ("token", "pid", "created", "log_dev", "log_ino"))
     offset = data.get("offset")
-    if actual != expected or data.get("gpu") is not True:
+    if actual != expected or data.get("gpu") is not True or not _gpu_cache_meta_matches(data, info):
         return None
-    if type(offset) is not int or offset < 0:
+    if type(offset) is not int or offset < 0 or offset > info.st_size:
         return None
     return offset
 
 
-def _gpu_cache_offset(run: Running) -> int | None:
+def _gpu_cache_offset(run: Running, info: os.stat_result) -> int | None:
     try:
         data = json.loads((runtime.root() / GPU_CACHE_FILE).read_text("utf8"))
     except (OSError, ValueError, TypeError):
         return None
-    return _gpu_cache_valid(run, data)
+    return _gpu_cache_valid(run, data, info)
 
 
-def _save_gpu_cache(run: Running, offset: int) -> None:
+def _save_gpu_cache(run: Running, offset: int, info: os.stat_result) -> None:
     runtime.save(
         runtime.root() / GPU_CACHE_FILE,
         {
@@ -342,6 +350,8 @@ def _save_gpu_cache(run: Running, offset: int) -> None:
             "created": run.created,
             "log_dev": run.log_dev,
             "log_ino": run.log_ino,
+            "size": info.st_size,
+            "mtime_ns": info.st_mtime_ns,
             "offset": offset,
             "gpu": True,
         },
@@ -385,7 +395,7 @@ def _gpu_log_ready(run: Running, path: Path, deadline: float, *, persist: bool) 
         return False
     if not _log_identity_matches(run, info):
         return False
-    base = _gpu_cache_offset(run)
+    base = _gpu_cache_offset(run, info)
     if base is None or base > info.st_size:
         base = 0
         start = 0
@@ -402,7 +412,7 @@ def _gpu_log_ready(run: Running, path: Path, deadline: float, *, persist: bool) 
         return False
     if persist:
         with suppress(OSError):
-            _save_gpu_cache(run, offset)
+            _save_gpu_cache(run, offset, info)
     return True
 
 

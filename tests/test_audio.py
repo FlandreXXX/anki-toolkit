@@ -1328,14 +1328,32 @@ def test_gpu_cache_rescans_only_appended_log_tail(config, monkeypatch):
     cache = json.loads((runtime.root() / service.GPU_CACHE_FILE).read_text("utf8"))
     assert cache["offset"] == log.stat().st_size
     assert cache["gpu"] is True
+    assert cache["size"] == log.stat().st_size
+    assert cache["mtime_ns"] == log.stat().st_mtime_ns
     assert starts == [0]
 
-    with log.open("ab") as stream:
-        stream.write(b"Using CPU for inference.\n")
+    assert service.ready(run, process, 1.0)["state"] == "ready"
+    assert starts[-1] > 4 * 1024**2 - service.LOG_WINDOW
+
+    cpu_marker = b"Using CPU for inference.\n"
+    replacement = b"y" * (4 * 1024**2) + cpu_marker
+    replacement += b" " * (len(marker) - len(cpu_marker))
+    assert len(replacement) == log.stat().st_size
+    time.sleep(0.02)
+    log.write_bytes(replacement)
     with pytest.raises(AudioError) as error:
         service.ready(run, process, 1.0)
     assert error.value.kind == "gpu_unavailable"
-    assert starts[-1] > 4 * 1024**2 - service.LOG_WINDOW
+    assert starts[-1] == 0
+
+    without_gpu = b"z" * (4 * 1024**2) + b"no gpu marker here\n"
+    without_gpu += b" " * (len(marker) - len(b"no gpu marker here\n"))
+    time.sleep(0.02)
+    log.write_bytes(without_gpu)
+    with pytest.raises(AudioError) as error:
+        service.ready(run, process, 1.0)
+    assert error.value.kind == "gpu_unavailable"
+    assert starts[-1] == 0
 
 
 def test_status_typed_contract_and_validation(config, external, monkeypatch, capsys):
@@ -1657,6 +1675,42 @@ def test_ownership_does_not_include_other_loopback_hosts(config):
     assert service._endpoint_is_own(f"http://localhost:{config.port}", run)
     assert not service._endpoint_is_own(f"http://127.0.0.2:{config.port}", run)
     assert not service._endpoint_is_own(f"http://[::1]:{config.port}", run)
+
+
+def test_prepared_local_source_is_snapshotted_before_lock_wait(external, tmp_path, monkeypatch):
+    source = tmp_path / "voice.aivmx"
+    original = aivmx(content=b"payload")
+    source.write_bytes(original)
+    prepared = Event()
+    original_prepare = models.prepare
+
+    @contextmanager
+    def observing_prepare(value, notify):
+        with original_prepare(value, notify) as item:
+            prepared.set()
+            yield item
+
+    monkeypatch.setattr(models, "prepare", observing_prepare)
+    monkeypatch.setattr(service, "LOCK_TIMEOUT", 10.0)
+    result: dict[str, object] = {}
+
+    def run_add() -> None:
+        try:
+            result["value"] = execute(external, "add", str(source))
+        except BaseException as exc:
+            result["error"] = exc
+
+    with service._lock(service.VOICES_DB):
+        worker = Thread(target=run_add, daemon=True)
+        worker.start()
+        assert prepared.wait(2)
+        source.write_bytes(aivmx(content=b"replaced"))
+    worker.join(10)
+    assert not worker.is_alive()
+    assert "error" not in result, result.get("error")
+    uploaded = external_server(external).files[UID]
+    assert original in uploaded
+    assert b"replaced" not in uploaded
 
 
 def _json_route(data: object, status: int = 200):
