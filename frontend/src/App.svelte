@@ -194,6 +194,7 @@
     config = {
       ...$state.snapshot(initial.defaults),
       appearance: config.appearance,
+      audio: config.audio,
       frequency: config.frequency,
       dictionaries: { ...initial.defaults.dictionaries, data_dir: config.dictionaries.data_dir },
     };

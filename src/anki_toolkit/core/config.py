@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
@@ -14,6 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlsplit
 
 from anki_toolkit.core.errors import (
     ConfigFileError,
@@ -60,6 +62,16 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
             }
         ),
         "frequency": MappingProxyType({"rules": (), "overwrite": False}),
+        "audio": MappingProxyType(
+            {
+                "endpoint": None,
+                "executable": None,
+                "port": 10101,
+                "device": "cpu",
+                "threads": 0,
+                "timeout": 180,
+            }
+        ),
         "appearance": MappingProxyType({"theme": "inherit"}),
     }
 )
@@ -219,6 +231,68 @@ def _frequency(data: Mapping[str, Any]) -> FrequencyConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class AudioConfig:
+    endpoint: str | None
+    executable: str | None
+    port: int
+    device: str
+    threads: int
+    timeout: int
+
+
+def _audio(data: Mapping[str, Any]) -> AudioConfig:
+    for key, low, high in (("port", 1, 65535), ("threads", 0, 1024), ("timeout", 1, 3600)):
+        value = data[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ConfigValueError(
+                f"ожидается целое число от {low} до {high}", parameter=f"audio.{key}"
+            )
+    if data["device"] not in ("cpu", "gpu"):
+        raise ConfigValueError("ожидается cpu или gpu", parameter="audio.device")
+    endpoint = _endpoint(data["endpoint"])
+    _data_dir(data["executable"], "audio.executable")
+    return AudioConfig(**({**data, "endpoint": endpoint}))
+
+
+def _endpoint(value: Any) -> str | None:
+    if value is None:
+        return None
+    try:
+        if not isinstance(value, str) or not re.fullmatch(
+            r"https?://[a-z0-9.\[\]:-]+", value, re.IGNORECASE
+        ):
+            raise ValueError
+        url = urlsplit(value)
+        host = url.hostname
+        if not host or url.port == 0 or value.endswith(":"):
+            raise ValueError
+    except ValueError as exc:
+        raise ConfigValueError(
+            "ожидается адрес http(s)://хост[:порт]", parameter="audio.endpoint"
+        ) from exc
+    if url.scheme == "http" and not _loopback(host):
+        raise ConfigValueError("для адреса вне loopback нужен HTTPS", parameter="audio.endpoint")
+    return value
+
+
+def _loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return canonical_ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def canonical_ip_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Единое представление адреса: IPv4-mapped IPv6 сводится к IPv4."""
+    address = ipaddress.ip_address(host)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     """Полная конфигурация.
 
@@ -233,6 +307,7 @@ class Config:
     display: DisplayConfig
     appearance: AppearanceConfig
     frequency: FrequencyConfig = FrequencyConfig()
+    audio: AudioConfig = AudioConfig(**DEFAULT_MAPPING["audio"])
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any], *, source: str = "<memory>") -> Config:
@@ -255,6 +330,7 @@ class Config:
 
         return cls(
             schema_version=version,
+            audio=_audio(_section(merged, "audio")),
             frequency=_frequency(_section(merged, "frequency")),
             pitch_accent=PitchAccentConfig(
                 enabled=_bool(pitch_accent["enabled"], "pitch_accent.enabled"),
@@ -306,6 +382,7 @@ class Config:
                 "padding": self.display.padding,
                 "font_scale": self.display.font_scale,
             },
+            "audio": asdict(self.audio),
             "appearance": {"theme": self.appearance.theme},
             "frequency": {
                 "rules": [r.to_mapping() for r in self.frequency.rules],
@@ -640,8 +717,7 @@ def _theme(value: Any, parameter: str) -> str:
     return value
 
 
-def _data_dir(value: Any) -> str | None:
-    parameter = "dictionaries.data_dir"
+def _data_dir(value: Any, parameter: str = "dictionaries.data_dir") -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
@@ -665,6 +741,7 @@ def _data_dir(value: Any) -> str | None:
 __all__ = [
     "SCHEMA_VERSION",
     "AppearanceConfig",
+    "AudioConfig",
     "Config",
     "DictionariesConfig",
     "DisplayConfig",
