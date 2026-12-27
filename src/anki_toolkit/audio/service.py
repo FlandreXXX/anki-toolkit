@@ -68,6 +68,13 @@ class Running:
             for c in p.net_connections("tcp4")
         )
 
+    def needs_restart(self, config: AudioConfig) -> bool:
+        return (config.port, config.device, config.threads) != (
+            self.port,
+            self.device,
+            self.threads,
+        ) or bool(config.executable and config.executable != self.executable)
+
     def stop(self) -> None:
         if p := self.process():
             p.terminate()
@@ -287,11 +294,7 @@ def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
         return installation(action, notify)
     if run and process:
         result = ready(run, process, min(config.timeout, 5))
-        result["restart_required"] = (config.port, config.device, config.threads) != (
-            run.port,
-            run.device,
-            run.threads,
-        ) or bool(config.executable and config.executable != run.executable)
+        result["restart_required"] = run.needs_restart(config)
         return result
     if action == "start":
         return start(config, notify)

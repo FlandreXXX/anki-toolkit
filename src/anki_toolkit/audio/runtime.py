@@ -19,6 +19,7 @@ ENGINE_ID = "1b4a5014-d9fd-11ee-b97d-83c170a68ed3"
 REPO = "Aivis-Project/AivisSpeech-Engine"
 RUN = "run.exe" if os.name == "nt" else "run"
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CHECKSUM_SUFFIX = ".sha256"
 MAX_ARCHIVE = 1024**3
 
 
@@ -97,7 +98,9 @@ def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
         raise AudioError("incompatible", "Требуется AivisSpeech Engine 1.3.x от 1.3.1")
     managed = folder == active()
     if probe:
-        if managed and fingerprint(folder) != (folder.with_suffix(".sha256")).read_text("ascii"):
+        if managed and fingerprint(folder) != (folder.with_suffix(CHECKSUM_SUFFIX)).read_text(
+            "ascii"
+        ):
             raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
         result = subprocess.run(
             [path, "--help"],
@@ -128,7 +131,9 @@ def layout(listing: str) -> int:
     seen = set()
     links = set()
     for entry in listing.strip().split("\n\n"):
-        fields = dict(line.split(" = ", 1) for line in entry.splitlines() if " = " in line)
+        fields = {
+            k: v for k, sep, v in (line.partition(" = ") for line in entry.splitlines()) if sep
+        }
         name = fields["Path"]
         path = PureWindowsPath(name)
         if (
@@ -222,7 +227,7 @@ def owned(folder: Path) -> bool:
         and bool(re.fullmatch("runtime-[0-9a-f]{32}", folder.name))
         and not folder.is_symlink()
         and not folder.is_junction()
-        and folder.with_suffix(".sha256").is_file()
+        and folder.with_suffix(CHECKSUM_SUFFIX).is_file()
     )
 
 
@@ -230,7 +235,7 @@ def remove(folder: Path) -> None:
     if not owned(folder):
         raise AudioError("ownership", "Каталог не принадлежит Toolkit")
     shutil.rmtree(folder)
-    folder.with_suffix(".sha256").unlink(missing_ok=True)
+    folder.with_suffix(CHECKSUM_SUFFIX).unlink(missing_ok=True)
 
 
 def finish_update(*, rollback: bool) -> None:
@@ -258,7 +263,7 @@ def install(notify: Notify) -> dict[str, str]:
         if not archive.name.endswith(f"-{info['version']}.7z.001"):
             raise AudioError("integrity", "Версия манифеста расходится с релизом")
         new = root() / ("runtime-" + uuid4().hex)
-        new.with_suffix(".sha256").write_text(signature, "ascii")
+        new.with_suffix(CHECKSUM_SUFFIX).write_text(signature, "ascii")
         folder.rename(new)
         previous = active("previous")
         if old and not previous:

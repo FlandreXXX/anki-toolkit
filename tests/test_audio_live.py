@@ -37,7 +37,8 @@ def test_live_japanese_wave():
     ):
         frames = wav.getnframes()
         samples = wav.readframes(frames)
-        assert frames > 0 and wav.getframerate() > 0
+        assert frames > 0
+        assert wav.getframerate() > 0
         assert len(samples) == frames * wav.getnchannels() * wav.getsampwidth()
         assert any(samples)
         print(model["name"], model["version"], speaker, wav.getparams(), len(samples))

@@ -99,8 +99,7 @@ def installed(endpoint: str) -> dict[str, Model]:
     return {identifier(uid): model(item, uid) for uid, item in data.items()}
 
 
-def install(endpoint: str, source: str, notify: Notify) -> dict[str, Any]:
-    before = installed(endpoint)
+def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, Any] | None:
     info = None
     if source.startswith("https://") or not source.lower().endswith(".aivmx"):
         if source.startswith(HUB) or not source.startswith("https://"):
@@ -120,6 +119,12 @@ def install(endpoint: str, source: str, notify: Notify) -> dict[str, Any]:
             upload(endpoint, path, notify)
     else:
         upload(endpoint, Path(source), notify)
+    return info
+
+
+def install(endpoint: str, source: str, notify: Notify) -> dict[str, Any]:
+    before = installed(endpoint)
+    info = transfer(endpoint, source, notify)
     after = installed(endpoint)
     if not after:
         raise AudioError("model", "Движок не подтвердил установку")

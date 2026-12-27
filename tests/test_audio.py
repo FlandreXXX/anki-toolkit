@@ -121,8 +121,9 @@ def test_stale_pid_and_busy_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen()
+        busy = replace(CONFIG, port=sock.getsockname()[1])
         with pytest.raises(AudioError, match=r"audio\.port"):
-            execute(replace(CONFIG, port=sock.getsockname()[1]), "status")
+            execute(busy, "status")
 
 
 def test_lifecycle_across_invocations(tmp_path):
@@ -165,9 +166,11 @@ sys.exit(main(sys.argv[2:]))
         first = call("start")
         assert call("start")["pid"] == first["pid"] == call("status")["pid"]
         changed = call("status", "--threads", "3")
-        assert changed["threads"] == 0 and changed["restart_required"]
+        assert changed["threads"] == 0
+        assert changed["restart_required"]
         second = call("restart", "--threads", "3")
-        assert second["threads"] == 3 and second["pid"] != first["pid"]
+        assert second["threads"] == 3
+        assert second["pid"] != first["pid"]
         assert call("stop")["state"] == "stopped"
         assert call("start", "--device", "gpu", code=4)["error"]["kind"] == "gpu_unavailable"
     finally:
@@ -176,8 +179,9 @@ sys.exit(main(sys.argv[2:]))
 
 @pytest.mark.parametrize("name", ["../run", "/run", "X:/run", "aux", "folder/file:stream"])
 def test_archive_paths(name):
+    listing = f"Path = {runtime.target()}/{name}\nSize = 1"
     with pytest.raises(AudioError):
-        runtime.layout(f"Path = {runtime.target()}/{name}\nSize = 1")
+        runtime.layout(listing)
 
 
 def test_install_and_recovery(monkeypatch):
@@ -203,7 +207,8 @@ def test_install_and_recovery(monkeypatch):
     path = Path(installed["executable"])
     assert execute(CONFIG, "verify") == installed
     candidate = execute(CONFIG, "update-engine")
-    assert path.is_file() and candidate != installed
+    assert path.is_file()
+    assert candidate != installed
     monkeypatch.setattr(service, "launch", Mock(side_effect=AudioError("crashed", "Сбой запуска")))
     with pytest.raises(AudioError, match="Сбой запуска"):
         execute(CONFIG, "start")
@@ -296,7 +301,9 @@ def test_release_manifest_and_parts(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "request", Mock(return_value=data))
 
     def fetch(url, path, notify, *, digest, size, limit):
-        assert digest == "a" * 64 and size == 4 and limit > 0
+        assert digest == "a" * 64
+        assert size == 4
+        assert limit > 0
         path.write_text("\n".join(names) if path.suffix == ".txt" else "data")
 
     monkeypatch.setattr(runtime, "download", fetch)
@@ -323,8 +330,9 @@ def test_unpack(tmp_path, monkeypatch):
     tool.return_value.returncode = 2
     with pytest.raises(AudioError, match="7-Zip"):
         runtime.unpack("7zz", archive)
+    oversized = f"Path = {runtime.target()}/run\nSize = {5 * 1024**3}"
     with pytest.raises(AudioError, match="размер"):
-        runtime.layout(f"Path = {runtime.target()}/run\nSize = {5 * 1024**3}")
+        runtime.layout(oversized)
 
 
 def test_owned_server(monkeypatch, external):
@@ -388,10 +396,9 @@ def test_link_parent_and_invalid_marker():
 
 
 def test_disallowed_redirect_and_invalid_json(monkeypatch):
+    handler = transport._Redirect(False)
     with pytest.raises(AudioError, match="Перенаправление"):
-        transport._Redirect(False).redirect_request(
-            Mock(), Mock(), 302, "", Mock(), "https://example.org"
-        )
+        handler.redirect_request(Mock(), Mock(), 302, "", Mock(), "https://example.org")
     response = Response(b"other")
     monkeypatch.setattr(transport, "_open", Mock(return_value=response))
     with pytest.raises(AudioError, match="JSON"):
