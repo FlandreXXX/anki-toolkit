@@ -44,6 +44,7 @@ API_INCOMPLETE = "Ответ API получен не полностью: раз�
 UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
 TRUNCATED_MESSAGE = "Файл загружен не полностью"
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
+_ASCII_DIGITS_RE = re.compile(r"\d+", re.ASCII)
 _CONNECT_PENDING = frozenset(
     {
         errno.EINPROGRESS,
@@ -685,46 +686,73 @@ def _read_chunk(response: Any, deadline: float) -> bytes:
     return chunk
 
 
-def _read_api(response: Any, deadline: float) -> bytes:
+def _api_content_length(response: Any) -> int | None:
     headers = getattr(response, "headers", None)
     getter = getattr(headers, "get", None)
     raw_length = getter("Content-Length") if callable(getter) else None
-    declared: int | None = None
-    if raw_length is not None:
-        if not isinstance(raw_length, str) or not re.fullmatch(r"[0-9]+", raw_length):
-            raise AudioError("incompatible", API_ERROR)
-        try:
-            declared = int(raw_length)
-        except ValueError as exc:
-            raise AudioError("incompatible", API_ERROR) from exc
-        if declared > LIMIT:
-            raise AudioError("incompatible", API_ERROR)
+    if raw_length is None:
+        return None
+    if not isinstance(raw_length, str) or _ASCII_DIGITS_RE.fullmatch(raw_length) is None:
+        raise AudioError("incompatible", API_ERROR)
+    try:
+        declared = int(raw_length)
+    except ValueError as exc:
+        raise AudioError("incompatible", API_ERROR) from exc
+    if declared > LIMIT:
+        raise AudioError("incompatible", API_ERROR)
+    return declared
+
+
+def _api_chunk_size(declared: int | None, received: int) -> int:
+    if declared is None:
+        return CHUNK
+    return min(CHUNK, declared - received)
+
+
+def _read_api_chunk(response: Any, size: int, deadline: float) -> bytes:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AudioError("unavailable", UNREACHABLE)
+    _set_timeout(response, remaining)
+    try:
+        return response.read1(size)
+    except IncompleteRead as exc:
+        if time.monotonic() >= deadline:
+            raise AudioError("unavailable", UNREACHABLE) from exc
+        raise AudioError("unavailable", API_INCOMPLETE) from exc
+    except (OSError, HTTPException) as exc:
+        raise AudioError("unavailable", UNREACHABLE) from exc
+
+
+def _check_api_eof(declared: int | None, received: int, deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise AudioError("unavailable", UNREACHABLE)
+    if declared is not None and received < declared:
+        raise AudioError("unavailable", API_INCOMPLETE)
+
+
+def _check_api_received(declared: int | None, received: int) -> None:
+    if declared is not None and received > declared:
+        raise AudioError("unavailable", API_INCOMPLETE)
+    if received > LIMIT:
+        raise AudioError("incompatible", API_ERROR)
+
+
+def _read_api_body(response: Any, declared: int | None, deadline: float) -> bytearray:
     data = bytearray()
     while declared is None or len(data) < declared:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise AudioError("unavailable", UNREACHABLE)
-        _set_timeout(response, remaining)
-        size = CHUNK if declared is None else min(CHUNK, declared - len(data))
-        try:
-            chunk = response.read1(size)
-        except IncompleteRead as exc:
-            if time.monotonic() >= deadline:
-                raise AudioError("unavailable", UNREACHABLE) from exc
-            raise AudioError("unavailable", API_INCOMPLETE) from exc
-        except (OSError, HTTPException) as exc:
-            raise AudioError("unavailable", UNREACHABLE) from exc
+        chunk = _read_api_chunk(response, _api_chunk_size(declared, len(data)), deadline)
         if not chunk:
-            if time.monotonic() >= deadline:
-                raise AudioError("unavailable", UNREACHABLE)
-            if declared is not None and len(data) < declared:
-                raise AudioError("unavailable", API_INCOMPLETE)
+            _check_api_eof(declared, len(data), deadline)
             break
         data.extend(chunk)
-        if declared is not None and len(data) > declared:
-            raise AudioError("unavailable", API_INCOMPLETE)
-        if len(data) > LIMIT:
-            raise AudioError("incompatible", API_ERROR)
+        _check_api_received(declared, len(data))
+    return data
+
+
+def _read_api(response: Any, deadline: float) -> bytes:
+    declared = _api_content_length(response)
+    data = _read_api_body(response, declared, deadline)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if declared is not None and len(data) != declared:

@@ -67,6 +67,25 @@ def engine_data() -> dict[str, Any]:
     }
 
 
+def stored_model(version: str = "1.0.0") -> models.Model:
+    data = engine_data()
+    data["manifest"]["version"] = version
+    return models.model(data, UID)
+
+
+def record_request(events: list[str], *responses: Any):
+    pending = iter(responses)
+
+    def request(url: str, method: str = "GET", **kwargs: Any) -> Any:
+        events.append(f"request:{method}")
+        result = next(pending)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    return request
+
+
 @pytest.mark.parametrize("license_text", [None, "", "Условия лицензии"])
 def test_catalog_preserves_valid_metadata(monkeypatch, license_text):
     metadata = catalog_metadata(license_text=license_text)
@@ -302,6 +321,8 @@ def test_manage_add_installs_prepared_tuple(monkeypatch, tmp_path):
     info = {"uuid": UID, "version": "1.0.0"}
     notify = Mock()
     check = Mock()
+    before = Mock()
+    after = Mock()
     install_prepared = Mock(return_value={"installed": [UID]})
     monkeypatch.setattr(models, "install_prepared", install_prepared)
     result = models.manage(
@@ -310,14 +331,267 @@ def test_manage_add_installs_prepared_tuple(monkeypatch, tmp_path):
         "ignored",
         notify,
         check_engine=check,
+        before_mutation=before,
+        after_mutation=after,
         prepared=(path, info, "источник"),
     )
     assert result == {"installed": [UID]}
     install_prepared.assert_called_once_with(
-        "http://127.0.0.1:1", path, info, "источник", notify, check_engine=check
+        "http://127.0.0.1:1",
+        path,
+        info,
+        "источник",
+        notify,
+        check_engine=check,
+        before_mutation=before,
+        after_mutation=after,
     )
 
 
 def test_legacy_transfer_and_install_removed():
     assert not hasattr(models, "transfer")
     assert not hasattr(models, "install")
+
+
+def test_install_prepared_callback_order(monkeypatch, tmp_path):
+    events: list[str] = []
+    installed_results = [{}, {UID: stored_model()}]
+
+    def fake_installed(endpoint):
+        events.append("installed")
+        return installed_results.pop(0)
+
+    def fake_upload(endpoint, path, notify):
+        events.append("upload")
+
+    def fake_check():
+        events.append("check_engine")
+
+    monkeypatch.setattr(models, "installed", fake_installed)
+    monkeypatch.setattr(models, "upload", fake_upload)
+    result = models.install_prepared(
+        "http://127.0.0.1:1",
+        tmp_path / "model.aivmx",
+        {"uuid": UID, "version": "1.0.0"},
+        "источник",
+        Mock(),
+        check_engine=fake_check,
+        before_mutation=lambda: events.append("before_mutation"),
+        after_mutation=lambda: events.append("after_mutation"),
+    )
+    assert events == [
+        "check_engine",
+        "installed",
+        "before_mutation",
+        "upload",
+        "after_mutation",
+        "installed",
+    ]
+    assert result["source"] == "источник"
+    assert result["installed"] == [UID]
+    assert result["changed"][0]["version"] == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("check_engine", ["check_engine"]),
+        ("before_installed", ["check_engine", "installed"]),
+        ("before_mutation", ["check_engine", "installed", "before_mutation"]),
+        ("upload", ["check_engine", "installed", "before_mutation", "upload"]),
+        (
+            "after_mutation",
+            ["check_engine", "installed", "before_mutation", "upload", "after_mutation"],
+        ),
+        (
+            "verification",
+            [
+                "check_engine",
+                "installed",
+                "before_mutation",
+                "upload",
+                "after_mutation",
+                "installed",
+            ],
+        ),
+    ],
+)
+def test_install_prepared_callback_failures(monkeypatch, tmp_path, failure, expected):
+    events: list[str] = []
+    installed_count = 0
+
+    def fake_installed(endpoint):
+        nonlocal installed_count
+        installed_count += 1
+        events.append("installed")
+        if failure == "before_installed" and installed_count == 1:
+            raise RuntimeError("сбой")
+        if installed_count == 1:
+            return {}
+        return {UID: stored_model("9.9.9" if failure == "verification" else "1.0.0")}
+
+    def fake_upload(endpoint, path, notify):
+        events.append("upload")
+        if failure == "upload":
+            raise AudioError("model", "сбой")
+
+    def fake_check():
+        events.append("check_engine")
+        if failure == "check_engine":
+            raise RuntimeError("сбой")
+
+    def fake_before():
+        events.append("before_mutation")
+        if failure == "before_mutation":
+            raise RuntimeError("сбой")
+
+    def fake_after():
+        events.append("after_mutation")
+        if failure == "after_mutation":
+            raise RuntimeError("сбой")
+
+    monkeypatch.setattr(models, "installed", fake_installed)
+    monkeypatch.setattr(models, "upload", fake_upload)
+    with pytest.raises((AudioError, RuntimeError)):
+        models.install_prepared(
+            "http://127.0.0.1:1",
+            tmp_path / "model.aivmx",
+            {"uuid": UID, "version": "1.0.0"},
+            "источник",
+            Mock(),
+            check_engine=fake_check,
+            before_mutation=fake_before,
+            after_mutation=fake_after,
+        )
+    assert events == expected
+
+
+@pytest.mark.parametrize("action", ["update", "delete"])
+def test_manage_update_and_delete_callback_order(monkeypatch, action):
+    events: list[str] = []
+    updated = engine_data()
+    updated["manifest"]["version"] = "2.0.0"
+    updated["latest_version"] = "2.0.0"
+    updated["is_update_available"] = False
+    responses = [engine_data(), None]
+    if action == "update":
+        responses.append(updated)
+    installed = Mock(side_effect=lambda endpoint: events.append("installed") or {})
+    monkeypatch.setattr(models, "request", record_request(events, *responses))
+    monkeypatch.setattr(models, "installed", installed)
+    before = Mock(side_effect=lambda: events.append("before_mutation"))
+    after = Mock(side_effect=lambda: events.append("after_mutation"))
+    notify = Mock(side_effect=lambda _: events.append("notify"))
+    result = models.manage(
+        "http://127.0.0.1:1",
+        action,
+        UID,
+        notify,
+        before_mutation=before,
+        after_mutation=after,
+    )
+    if action == "update":
+        assert events == [
+            "request:GET",
+            "notify",
+            "before_mutation",
+            "request:POST",
+            "after_mutation",
+            "request:GET",
+        ]
+        assert result["version"] == "2.0.0"
+        installed.assert_not_called()
+    else:
+        assert events == [
+            "request:GET",
+            "before_mutation",
+            "request:DELETE",
+            "after_mutation",
+            "installed",
+        ]
+        assert result == {"removed": UID}
+    assert before.call_count == 1
+    assert after.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("action", "stage", "expected"),
+    [
+        ("update", "precheck", ["request:GET"]),
+        ("delete", "precheck", ["request:GET"]),
+        ("update", "send", ["request:GET", "notify", "before_mutation", "request:POST"]),
+        ("delete", "send", ["request:GET", "before_mutation", "request:DELETE"]),
+        ("update", "before", ["request:GET", "notify", "before_mutation"]),
+        ("delete", "before", ["request:GET", "before_mutation"]),
+        (
+            "update",
+            "after",
+            ["request:GET", "notify", "before_mutation", "request:POST", "after_mutation"],
+        ),
+        ("delete", "after", ["request:GET", "before_mutation", "request:DELETE", "after_mutation"]),
+    ],
+)
+def test_manage_mutation_callback_failures(monkeypatch, action, stage, expected):
+    events: list[str] = []
+    error = AudioError("model", "сбой")
+    if stage == "precheck":
+        responses = [error]
+    elif stage == "send":
+        responses = [engine_data(), error]
+    else:
+        responses = [engine_data(), None]
+    installed = Mock(side_effect=lambda endpoint: events.append("installed") or {})
+    monkeypatch.setattr(models, "request", record_request(events, *responses))
+    monkeypatch.setattr(models, "installed", installed)
+
+    def before():
+        events.append("before_mutation")
+        if stage == "before":
+            raise RuntimeError("сбой")
+
+    def after():
+        events.append("after_mutation")
+        if stage == "after":
+            raise RuntimeError("сбой")
+
+    with pytest.raises((AudioError, RuntimeError)):
+        models.manage(
+            "http://127.0.0.1:1",
+            action,
+            UID,
+            Mock(side_effect=lambda _: events.append("notify")),
+            before_mutation=before,
+            after_mutation=after,
+        )
+    assert events == expected
+    installed.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["info", "check", "list", "load", "unload"])
+def test_manage_non_mutation_actions_do_not_call_callbacks(monkeypatch, action):
+    before = Mock(side_effect=AssertionError("callback не должен вызываться"))
+    after = Mock(side_effect=AssertionError("callback не должен вызываться"))
+    if action == "list":
+        monkeypatch.setattr(models, "installed", Mock(return_value={}))
+        monkeypatch.setattr(
+            models, "request", Mock(side_effect=AssertionError("запрос не должен выполняться"))
+        )
+    elif action in ("info", "check"):
+        monkeypatch.setattr(models, "request", Mock(return_value=engine_data()))
+    else:
+        current = engine_data()
+        current["is_loaded"] = action == "unload"
+        result = engine_data()
+        result["is_loaded"] = action == "load"
+        monkeypatch.setattr(models, "request", Mock(side_effect=[current, None, result]))
+    outcome = models.manage(
+        "http://127.0.0.1:1",
+        action,
+        UID,
+        Mock(),
+        before_mutation=before,
+        after_mutation=after,
+    )
+    assert outcome["models" if action == "list" else "uuid"] == ([] if action == "list" else UID)
+    before.assert_not_called()
+    after.assert_not_called()

@@ -60,8 +60,9 @@ def test_api_rejects_body_shorter_than_content_length(tls, raw, trusted_tls):
         )
 
     with LabServer({"/api": route}, tls=tls) as lab:
+        url = _base(lab.port, tls) + "/api"
         with pytest.raises(AudioError) as error:
-            transport.request(_base(lab.port, tls) + "/api", timeout=2.0)
+            transport.request(url, timeout=2.0)
         assert error.value.kind == "unavailable"
         assert str(error.value) == transport.API_INCOMPLETE
         assert lab.requests == [("GET", "/api")]
@@ -101,7 +102,7 @@ def test_api_accepts_json_with_exact_content_length(tls, data, trusted_tls):
 @pytest.mark.parametrize(
     "value",
     ["-1", "abc", "+4", "²", str(transport.LIMIT + 1)],
-    ids=["negative", "non-numeric", "plus", "unicode-digit", "over-limit"],
+    ids=["negative", "non-numeric", "plus", "superscript", "over-limit"],
 )
 def test_api_rejects_invalid_or_oversized_content_length(value, trusted_tls):
     def route(handler):
@@ -117,10 +118,41 @@ def test_api_rejects_invalid_or_oversized_content_length(value, trusted_tls):
             handler.lab.disconnected.set()
 
     with LabServer({"/api": route}) as lab:
+        url = _base(lab.port, False) + "/api"
         with pytest.raises(AudioError) as error:
-            transport.request(_base(lab.port, False) + "/api", timeout=2.0)
+            transport.request(url, timeout=2.0)
         assert error.value.kind == "incompatible"
         assert str(error.value) == transport.API_ERROR
+
+
+class HeadersOnlyResponse:
+    status = 200
+
+    def __init__(self, length: str):
+        self.headers = {"Content-Length": length}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def read1(self, size: int = -1) -> bytes:
+        raise AssertionError("тело не должно читаться")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["١٢", "１２", "१२"],
+    ids=["arabic-indic", "fullwidth", "devanagari"],
+)
+def test_api_rejects_non_ascii_digits_in_content_length(monkeypatch, value):
+    monkeypatch.setattr(transport, "_open", lambda *args: HeadersOnlyResponse(value))
+    url = "http://127.0.0.1/api"
+    with pytest.raises(AudioError) as error:
+        transport.request(url, timeout=2.0)
+    assert error.value.kind == "incompatible"
+    assert str(error.value) == transport.API_ERROR
 
 
 class BrokenBodyResponse:
@@ -172,9 +204,10 @@ def test_api_body_timeout_stays_unavailable(trusted_tls):
             handler.lab.disconnected.set()
 
     with LabServer({"/api": route}, tls=True) as lab:
+        url = _base(lab.port, True) + "/api"
         before = time.monotonic()
         with pytest.raises(AudioError) as error:
-            transport.request(_base(lab.port, True) + "/api", timeout=0.2)
+            transport.request(url, timeout=0.2)
         assert error.value.kind == "unavailable"
         assert str(error.value) == transport.UNREACHABLE
         assert time.monotonic() - before < 1.0
@@ -199,8 +232,9 @@ def test_https_proxy_without_bypass_is_rejected(trusted_tls, monkeypatch):
         {"/ok": lambda handler: LabHandler.send_json(handler, 200, {"ok": True})},
         tls=True,
     ) as lab:
+        url = _base(lab.port, True) + "/ok"
         with pytest.raises(AudioError) as error:
-            transport.request(_base(lab.port, True) + "/ok", timeout=1.0, public=True)
+            transport.request(url, timeout=1.0, public=True)
         assert error.value.kind == "proxy"
         assert "HTTPS-прокси" in str(error.value)
         assert lab.requests == []

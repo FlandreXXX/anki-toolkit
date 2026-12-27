@@ -1657,6 +1657,7 @@ def test_pending_add_survives_client_timeout_and_blocks_lifecycle(tmp_path):
             contended = _call(port, action, code=4, env=env)
             assert contended["error"]["kind"] == "busy"
             assert "Не подтверждено" in contended["error"]["message"]
+            assert "audio stop" in contended["error"]["message"]
             assert psutil.pid_exists(pid)
             assert partial.read_bytes() != payload
             assert _journal_file().exists()
@@ -1752,6 +1753,7 @@ def test_same_version_overwrite_keeps_protection_until_process_death(tmp_path):
         _call(port, "add", str(source), "--endpoint", f"http://127.0.0.1:{port}")
         model_file = models_dir / f"{UID}.aivmx"
         assert parse_aivmx(model_file.read_bytes())[:2] == (UID, "1.0.0")
+        baseline_signature = service._file_signature(model_file.stat())
         (gate / "install.release").unlink()
         (gate / "install.started").unlink()
         overwrite = _spawn_cli(
@@ -1777,6 +1779,7 @@ def test_same_version_overwrite_keeps_protection_until_process_death(tmp_path):
             )
             for item in entries
         ] == [("add", UID, "1.0.0", "1.0.0", len(payload), hashlib.sha256(payload).hexdigest())]
+        assert entries[0]["baseline_stat"] == list(baseline_signature)
         kill_tree(overwrite.pid)
         overwrite.wait(10)
         assert _journal_file().exists()
@@ -1788,6 +1791,7 @@ def test_same_version_overwrite_keeps_protection_until_process_death(tmp_path):
             assert _journal_file().exists()
         (gate / "install.release").write_text("go")
         wait_until(lambda: model_file.read_bytes() == payload)
+        assert service._file_signature(model_file.stat()) != baseline_signature
         stopped = _call(port, "stop")
         assert stopped["state"] == "stopped"
         assert not psutil.pid_exists(pid)
@@ -1839,6 +1843,7 @@ def test_same_version_overwrite_without_file_path_stays_protected(tmp_path):
         assert entries[0]["baseline"] == entries[0]["expected"] == "1.0.0"
         assert entries[0]["size"] == len(payload)
         assert entries[0]["digest"] == hashlib.sha256(payload).hexdigest()
+        assert entries[0]["baseline_stat"] is None
         kill_tree(overwrite.pid)
         overwrite.wait(10)
         assert _journal_file().exists()
@@ -1969,6 +1974,73 @@ def test_corrupt_journal_snapshot_fields_report_integrity(tmp_path, size, digest
     assert _journal_file().exists()
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param("x", id="text"),
+        pytest.param([1, 2, 3, 4], id="short"),
+        pytest.param([1, 2, 3, 4, "5"], id="non-int"),
+        pytest.param([1, 2, 3, 4, True], id="bool"),
+    ],
+)
+def test_corrupt_journal_baseline_stat_reports_integrity(tmp_path, bad):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation(
+        "add",
+        UID,
+        "http://127.0.0.1:10101",
+        run,
+        baseline="1.0.0",
+        expected="1.0.0",
+        size=10,
+        digest="a" * 64,
+    )
+    data = [asdict(entry)]
+    data[0]["baseline_stat"] = bad
+    _journal_file().write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._settle_pending()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+    assert _journal_file().exists()
+
+
+def test_journal_baseline_stat_requires_snapshot_pair(tmp_path):
+    runtime.root().mkdir(parents=True)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation(
+        "add",
+        UID,
+        "http://127.0.0.1:10101",
+        run,
+        baseline="1.0.0",
+        expected="1.0.0",
+        baseline_stat=(1, 2, 3, 4, 5),
+    )
+    _journal_file().write_text(json.dumps([asdict(entry)]), encoding="utf8")
+    with pytest.raises(AudioError) as error:
+        service._journal_read()
+    assert error.value.kind == "integrity"
+    assert str(error.value) == service.JOURNAL_CORRUPT_MESSAGE
+
+
 def test_legacy_journal_without_snapshot_fields_reads_as_none(tmp_path):
     runtime.root().mkdir(parents=True)
     run = service.Running(
@@ -1986,17 +2058,20 @@ def test_legacy_journal_without_snapshot_fields_reads_as_none(tmp_path):
     data = [asdict(entry)]
     data[0].pop("size")
     data[0].pop("digest")
+    data[0].pop("baseline_stat")
     _journal_file().write_text(json.dumps(data), encoding="utf8")
     entries = service._journal_read()
     assert entries == [entry]
     assert entries[0].size is None
     assert entries[0].digest is None
+    assert entries[0].baseline_stat is None
 
 
 def test_same_version_add_confirmation_requires_matching_snapshot(tmp_path, monkeypatch):
     snapshot = b"complete-model-bytes"
     model_file = tmp_path / "model.aivmx"
     model_file.write_bytes(snapshot)
+    baseline = service._file_signature(model_file.stat())
     run = service.Running(
         os.getpid(),
         1.0,
@@ -2015,6 +2090,7 @@ def test_same_version_add_confirmation_requires_matching_snapshot(tmp_path, monk
         expected="1.0.0",
         size=len(snapshot),
         digest=hashlib.sha256(snapshot).hexdigest(),
+        baseline_stat=baseline,
     )
     catalog = {UID: {"manifest": {"version": "1.0.0"}}}
     info: dict[str, object] = {
@@ -2032,13 +2108,21 @@ def test_same_version_add_confirmation_requires_matching_snapshot(tmp_path, monk
         raise AssertionError(url)
 
     monkeypatch.setattr(service, "request", fake_request)
-    assert service._model_confirmed(entry) is True
-    assert calls.count("http://127.0.0.1:10101/aivm_models/" + UID) == 1
+    # Старый файл уже совпадает со снимком, но подпись не изменилась — подтверждения нет.
+    assert service._model_confirmed(entry) is False
+    assert service._model_confirmed(replace(entry, baseline_stat=None)) is False
     model_file.write_bytes(snapshot[: len(snapshot) // 2])
     assert service._model_confirmed(entry) is False
+    model_file.write_bytes(snapshot)
+    os.utime(model_file, ns=(baseline[3] + 1_000_000, baseline[3] + 1_000_000))
+    assert service._model_confirmed(entry) is True
+    assert calls.count("http://127.0.0.1:10101/aivm_models/" + UID) >= 1
     model_file.write_bytes(b"x" * len(snapshot))
+    os.utime(model_file, ns=(baseline[3] + 2_000_000, baseline[3] + 2_000_000))
     assert service._model_confirmed(entry) is False
     model_file.write_bytes(snapshot)
+    os.utime(model_file, ns=(baseline[3] + 3_000_000, baseline[3] + 3_000_000))
+    assert service._model_confirmed(entry) is True
     info["file_path"] = "model.aivmx"
     assert service._model_confirmed(entry) is False
     info["file_path"] = str(tmp_path / "missing.aivmx")
@@ -2051,7 +2135,10 @@ def test_same_version_add_confirmation_requires_matching_snapshot(tmp_path, monk
     info["manifest"] = {"uuid": UID, "version": "0.9.0"}
     assert service._model_confirmed(entry) is False
     info["manifest"] = {"uuid": UID, "version": "1.0.0"}
-    assert service._model_confirmed(replace(entry, size=None, digest=None)) is False
+    assert (
+        service._model_confirmed(replace(entry, size=None, digest=None, baseline_stat=None))
+        is False
+    )
     calls.clear()
     assert service._model_confirmed(replace(entry, baseline=None, size=None, digest=None)) is True
     assert calls == ["http://127.0.0.1:10101/aivm_models"]
@@ -2126,6 +2213,135 @@ def test_dead_engine_clears_pending_journal_on_stop(tmp_path):
         if add.poll() is None:
             kill_tree(add.pid)
             add.wait(5)
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+def test_pre_mutation_failures_do_not_leave_journal(tmp_path, monkeypatch):
+    port = free_port()
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    endpoint = f"http://127.0.0.1:{port}"
+    config = replace(CONFIG, port=port)
+    try:
+        _call(port, "add", str(source), "--endpoint", endpoint)
+        assert not _journal_file().exists()
+        original_installed = models.installed
+
+        def broken_installed(_endpoint):
+            raise AudioError("unavailable", "Сбой списка моделей")
+
+        monkeypatch.setattr(models, "installed", broken_installed)
+        with pytest.raises(AudioError) as error:
+            execute(config, "add", str(source))
+        assert error.value.kind == "unavailable"
+        assert not _journal_file().exists()
+        assert psutil.pid_exists(pid)
+        monkeypatch.setattr(models, "installed", original_installed)
+        original_request = models.request
+
+        def broken_info(url, method="GET", **kwargs):
+            if url.endswith(f"/aivm_models/{UID}"):
+                raise AudioError("unavailable", "Сбой сведений о модели")
+            return original_request(url, method, **kwargs)
+
+        monkeypatch.setattr(models, "request", broken_info)
+        for action in ("update", "delete"):
+            with pytest.raises(AudioError) as error:
+                execute(config, action, UID)
+            assert error.value.kind == "unavailable"
+            assert not _journal_file().exists()
+            assert psutil.pid_exists(pid)
+        monkeypatch.setattr(models, "request", original_request)
+        assert _call(port, "stop")["state"] == "stopped"
+        assert not psutil.pid_exists(pid)
+    finally:
+        kill_pid(pid)
+        execute(replace(CONFIG, port=port), "stop")
+
+
+def test_mutation_transport_failures_clear_or_keep_journal(tmp_path, monkeypatch):
+    port = free_port()
+    models_dir = tmp_path / "models"
+    env = {"AUDIO_SERVER_MODEL_DIR": str(models_dir)}
+    started = _call(port, "start", env=env)
+    pid = started["pid"]
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    endpoint = f"http://127.0.0.1:{port}"
+    config = replace(CONFIG, port=port)
+    try:
+        _call(port, "add", str(source), "--endpoint", endpoint)
+        assert not _journal_file().exists()
+        original_request = models.request
+
+        def http_error(url, method="GET", **kwargs):
+            if method == "POST" and url.endswith("/update"):
+                raise AudioError("http", "Движок отклонил обновление модели (HTTP 500)")
+            return original_request(url, method, **kwargs)
+
+        monkeypatch.setattr(models, "request", http_error)
+        with pytest.raises(AudioError) as error:
+            execute(config, "update", UID)
+        assert error.value.kind == "http"
+        assert not _journal_file().exists()
+        assert psutil.pid_exists(pid)
+
+        def connection_refused(url, method="GET", **kwargs):
+            if method == "POST" and url.endswith("/update"):
+                try:
+                    raise ConnectionRefusedError("соединение отклонено")
+                except ConnectionRefusedError as cause:
+                    raise AudioError("unavailable", transport.UNREACHABLE) from cause
+            return original_request(url, method, **kwargs)
+
+        monkeypatch.setattr(models, "request", connection_refused)
+        with pytest.raises(AudioError) as error:
+            execute(config, "update", UID)
+        assert error.value.kind == "unavailable"
+        assert not _journal_file().exists()
+        assert psutil.pid_exists(pid)
+
+        def silent_success(url, method="GET", **kwargs):
+            if method == "POST" and url.endswith("/update"):
+                return None
+            return original_request(url, method, **kwargs)
+
+        monkeypatch.setattr(models, "request", silent_success)
+        with pytest.raises(AudioError) as error:
+            execute(config, "update", UID)
+        assert error.value.kind == "model"
+        assert not _journal_file().exists()
+        assert psutil.pid_exists(pid)
+
+        def network_break(url, method="GET", **kwargs):
+            if method == "POST" and url.endswith("/update"):
+                raise AudioError("unavailable", transport.UNREACHABLE)
+            return original_request(url, method, **kwargs)
+
+        monkeypatch.setattr(models, "request", network_break)
+        with pytest.raises(AudioError) as error:
+            execute(config, "update", UID)
+        assert error.value.kind == "unavailable"
+        entries = _journal_entries()
+        assert [(item["action"], item["uuid"], item["baseline"]) for item in entries] == [
+            ("update", UID, "1.0.0")
+        ]
+        assert psutil.pid_exists(pid)
+        for action in ("stop", "restart"):
+            contended = _call(port, action, code=4)
+            assert contended["error"]["kind"] == "busy"
+            assert psutil.pid_exists(pid)
+            assert _journal_file().exists()
+        kill_pid(pid)
+        assert not psutil.pid_exists(pid)
+        assert _call(port, "stop")["state"] == "stopped"
+        assert not _journal_file().exists()
+    finally:
         kill_pid(pid)
         execute(replace(CONFIG, port=port), "stop")
 
@@ -2219,11 +2435,11 @@ def test_external_mutation_reserves_loopback_port_against_start(tmp_path, monkey
     assert isinstance(result.get("error"), AudioError)
     assert cast(AudioError, result["error"]).kind == "unavailable"
     assert not service._port_reserved(port)
-    assert not (runtime.root() / f"{service.PORT_RESERVATION_PREFIX}{port}.sqlite").exists()
+    assert (runtime.root() / f"{service.PORT_RESERVATION_PREFIX}{port}.sqlite").exists()
     assert not service.state().exists()
 
 
-def test_stale_port_reservation_is_removed_without_owner(tmp_path):
+def test_stale_port_reservation_lock_is_released_without_owner(tmp_path):
     port = free_port()
     script = (
         "import sys, time\n"
@@ -2247,7 +2463,7 @@ def test_stale_port_reservation_is_removed_without_owner(tmp_path):
         kill_tree(child.pid)
         child.wait(10)
     wait_until(lambda: not service._port_reserved(port))
-    assert not (runtime.root() / f"{service.PORT_RESERVATION_PREFIX}{port}.sqlite").exists()
+    assert (runtime.root() / f"{service.PORT_RESERVATION_PREFIX}{port}.sqlite").exists()
 
 
 class IPv6Server(Server):
@@ -2445,6 +2661,49 @@ def test_prepared_local_source_is_snapshotted_before_lock_wait(external, tmp_pat
     uploaded = external_server(external).files[UID]
     assert original in uploaded
     assert b"replaced" not in uploaded
+
+
+def test_snapshot_hashing_does_not_hold_locks(external, tmp_path, monkeypatch):
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    started = Event()
+    release = Event()
+    original = service._snapshot_confirmation
+
+    def slow_snapshot(path):
+        started.set()
+        assert release.wait(10)
+        return original(path)
+
+    monkeypatch.setattr(service, "_snapshot_confirmation", slow_snapshot)
+    result: dict[str, object] = {}
+
+    def run_add() -> None:
+        try:
+            result["value"] = execute(external, "add", str(source))
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = Thread(target=run_add, daemon=True)
+    worker.start()
+    try:
+        assert started.wait(5)
+        with service._lock(service.CONTROL_DB):
+            pass
+        with service._lock(service.VOICES_DB):
+            pass
+        before = time.monotonic()
+        stopped = execute(replace(CONFIG, port=free_port()), "stop")
+        assert stopped["state"] == "stopped"
+        assert time.monotonic() - before < 1.0
+        assert worker.is_alive()
+    finally:
+        release.set()
+    worker.join(15)
+    assert not worker.is_alive()
+    assert "error" not in result, result.get("error")
+    assert cast(dict, result["value"])["installed"] == [UID]
+    assert UID in external_server(external).models
 
 
 def _json_route(data: object, status: int = 200):
@@ -2896,7 +3155,8 @@ def test_wait_retries_after_hung_attempt_within_overall_timeout(monkeypatch, con
         routes["/version"] = slow_version
         lab.routes = routes
         before = time.monotonic()
+        deadline = time.monotonic() + 3.0
         with pytest.raises(AudioError) as error:
-            service.probe(run.endpoint, 0.2, deadline=time.monotonic() + 3.0)
+            service.probe(run.endpoint, 0.2, deadline=deadline)
         assert error.value.kind == "unavailable"
         assert time.monotonic() - before < 0.8

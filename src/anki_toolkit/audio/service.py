@@ -1,5 +1,6 @@
 """Операции с одним управляемым процессом на профиль пользователя."""
 
+import errno
 import hashlib
 import ipaddress
 import json
@@ -49,11 +50,19 @@ GPU_UNAVAILABLE_MESSAGE = "GPU не подтверждён. Проверьте �
 BUSY_MESSAGE = "Движок занят операцией с моделью или процессом. Дождитесь её завершения и повторите"
 PENDING_MESSAGE = (
     "Не подтверждено завершение предыдущей операции с моделью. "
-    "Дождитесь окончания записи и повторите"
+    "Дождитесь окончания записи и повторите команду; если движок уже не пишет, "
+    "audio stop очистит запись. Автоматически по времени защита не снимается"
 )
 RESERVED_MESSAGE = "Порт зарезервирован внешней операцией с моделью. Повторите позже"
 JOURNAL_CORRUPT_MESSAGE = "Повреждён журнал незавершённых операций с моделями"
+MODELS_CATALOG_ERROR = "Ожидался каталог AIVMX"
 WAIT_TIMEOUT_MESSAGE = "Истекло ожидание API. Проверьте engine.log"
+HTTP_SCHEME = "http"
+LOOPBACK_HOST = "127.0.0.1"
+UNSENT_ERRNOS = frozenset(
+    {errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EADDRNOTAVAIL}
+)
+BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
 
 
 class ReadyStatus(TypedDict):
@@ -113,7 +122,7 @@ class Running:
 
     @property
     def endpoint(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
+        return f"{HTTP_SCHEME}://{LOOPBACK_HOST}:{self.port}"
 
     def process(self) -> psutil.Process | None:
         try:
@@ -131,7 +140,7 @@ class Running:
 
     def listening(self, p: psutil.Process) -> bool:
         return any(
-            c.status == psutil.CONN_LISTEN and c.laddr == ("127.0.0.1", self.port)
+            c.status == psutil.CONN_LISTEN and c.laddr == (LOOPBACK_HOST, self.port)
             for c in p.net_connections("tcp4")
         )
 
@@ -164,6 +173,10 @@ class ModelOperation:
     expected: str | None = None
     size: int | None = None
     digest: str | None = None
+    baseline_stat: tuple[int, ...] | None = None
+
+
+type SnapshotConfirmation = tuple[int, str]
 
 
 def state() -> Path:
@@ -286,7 +299,7 @@ def _lock(database: str) -> Iterator[sqlite3.Connection]:
     folder = runtime.root()
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     with closing(sqlite3.connect(folder / database, timeout=LOCK_TIMEOUT)) as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.execute(BEGIN_IMMEDIATE)
         yield db
 
 
@@ -302,6 +315,16 @@ def _snapshot_confirmation_valid(size: object, digest: object) -> bool:
         and size >= 0
         and isinstance(digest, str)
         and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+    )
+
+
+def _baseline_stat_valid(value: object) -> bool:
+    if value is None:
+        return True
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) == 5
+        and all(type(item) is int for item in value)
     )
 
 
@@ -353,6 +376,7 @@ def _journal_read() -> list[ModelOperation]:
             expected = item.get("expected")
             size = item.get("size")
             digest = item.get("digest")
+            baseline_stat = item.get("baseline_stat")
             if (
                 not isinstance(action, str)
                 or action not in DANGEROUS_VOICES
@@ -361,14 +385,37 @@ def _journal_read() -> list[ModelOperation]:
                 or (baseline is not None and not isinstance(baseline, str))
                 or (expected is not None and not isinstance(expected, str))
                 or not _snapshot_confirmation_valid(size, digest)
+                or not _baseline_stat_valid(baseline_stat)
+            ):
+                raise TypeError
+            if baseline_stat is not None and (
+                action != "add"
+                or size is None
+                or digest is None
+                or baseline is None
+                or baseline != expected
             ):
                 raise TypeError
             run = _journal_run(run_data)
             parsed = urlsplit(endpoint)
-            if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port != run.port:
+            if (
+                parsed.scheme != HTTP_SCHEME
+                or parsed.hostname != LOOPBACK_HOST
+                or parsed.port != run.port
+            ):
                 raise TypeError
             entries.append(
-                ModelOperation(action, uid, endpoint, run, baseline, expected, size, digest)
+                ModelOperation(
+                    action,
+                    uid,
+                    endpoint,
+                    run,
+                    baseline,
+                    expected,
+                    size,
+                    digest,
+                    tuple(baseline_stat) if baseline_stat is not None else None,
+                )
             )
     except (ValueError, TypeError, KeyError) as exc:
         raise AudioError("integrity", JOURNAL_CORRUPT_MESSAGE) from exc
@@ -400,19 +447,19 @@ def _entry_alive(entry: ModelOperation) -> bool:
 def _model_state(endpoint: str, timeout: float = JOURNAL_TIMEOUT) -> dict[str, str]:
     data = request(endpoint + "/aivm_models", timeout=timeout, operation="list")
     if not isinstance(data, dict):
-        raise AudioError("incompatible", "Ожидался каталог AIVMX")
+        raise AudioError("incompatible", MODELS_CATALOG_ERROR)
     versions: dict[str, str] = {}
     for raw_uid, item in data.items():
         if not isinstance(raw_uid, str) or not isinstance(item, dict):
-            raise AudioError("incompatible", "Ожидался каталог AIVMX")
+            raise AudioError("incompatible", MODELS_CATALOG_ERROR)
         manifest = item.get("manifest")
         version = manifest.get("version") if isinstance(manifest, dict) else None
         if not isinstance(version, str) or not version:
-            raise AudioError("incompatible", "Ожидался каталог AIVMX")
+            raise AudioError("incompatible", MODELS_CATALOG_ERROR)
         try:
             uid = models.identifier(raw_uid)
         except ValueError as exc:
-            raise AudioError("incompatible", "Ожидался каталог AIVMX") from exc
+            raise AudioError("incompatible", MODELS_CATALOG_ERROR) from exc
         versions[uid] = version
     return versions
 
@@ -427,10 +474,12 @@ def _model_confirmed(entry: ModelOperation) -> bool:
             return True
         # Перезапись той же версии нельзя подтвердить по совпадению версии:
         # API может отдавать старую метаинформацию до завершения записи.
-        if entry.size is None or entry.digest is None:
+        if entry.size is None or entry.digest is None or entry.baseline_stat is None:
             return False
         file_path = _installed_file_path(entry)
-        return file_path is not None and _file_matches(file_path, entry.size, entry.digest)
+        return file_path is not None and _file_matches(
+            file_path, entry.size, entry.digest, entry.baseline_stat
+        )
     if entry.action == "update":
         return entry.baseline is not None and current is not None and current != entry.baseline
     if entry.action == "delete":
@@ -438,22 +487,7 @@ def _model_confirmed(entry: ModelOperation) -> bool:
     return False
 
 
-def _installed_file_path(entry: ModelOperation) -> Path | None:
-    data = request(
-        entry.endpoint + "/aivm_models/" + entry.uuid,
-        timeout=JOURNAL_TIMEOUT,
-        operation="info",
-    )
-    if not isinstance(data, dict):
-        return None
-    manifest = data.get("manifest")
-    if (
-        not isinstance(manifest, dict)
-        or manifest.get("uuid") != entry.uuid
-        or manifest.get("version") != entry.expected
-    ):
-        return None
-    raw = data.get("file_path")
+def _path_from_api(raw: object) -> Path | None:
     if not isinstance(raw, str) or not raw:
         return None
     try:
@@ -463,21 +497,67 @@ def _installed_file_path(entry: ModelOperation) -> Path | None:
         return None
 
 
-def _file_matches(path: Path, size: int, digest: str) -> bool:
+def _installed_model_file_path(endpoint: str, uid: str, expected: str | None) -> Path | None:
+    data = request(
+        endpoint + "/aivm_models/" + uid,
+        timeout=JOURNAL_TIMEOUT,
+        operation="info",
+    )
+    if not isinstance(data, dict):
+        return None
+    manifest = data.get("manifest")
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("uuid") != uid
+        or (expected is not None and manifest.get("version") != expected)
+    ):
+        return None
+    return _path_from_api(data.get("file_path"))
+
+
+def _installed_file_path(entry: ModelOperation) -> Path | None:
+    return _installed_model_file_path(entry.endpoint, entry.uuid, entry.expected)
+
+
+def _file_signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _installed_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int, ...] | None:
+    try:
+        path = _installed_model_file_path(endpoint, uid, expected)
+    except AudioError:
+        return None
+    if path is None:
+        return None
+    try:
+        return _file_signature(path.stat())
+    except (OSError, ValueError):
+        return None
+
+
+def _file_matches(path: Path, size: int, digest: str, baseline_stat: tuple[int, ...]) -> bool:
     try:
         if not path.is_absolute() or not path.is_file():
             return False
+        before = path.stat()
+        if before.st_size != size or _file_signature(before) == baseline_stat:
+            return False
         with path.open("rb") as stream:
-            if os.fstat(stream.fileno()).st_size != size:
-                return False
             actual = hashlib.sha256()
             count = 0
             while chunk := stream.read(CHUNK):
                 actual.update(chunk)
                 count += len(chunk)
-            if count != size or os.fstat(stream.fileno()).st_size != size:
-                return False
-            return actual.hexdigest() == digest
+        after = path.stat()
+        if (
+            count != size
+            or after.st_size != size
+            or _file_signature(after) != _file_signature(before)
+            or _file_signature(after) == baseline_stat
+        ):
+            return False
+        return actual.hexdigest() == digest
     except (OSError, ValueError):
         return False
 
@@ -499,17 +579,22 @@ def _confirmed_pending(entry: ModelOperation) -> bool:
         return False
 
 
-def _client_rejected(exc: Exception) -> bool:
-    if not isinstance(exc, AudioError) or exc.kind != "http":
+def _server_responded(exc: Exception) -> bool:
+    return isinstance(exc, AudioError) and exc.kind == "http"
+
+
+def _request_not_sent(exc: Exception) -> bool:
+    if not isinstance(exc, AudioError) or exc.kind != "unavailable":
         return False
-    cause: BaseException | None = exc
+    cause = exc.__cause__
     while cause is not None:
-        code = getattr(cause, "code", None)
-        if type(code) is int and 400 <= code < 500:
+        if isinstance(cause, (ConnectionRefusedError, socket.gaierror)):
             return True
-        cause = cause.__cause__
-    match = re.search(r"\(HTTP (\d{3})\)", str(exc))
-    return bool(match and 400 <= int(match.group(1)) < 500)
+        if isinstance(cause, OSError) and cause.errno in UNSENT_ERRNOS:
+            return True
+        reason = getattr(cause, "reason", None)
+        cause = reason if isinstance(reason, BaseException) else cause.__cause__
+    return False
 
 
 def _settle_pending() -> list[ModelOperation]:
@@ -537,23 +622,20 @@ def _ensure_no_pending() -> None:
 
 
 def _finish_pending(
-    entry: ModelOperation, error: Exception | None = None, *, completed: bool = False
+    entry: ModelOperation,
+    error: Exception | None = None,
+    *,
+    completed: bool = False,
+    responded: bool = False,
 ) -> None:
-    if completed or (error is not None and _client_rejected(error)) or _confirmed_pending(entry):
+    if (
+        completed
+        or responded
+        or (error is not None and _server_responded(error))
+        or (error is not None and _request_not_sent(error))
+        or _confirmed_pending(entry)
+    ):
         _journal_forget(entry)
-
-
-def _guard_operation(
-    entry: ModelOperation, operation: Callable[[], dict[str, Any]]
-) -> dict[str, Any]:
-    _journal_save([*_journal_read(), entry])
-    try:
-        result = operation()
-    except Exception as exc:
-        _finish_pending(entry, exc)
-        raise
-    _finish_pending(entry, completed=True)
-    return result
 
 
 def _guarded_add(
@@ -564,23 +646,33 @@ def _guarded_add(
     prepared: models.Prepared | None,
     check: Callable[[], object],
     timeout: float,
+    confirmation: SnapshotConfirmation | None = None,
 ) -> dict[str, Any]:
     if prepared is None:
         raise AudioError("model", "Модель не подготовлена к установке")
-    path, info, _ = prepared
+    _, info, _ = prepared
     uid = models.identifier(info["uuid"])
     expected = info["version"]
+    baseline: str | None = None
     entry: ModelOperation | None = None
-    recorded = False
+    responded = False
 
     def check_engine() -> object:
-        nonlocal entry, recorded
+        nonlocal baseline
         result = check()
         baseline = _model_state(endpoint, timeout=timeout).get(uid)
+        return result
+
+    def before_mutation() -> None:
+        nonlocal entry
         size: int | None = None
         digest: str | None = None
+        baseline_stat: tuple[int, ...] | None = None
         if baseline == expected:
-            size, digest = _snapshot_confirmation(path)
+            if confirmation is None:
+                raise AudioError("model", "Не подготовлено подтверждение снимка модели")
+            size, digest = confirmation
+            baseline_stat = _installed_baseline_stat(endpoint, uid, expected)
         created = ModelOperation(
             "add",
             uid,
@@ -590,21 +682,31 @@ def _guarded_add(
             expected=expected,
             size=size,
             digest=digest,
+            baseline_stat=baseline_stat,
         )
         _journal_save([*_journal_read(), created])
         entry = created
-        recorded = True
-        return result
+
+    def after_mutation() -> None:
+        nonlocal responded
+        responded = True
 
     try:
         result = models.manage(
-            endpoint, "add", value, notify, check_engine=check_engine, prepared=prepared
+            endpoint,
+            "add",
+            value,
+            notify,
+            check_engine=check_engine,
+            prepared=prepared,
+            before_mutation=before_mutation,
+            after_mutation=after_mutation,
         )
     except Exception as exc:
-        if recorded and entry is not None:
-            _finish_pending(entry, exc)
+        if entry is not None:
+            _finish_pending(entry, exc, responded=responded)
         raise
-    if recorded and entry is not None:
+    if entry is not None:
         _finish_pending(entry, completed=True)
     return result
 
@@ -617,10 +719,35 @@ def _guarded_mutation(
     if action == "update":
         current = models.manage(endpoint, "info", uid, notify)
         baseline = current["version"]
-    elif action == "delete":
-        models.manage(endpoint, "info", uid, notify)
-    entry = ModelOperation(action, uid, endpoint, run, baseline=baseline)
-    return _guard_operation(entry, lambda: models.manage(endpoint, action, value, notify))
+    entry: ModelOperation | None = None
+    responded = False
+
+    def before_mutation() -> None:
+        nonlocal entry
+        created = ModelOperation(action, uid, endpoint, run, baseline=baseline)
+        _journal_save([*_journal_read(), created])
+        entry = created
+
+    def after_mutation() -> None:
+        nonlocal responded
+        responded = True
+
+    try:
+        result = models.manage(
+            endpoint,
+            action,
+            value,
+            notify,
+            before_mutation=before_mutation,
+            after_mutation=after_mutation,
+        )
+    except Exception as exc:
+        if entry is not None:
+            _finish_pending(entry, exc, responded=responded)
+        raise
+    if entry is not None:
+        _finish_pending(entry, completed=True)
+    return result
 
 
 def _check_deadline(deadline: float) -> None:
@@ -660,7 +787,7 @@ def check_port(port: int) -> None:
         if os.name != "nt":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            sock.bind(("127.0.0.1", port))
+            sock.bind((LOOPBACK_HOST, port))
         except OSError as exc:
             raise AudioError("port_busy", "Измените audio.port или задайте audio.endpoint") from exc
 
@@ -911,7 +1038,7 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
                 [
                     "run",
                     "--host",
-                    "127.0.0.1",
+                    LOOPBACK_HOST,
                     "--port",
                     str(config.port),
                     "--use_gpu" if config.device == "gpu" else "--no-use_gpu",
@@ -981,32 +1108,39 @@ def _connect_probe(family: int, socktype: int, proto: int, sockaddr: Any) -> boo
     return True
 
 
+def _normalize_peer_ip(family: int, ip: str) -> str:
+    if family != socket.AF_INET6:
+        return ip
+    try:
+        mapped = ipaddress.IPv6Address(ip).ipv4_mapped
+    except ValueError:
+        return ip
+    return str(mapped) if mapped is not None else ip
+
+
+def _fallback_peer(addresses: list[tuple[int, int, int, str, Any]], port: int) -> tuple[str, int]:
+    for _, _, _, ip, _ in addresses:
+        if ip == LOOPBACK_HOST:
+            return ip, port
+    return (addresses[0][3], port) if addresses else (LOOPBACK_HOST, port)
+
+
 def _localhost_peer(port: int) -> tuple[str, int]:
     """Фактический адрес, к которому подключится localhost в порядке getaddrinfo."""
     try:
         infos = socket.getaddrinfo("localhost", port, 0, socket.SOCK_STREAM)
     except OSError:
-        return "127.0.0.1", port
+        return LOOPBACK_HOST, port
     addresses: list[tuple[int, int, int, str, Any]] = []
     for family, socktype, proto, _, sockaddr in infos:
         if family not in (socket.AF_INET, socket.AF_INET6) or not sockaddr:
             continue
-        ip = str(sockaddr[0])
-        if family == socket.AF_INET6:
-            try:
-                mapped = ipaddress.IPv6Address(ip).ipv4_mapped
-            except ValueError:
-                mapped = None
-            if mapped is not None:
-                ip = str(mapped)
+        ip = _normalize_peer_ip(family, str(sockaddr[0]))
         addresses.append((family, socktype, proto, ip, sockaddr))
-    for index, (family, socktype, proto, _, sockaddr) in enumerate(addresses):
+    for family, socktype, proto, ip, sockaddr in addresses:
         if _connect_probe(family, socktype, proto, sockaddr):
-            return addresses[index][3], port
-    for _, _, _, ip, _ in addresses:
-        if ip == "127.0.0.1":
             return ip, port
-    return (addresses[0][3], port) if addresses else ("127.0.0.1", port)
+    return _fallback_peer(addresses, port)
 
 
 def _endpoint_peer(endpoint: str) -> tuple[str, int] | None:
@@ -1014,7 +1148,7 @@ def _endpoint_peer(endpoint: str) -> tuple[str, int] | None:
     try:
         parsed = urlsplit(endpoint)
         host = parsed.hostname
-        if parsed.scheme.lower() != "http" or not host:
+        if parsed.scheme.lower() != HTTP_SCHEME or not host:
             return None
         port = parsed.port or 80
     except ValueError:
@@ -1036,14 +1170,14 @@ def _pinned_endpoint(endpoint: str, peer: tuple[str, int] | None) -> str:
     host, port = peer
     if ":" in host:
         host = f"[{host}]"
-    return f"http://{host}:{port}"
+    return f"{HTTP_SCHEME}://{host}:{port}"
 
 
 def _target_is_own(peer: tuple[str, int] | None, run: Running | None) -> bool:
     if peer is None or run is None:
         return False
     host, port = peer
-    if host != "127.0.0.1" or port != run.port:
+    if host != LOOPBACK_HOST or port != run.port:
         return False
     if not run.pid:
         return True
@@ -1064,20 +1198,18 @@ def _reserve_port(port: int) -> sqlite3.Connection:
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(_reservation_path(port), timeout=0)
     try:
-        db.execute("BEGIN IMMEDIATE")
+        db.execute(BEGIN_IMMEDIATE)
     except BaseException:
         db.close()
         raise
     return db
 
 
-def _release_port(db: sqlite3.Connection, port: int) -> None:
+def _release_port(db: sqlite3.Connection) -> None:
     with suppress(sqlite3.Error):
         db.rollback()
     with suppress(sqlite3.Error):
         db.close()
-    with suppress(OSError):
-        _reservation_path(port).unlink(missing_ok=True)
 
 
 def _port_reserved(port: int) -> bool:
@@ -1087,14 +1219,12 @@ def _port_reserved(port: int) -> bool:
     try:
         with closing(sqlite3.connect(path, timeout=0)) as db:
             try:
-                db.execute("BEGIN IMMEDIATE")
+                db.execute(BEGIN_IMMEDIATE)
             except sqlite3.OperationalError:
                 return True
             db.rollback()
     except sqlite3.Error:
         return True
-    with suppress(OSError):
-        path.unlink(missing_ok=True)
     return False
 
 
@@ -1127,6 +1257,7 @@ def _own_voice(
     notify: Notify,
     endpoint: str,
     prepared: models.Prepared | None,
+    confirmation: SnapshotConfirmation | None = None,
 ) -> dict[str, Any]:
     if action == "add":
         return _guarded_add(
@@ -1137,6 +1268,7 @@ def _own_voice(
             prepared,
             lambda: probe(endpoint, config.timeout),
             config.timeout,
+            confirmation,
         )
     probe(endpoint, config.timeout)
     return _guarded_mutation(run, action, value, notify, endpoint)
@@ -1150,6 +1282,7 @@ def _managed_voice(
     *,
     protected: bool,
     prepared: models.Prepared | None = None,
+    confirmation: SnapshotConfirmation | None = None,
 ) -> dict[str, Any]:
     run = _owned_state() if protected else _snapshot()
     if protected:
@@ -1168,6 +1301,7 @@ def _managed_voice(
                     prepared,
                     lambda: _live(config, run, process, action),
                     config.timeout,
+                    confirmation,
                 )
             _live(config, run, process, action)
             return _guarded_mutation(run, action, value, notify, run.endpoint)
@@ -1186,22 +1320,23 @@ def _dispatch_endpoint_voice(
     value: str,
     notify: Notify,
     prepared: models.Prepared | None,
+    confirmation: SnapshotConfirmation | None = None,
 ) -> dict[str, Any]:
-    reserved: tuple[sqlite3.Connection, int] | None = None
+    reserved: sqlite3.Connection | None = None
     with _lock(CONTROL_DB):
         run = _owned_state()
         peer = _endpoint_peer(endpoint)
         target = _pinned_endpoint(endpoint, peer)
         if run is not None and _target_is_own(peer, run):
             _ensure_no_pending()
-            return _own_voice(config, run, action, value, notify, target, prepared)
-        if peer is not None and peer[0] == "127.0.0.1":
-            reserved = (_reserve_port(peer[1]), peer[1])
+            return _own_voice(config, run, action, value, notify, target, prepared, confirmation)
+        if peer is not None and peer[0] == LOOPBACK_HOST:
+            reserved = _reserve_port(peer[1])
     try:
         return _run_voice(config, action, value, notify, target, prepared)
     finally:
         if reserved is not None:
-            _release_port(*reserved)
+            _release_port(reserved)
 
 
 def _dispatch_voice(
@@ -1210,17 +1345,34 @@ def _dispatch_voice(
     value: str,
     notify: Notify,
     prepared: models.Prepared | None,
+    confirmation: SnapshotConfirmation | None = None,
 ) -> dict[str, Any]:
     if action in DANGEROUS_VOICES:
         if config.endpoint:
             return _dispatch_endpoint_voice(
-                config, config.endpoint, action, value, notify, prepared
+                config, config.endpoint, action, value, notify, prepared, confirmation
             )
         with _lock(CONTROL_DB):
-            return _managed_voice(config, action, value, notify, protected=True, prepared=prepared)
+            return _managed_voice(
+                config,
+                action,
+                value,
+                notify,
+                protected=True,
+                prepared=prepared,
+                confirmation=confirmation,
+            )
     if config.endpoint:
         return _run_voice(config, action, value, notify, config.endpoint, prepared)
-    return _managed_voice(config, action, value, notify, protected=False, prepared=prepared)
+    return _managed_voice(
+        config,
+        action,
+        value,
+        notify,
+        protected=False,
+        prepared=prepared,
+        confirmation=confirmation,
+    )
 
 
 def _voices_locked(
@@ -1229,18 +1381,20 @@ def _voices_locked(
     value: str,
     notify: Notify,
     prepared: models.Prepared | None,
+    confirmation: SnapshotConfirmation | None = None,
 ) -> dict[str, Any]:
     if action in READ_ONLY_VOICES:
-        return _dispatch_voice(config, action, value, notify, prepared)
+        return _dispatch_voice(config, action, value, notify, prepared, confirmation)
     with _lock(VOICES_DB):
-        return _dispatch_voice(config, action, value, notify, prepared)
+        return _dispatch_voice(config, action, value, notify, prepared, confirmation)
 
 
 def _voices(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
     if action == "add":
         with models.prepare(value, notify) as prepared:
-            return _voices_locked(config, action, value, notify, prepared)
-    return _voices_locked(config, action, value, notify, None)
+            confirmation = _snapshot_confirmation(prepared[0])
+            return _voices_locked(config, action, value, notify, prepared, confirmation)
+    return _voices_locked(config, action, value, notify, None, None)
 
 
 def _cleanup_previous() -> None:

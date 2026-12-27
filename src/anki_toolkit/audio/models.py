@@ -118,65 +118,97 @@ class Model:
     source: str | None
 
 
+def _engine_manifest(data: dict[str, Any]) -> dict[str, Any]:
+    manifest_data = data["manifest"]
+    if not isinstance(manifest_data, dict):
+        raise TypeError
+    return manifest_data
+
+
+def _manifest_text(manifest_data: dict[str, Any]) -> tuple[str, str, str]:
+    name = manifest_data["name"]
+    version = manifest_data["version"]
+    model_uuid = manifest_data["uuid"]
+    if not (_meaningful(name) and _meaningful(version) and _meaningful(model_uuid)):
+        raise ValueError
+    return name, version, model_uuid
+
+
+def _engine_architecture(
+    manifest_data: dict[str, Any], data: dict[str, Any], uid: str, model_uuid: str
+) -> str:
+    architecture = manifest_data["model_architecture"]
+    if (
+        model_uuid != uid
+        or manifest_data["model_format"] != "ONNX"
+        or architecture not in ARCHITECTURES
+        or type(data["is_loaded"]) is not bool
+        or type(data["is_update_available"]) is not bool
+    ):
+        raise AudioError("model", "Несовместимые данные модели")
+    return architecture
+
+
+def _speaker_languages(manifest_speakers: list[Any]) -> dict[str, Any]:
+    languages: dict[str, Any] = {}
+    for entry in manifest_speakers:
+        if not isinstance(entry, dict) or not isinstance(entry["uuid"], str):
+            raise TypeError
+        languages[entry["uuid"]] = entry.get("supported_languages")
+    return languages
+
+
+def _speaker_item(item: Any, languages: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(item, dict) or not isinstance(item["speaker"], dict):
+        raise TypeError
+    speaker = item["speaker"]
+    speaker_uuid = speaker["speaker_uuid"]
+    speaker_name = speaker["name"]
+    styles = speaker["styles"]
+    if (
+        not isinstance(speaker_uuid, str)
+        or not isinstance(speaker_name, str)
+        or not isinstance(styles, list)
+    ):
+        raise TypeError
+    return {
+        "uuid": speaker_uuid,
+        "name": speaker_name,
+        "styles": styles,
+        "languages": languages.get(speaker_uuid),
+    }
+
+
+def _speakers(manifest_data: dict[str, Any], data: dict[str, Any]) -> list[dict[str, Any]]:
+    manifest_speakers = manifest_data["speakers"]
+    raw_speakers = data["speakers"]
+    if not isinstance(manifest_speakers, list) or not isinstance(raw_speakers, list):
+        raise TypeError
+    languages = _speaker_languages(manifest_speakers)
+    return [_speaker_item(item, languages) for item in raw_speakers]
+
+
+def _optional_text(mapping: dict[str, Any], key: str) -> str | None:
+    value = mapping.get(key)
+    if value is not None and not isinstance(value, str):
+        raise TypeError
+    return value
+
+
+def _run_callback(callback: Callable[[], None] | None) -> None:
+    if callback is not None:
+        callback()
+
+
 def model(data: dict[str, Any], uid: str) -> Model:
     try:
-        m = data["manifest"]
-        if not isinstance(m, dict):
-            raise TypeError
-        name = m["name"]
-        version = m["version"]
-        model_uuid = m["uuid"]
-        if not (_meaningful(name) and _meaningful(version) and _meaningful(model_uuid)):
-            raise ValueError
-        architecture = m["model_architecture"]
-        if (
-            model_uuid != uid
-            or m["model_format"] != "ONNX"
-            or architecture not in ARCHITECTURES
-            or type(data["is_loaded"]) is not bool
-            or type(data["is_update_available"]) is not bool
-        ):
-            raise AudioError("model", "Несовместимые данные модели")
-        manifest_speakers = m["speakers"]
-        raw_speakers = data["speakers"]
-        if not isinstance(manifest_speakers, list) or not isinstance(raw_speakers, list):
-            raise TypeError
-        languages: dict[str, Any] = {}
-        for entry in manifest_speakers:
-            if not isinstance(entry, dict) or not isinstance(entry["uuid"], str):
-                raise TypeError
-            languages[entry["uuid"]] = entry.get("supported_languages")
-        speakers = []
-        for item in raw_speakers:
-            if not isinstance(item, dict) or not isinstance(item["speaker"], dict):
-                raise TypeError
-            s = item["speaker"]
-            speaker_uuid = s["speaker_uuid"]
-            speaker_name = s["name"]
-            styles = s["styles"]
-            if (
-                not isinstance(speaker_uuid, str)
-                or not isinstance(speaker_name, str)
-                or not isinstance(styles, list)
-            ):
-                raise TypeError
-            speakers.append(
-                {
-                    "uuid": speaker_uuid,
-                    "name": speaker_name,
-                    "styles": styles,
-                    "languages": languages.get(speaker_uuid),
-                }
-            )
-        license_value = m.get("license")
-        latest_version = data.get("latest_version")
-        file_path = data.get("file_path")
-        if (
-            (license_value is not None and not isinstance(license_value, str))
-            or (latest_version is not None and not isinstance(latest_version, str))
-            or (file_path is not None and not isinstance(file_path, str))
-        ):
-            raise TypeError
+        manifest_data = _engine_manifest(data)
+        name, version, model_uuid = _manifest_text(manifest_data)
+        architecture = _engine_architecture(manifest_data, data, uid, model_uuid)
+        speakers = _speakers(manifest_data, data)
+        license_value = _optional_text(manifest_data, "license")
+        latest_version = _optional_text(data, "latest_version")
+        file_path = _optional_text(data, "file_path")
         return Model(
             uid,
             name,
@@ -307,11 +339,15 @@ def install_prepared(
     notify: Notify,
     *,
     check_engine: Callable[[], object] | None = None,
+    before_mutation: Callable[[], None] | None = None,
+    after_mutation: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     if check_engine is not None:
         check_engine()
     before = installed(endpoint)
+    _run_callback(before_mutation)
     upload(endpoint, path, notify)
+    _run_callback(after_mutation)
     after = installed(endpoint)
     installed_model = after.get(info["uuid"])
     if installed_model is None or installed_model.version != info["version"]:
@@ -323,6 +359,19 @@ def install_prepared(
     }
 
 
+def _request_model_action(
+    url: str,
+    action: str,
+    before_mutation: Callable[[], None] | None,
+    after_mutation: Callable[[], None] | None,
+) -> None:
+    if action == "update":
+        _run_callback(before_mutation)
+    request(url + "/" + action, "POST", timeout=MODEL_ACTION_TIMEOUT, operation=action)
+    if action == "update":
+        _run_callback(after_mutation)
+
+
 def manage(
     endpoint: str,
     action: str,
@@ -331,6 +380,8 @@ def manage(
     *,
     check_engine: Callable[[], object] | None = None,
     prepared: Prepared | None = None,
+    before_mutation: Callable[[], None] | None = None,
+    after_mutation: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     if action == "list":
         return {"models": [asdict(m) for m in installed(endpoint).values()]}
@@ -338,21 +389,32 @@ def manage(
         if prepared is None:
             raise AudioError("model", "Модель не подготовлена к установке")
         path, info, label = prepared
-        return install_prepared(endpoint, path, info, label, notify, check_engine=check_engine)
+        return install_prepared(
+            endpoint,
+            path,
+            info,
+            label,
+            notify,
+            check_engine=check_engine,
+            before_mutation=before_mutation,
+            after_mutation=after_mutation,
+        )
     uid = identifier(value)
     url = endpoint + "/aivm_models/" + uid
     current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
     if action in ("info", "check"):
         return asdict(current)
     if action == "delete":
+        _run_callback(before_mutation)
         request(url + "/uninstall", "DELETE", timeout=MODEL_INFO_TIMEOUT, operation="delete")
+        _run_callback(after_mutation)
         if uid in installed(endpoint):
             raise AudioError("model", "Удаление модели не подтверждено")
         return {"removed": uid}
     if action not in ("load", "unload", "update"):
         raise AudioError("operation", "Неизвестная операция с моделью")
     notify(Progress("Ожидание ответа движка"))
-    request(url + "/" + action, "POST", timeout=MODEL_ACTION_TIMEOUT, operation=action)
+    _request_model_action(url, action, before_mutation, after_mutation)
     result = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
     if (action == "update" and result.version == current.version) or (
         action != "update" and result.loaded != (action == "load")
