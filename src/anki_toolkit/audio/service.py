@@ -52,7 +52,7 @@ class Running:
         try:
             p = psutil.Process(self.pid)
             if (
-                _started(p) == self.created
+                _same_start(p, self.created)
                 and Path(p.exe()) == Path(self.executable)
                 and p.environ().get("ANKI_TOOLKIT_ENGINE") == self.token
                 and self.token
@@ -91,11 +91,10 @@ def state() -> Path:
     return runtime.root() / "process.json"
 
 
-def _started(p: psutil.Process) -> float:
-    # На Linux create_time() зависит от btime и меняется при коррекции часов.
-    if psutil.LINUX:
-        return p.create_time(monotonic=True)  # type: ignore[call-arg]
-    return p.create_time()
+def _same_start(p: psutil.Process, created: float) -> bool:
+    # На Linux create_time() зависит от btime и меняется при коррекции часов;
+    # процесс там опознаётся по PID, пути и случайному маркеру окружения.
+    return psutil.LINUX or p.create_time() == created
 
 
 def _pending(token: str) -> psutil.Process | None:
@@ -119,7 +118,7 @@ def read() -> Running | None:
         state().unlink(missing_ok=True)
         return None
     try:
-        run = replace(run, pid=p.pid, created=_started(p))
+        run = replace(run, pid=p.pid, created=p.create_time())
     except psutil.NoSuchProcess:
         state().unlink(missing_ok=True)
         return None
@@ -244,7 +243,7 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
                 creationflags=runtime.FLAGS,
                 start_new_session=os.name != "nt",
             )
-        run = replace(run, pid=proc.pid, created=_started(psutil.Process(proc.pid)))
+        run = replace(run, pid=proc.pid, created=psutil.Process(proc.pid).create_time())
         runtime.save(state(), asdict(run))
         result = wait(run, config.timeout)
         if result["version"] != info["version"]:

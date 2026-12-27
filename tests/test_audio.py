@@ -471,10 +471,10 @@ def test_needs_restart_uses_normalized_selection(monkeypatch, tmp_path):
     assert running.needs_restart(CONFIG) is True
 
 
-def test_linux_process_identity_uses_monotonic_start(monkeypatch):
+def test_linux_process_identity_ignores_epoch_create_time(monkeypatch):
     process = Mock()
     process.pid = 42
-    process.create_time.side_effect = lambda monotonic=False: 5.0 if monotonic else 100.0
+    process.create_time.return_value = 100.0
     process.exe.return_value = str(Path(sys.executable).resolve())
     process.environ.return_value = {"ANKI_TOOLKIT_ENGINE": "token"}
     monkeypatch.setattr(service.psutil, "LINUX", True)
@@ -489,8 +489,9 @@ def test_linux_process_identity_uses_monotonic_start(monkeypatch):
         CONFIG.threads,
     )
     assert run.process() is process
-    process.create_time.assert_called_with(monotonic=True)
-    assert replace(run, created=100.0).process() is None
+    assert replace(run, created=5.0).process() is process
+    process.environ.return_value = {}
+    assert run.process() is None
 
 
 def test_pending_launch_is_recovered_by_token(monkeypatch):
