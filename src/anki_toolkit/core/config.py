@@ -259,7 +259,7 @@ def _endpoint(value: Any) -> str | None:
         return None
     try:
         if not isinstance(value, str) or not re.fullmatch(
-            r"https?://[a-zA-Z0-9.\[\]:-]+", value, re.IGNORECASE
+            r"https?://[a-z0-9.\[\]:-]+", value, re.IGNORECASE
         ):
             raise ValueError
         url = urlsplit(value)
