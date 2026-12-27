@@ -40,6 +40,7 @@ ERROR_BODY_LIMIT = 4096
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
 UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
+TRUNCATED_MESSAGE = "Файл загружен не полностью"
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
 _CONNECT_PENDING = frozenset(
     {
@@ -344,6 +345,18 @@ class _Redirect(HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+class _Proxy(ProxyHandler):
+    def proxy_open(self, req, proxy, type):
+        match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://", proxy)
+        scheme = match.group(1) if match else type
+        if scheme.lower() == "https":
+            raise AudioError(
+                "proxy",
+                "HTTPS-прокси не поддерживается. Используйте HTTP-прокси или прямое подключение",
+            )
+        return super().proxy_open(req, proxy, type)
+
+
 class _TimedHTTPHandler(HTTPHandler):
     def __init__(self, state: _DeadlineState):
         super().__init__()
@@ -473,7 +486,7 @@ def _open(request: Request, timeout: float, public: bool, deadline: float | None
     state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout)
     operation = str(getattr(request, "operation", "api"))
     handlers = [
-        ProxyHandler(None if public else {}),
+        _Proxy(None if public else {}),
         _Redirect(public, deadline),
         _TimedHTTPHandler(state),
         _TimedHTTPSHandler(state),
@@ -589,11 +602,11 @@ def _confirm_download(
     actual: Any,
 ) -> None:
     if not count:
-        raise AudioError("truncated", "Файл загружен не полностью")
+        raise AudioError("truncated", TRUNCATED_MESSAGE)
     if size is not None and size != count:
-        raise AudioError("truncated", "Файл загружен не полностью")
+        raise AudioError("truncated", TRUNCATED_MESSAGE)
     if total is not None and total != count:
-        raise AudioError("truncated", "Файл загружен не полностью")
+        raise AudioError("truncated", TRUNCATED_MESSAGE)
     if digest is not None and digest.lower() != actual.hexdigest():
         raise AudioError("checksum", "Не совпадает SHA-256")
 
@@ -658,7 +671,7 @@ def _read_chunk(response: Any, deadline: float) -> bytes:
     except IncompleteRead as exc:
         if time.monotonic() >= deadline:
             raise _limit() from exc
-        raise AudioError("truncated", "Файл загружен не полностью") from exc
+        raise AudioError("truncated", TRUNCATED_MESSAGE) from exc
     except (OSError, HTTPException) as exc:
         if time.monotonic() >= deadline:
             raise _limit() from exc

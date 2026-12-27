@@ -1,6 +1,5 @@
 """Операции с одним управляемым процессом на профиль пользователя."""
 
-import ipaddress
 import json
 import os
 import socket
@@ -8,7 +7,7 @@ import sqlite3
 import subprocess
 import time
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from http.client import HTTPException
 from pathlib import Path
@@ -27,6 +26,7 @@ LOCK_TIMEOUT = 2.0
 PENDING_GRACE = 5.0
 POLL_INTERVAL = 0.25
 LOG_FILE = "engine.log"
+GPU_CACHE_FILE = "gpu-cache.json"
 CONTROL_DB = "control.sqlite"
 VOICES_DB = "voices.sqlite"
 ATTEMPT_TIMEOUT = 2.0
@@ -36,6 +36,7 @@ KILL_GRACE = 5.0
 GPU_LOG_CHUNK = 64 * 1024
 GPU_MARKER = b"Using GPU ("
 CPU_MARKER = b"Using CPU for inference"
+LOG_WINDOW = max(len(GPU_MARKER), len(CPU_MARKER))
 GPU_UNAVAILABLE_MESSAGE = "GPU не подтверждён. Проверьте драйверы или выберите cpu"
 BUSY_MESSAGE = "Движок занят операцией с моделью или процессом. Дождитесь её завершения и повторите"
 WAIT_TIMEOUT_MESSAGE = "Истекло ожидание API. Проверьте engine.log"
@@ -81,6 +82,7 @@ type Status = ReadyStatus | ExternalStatus | StoppedStatus | MissingStatus | Sta
 CONTROLS = ("start", "restart", "stop", "install", "update-engine", "remove")
 VOICES = ("list", "add", "check", "info", "load", "unload", "update", "delete")
 DANGEROUS_VOICES = frozenset({"add", "update", "delete"})
+READ_ONLY_VOICES = frozenset({"list", "info", "check"})
 
 
 @dataclass(frozen=True)
@@ -304,17 +306,63 @@ def check_port(port: int) -> None:
             raise AudioError("port_busy", "Измените audio.port или задайте audio.endpoint") from exc
 
 
-def _gpu_log_state(run: Running, path: Path, deadline: float) -> Literal["gpu", "cpu", "unknown"]:
-    def matches(info: os.stat_result) -> bool:
-        if run.log_dev is None or run.log_ino is None:
-            return False
-        return info.st_dev == run.log_dev and info.st_ino == run.log_ino
+def _log_identity_matches(run: Running, info: os.stat_result) -> bool:
+    if run.log_dev is None or run.log_ino is None:
+        return False
+    return info.st_dev == run.log_dev and info.st_ino == run.log_ino
 
-    def scan(stream: Any) -> Literal["gpu", "cpu", "unknown"]:
-        gpu = False
-        cpu = False
-        carry = b""
-        window = max(len(GPU_MARKER), len(CPU_MARKER))
+
+def _gpu_cache_valid(run: Running, data: object) -> int | None:
+    if not isinstance(data, dict) or run.log_dev is None or run.log_ino is None:
+        return None
+    expected = (run.token, run.pid, run.created, run.log_dev, run.log_ino)
+    actual = tuple(data.get(key) for key in ("token", "pid", "created", "log_dev", "log_ino"))
+    offset = data.get("offset")
+    if actual != expected or data.get("gpu") is not True:
+        return None
+    if type(offset) is not int or offset < 0:
+        return None
+    return offset
+
+
+def _gpu_cache_offset(run: Running) -> int | None:
+    try:
+        data = json.loads((runtime.root() / GPU_CACHE_FILE).read_text("utf8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return _gpu_cache_valid(run, data)
+
+
+def _save_gpu_cache(run: Running, offset: int) -> None:
+    runtime.save(
+        runtime.root() / GPU_CACHE_FILE,
+        {
+            "token": run.token,
+            "pid": run.pid,
+            "created": run.created,
+            "log_dev": run.log_dev,
+            "log_ino": run.log_ino,
+            "offset": offset,
+            "gpu": True,
+        },
+    )
+
+
+def _scan_gpu_log(
+    path: Path,
+    start: int,
+    deadline: float,
+    *,
+    prefix_gpu: bool,
+    base_offset: int,
+) -> tuple[Literal["gpu", "cpu", "unknown"], int]:
+    gpu = prefix_gpu
+    cpu = False
+    carry = b""
+    offset = base_offset
+    with path.open("rb") as stream:
+        if start:
+            stream.seek(start)
         while True:
             _check_deadline(deadline)
             chunk = stream.read(GPU_LOG_CHUNK)
@@ -324,24 +372,47 @@ def _gpu_log_state(run: Running, path: Path, deadline: float) -> Literal["gpu", 
             gpu = gpu or GPU_MARKER in data
             cpu = cpu or CPU_MARKER in data
             if cpu:
-                return "cpu"
-            carry = data[-window:]
-        return "gpu" if gpu else "unknown"
+                return "cpu", stream.tell()
+            carry = data[-LOG_WINDOW:]
+            offset = stream.tell()
+    return ("gpu" if gpu else "unknown"), offset
 
+
+def _gpu_log_ready(run: Running, path: Path, deadline: float, *, persist: bool) -> bool:
     try:
         info = path.stat()
-        if not matches(info):
-            return "unknown"
-        with path.open("rb") as stream:
-            state = scan(stream)
     except OSError:
-        return "unknown"
+        return False
+    if not _log_identity_matches(run, info):
+        return False
+    base = _gpu_cache_offset(run)
+    if base is None or base > info.st_size:
+        base = 0
+        start = 0
+        prefix = False
+    else:
+        start = max(0, base - LOG_WINDOW)
+        prefix = base > 0
+    try:
+        state, offset = _scan_gpu_log(path, start, deadline, prefix_gpu=prefix, base_offset=base)
+    except OSError:
+        return False
     _check_deadline(deadline)
-    return state
+    if state != "gpu":
+        return False
+    if persist:
+        with suppress(OSError):
+            _save_gpu_cache(run, offset)
+    return True
 
 
 def ready(
-    run: Running, p: psutil.Process, timeout: float, *, deadline: float | None = None
+    run: Running,
+    p: psutil.Process,
+    timeout: float,
+    *,
+    deadline: float | None = None,
+    persist_gpu: bool = False,
 ) -> dict[str, Any]:
     if deadline is None:
         deadline = time.monotonic() + timeout
@@ -353,7 +424,7 @@ def ready(
     if run.device == "gpu":
         if not (info["devices"]["cuda"] or info["devices"]["dml"]):
             raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
-        if _gpu_log_state(run, runtime.root() / LOG_FILE, deadline) != "gpu":
+        if not _gpu_log_ready(run, runtime.root() / LOG_FILE, deadline, persist=persist_gpu):
             raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
     _check_deadline(deadline)
     return info | {
@@ -374,7 +445,13 @@ def wait(run: Running, timeout: int | float) -> dict[str, Any]:
             raise AudioError("crashed", "Движок завершился. Проверьте engine.log и доступ к сети")
         remaining = deadline - time.monotonic()
         try:
-            return ready(run, p, min(ATTEMPT_TIMEOUT, remaining), deadline=deadline)
+            return ready(
+                run,
+                p,
+                min(ATTEMPT_TIMEOUT, remaining),
+                deadline=deadline,
+                persist_gpu=True,
+            )
         except AudioError as exc:
             if exc.kind not in ("starting", "unavailable"):
                 raise
@@ -482,10 +559,7 @@ def _endpoint_is_own(endpoint: str, run: Running | None) -> bool:
     try:
         parsed = urlsplit(endpoint)
         host = parsed.hostname
-        if not host:
-            return False
-        loopback = host.lower() == "localhost" or ipaddress.ip_address(host).is_loopback
-        if not loopback:
+        if not host or host.lower() not in ("127.0.0.1", "localhost"):
             return False
         port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     except ValueError:
@@ -501,7 +575,12 @@ def _endpoint_is_own(endpoint: str, run: Running | None) -> bool:
 
 
 def _run_voice(
-    config: AudioConfig, action: str, value: str, notify: Notify, endpoint: str
+    config: AudioConfig,
+    action: str,
+    value: str,
+    notify: Notify,
+    endpoint: str,
+    prepared: models.Prepared | None = None,
 ) -> dict[str, Any]:
     if action == "add":
         return models.manage(
@@ -510,13 +589,20 @@ def _run_voice(
             value,
             notify,
             check_engine=lambda: probe(endpoint, config.timeout),
+            prepared=prepared,
         )
     probe(endpoint, config.timeout)
     return models.manage(endpoint, action, value, notify)
 
 
 def _managed_voice(
-    config: AudioConfig, action: str, value: str, notify: Notify, *, protected: bool
+    config: AudioConfig,
+    action: str,
+    value: str,
+    notify: Notify,
+    *,
+    protected: bool,
+    prepared: models.Prepared | None = None,
 ) -> dict[str, Any]:
     run = _owned_state() if protected else _snapshot()
     process = run.process() if run and run.pid else None
@@ -530,29 +616,54 @@ def _managed_voice(
                 value,
                 notify,
                 check_engine=lambda: _live(config, run, process, action),
+                prepared=prepared,
             )
         info = _live(config, run, process, action)
     else:
         info = _idle(config, run)
     if "endpoint" not in info:
         raise AudioError("stopped", "Сначала выполните audio start")
-    return models.manage(info["endpoint"], action, value, notify)
+    return models.manage(info["endpoint"], action, value, notify, prepared=prepared)
+
+
+def _dispatch_voice(
+    config: AudioConfig,
+    action: str,
+    value: str,
+    notify: Notify,
+    prepared: models.Prepared | None,
+) -> dict[str, Any]:
+    if config.endpoint:
+        if action in DANGEROUS_VOICES:
+            with _lock(CONTROL_DB):
+                run = _owned_state()
+                if _endpoint_is_own(config.endpoint, run):
+                    return _run_voice(config, action, value, notify, config.endpoint, prepared)
+        return _run_voice(config, action, value, notify, config.endpoint, prepared)
+    if action in DANGEROUS_VOICES:
+        with _lock(CONTROL_DB):
+            return _managed_voice(config, action, value, notify, protected=True, prepared=prepared)
+    return _managed_voice(config, action, value, notify, protected=False, prepared=prepared)
+
+
+def _voices_locked(
+    config: AudioConfig,
+    action: str,
+    value: str,
+    notify: Notify,
+    prepared: models.Prepared | None,
+) -> dict[str, Any]:
+    if action in READ_ONLY_VOICES:
+        return _dispatch_voice(config, action, value, notify, prepared)
+    with _lock(VOICES_DB):
+        return _dispatch_voice(config, action, value, notify, prepared)
 
 
 def _voices(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
-    with _lock(VOICES_DB):
-        if config.endpoint:
-            if action in DANGEROUS_VOICES:
-                with _lock(CONTROL_DB):
-                    run = _owned_state()
-                    if _endpoint_is_own(config.endpoint, run):
-                        return _run_voice(config, action, value, notify, config.endpoint)
-                return _run_voice(config, action, value, notify, config.endpoint)
-            return _run_voice(config, action, value, notify, config.endpoint)
-        if action in DANGEROUS_VOICES:
-            with _lock(CONTROL_DB):
-                return _managed_voice(config, action, value, notify, protected=True)
-        return _managed_voice(config, action, value, notify, protected=False)
+    if action == "add":
+        with models.prepare(value, notify) as prepared:
+            return _voices_locked(config, action, value, notify, prepared)
+    return _voices_locked(config, action, value, notify, None)
 
 
 def _cleanup_previous() -> None:
@@ -617,7 +728,12 @@ def finalize(run: Running, result: dict[str, Any]) -> None:
 def _live(
     config: AudioConfig, run: Running, process: psutil.Process, action: str
 ) -> dict[str, Any]:
-    result = ready(run, process, min(config.timeout, LIVE_TIMEOUT))
+    result = ready(
+        run,
+        process,
+        min(config.timeout, LIVE_TIMEOUT),
+        persist_gpu=action == "start",
+    )
     if action == "start":
         finalize(run, result)
     result["restart_required"] = run.needs_restart(config)

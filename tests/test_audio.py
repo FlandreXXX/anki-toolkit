@@ -11,10 +11,10 @@ import ssl
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from typing import ClassVar, cast
 from unittest.mock import Mock
@@ -467,6 +467,7 @@ def test_network_install_with_real_https_stand(external, trusted_tls, monkeypatc
         {"version": None},
         {"name": None},
         {"license_type": None},
+        {"license_type": ""},
         {"model_format": "AIVMX"},
         {"model_architecture": "unknown"},
         {"aivm_model_uuid": "11111111-1111-4111-8111-111111111111"},
@@ -1297,6 +1298,46 @@ def test_gpu_confirmation_streams_whole_log_and_detects_contradictions(config, m
     assert error.value.kind == "gpu_unavailable"
 
 
+def test_gpu_cache_rescans_only_appended_log_tail(config, monkeypatch):
+    runtime.root().mkdir(parents=True)
+    log = runtime.root() / "engine.log"
+    marker = b"Using GPU (DirectML) for inference.\n"
+    log.write_bytes(b"x" * (4 * 1024**2) + marker)
+    run = _gpu_run(config, log)
+    process = _gpu_process(config)
+    monkeypatch.setattr(
+        service,
+        "probe",
+        Mock(
+            return_value={
+                "version": "1.3.1",
+                "devices": {"cpu": True, "cuda": True, "dml": False},
+                "endpoint": run.endpoint,
+            }
+        ),
+    )
+    starts = []
+    original = service._scan_gpu_log
+
+    def spy(path, start, *args, **kwargs):
+        starts.append(start)
+        return original(path, start, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_scan_gpu_log", spy)
+    assert service.ready(run, process, 1.0, persist_gpu=True)["state"] == "ready"
+    cache = json.loads((runtime.root() / service.GPU_CACHE_FILE).read_text("utf8"))
+    assert cache["offset"] == log.stat().st_size
+    assert cache["gpu"] is True
+    assert starts == [0]
+
+    with log.open("ab") as stream:
+        stream.write(b"Using CPU for inference.\n")
+    with pytest.raises(AudioError) as error:
+        service.ready(run, process, 1.0)
+    assert error.value.kind == "gpu_unavailable"
+    assert starts[-1] > 4 * 1024**2 - service.LOG_WINDOW
+
+
 def test_status_typed_contract_and_validation(config, external, monkeypatch, capsys):
     assert service.status(external)["state"] == "external"
     assert service.status(config) == {"state": "missing"}
@@ -1558,11 +1599,95 @@ def test_independent_external_mutation_does_not_block_local_lifecycle(tmp_path, 
             thread.join()
 
 
+def test_slow_model_download_does_not_hold_voice_or_control_locks(external, tmp_path, monkeypatch):
+    started = Event()
+    release = Event()
+    original_prepare = models.prepare
+
+    @contextmanager
+    def slow_prepare(source, notify):
+        started.set()
+        assert release.wait(5)
+        with original_prepare(source, notify) as prepared:
+            yield prepared
+
+    monkeypatch.setattr(models, "prepare", slow_prepare)
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    result: dict[str, object] = {}
+
+    def run_add() -> None:
+        try:
+            result["value"] = execute(external, "add", str(source))
+        except BaseException as exc:
+            result["error"] = exc
+
+    worker = Thread(target=run_add, daemon=True)
+    worker.start()
+    try:
+        assert started.wait(2)
+        before = time.monotonic()
+        assert execute(external, "list") == {"models": []}
+        assert time.monotonic() - before < 1.5
+        with service._lock(service.CONTROL_DB):
+            pass
+        release.set()
+        worker.join(10)
+        assert "error" not in result, result.get("error")
+        value = cast(dict, result["value"])
+        assert value["source"] == str(source)
+        assert value["installed"] == [UID]
+        assert UID in external_server(external).models
+    finally:
+        release.set()
+        worker.join(5)
+
+
+def test_ownership_does_not_include_other_loopback_hosts(config):
+    run = service.Running(
+        0,
+        0.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        config.port,
+        "cpu",
+        0,
+    )
+    assert service._endpoint_is_own(f"http://127.0.0.1:{config.port}", run)
+    assert service._endpoint_is_own(f"http://localhost:{config.port}", run)
+    assert not service._endpoint_is_own(f"http://127.0.0.2:{config.port}", run)
+    assert not service._endpoint_is_own(f"http://[::1]:{config.port}", run)
+
+
 def _json_route(data: object, status: int = 200):
     def route(handler):
         LabHandler.send_json(handler, status, data)
 
     return route
+
+
+def test_https_proxy_with_credentials_is_rejected_before_connect(monkeypatch):
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "https://user:secret@127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "")
+    with pytest.raises(AudioError) as error:
+        transport.request("https://example.org/model", public=True, timeout=1)
+    assert error.value.kind == "proxy"
+    assert "HTTPS-прокси" in str(error.value)
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:secret@127.0.0.1:9")
+    with pytest.raises(AudioError) as error:
+        transport.request("https://example.org/model", public=True, timeout=1)
+    assert error.value.kind == "unavailable"
 
 
 def test_transport_public_redirect_skips_intermediate_body(trusted_tls):

@@ -17,6 +17,7 @@ API = "https://api.aivis-project.com/v1/aivm-models/"
 ARCHITECTURES = ("Style-Bert-VITS2", "Style-Bert-VITS2 (JP-Extra)")
 MODEL_INFO_TIMEOUT = 60.0
 MODEL_ACTION_TIMEOUT = 600.0
+Prepared = tuple[Path, dict[str, str], str]
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _METADATA_ERROR = "Некорректные метаданные модели в AivisHub"
 
@@ -55,11 +56,13 @@ def _selected_file(data: Any, uid: str) -> dict[str, Any]:
 def _license_fields(selected: dict[str, Any]) -> bool:
     name = selected.get("name")
     version = selected.get("version")
+    license_type = selected.get("license_type")
     license_text = selected.get("license_text")
     nonempty = isinstance(name, str) and bool(name) and isinstance(version, str) and bool(version)
     return (
         nonempty
-        and isinstance(selected.get("license_type"), str)
+        and isinstance(license_type, str)
+        and bool(license_type)
         and (license_text is None or isinstance(license_text, str))
     )
 
@@ -201,7 +204,7 @@ def _download_source(
 
 
 @contextmanager
-def _source(source: str, notify: Notify) -> Iterator[tuple[Path, dict[str, str], str]]:
+def prepare(source: str, notify: Notify) -> Iterator[Prepared]:
     if not (source.lower().startswith("https://") or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
@@ -220,9 +223,33 @@ def _source(source: str, notify: Notify) -> Iterator[tuple[Path, dict[str, str],
 
 
 def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
-    with _source(source, notify) as (path, info, label):
+    with prepare(source, notify) as (path, info, label):
         upload(endpoint, path, notify)
     return info | {"source": label}
+
+
+def install_prepared(
+    endpoint: str,
+    path: Path,
+    info: dict[str, str],
+    label: str,
+    notify: Notify,
+    *,
+    check_engine: Callable[[], object] | None = None,
+) -> dict[str, Any]:
+    if check_engine is not None:
+        check_engine()
+    before = installed(endpoint)
+    upload(endpoint, path, notify)
+    after = installed(endpoint)
+    installed_model = after.get(info["uuid"])
+    if installed_model is None or installed_model.version != info["version"]:
+        raise AudioError("model", "Движок не подтвердил установку модели")
+    return {
+        "source": label,
+        "changed": [asdict(v) for k, v in after.items() if before.get(k) != v],
+        "installed": list(after),
+    }
 
 
 def install(
@@ -232,20 +259,8 @@ def install(
     *,
     check_engine: Callable[[], object] | None = None,
 ) -> dict[str, Any]:
-    with _source(source, notify) as (path, info, label):
-        if check_engine is not None:
-            check_engine()
-        before = installed(endpoint)
-        upload(endpoint, path, notify)
-        after = installed(endpoint)
-        installed_model = after.get(info["uuid"])
-        if installed_model is None or installed_model.version != info["version"]:
-            raise AudioError("model", "Движок не подтвердил установку модели")
-        return {
-            "source": label,
-            "changed": [asdict(v) for k, v in after.items() if before.get(k) != v],
-            "installed": list(after),
-        }
+    with prepare(source, notify) as (path, info, label):
+        return install_prepared(endpoint, path, info, label, notify, check_engine=check_engine)
 
 
 def manage(
@@ -255,10 +270,14 @@ def manage(
     notify: Notify,
     *,
     check_engine: Callable[[], object] | None = None,
+    prepared: Prepared | None = None,
 ) -> dict[str, Any]:
     if action == "list":
         return {"models": [asdict(m) for m in installed(endpoint).values()]}
     if action == "add":
+        if prepared is not None:
+            path, info, label = prepared
+            return install_prepared(endpoint, path, info, label, notify, check_engine=check_engine)
         return install(endpoint, value, notify, check_engine=check_engine)
     uid = identifier(value)
     url = endpoint + "/aivm_models/" + uid
