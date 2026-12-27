@@ -459,6 +459,23 @@ def test_disallowed_redirect_and_invalid_json(monkeypatch):
         transport.request("http://127.0.0.1/version")
 
 
+def test_redirect_respects_deadline(monkeypatch):
+    handler = transport._Redirect(True, deadline=10.0)
+    request = transport.Request("https://example.org/old")
+    request.timeout = 10.0
+    monkeypatch.setattr(transport.time, "monotonic", lambda: 4.0)
+    redirected = handler.redirect_request(
+        request, Mock(), 302, "", Mock(), "https://example.org/new"
+    )
+    assert request.timeout == pytest.approx(6.0)
+    assert redirected is not None
+    assert redirected.full_url == "https://example.org/new"
+    monkeypatch.setattr(transport.time, "monotonic", lambda: 11.0)
+    with pytest.raises(AudioError) as error:
+        handler.redirect_request(request, Mock(), 302, "", Mock(), "https://example.org/new")
+    assert error.value.kind == "unavailable"
+
+
 def test_request_enforces_overall_deadline(monkeypatch):
     class Slow(io.BytesIO):
         status = 200

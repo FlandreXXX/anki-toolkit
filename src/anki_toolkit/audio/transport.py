@@ -38,19 +38,25 @@ Notify = Callable[[Progress], None]
 
 
 class _Redirect(HTTPRedirectHandler):
-    def __init__(self, public: bool):
+    def __init__(self, public: bool, deadline: float | None = None):
         self.public = public
+        self.deadline = deadline
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self.public or urlsplit(newurl).scheme != "https":
             raise AudioError("redirect", "Перенаправление запрещено")
+        if self.deadline is not None:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise AudioError("unavailable", UNREACHABLE)
+            req.timeout = remaining
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _open(request: Request, timeout: float, public: bool):
+def _open(request: Request, timeout: float, public: bool, deadline: float | None = None):
     handlers = [] if public else [ProxyHandler({})]
     try:
-        return build_opener(*handlers, _Redirect(public)).open(request, timeout=timeout)
+        return build_opener(*handlers, _Redirect(public, deadline)).open(request, timeout=timeout)
     except HTTPError as exc:
         with exc:
             detail = ""
@@ -73,7 +79,7 @@ def request(
 ) -> Any:
     deadline = time.monotonic() + timeout
     req = Request(url, data=body, headers=headers or {}, method=method)
-    with _open(req, timeout, public) as response:
+    with _open(req, timeout, public, deadline) as response:
         if response.status == 204:
             return None
         raw = _read_api(response, deadline)
@@ -98,7 +104,10 @@ def download(
     actual = hashlib.sha256()
     count = 0
     deadline = time.monotonic() + 1800
-    with _open(Request(url), 60, True) as response, target.open("xb") as out:
+    with (
+        _open(Request(url), 60, True, deadline) as response,
+        target.open("xb") as out,
+    ):
         length = response.headers.get("Content-Length")
         total = int(length) if length else size
         if total is not None and not 0 < total <= limit:
