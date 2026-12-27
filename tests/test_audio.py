@@ -2353,7 +2353,8 @@ def test_file_matches_reads_only_expected_size_and_rejects_growth(tmp_path, monk
         is False
     )
     assert appended
-    assert read_sizes and all(0 < amount <= len(snapshot) for amount in read_sizes)
+    assert read_sizes
+    assert all(0 < amount <= len(snapshot) for amount in read_sizes)
     assert model_file.stat().st_size == len(snapshot) + 1
 
 
