@@ -224,18 +224,6 @@ def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
 def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[str, Any]:
     exe = Path(info["executable"]).resolve()
     token = uuid4().hex
-    args = [
-        str(exe),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(config.port),
-        "--use_gpu" if config.device == "gpu" else "--no-use_gpu",
-        "--cpu_num_threads",
-        str(config.threads),
-        "--output_log_utf8",
-        "--disable_sentry",
-    ]
     notify(Progress("Ожидание API. При первом запуске движок скачивает BERT и модели"))
     env = {k: v for k, v in os.environ.items() if not k.startswith("VV_")}
     run = Running(0, 0.0, token, str(exe), config.port, config.device, config.threads)
@@ -244,7 +232,19 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
     try:
         with (runtime.root() / "engine.log").open("wb") as log:
             proc = subprocess.Popen(
-                args,
+                [
+                    "run",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(config.port),
+                    "--use_gpu" if config.device == "gpu" else "--no-use_gpu",
+                    "--cpu_num_threads",
+                    str(config.threads),
+                    "--output_log_utf8",
+                    "--disable_sentry",
+                ],
+                executable=exe,
                 cwd=exe.parent,
                 stdin=subprocess.DEVNULL,
                 stdout=log,

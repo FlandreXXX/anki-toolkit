@@ -113,7 +113,8 @@ def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
         ):
             raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
         result = subprocess.run(
-            [path, "--help"],
+            ["run", "--help"],
+            executable=path,
             cwd=folder,
             capture_output=True,
             timeout=60,
@@ -177,7 +178,8 @@ def layout(listing: str) -> int:
 def unpack(tool: str, archive: Path) -> Path:
     def run(*args: str) -> str:
         result = subprocess.run(
-            [tool, *args, "-sccUTF-8", archive],
+            ["7z", *args, "-sccUTF-8", archive],
+            executable=tool,
             capture_output=True,
             timeout=300,
             creationflags=FLAGS,
