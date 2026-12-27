@@ -249,27 +249,28 @@ def _audio(data: Mapping[str, Any]) -> AudioConfig:
             )
     if data["device"] not in ("cpu", "gpu"):
         raise ConfigValueError("ожидается cpu или gpu", parameter="audio.device")
-    endpoint = data["endpoint"]
-    if endpoint is not None:
-        try:
-            if not isinstance(endpoint, str) or not re.fullmatch(
-                r"https?://[a-zA-Z0-9.\[\]:-]+", endpoint
-            ):
-                raise ValueError
-            url = urlsplit(endpoint)
-            host = url.hostname
-            if not host or url.port == 0 or endpoint.endswith(":"):
-                raise ValueError
-        except ValueError as exc:
-            raise ConfigValueError(
-                "ожидается адрес http(s)://хост[:порт]", parameter="audio.endpoint"
-            ) from exc
-        if url.scheme == "http" and not _loopback(host):
-            raise ConfigValueError(
-                "для адреса вне loopback нужен HTTPS", parameter="audio.endpoint"
-            )
+    endpoint = _endpoint(data["endpoint"])
     _data_dir(data["executable"], "audio.executable")
-    return AudioConfig(**data)
+    return AudioConfig(**({**data, "endpoint": endpoint}))
+
+
+def _endpoint(value: Any) -> str | None:
+    if value is None:
+        return None
+    try:
+        if not isinstance(value, str) or not re.fullmatch(r"https?://[a-zA-Z0-9.\[\]:-]+", value):
+            raise ValueError
+        url = urlsplit(value)
+        host = url.hostname
+        if not host or url.port == 0 or value.endswith(":"):
+            raise ValueError
+    except ValueError as exc:
+        raise ConfigValueError(
+            "ожидается адрес http(s)://хост[:порт]", parameter="audio.endpoint"
+        ) from exc
+    if url.scheme == "http" and not _loopback(host):
+        raise ConfigValueError("для адреса вне loopback нужен HTTPS", parameter="audio.endpoint")
+    return value
 
 
 def _loopback(host: str) -> bool:

@@ -299,29 +299,38 @@ def _execute(config: AudioConfig, action: str, value: str, notify: Notify) -> di
     return info
 
 
+def _cleanup_previous() -> None:
+    previous = runtime.root() / "previous"
+    if not previous.exists():
+        return
+    pending = runtime.pointer("previous")
+    if pending:
+        if runtime.owned(pending):
+            runtime.remove(pending)
+        else:
+            runtime.discard(pending)
+    previous.unlink()
+
+
+def _recover_removal() -> dict[str, Any]:
+    folder = runtime.pointer("current")
+    if folder is None or runtime.owned(folder):
+        raise AudioError("integrity", "Недействительный указатель установки")
+    runtime.discard(folder)
+    _cleanup_previous()
+    (runtime.root() / "current").unlink()
+    return {"removed": True}
+
+
 def installation(action: str, notify: Notify) -> dict[str, Any]:
     if action == "install":
         return runtime.install(notify)
     try:
         folder = runtime.active()
     except AudioError as exc:
-        if action != "remove" or exc.kind != "integrity":
-            raise
-        folder = runtime.pointer("current")
-        if folder is None or runtime.owned(folder):
-            raise
-        runtime.discard(folder)
-        previous = runtime.root() / "previous"
-        if previous.exists():
-            pending = runtime.pointer("previous")
-            if pending:
-                if runtime.owned(pending):
-                    runtime.remove(pending)
-                else:
-                    runtime.discard(pending)
-            previous.unlink()
-        (runtime.root() / "current").unlink()
-        return {"removed": True}
+        if action == "remove" and exc.kind == "integrity":
+            return _recover_removal()
+        raise
     if folder is None:
         raise AudioError("missing", "Нет управляемой установки")
     if action != "remove":
@@ -348,6 +357,26 @@ def finalize(run: Running, result: dict[str, Any]) -> None:
     runtime.finish_update(rollback=False)
 
 
+def _live(
+    config: AudioConfig, run: Running, process: psutil.Process, action: str
+) -> dict[str, Any]:
+    result = ready(run, process, min(config.timeout, 5))
+    if action == "start":
+        finalize(run, result)
+    result["restart_required"] = run.needs_restart(config)
+    return result
+
+
+def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
+    check_port(config.port)
+    if run:
+        raise AudioError("crashed", "Процесс завершился или запись устарела. Выполните audio start")
+    path = runtime.discover(config.executable)
+    if not path or not path.is_file():
+        return {"state": "missing"}
+    return runtime.inspect(path) | {"state": "stopped"}
+
+
 def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
     run = read(persist=action != "status")
     process = run.process() if run else None
@@ -362,20 +391,10 @@ def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
             raise AudioError("running", "Сначала выполните audio stop")
         return installation(action, notify)
     if run and process:
-        result = ready(run, process, min(config.timeout, 5))
-        if action == "start":
-            finalize(run, result)
-        result["restart_required"] = run.needs_restart(config)
-        return result
+        return _live(config, run, process, action)
     if action == "start":
         return start(config, notify)
-    check_port(config.port)
-    if run:
-        raise AudioError("crashed", "Процесс завершился или запись устарела. Выполните audio start")
-    path = runtime.discover(config.executable)
-    if not path or not path.is_file():
-        return {"state": "missing"}
-    return runtime.inspect(path) | {"state": "stopped"}
+    return _idle(config, run)
 
 
 def status(config: AudioConfig) -> Status:

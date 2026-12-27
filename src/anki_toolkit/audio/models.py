@@ -118,34 +118,41 @@ def manifest(path: Path) -> dict[str, str]:
     return {"uuid": uid, "version": version}
 
 
+def _catalog_source(source: str) -> dict[str, Any] | None:
+    if source.startswith(HUB) or not source.startswith("https://"):
+        return catalog(source)
+    return None
+
+
+def _download_source(
+    url: str, listed: dict[str, Any] | None, notify: Notify, temp: str
+) -> tuple[Path, dict[str, str]]:
+    path = Path(temp) / "download.aivmx"
+    download(
+        url,
+        path,
+        notify,
+        digest=listed["checksum"] if listed else None,
+        size=listed["file_size"] if listed else None,
+    )
+    info = manifest(path)
+    if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
+        raise AudioError("model", "Манифест модели не совпадает с AivisHub")
+    return path, info
+
+
 def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
-    listed = None
-    if source.startswith("https://") or not source.lower().endswith(".aivmx"):
-        if source.startswith(HUB) or not source.startswith("https://"):
-            listed = catalog(source)
-            url = API + listed["uuid"] + "/download?model_type=AIVMX"
-        else:
-            url = source
-        with TemporaryDirectory() as temp:
-            path = Path(temp) / "download.aivmx"
-            download(
-                url,
-                path,
-                notify,
-                digest=listed["checksum"] if listed else None,
-                size=listed["file_size"] if listed else None,
-            )
-            info = manifest(path)
-            if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
-                raise AudioError("model", "Манифест модели не совпадает с AivisHub")
-            upload(endpoint, path, notify)
-        origin = listed["source"] if listed else source.split("?")[0]
-    else:
+    if not (source.startswith("https://") or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
         upload(endpoint, path, notify)
-        origin = source
-    return info | {"source": origin}
+        return info | {"source": source}
+    listed = _catalog_source(source)
+    url = API + listed["uuid"] + "/download?model_type=AIVMX" if listed else source
+    with TemporaryDirectory() as temp:
+        path, info = _download_source(url, listed, notify, temp)
+        upload(endpoint, path, notify)
+    return info | {"source": listed["source"] if listed else source.split("?")[0]}
 
 
 def install(endpoint: str, source: str, notify: Notify) -> dict[str, Any]:

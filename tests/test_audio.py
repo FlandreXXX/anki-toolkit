@@ -462,8 +462,10 @@ def test_upload_rejects_shrunk_file(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr(transport, "request", request)
+    upload_source = cast(Path, Shrunk())
+    notify = Mock()
     with pytest.raises(AudioError, match="изменился"):
-        transport.upload("http://127.0.0.1", cast(Path, Shrunk()), Mock())
+        transport.upload("http://127.0.0.1", upload_source, notify)
 
 
 def test_download_reads_available_chunks_until_deadline(monkeypatch, tmp_path):

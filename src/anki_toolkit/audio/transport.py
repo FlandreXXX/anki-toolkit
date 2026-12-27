@@ -16,6 +16,7 @@ from uuid import uuid4
 
 LIMIT = 128 * 1024**2
 MODEL_LIMIT = 2 * 1024**3
+LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 
 
 class AudioError(Exception):
@@ -101,22 +102,10 @@ def download(
         total = int(length) if length else size
         if total is not None and not 0 < total <= limit:
             raise AudioError("size", "Недопустимый размер загрузки")
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AudioError("limit", "Превышено ограничение объёма или времени загрузки")
-            _set_timeout(response, min(60, remaining))
-            try:
-                chunk = response.read1(1024**2)
-            except TimeoutError as exc:
-                raise AudioError(
-                    "limit", "Превышено ограничение объёма или времени загрузки"
-                ) from exc
-            if not chunk:
-                break
+        while chunk := _read_chunk(response, deadline):
             count += len(chunk)
             if count > limit or time.monotonic() > deadline:
-                raise AudioError("limit", "Превышено ограничение объёма или времени загрузки")
+                raise _limit()
             actual.update(chunk)
             out.write(chunk)
             notify(Progress("Загрузка", count, total))
@@ -131,6 +120,21 @@ def _set_timeout(response: Any, timeout: float) -> None:
     sock = getattr(raw, "_sock", None)
     if sock is not None:
         sock.settimeout(max(0.01, timeout))
+
+
+def _limit() -> AudioError:
+    return AudioError("limit", LIMIT_ERROR)
+
+
+def _read_chunk(response: Any, deadline: float) -> bytes:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _limit()
+    _set_timeout(response, min(60, remaining))
+    try:
+        return response.read1(1024**2)
+    except TimeoutError as exc:
+        raise _limit() from exc
 
 
 def upload(endpoint: str, file: Path, notify: Notify) -> None:
