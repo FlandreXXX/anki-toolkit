@@ -1,7 +1,9 @@
 """Операции с одним управляемым процессом на профиль пользователя."""
 
+import hashlib
 import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -312,36 +314,35 @@ def _log_identity_matches(run: Running, info: os.stat_result) -> bool:
     return info.st_dev == run.log_dev and info.st_ino == run.log_ino
 
 
-def _gpu_cache_meta_matches(data: dict[str, Any], info: os.stat_result) -> bool:
-    size = data.get("size")
-    mtime_ns = data.get("mtime_ns")
-    if type(size) is not int or size != info.st_size:
-        return False
-    return type(mtime_ns) is int and mtime_ns == info.st_mtime_ns
-
-
-def _gpu_cache_valid(run: Running, data: object, info: os.stat_result) -> int | None:
+def _gpu_cache_valid(run: Running, data: object) -> tuple[int, str, int, int] | None:
     if not isinstance(data, dict) or run.log_dev is None or run.log_ino is None:
         return None
     expected = (run.token, run.pid, run.created, run.log_dev, run.log_ino)
     actual = tuple(data.get(key) for key in ("token", "pid", "created", "log_dev", "log_ino"))
     offset = data.get("offset")
-    if actual != expected or data.get("gpu") is not True or not _gpu_cache_meta_matches(data, info):
+    digest = data.get("digest")
+    size = data.get("size")
+    mtime_ns = data.get("mtime_ns")
+    if actual != expected or data.get("gpu") is not True:
         return None
-    if type(offset) is not int or offset < 0 or offset > info.st_size:
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         return None
-    return offset
+    if type(size) is not int or type(mtime_ns) is not int:
+        return None
+    if type(offset) is not int or offset < 0:
+        return None
+    return offset, digest, size, mtime_ns
 
 
-def _gpu_cache_offset(run: Running, info: os.stat_result) -> int | None:
+def _gpu_cache_read(run: Running) -> tuple[int, str, int, int] | None:
     try:
         data = json.loads((runtime.root() / GPU_CACHE_FILE).read_text("utf8"))
     except (OSError, ValueError, TypeError):
         return None
-    return _gpu_cache_valid(run, data, info)
+    return _gpu_cache_valid(run, data)
 
 
-def _save_gpu_cache(run: Running, offset: int, info: os.stat_result) -> None:
+def _save_gpu_cache(run: Running, offset: int, digest: str, info: os.stat_result) -> None:
     runtime.save(
         runtime.root() / GPU_CACHE_FILE,
         {
@@ -353,39 +354,87 @@ def _save_gpu_cache(run: Running, offset: int, info: os.stat_result) -> None:
             "size": info.st_size,
             "mtime_ns": info.st_mtime_ns,
             "offset": offset,
+            "digest": digest,
             "gpu": True,
         },
     )
 
 
+def _hash_prefix(
+    stream: Any,
+    base: int,
+    expected_digest: str,
+    full_hash: Any,
+    deadline: float,
+) -> bytes | None:
+    prefix_hash = hashlib.sha256()
+    remaining = base
+    tail = b""
+    while remaining > 0:
+        _check_deadline(deadline)
+        chunk = stream.read(min(GPU_LOG_CHUNK, remaining))
+        if not chunk:
+            return None
+        prefix_hash.update(chunk)
+        full_hash.update(chunk)
+        remaining -= len(chunk)
+        tail = (tail + chunk)[-LOG_WINDOW:]
+    return tail if prefix_hash.hexdigest() == expected_digest else None
+
+
+def _scan_tail(
+    stream: Any,
+    deadline: float,
+    carry: bytes,
+    gpu: bool,
+    offset: int,
+    full_hash: Any,
+) -> tuple[Literal["gpu", "cpu", "unknown"], int, str]:
+    while True:
+        _check_deadline(deadline)
+        chunk = stream.read(GPU_LOG_CHUNK)
+        if not chunk:
+            break
+        full_hash.update(chunk)
+        offset += len(chunk)
+        data = carry + chunk
+        gpu = gpu or GPU_MARKER in data
+        if CPU_MARKER in data:
+            return "cpu", offset, ""
+        carry = data[-LOG_WINDOW:]
+    return ("gpu" if gpu else "unknown"), offset, full_hash.hexdigest()
+
+
 def _scan_gpu_log(
     path: Path,
-    start: int,
+    base: int,
+    cached_digest: str | None,
     deadline: float,
-    *,
-    prefix_gpu: bool,
-    base_offset: int,
-) -> tuple[Literal["gpu", "cpu", "unknown"], int]:
-    gpu = prefix_gpu
-    cpu = False
-    carry = b""
-    offset = base_offset
+) -> tuple[Literal["gpu", "cpu", "unknown", "mismatch"], int, str]:
+    full_hash = hashlib.sha256()
     with path.open("rb") as stream:
-        if start:
-            stream.seek(start)
-        while True:
-            _check_deadline(deadline)
-            chunk = stream.read(GPU_LOG_CHUNK)
-            if not chunk:
-                break
-            data = carry + chunk
-            gpu = gpu or GPU_MARKER in data
-            cpu = cpu or CPU_MARKER in data
-            if cpu:
-                return "cpu", stream.tell()
-            carry = data[-LOG_WINDOW:]
-            offset = stream.tell()
-    return ("gpu" if gpu else "unknown"), offset
+        if not base:
+            return _scan_tail(stream, deadline, b"", False, 0, full_hash)
+        if cached_digest is None:
+            return "mismatch", 0, ""
+        tail = _hash_prefix(stream, base, cached_digest, full_hash, deadline)
+        if tail is None:
+            return "mismatch", 0, ""
+        return _scan_tail(stream, deadline, tail, True, base, full_hash)
+
+
+def _scan_with_fallback(
+    path: Path, base: int, digest: str | None, deadline: float
+) -> tuple[Literal["gpu", "cpu", "unknown"], int, str] | None:
+    try:
+        state, offset, full_digest = _scan_gpu_log(path, base, digest, deadline)
+        if state == "mismatch":
+            state, offset, full_digest = _scan_gpu_log(path, 0, None, deadline)
+        if state == "mismatch":
+            return None
+    except OSError:
+        return None
+    return state, offset, full_digest
 
 
 def _gpu_log_ready(run: Running, path: Path, deadline: float, *, persist: bool) -> bool:
@@ -395,24 +444,24 @@ def _gpu_log_ready(run: Running, path: Path, deadline: float, *, persist: bool) 
         return False
     if not _log_identity_matches(run, info):
         return False
-    base = _gpu_cache_offset(run, info)
-    if base is None or base > info.st_size:
-        base = 0
-        start = 0
-        prefix = False
+    cache = _gpu_cache_read(run)
+    if cache is not None:
+        base, digest, size, mtime_ns = cache
+        if size == info.st_size and mtime_ns == info.st_mtime_ns:
+            _check_deadline(deadline)
+            return True
     else:
-        start = max(0, base - LOG_WINDOW)
-        prefix = base > 0
-    try:
-        state, offset = _scan_gpu_log(path, start, deadline, prefix_gpu=prefix, base_offset=base)
-    except OSError:
+        base, digest = 0, None
+    scanned = _scan_with_fallback(path, base, digest, deadline)
+    if scanned is None:
         return False
+    state, offset, full_digest = scanned
     _check_deadline(deadline)
     if state != "gpu":
         return False
     if persist:
         with suppress(OSError):
-            _save_gpu_cache(run, offset, info)
+            _save_gpu_cache(run, offset, full_digest, info)
     return True
 
 
@@ -422,7 +471,7 @@ def ready(
     timeout: float,
     *,
     deadline: float | None = None,
-    persist_gpu: bool = False,
+    persist_gpu: bool = True,
 ) -> dict[str, Any]:
     if deadline is None:
         deadline = time.monotonic() + timeout
@@ -742,7 +791,6 @@ def _live(
         run,
         process,
         min(config.timeout, LIVE_TIMEOUT),
-        persist_gpu=action == "start",
     )
     if action == "start":
         finalize(run, result)

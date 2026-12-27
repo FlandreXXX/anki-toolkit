@@ -1316,12 +1316,12 @@ def test_gpu_cache_rescans_only_appended_log_tail(config, monkeypatch):
             }
         ),
     )
-    starts = []
+    bases = []
     original = service._scan_gpu_log
 
-    def spy(path, start, *args, **kwargs):
-        starts.append(start)
-        return original(path, start, *args, **kwargs)
+    def spy(path, base, *args, **kwargs):
+        bases.append(base)
+        return original(path, base, *args, **kwargs)
 
     monkeypatch.setattr(service, "_scan_gpu_log", spy)
     assert service.ready(run, process, 1.0, persist_gpu=True)["state"] == "ready"
@@ -1330,30 +1330,39 @@ def test_gpu_cache_rescans_only_appended_log_tail(config, monkeypatch):
     assert cache["gpu"] is True
     assert cache["size"] == log.stat().st_size
     assert cache["mtime_ns"] == log.stat().st_mtime_ns
-    assert starts == [0]
+    assert bases == [0]
 
     assert service.ready(run, process, 1.0)["state"] == "ready"
-    assert starts[-1] > 4 * 1024**2 - service.LOG_WINDOW
+    assert bases == [0]
 
+    previous_offset = cache["offset"]
+    with log.open("ab") as stream:
+        stream.write(b"normal log line\n")
+    assert service.ready(run, process, 1.0)["state"] == "ready"
+    assert bases[-1] == previous_offset
+    updated = json.loads((runtime.root() / service.GPU_CACHE_FILE).read_text("utf8"))
+    assert updated["offset"] == log.stat().st_size
+
+    current_size = log.stat().st_size
     cpu_marker = b"Using CPU for inference.\n"
     replacement = b"y" * (4 * 1024**2) + cpu_marker
-    replacement += b" " * (len(marker) - len(cpu_marker))
-    assert len(replacement) == log.stat().st_size
+    replacement += b" " * (current_size - len(replacement))
+    assert len(replacement) == current_size
     time.sleep(0.02)
     log.write_bytes(replacement)
     with pytest.raises(AudioError) as error:
         service.ready(run, process, 1.0)
     assert error.value.kind == "gpu_unavailable"
-    assert starts[-1] == 0
+    assert bases[-1] == 0
 
     without_gpu = b"z" * (4 * 1024**2) + b"no gpu marker here\n"
-    without_gpu += b" " * (len(marker) - len(b"no gpu marker here\n"))
+    without_gpu += b" " * (current_size - len(without_gpu))
     time.sleep(0.02)
     log.write_bytes(without_gpu)
     with pytest.raises(AudioError) as error:
         service.ready(run, process, 1.0)
     assert error.value.kind == "gpu_unavailable"
-    assert starts[-1] == 0
+    assert bases[-1] == 0
 
 
 def test_status_typed_contract_and_validation(config, external, monkeypatch, capsys):

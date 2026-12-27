@@ -1,6 +1,7 @@
 """Каталог AivisHub и штатное хранилище движка."""
 
 import json
+import os
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -230,12 +231,28 @@ def prepare(source: str, notify: Notify) -> Iterator[Prepared]:
 def _snapshot_local(path: Path, snapshot: Path) -> None:
     size = 0
     with path.open("rb") as source, snapshot.open("xb") as destination:
+        before = os.fstat(source.fileno())
         while chunk := source.read(CHUNK):
             size += len(chunk)
             if size > MODEL_LIMIT:
                 raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
             destination.write(chunk)
-    if not size:
+        after = os.fstat(source.fileno())
+    if (
+        before.st_dev,
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ctime_ns,
+    ) != (
+        after.st_dev,
+        after.st_ino,
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+    ):
+        raise AudioError("model", "Файл модели изменился при чтении")
+    if not size or size != before.st_size:
         raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
 
 
