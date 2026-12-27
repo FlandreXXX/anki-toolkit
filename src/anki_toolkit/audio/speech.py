@@ -85,6 +85,16 @@ def _position(contour: Contour, count: int) -> int:
     )
 
 
+def _variant(item: Analysis, selected: int | None) -> tuple[int | str, Contour]:
+    if type(selected) is not int or not 0 <= selected < len(item.variants):
+        raise AudioError("variant", "Нет такого варианта акцента")
+    position = item.variants[selected].match.pitch["position"]
+    contour = item.variants[selected].contour
+    if contour is None:
+        raise AudioError("contour", "Вариант непригоден. Укажите --accent или --engine-accent")
+    return position, contour
+
+
 def _word(
     result: Analysis | RequestAnalysis,
     term: str,
@@ -107,12 +117,7 @@ def _word(
         contour = interpret(accent, len(parts))
         selected = None
     else:
-        if type(selected) is not int or not 0 <= selected < len(item.variants):
-            raise AudioError("variant", "Нет такого варианта акцента")
-        position = item.variants[selected].match.pitch["position"]
-        contour = item.variants[selected].contour
-        if contour is None:
-            raise AudioError("contour", "Вариант непригоден. Укажите --accent или --engine-accent")
+        position, contour = _variant(item, selected)
     pos = _position(contour, len(parts))
     parts[pos - 1] += "'"
     note = None

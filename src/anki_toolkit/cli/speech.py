@@ -5,6 +5,7 @@ import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import perf_counter
 from typing import Any
 
@@ -57,14 +58,12 @@ def options(command: argparse.ArgumentParser, name: str) -> None:
 
 
 def _save(path: Path, data: bytes) -> None:
-    with path.open("xb") as stream:
-        try:
-            stream.write(data)
-            stream.flush()
-        except (OSError, KeyboardInterrupt):
-            stream.close()
-            path.unlink()
-            raise
+    target = local_path(path)
+    # Готовая запись появляется целиком, даже если другой процесс успел занять имя.
+    with NamedTemporaryFile(dir=target.parent, delete_on_close=False) as stream:
+        stream.write(data)
+        stream.close()
+        target.hardlink_to(stream.name)
 
 
 def _check_path(path: Path, fmt: str) -> None:

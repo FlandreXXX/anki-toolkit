@@ -88,10 +88,14 @@ def test_profiles(tmp_path, capsys):
         capsys.readouterr()
     config = Config.from_mapping(json.loads(path.read_text(encoding="utf8")))
     profile = config.audio.profile("word")
-    assert profile.style_id == 13 and profile.compressor and profile.compressor.ratio == 3
+    assert profile.style_id == 13
+    assert profile.compressor
+    assert profile.compressor.ratio == 3
     assert config.audio.profile("sentence").tempo == 0.9
     changed = profile.updated({"compressor": {"attack_ms": 22}}).compressor
-    assert changed and changed.ratio == 3 and changed.attack_ms == 22
+    assert changed
+    assert changed.ratio == 3
+    assert changed.attack_ms == 22
     assert main(["config", "reset", "audio.word_profile", "-c", str(path)]) == 0
     assert (
         Config.from_mapping(json.loads(path.read_text(encoding="utf8"))).audio.profile("word")
@@ -135,7 +139,8 @@ def test_dictionary_choices(tmp_path, capsys):
 )
 def test_explicit(value, accent, expected):
     result = speech.analyze(default_config(), value, accent=accent)
-    assert result.notation == expected and result.accent == accent
+    assert result.notation == expected
+    assert result.accent == accent
     assert bool(result.limitation) == expected.endswith("'")
 
 
@@ -221,10 +226,11 @@ def test_transport_and_cli(engine, tmp_path, capsys):
     assert requests[2] == ("/synthesis", {"speaker": ["13"]})
     query = requests[3]
     assert query == result["request"]["query"]
-    assert (
-        query["kana"] == "雨" and query["speedScale"] == 1.4 and query["tempoDynamicsScale"] == 0.1
-    )
-    assert main(args) == 4 and len(requests) == 4
+    assert query["kana"] == "雨"
+    assert query["speedScale"] == 1.4
+    assert query["tempoDynamicsScale"] == 0.1
+    assert main(args) == 4
+    assert len(requests) == 4
     capsys.readouterr()
     sentence = "雨だ。飴は？"
     assert (
@@ -258,8 +264,10 @@ def test_short_audio_and_peak(tmp_path):
     assert report.source.seconds == 0.2
     assert report.source.envelope[0] == (-8995 / 32768, 8995 / 32768)
     assert report.output.seconds == pytest.approx(0.2, abs=0.001)
-    assert report.output.peak_dbtp <= -8 and report.output.lufs < -8
-    assert report.deviation_lu and report.deviation_lu < 0
+    assert report.output.peak_dbtp <= -8
+    assert report.output.lufs < -8
+    assert report.deviation_lu is not None
+    assert report.deviation_lu < 0
     path = tmp_path / "final.mp3"
     path.write_bytes(encoded)
     assert dsp.measure(path, 4) == report.output
@@ -267,7 +275,8 @@ def test_short_audio_and_peak(tmp_path):
         data, Profile(format="wav", normalize=False, eq=(), compressor=None), 0
     )
     assert pcm(dry) == pcm(data)
-    assert other.output.envelope == [] and other.gain_db == 0
+    assert other.output.envelope == []
+    assert other.gain_db == 0
 
 
 @tools
@@ -306,7 +315,8 @@ def test_generate_reprocess(engine, tmp_path, capsys):
     capsys.readouterr()
     assert main(["audio", "measure", str(other), "--bins", "5", "--json"]) == 0
     track = json.loads(capsys.readouterr().out)
-    assert len(track["envelope"]) == 5 and track["lufs"] == pytest.approx(-30, abs=0.2)
+    assert len(track["envelope"]) == 5
+    assert track["lufs"] == pytest.approx(-30, abs=0.2)
     assert len(requests) == total
 
 
@@ -334,8 +344,9 @@ def test_audio_errors(tmp_path, capsys):
     )
     assert json.loads(capsys.readouterr().out)["error"]["kind"] == "tool"
     assert not output.exists()
+    processor = Processor(ffprobe="absent-ffprobe")
     with pytest.raises(AudioError):
-        Processor(ffprobe="absent-ffprobe").measure(path)
+        processor.measure(path)
 
 
 def test_write_failure(engine, tmp_path, capsys):
@@ -363,5 +374,17 @@ def test_codec_failure(tmp_path, monkeypatch, capsys):
     output = tmp_path / "output.mp3"
     assert main(["audio", "process", str(source), "-o", str(output), "--json"]) == 4
     error = json.loads(capsys.readouterr().out)["error"]
-    assert error["kind"] == "processing" and "missing_encoder" in error["message"]
+    assert error["kind"] == "processing"
+    assert "missing_encoder" in error["message"]
     assert not output.exists()
+
+
+def test_output_conflict_keeps_previous_file(tmp_path):
+    from anki_toolkit.cli.speech import _save
+
+    path = tmp_path / "voice.wav"
+    path.write_bytes(b"previous")
+    with pytest.raises(FileExistsError):
+        _save(path, b"new")
+    assert path.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [path]

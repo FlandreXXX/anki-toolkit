@@ -35,7 +35,8 @@ def test_live_japanese_wave():
         plan = prepare(config, analyze(config, value, accent=accent), profile)
         assert plan.query["accent_phrases"][0]["accent"] == position
         rate, channels, samples = pcm(synthesize(plan))
-        assert (rate, channels) == (44100, 1) and samples
+        assert (rate, channels) == (44100, 1)
+        assert samples
         print(
             model["name"], model["version"], style["id"], plan.pronunciation.notation, len(samples)
         )

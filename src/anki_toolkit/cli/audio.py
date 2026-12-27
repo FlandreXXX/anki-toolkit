@@ -15,8 +15,11 @@ def add_commands(
     parser: argparse.ArgumentParser, common: Callable[[argparse.ArgumentParser], None]
 ) -> None:
     commands = parser.add_subparsers(dest="action", required=True)
+    for name, description in speech.COMMANDS.items():
+        command = commands.add_parser(name, help=description)
+        common(command)
+        speech.options(command, name)
     for name, description in {
-        **speech.COMMANDS,
         "discover": "найти движок",
         "verify": "проверить установку и зависимости",
         "install": "установить официальный движок",
@@ -40,9 +43,6 @@ def add_commands(
     }.items():
         command = commands.add_parser(name, help=description)
         common(command)
-        if name in speech.COMMANDS:
-            speech.options(command, name)
-            continue
         if name in ("info", "hub", "add", "check", "update", "delete", "load", "unload"):
             command.add_argument("value", metavar="SOURCE" if name == "add" else "UUID")
         for key in ("endpoint", "executable", "port", "threads", "device", "timeout"):
