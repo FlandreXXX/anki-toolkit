@@ -121,13 +121,19 @@ def read(*, persist: bool = True) -> Running | None:
     if p is None:
         if persist:
             state().unlink(missing_ok=True)
-        return None
+            return None
+        try:
+            fresh = time.time() - state().stat().st_mtime <= 5
+        except OSError:
+            fresh = False
+        return run if fresh else None
     try:
         run = replace(run, pid=p.pid, created=p.create_time())
     except psutil.NoSuchProcess:
         if persist:
             state().unlink(missing_ok=True)
-        return None
+            return None
+        return run
     if persist:
         runtime.save(state(), asdict(run))
     return run
@@ -380,7 +386,7 @@ def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
 
 def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
     run = read(persist=action != "status")
-    process = run.process() if run else None
+    process = run.process() if run and run.pid else None
     if action in ("stop", "restart"):
         if run:
             run.stop()
@@ -391,6 +397,8 @@ def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
         if process:
             raise AudioError("running", "Сначала выполните audio stop")
         return installation(action, notify)
+    if run and not run.pid:
+        return {"state": "starting"}
     if run and process:
         return _live(config, run, process, action)
     if action == "start":
@@ -408,9 +416,13 @@ def execute(
     try:
         folder = runtime.root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if action in ("status", "discover", "hub") or (config.endpoint and action not in VOICES):
+        if (
+            action in ("status", "discover", "hub")
+            or (config.endpoint and action not in VOICES)
+            or action not in (*CONTROLS, *VOICES, "verify")
+        ):
             return _execute(config, action, value, notify)
-        database = "voices.sqlite" if config.endpoint else "control.sqlite"
+        database = "voices.sqlite" if action in VOICES else "control.sqlite"
         with closing(sqlite3.connect(folder / database, timeout=2)) as db:
             db.execute("BEGIN IMMEDIATE")
             return _execute(config, action, value, notify)

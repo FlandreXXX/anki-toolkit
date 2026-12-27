@@ -15,7 +15,9 @@ ARCHITECTURES = ("Style-Bert-VITS2", "Style-Bert-VITS2 (JP-Extra)")
 
 
 def identifier(value: str) -> str:
-    return str(UUID(value.removeprefix(HUB).rstrip("/")))
+    if value.lower().startswith(HUB.lower()):
+        value = value[len(HUB) :]
+    return str(UUID(value.rstrip("/")))
 
 
 def catalog(value: str) -> dict[str, Any]:
@@ -119,7 +121,7 @@ def manifest(path: Path) -> dict[str, str]:
 
 
 def _catalog_source(source: str) -> dict[str, Any] | None:
-    if source.startswith(HUB) or not source.startswith("https://"):
+    if source.lower().startswith(HUB.lower()) or not source.lower().startswith("https://"):
         return catalog(source)
     return None
 
@@ -142,7 +144,7 @@ def _download_source(
 
 
 def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
-    if not (source.startswith("https://") or not source.lower().endswith(".aivmx")):
+    if not (source.lower().startswith("https://") or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
         upload(endpoint, path, notify)

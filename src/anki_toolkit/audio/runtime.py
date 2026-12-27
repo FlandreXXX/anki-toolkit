@@ -20,6 +20,7 @@ REPO = "Aivis-Project/AivisSpeech-Engine"
 RUN = "run.exe" if os.name == "nt" else "run"
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CHECKSUM_SUFFIX = ".sha256"
+STAGING_PREFIX = "staging-"
 MAX_ARCHIVE = 1024**3
 
 
@@ -83,16 +84,36 @@ def discover(explicit: str | None) -> Path | None:
         return Path(explicit)
     if folder := active():
         return folder / RUN
-    return next((p for p in locations() if p.is_file()), None)
+    for path in locations():
+        if not path.is_file():
+            continue
+        try:
+            inspect(path)
+        except (OSError, ValueError, TypeError, KeyError, AudioError):
+            continue
+        return path
+    return None
 
 
 def fingerprint(folder: Path) -> str:
     digest = hashlib.sha256()
+    base = folder.resolve()
     for path in sorted(folder.rglob("*")):
-        if path.is_junction() or not path.resolve(strict=True).is_relative_to(folder.resolve()):
+        if path.is_junction():
             raise AudioError("integrity", "Ссылка за пределы установки")
-        if path.is_file():
-            digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
+        target = path.resolve(strict=True)
+        if not target.is_relative_to(base):
+            raise AudioError("integrity", "Ссылка за пределы установки")
+        relative = path.relative_to(folder).as_posix()
+        if path.is_symlink():
+            digest.update(
+                relative.encode()
+                + b"\0link\0"
+                + target.relative_to(base).as_posix().encode()
+                + b"\0"
+            )
+        elif path.is_file():
+            digest.update(relative.encode() + b"\0")
             with path.open("rb") as stream:
                 digest.update(hashlib.file_digest(stream, "sha256").digest())
     return digest.hexdigest()
@@ -275,8 +296,9 @@ def install(notify: Notify) -> dict[str, str]:
     tool = shutil.which("7zz") or shutil.which("7z")
     if not tool:
         raise AudioError("dependency", "Установите 7-Zip и добавьте 7zz или 7z в PATH")
+    _cleanup_orphans()
     old = active()
-    with tempfile.TemporaryDirectory(dir=root()) as temp:
+    with tempfile.TemporaryDirectory(dir=root(), prefix=STAGING_PREFIX) as temp:
         archive = release(Path(temp), notify)
         notify(Progress("Распаковка и проверка"))
         folder = unpack(tool, archive)
@@ -294,3 +316,34 @@ def install(notify: Notify) -> dict[str, str]:
     if previous and old and previous != old:
         remove(old)
     return inspect(new / RUN)
+
+
+def _referenced() -> set[str] | None:
+    refs = set()
+    for name in ("current", "previous"):
+        path = root() / name
+        if not path.exists():
+            continue
+        try:
+            value = json.loads(path.read_text("utf8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(value, str):
+            return None
+        refs.add(value)
+    return refs
+
+
+def _cleanup_orphans() -> None:
+    refs = _referenced()
+    if refs is None:
+        return
+    for entry in root().iterdir():
+        staging = entry.name.startswith(STAGING_PREFIX) and entry.is_dir()
+        if staging and not entry.is_symlink() and not entry.is_junction():
+            shutil.rmtree(entry, ignore_errors=True)
+        elif entry.is_dir() and owned(entry) and entry.name not in refs:
+            try:
+                remove(entry)
+            except OSError:
+                continue

@@ -66,6 +66,7 @@ def external():
         ("endpoint", "http://user@host"),
         ("endpoint", "http://localhost:65536"),
         ("endpoint", "http://example.org:10101"),
+        ("endpoint", "HTTP://example.org:10101"),
     ],
 )
 def test_invalid_config(key, bad):
@@ -75,6 +76,7 @@ def test_invalid_config(key, bad):
 
 def test_remote_endpoint_requires_https():
     assert Config.from_mapping({"audio": {"endpoint": "https://example.org"}}).audio.endpoint
+    assert Config.from_mapping({"audio": {"endpoint": "HTTPS://example.org"}}).audio.endpoint
     assert Config.from_mapping({"audio": {"endpoint": "http://localhost:10101"}}).audio.endpoint
     assert Config.from_mapping({"audio": {"endpoint": "http://[::1]:10101"}}).audio.endpoint
 
@@ -129,13 +131,16 @@ def test_external(external, tmp_path):
 
 
 def test_stale_pid_and_busy_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        cfg = replace(CONFIG, port=sock.getsockname()[1])
     p = psutil.Process()
-    execute(CONFIG, "stop")
+    execute(cfg, "stop")
     record = service.Running(p.pid, p.create_time() - 1, "fake", p.exe(), 1024, "cpu", 0)
     runtime.save(service.state(), asdict(record))
     with pytest.raises(AudioError, match="устарела"):
-        execute(CONFIG, "status")
-    assert execute(CONFIG, "stop")["state"] == "stopped"
+        execute(cfg, "status")
+    assert execute(cfg, "stop")["state"] == "stopped"
     assert p.is_running()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -222,7 +227,14 @@ def test_install_and_recovery(monkeypatch):
         "run",
         lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"--cpu_num_threads"),
     )
+    runtime.root().mkdir(parents=True)
+    stale = runtime.root() / "staging-old"
+    stale.mkdir()
+    (stale / "archive").write_text("stale")
+    orphan = _managed_runtime("runtime-" + "9" * 32)
     installed = execute(CONFIG, "install")
+    assert not stale.exists()
+    assert not orphan.exists()
     path = Path(installed["executable"])
     assert execute(CONFIG, "verify") == installed
     candidate = execute(CONFIG, "update-engine")
@@ -257,6 +269,11 @@ def test_download(monkeypatch, tmp_path):
     target = tmp_path / "file"
     transport.download(url, target, Mock(), digest=hashlib.sha256(b"data").hexdigest())
     assert target.read_bytes() == b"data"
+    upper = tmp_path / "upper"
+    transport.download(
+        "HTTPS://example.org/model", upper, Mock(), digest=hashlib.sha256(b"data").hexdigest()
+    )
+    assert upper.read_bytes() == b"data"
     with pytest.raises(AudioError, match="SHA-256"):
         transport.download(url, tmp_path / "bad", Mock(), digest="0" * 64)
     with pytest.raises(AudioError, match="полностью"):
@@ -293,7 +310,7 @@ def test_network_install(external, monkeypatch):
             assert url.endswith(f"{UID}/download?model_type=AIVMX")
             assert kwargs == {"digest": metadata["checksum"], "size": 7}
         else:
-            assert url == "https://example.org/model.aivmx"
+            assert url.lower() == "https://example.org/model.aivmx"
         path.write_bytes(aivmx())
 
     monkeypatch.setattr(models, "request", request)
@@ -301,6 +318,7 @@ def test_network_install(external, monkeypatch):
     assert execute(external, "hub", models.HUB + UID)["license_type"] == "CC0"
     assert execute(external, "add", UID)["installed"] == [UID]
     assert execute(external, "add", "https://example.org/model.aivmx")["installed"] == [UID]
+    assert execute(external, "add", "HTTPS://example.org/model.aivmx")["installed"] == [UID]
     metadata["model_format"] = "unknown"
     with pytest.raises(AudioError, match="совместимого"):
         execute(external, "hub", UID)
@@ -441,6 +459,29 @@ def test_disallowed_redirect_and_invalid_json(monkeypatch):
         transport.request("http://127.0.0.1/version")
 
 
+def test_request_enforces_overall_deadline(monkeypatch):
+    class Slow(io.BytesIO):
+        status = 200
+
+        def read(self, size: int | None = -1) -> bytes:
+            raise AssertionError("read() ждёт заполнения всего тела")
+
+        def read1(self, size: int | None = -1) -> bytes:
+            return super().read1(min(size or 1, 1))
+
+    monkeypatch.setattr(transport, "_open", lambda *args: Slow(b"0123456789"))
+    monkeypatch.setattr(transport.time, "monotonic", Mock(side_effect=[0.0, 0.0, 20.0]))
+    with pytest.raises(AudioError) as error:
+        transport.request("http://127.0.0.1/version", timeout=10)
+    assert error.value.kind == "unavailable"
+
+    monkeypatch.setattr(transport, "LIMIT", 3)
+    monkeypatch.setattr(transport.time, "monotonic", Mock(return_value=0.0))
+    monkeypatch.setattr(transport, "_open", lambda *args: Response(b"longer"))
+    with pytest.raises(AudioError, match="JSON"):
+        transport.request("http://127.0.0.1/version", timeout=10)
+
+
 def test_upload_rejects_shrunk_file(monkeypatch, tmp_path):
     source = tmp_path / "model.aivmx"
     source.write_bytes(b"12345")
@@ -517,6 +558,19 @@ def test_needs_restart_uses_normalized_selection(monkeypatch, tmp_path):
     assert running.needs_restart(CONFIG) is True
 
 
+def test_discover_skips_incompatible_standard_location(monkeypatch):
+    root = runtime.root()
+    root.mkdir(parents=True)
+    bad = root / "incompatible"
+    good = root / "compatible"
+    for folder, uuid in ((bad, "bad"), (good, runtime.ENGINE_ID)):
+        folder.mkdir()
+        runtime.save(folder / "engine_manifest.json", {"uuid": uuid, "version": "1.3.1"})
+        (folder / runtime.RUN).write_bytes(b"engine")
+    monkeypatch.setattr(runtime, "locations", lambda: [bad / runtime.RUN, good / runtime.RUN])
+    assert runtime.discover(None) == good / runtime.RUN
+
+
 def test_linux_process_identity_ignores_epoch_create_time(monkeypatch):
     process = Mock()
     process.pid = 42
@@ -565,7 +619,8 @@ def test_pending_launch_is_recovered_by_token(monkeypatch):
     assert not service.state().exists()
 
     runtime.save(service.state(), asdict(pending))
-    assert service.read(persist=False) is None
+    assert service.read(persist=False) == pending
+    assert execute(CONFIG, "status") == {"state": "starting"}
     assert service.state().exists()
 
 
@@ -654,6 +709,21 @@ def test_managed_inspection_resolves_explicit_path(monkeypatch):
         runtime.inspect(folder / runtime.RUN, probe=True)
 
 
+def test_fingerprint_tracks_internal_directory_link():
+    folder = runtime.root() / ("runtime-" + "2" * 32)
+    for name in ("one", "two"):
+        (folder / name).mkdir(parents=True)
+        (folder / name / "file").write_text(name)
+    try:
+        (folder / "link").symlink_to("one", target_is_directory=True)
+    except OSError:
+        pytest.skip("Создание символических ссылок недоступно")
+    first = runtime.fingerprint(folder)
+    (folder / "link").unlink()
+    (folder / "link").symlink_to("two", target_is_directory=True)
+    assert runtime.fingerprint(folder) != first
+
+
 def test_install_requires_confirmed_model(external, monkeypatch, tmp_path):
     first = tmp_path / "voice.aivmx"
     first.write_bytes(aivmx())
@@ -682,6 +752,9 @@ def test_external_operations_do_not_take_control_lock(external):
     with closing(sqlite3.connect(runtime.root() / "control.sqlite", timeout=0)) as db:
         db.execute("BEGIN EXCLUSIVE")
         assert execute(external, "list") == {"models": []}
+        with pytest.raises(AudioError) as error:
+            execute(CONFIG, "list")
+        assert error.value.kind != "busy"
 
 
 @pytest.mark.parametrize("version", ["1.3.1", "1.3.2"])

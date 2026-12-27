@@ -17,6 +17,8 @@ from uuid import uuid4
 LIMIT = 128 * 1024**2
 MODEL_LIMIT = 2 * 1024**3
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
+API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
+UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
 
 
 class AudioError(Exception):
@@ -57,7 +59,7 @@ def _open(request: Request, timeout: float, public: bool):
                     detail = str(json.loads(exc.read(4096))["detail"])[:500]
             raise AudioError("http", f"HTTP {exc.code} {detail}".strip()) from exc
     except (OSError, HTTPException) as exc:
-        raise AudioError("unavailable", "Нет соединения. Проверьте адрес, сеть и тайм-аут") from exc
+        raise AudioError("unavailable", UNREACHABLE) from exc
 
 
 def request(
@@ -69,17 +71,16 @@ def request(
     body: Iterator[bytes] | None = None,
     headers: dict[str, str] | None = None,
 ) -> Any:
+    deadline = time.monotonic() + timeout
     req = Request(url, data=body, headers=headers or {}, method=method)
     with _open(req, timeout, public) as response:
         if response.status == 204:
             return None
-        raw = response.read(LIMIT + 1)
-        if len(raw) <= LIMIT:
-            try:
-                return json.loads(raw)
-            except (ValueError, RecursionError):
-                pass
-    raise AudioError("incompatible", "Ожидался JSON AivisSpeech в пределах 128 МиБ")
+        raw = _read_api(response, deadline)
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise AudioError("incompatible", API_ERROR) from exc
 
 
 def download(
@@ -135,6 +136,24 @@ def _read_chunk(response: Any, deadline: float) -> bytes:
         return response.read1(1024**2)
     except TimeoutError as exc:
         raise _limit() from exc
+
+
+def _read_api(response: Any, deadline: float) -> bytes:
+    data = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AudioError("unavailable", UNREACHABLE)
+        _set_timeout(response, remaining)
+        try:
+            chunk = response.read1(1024**2)
+        except OSError as exc:
+            raise AudioError("unavailable", UNREACHABLE) from exc
+        if not chunk:
+            return bytes(data)
+        data.extend(chunk)
+        if len(data) > LIMIT:
+            raise AudioError("incompatible", API_ERROR)
 
 
 def upload(endpoint: str, file: Path, notify: Notify) -> None:
