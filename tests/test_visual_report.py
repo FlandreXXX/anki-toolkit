@@ -131,7 +131,8 @@ def test_states(workspace: Path) -> None:
         capture(p, NEW, theme="light"),
     )
     result = visual_report.verify(folder)
-    assert not result["complete"] and result["profile"] == "compact"
+    assert not result["complete"]
+    assert result["profile"] == "compact"
     assert [r["status"] for r in result["rows"]] == [
         "changed",
         "unchanged",
@@ -142,7 +143,8 @@ def test_states(workspace: Path) -> None:
     assert result["rows"][0]["metrics"]["changed_pixels"] == 2
     assert result["runs"][-1]["frames"][0]["included"] is False
     html = (folder / "index.html").read_text("utf8")
-    assert "<script>throw" not in html and "не передавать" not in html
+    assert "<script>throw" not in html
+    assert "не передавать" not in html
     assert str(p) not in html
 
 
@@ -159,7 +161,8 @@ def test_matrix(workspace: Path, profile: str, languages: list[str]) -> None:
             for side, head in (("--before", OLD), ("--after", NEW)):
                 args.extend([side, capture(workspace, head, theme=theme, language=language)])
     manifest = visual_report.verify(report(workspace, *args))
-    assert manifest["complete"] and len(manifest["rows"]) == 2 * len(languages)
+    assert manifest["complete"]
+    assert len(manifest["rows"]) == 2 * len(languages)
 
 
 @pytest.mark.parametrize(
@@ -216,7 +219,9 @@ def test_untrusted(workspace: Path, damage: str, status: str) -> None:
         return
     manifest = visual_report.verify(report(workspace, "--before", original, "--after", candidate))
     row = manifest["rows"][0]
-    assert not manifest["complete"] and row["status"] == status and row["reason"]
+    assert not manifest["complete"]
+    assert row["status"] == status
+    assert row["reason"]
     assert "diff" not in row
 
 
@@ -238,7 +243,9 @@ def test_damage(workspace: Path, damage: str) -> None:
 
 def test_gap_without_captures(workspace: Path) -> None:
     result = visual_report.verify(report(workspace, "--gap", "Нет стенда"))
-    assert not result["complete"] and result["gaps"] == ["Нет стенда"] and not result["rows"]
+    assert not result["complete"]
+    assert result["gaps"] == ["Нет стенда"]
+    assert not result["rows"]
 
 
 def test_inherited_theme_and_missing_profile_variants(workspace: Path) -> None:
@@ -253,7 +260,8 @@ def test_inherited_theme_and_missing_profile_variants(workspace: Path) -> None:
     assert not result["complete"]
     assert sum(row["status"] == "missing" for row in result["rows"]) == 5
     verified = next(row for row in result["rows"] if row["status"] == "unchanged")
-    assert verified["theme"] == "dark" and verified["inherit"]
+    assert verified["theme"] == "dark"
+    assert verified["inherit"]
 
 
 def test_removed_from_registry(workspace: Path) -> None:
@@ -262,7 +270,8 @@ def test_removed_from_registry(workspace: Path) -> None:
             workspace, "--before", capture(workspace, OLD, "old-dialog"), "--removed", "old-dialog"
         )
     )
-    assert result["complete"] and result["rows"][0]["status"] == "removed"
+    assert result["complete"]
+    assert result["rows"][0]["status"] == "removed"
 
 
 def test_rejects_reuse_and_overwrite(workspace: Path) -> None:

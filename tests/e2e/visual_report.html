@@ -132,7 +132,12 @@ for(const [key,name] of Object.entries(names)){
  const n=rows.filter(r=>r.status===key).length;
  if(n)add($("summary"),"button",name+" "+n).onclick=()=>{filters.status.value=key;filter()};
 }
-$("reset").onclick=()=>{for(const element of [$("search"),...Object.values(filters)])element.value="";filter()};
+$("reset").onclick=()=>{
+ for(const element of [$("search"),...Object.values(filters)]){
+  element.value="";
+ }
+ filter();
+};
 $("search").oninput=filter;
 function caption(r){return [r.title,r.state].filter(Boolean).join(" · ")}
 function subtitle(r){return [label(r.mode),r.language,label(r.theme)+(r.inherit?" (Anki)":""),r.viewport,r.dpi+" DPI"].join(" · ")}
@@ -161,6 +166,12 @@ function step(n){
 }
 $("prev").onclick=()=>step(-1);
 $("next").onclick=()=>step(1);
+function png(row,side){
+ if(!/^[a-f0-9]{64}$/.test(row.id))throw new Error("Неверный идентификатор кадра");
+ const key=encodeURIComponent(row.id);
+ if(side==="diff")return "./comparisons/"+key+"/diff.png";
+ return (side==="before"?"./before/":"./after/")+key+".png";
+}
 function select(r){
  current=r;
  const i=matches.indexOf(r);
@@ -177,10 +188,10 @@ function select(r){
  for(const id of ["fit","in","out","full"])$(id).disabled=!r.before?.path&&!r.after?.path;
  $("info").textContent=JSON.stringify(r,null,2);
  $("links").replaceChildren();
- for(const [side,name] of [[r.before,"До"],[r.after,"После"]]){
-  if(!side?.path)continue;
-  const link=add($("links"),"a",name+" · PNG "+side.size.join("×"));
-  link.href=side.path;
+ for(const [side,name] of [["before","До"],["after","После"]]){
+  if(!r[side]?.path)continue;
+  const link=add($("links"),"a",name+" · PNG "+r[side].size.join("×"));
+  link.href=png(r,side);
   link.target="_blank";
   link.rel="noopener";
  }
@@ -209,6 +220,17 @@ function adjust(){
  }else if(mode===2)$("mask").style.opacity=value/100;
 }
 $("amount").oninput=adjust;
+function image(parent,path,title){
+ const img=add(parent,"img","");
+ img.alt=title;img.src=path;
+}
+function pane(path,title){
+ const figure=add($("stage"),"figure","");
+ add(figure,"figcaption",title);
+ const el=add(figure,"div","");
+ el.className="pane";image(el,path,title);
+ return el;
+}
 function show(index){
  mode=index;
  buttons.forEach((button,j)=>button.setAttribute("aria-pressed",j===mode));
@@ -216,24 +238,13 @@ function show(index){
  $("adjust").hidden=mode!==1&&mode!==2;
  $("adjust").firstElementChild.textContent=mode===1?"Граница":"Видимость после";
  if(mode<0){add($("stage"),"p","Снимки отсутствуют");return}
- function image(parent,path,title){
-  const img=add(parent,"img","");
-  img.alt=title;img.src=path;
- }
- function pane(path,title){
-  const figure=add($("stage"),"figure","");
-  add(figure,"figcaption",title);
-  const el=add(figure,"div","");
-  el.className="pane";image(el,path,title);
-  return el;
- }
- if(mode===0||mode===3)pane(current.before.path,"До");
- if(mode===0||mode===4)pane(current.after.path,"После");
- if(mode===5)pane(current.diff,"Различия");
+ if(mode===0||mode===3)pane(png(current,"before"),"До");
+ if(mode===0||mode===4)pane(png(current,"after"),"После");
+ if(mode===5)pane(png(current,"diff"),"Различия");
  if(mode===1||mode===2){
-  const el=pane(current.before.path,mode===1?"До   ←   →   После":"До + После");
+  const el=pane(png(current,"before"),mode===1?"До   ←   →   После":"До + После");
   const mask=add(el,"div","");mask.id="mask";
-  image(mask,current.after.path,"После");
+  image(mask,png(current,"after"),"После");
   if(mode===1)add(el,"div","").id="divider";
   adjust();
  }

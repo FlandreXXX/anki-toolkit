@@ -2869,6 +2869,14 @@ def test_offline_visual_report(
         expect(page.locator("#list button")).to_have_count(277)
         expect(page.locator("#stage img")).to_have_count(2)
         assert len([url for url in requests if url.endswith(".png")]) == 2
+        page.evaluate("""() => {
+            current.after.path = 'https://invalid.example/other.png';
+            current.diff = '../other.png';
+            select(current);
+        }""")
+        expect(page.locator("#links a").last).to_have_attribute(
+            "href", re.compile(r"^\./after/[a-f0-9]{64}\.png$")
+        )
         page.locator("#in").click()
         stage = page.locator("#stage")
         stage.hover()
@@ -2876,7 +2884,8 @@ def test_offline_visual_report(
         page.mouse.move(600, 450)
         page.mouse.up()
         transforms = stage.locator("img").evaluate_all("imgs => imgs.map(i=>i.style.transform)")
-        assert transforms[0] == transforms[1] and "scale(1.25)" in transforms[0]
+        assert transforms[0] == transforms[1]
+        assert "scale(1.25)" in transforms[0]
         assert "translate(0px, 0px)" not in transforms[0]
         page.get_by_text("Граница", exact=True).first.click()
         page.locator("#amount").press("ArrowRight")
@@ -2910,4 +2919,5 @@ def test_offline_visual_report(
         page.locator("#toggle").click()
         expect(page.locator("#search")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        assert not errors and all(url.startswith("file:") for url in requests)
+        assert not errors
+        assert all(url.startswith("file:") for url in requests)
