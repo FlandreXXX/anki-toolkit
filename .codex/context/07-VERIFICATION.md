@@ -6,6 +6,7 @@
 
 | Guarantee | Existing verification owner |
 | --- | --- |
+| AivisSpeech | [Offline contracts](../../tests/test_audio.py) include a process stand and independent CLI calls. [Live WAV](../../tests/test_audio_live.py) requires an explicit endpoint and installed model per the [guide](../../docs/audio.md). |
 | Typed config, schema, errors, overrides, durable save | [test_config_model.py](../../tests/test_config_model.py), [test_config_io.py](../../tests/test_config_io.py), [test_cli.py](../../tests/test_cli.py) |
 | Entry points, installed version, path and no Anki import | [test_version_and_paths.py](../../tests/test_version_and_paths.py), CI installed-wheel checks |
 | Archive parsing, size and invalid members, atomic storage and index recovery | [test_dictionary_archive.py](../../tests/test_dictionary_archive.py), [test_dictionary_storage.py](../../tests/test_dictionary_storage.py), [test_dictionary_integrity.py](../../tests/test_dictionary_integrity.py) |

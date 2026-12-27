@@ -9,7 +9,10 @@ description = "Japanese pitch accent lookup, customizable contours, and offline 
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.13"
-dependencies = ["jsonschema>=4.26.0,<5"]
+dependencies = [
+    "jsonschema>=4.26.0,<5",
+    "psutil==7.2.2",
+]
 keywords = ["anki", "flashcards", "dictionary", "pitch-accent", "japanese", "anki-addon", "jmdict", "kanjium", "yomitan"]
 classifiers = [
   "Development Status :: 3 - Alpha",

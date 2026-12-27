@@ -1,0 +1,329 @@
+"""Операции с одним управляемым процессом на профиль пользователя."""
+
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import time
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from http.client import HTTPException
+from pathlib import Path
+from typing import Any, Literal, NotRequired, TypedDict
+from uuid import uuid4
+
+import psutil
+
+from anki_toolkit.core.config import AudioConfig
+
+from . import models, runtime
+from .transport import AudioError, Notify, Progress, request
+
+
+class Status(TypedDict):
+    state: Literal["ready", "external", "stopped", "missing"]
+    version: NotRequired[str]
+    endpoint: NotRequired[str]
+    devices: NotRequired[dict[str, bool]]
+    port: NotRequired[int]
+    pid: NotRequired[int]
+    device: NotRequired[str]
+    threads: NotRequired[int]
+    executable: NotRequired[str]
+    restart_required: NotRequired[bool]
+
+
+@dataclass(frozen=True)
+class Running:
+    pid: int
+    created: float
+    token: str
+    executable: str
+    port: int
+    device: str
+    threads: int
+
+    @property
+    def endpoint(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def process(self) -> psutil.Process | None:
+        try:
+            p = psutil.Process(self.pid)
+            if (
+                p.create_time() == self.created
+                and Path(p.exe()) == Path(self.executable)
+                and p.environ().get("ANKI_TOOLKIT_ENGINE") == self.token
+                and self.token
+            ):
+                return p
+        except psutil.NoSuchProcess:
+            return None
+        return None
+
+    def listening(self, p: psutil.Process) -> bool:
+        return any(
+            c.status == psutil.CONN_LISTEN and c.laddr == ("127.0.0.1", self.port)
+            for c in p.net_connections("tcp4")
+        )
+
+    def stop(self) -> None:
+        if p := self.process():
+            p.terminate()
+            try:
+                p.wait(10)
+            except psutil.TimeoutExpired:
+                p.kill()
+                p.wait(5)
+        state().unlink(missing_ok=True)
+
+
+def state() -> Path:
+    return runtime.root() / "process.json"
+
+
+def read() -> Running | None:
+    if state().exists():
+        return Running(**json.loads(state().read_text("utf8")))
+    return None
+
+
+def probe(endpoint: str, timeout: float) -> dict[str, Any]:
+    version = request(endpoint + "/version", timeout=timeout)
+    if not isinstance(version, str) or not runtime.compatible(version):
+        raise AudioError("incompatible", "Ожидается AivisSpeech Engine 1.3.x от 1.3.1")
+    manifest = request(endpoint + "/engine_manifest", timeout=timeout)
+    devices = request(endpoint + "/supported_devices", timeout=timeout)
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("uuid") != runtime.ENGINE_ID
+        or not isinstance(devices, dict)
+        or devices.get("cpu") is not True
+        or any(type(devices.get(k)) is not bool for k in ("cuda", "dml"))
+    ):
+        raise AudioError("incompatible", "API не соответствует AivisSpeech Engine")
+    return {"version": version, "devices": devices, "endpoint": endpoint}
+
+
+def check_port(port: int) -> None:
+    with socket.socket() as sock:
+        if os.name != "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError as exc:
+            raise AudioError("port_busy", "Измените audio.port или задайте audio.endpoint") from exc
+
+
+def ready(run: Running, p: psutil.Process, timeout: float) -> dict[str, Any]:
+    if not run.listening(p):
+        raise AudioError("starting", "Процесс ещё не слушает порт")
+    info = probe(run.endpoint, timeout)
+    if not p.is_running() or not run.listening(p):
+        raise AudioError("ownership", "Изменился владелец порта")
+    with (runtime.root() / "engine.log").open("rb") as stream:
+        log = stream.read(4 * 1024**2)
+    if run.device == "gpu" and (
+        not (info["devices"]["cuda"] or info["devices"]["dml"])
+        or b"Using GPU (" not in log
+        or b"Using CPU for inference" in log
+    ):
+        raise AudioError(
+            "gpu_unavailable", "GPU не подтверждён. Проверьте драйверы или выберите cpu"
+        )
+    return info | {
+        "state": "ready",
+        "pid": run.pid,
+        "executable": run.executable,
+        "port": run.port,
+        "device": run.device,
+        "threads": run.threads,
+    }
+
+
+def wait(run: Running, timeout: int) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while True:
+        p = run.process()
+        if not p:
+            raise AudioError("crashed", "Движок завершился. Проверьте engine.log и доступ к сети")
+        try:
+            return ready(run, p, min(timeout, 2))
+        except AudioError as exc:
+            if exc.kind not in ("starting", "unavailable"):
+                raise
+            if time.monotonic() >= deadline:
+                raise AudioError("timeout", "Истекло ожидание API. Проверьте engine.log") from exc
+        time.sleep(0.25)
+
+
+def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
+    check_port(config.port)
+    path = runtime.discover(config.executable)
+    managed = path is not None and path.parent == runtime.active()
+    try:
+        info = runtime.inspect(path, probe=True)
+        result = launch(config, notify, info)
+    except BaseException:
+        if managed:
+            runtime.finish_update(rollback=True)
+        raise
+    if managed:
+        runtime.finish_update(rollback=False)
+    return result
+
+
+def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[str, Any]:
+    exe = Path(info["executable"]).resolve()
+    token = uuid4().hex
+    args = [
+        str(exe),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(config.port),
+        "--use_gpu" if config.device == "gpu" else "--no-use_gpu",
+        "--cpu_num_threads",
+        str(config.threads),
+        "--output_log_utf8",
+        "--disable_sentry",
+    ]
+    notify(Progress("Ожидание API. При первом запуске движок скачивает BERT и модели"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("VV_")}
+    with (runtime.root() / "engine.log").open("wb") as log:
+        proc = subprocess.Popen(
+            args,
+            cwd=exe.parent,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env | {"ANKI_TOOLKIT_ENGINE": token},
+            creationflags=runtime.FLAGS,
+            start_new_session=os.name != "nt",
+        )
+    try:
+        run = Running(
+            proc.pid,
+            psutil.Process(proc.pid).create_time(),
+            token,
+            str(exe),
+            config.port,
+            config.device,
+            config.threads,
+        )
+        runtime.save(state(), asdict(run))
+        result = wait(run, config.timeout)
+        if result["version"] != info["version"]:
+            raise AudioError("incompatible", "Версия API отличается от манифеста")
+        return result
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(10)
+        state().unlink(missing_ok=True)
+        raise
+
+
+def local(config: AudioConfig) -> dict[str, Any]:
+    try:
+        path = runtime.discover(config.executable)
+        return {
+            "mode": "external" if config.endpoint else "managed",
+            "installed": bool(path and path.is_file()),
+            "state_file": state().is_file(),
+        }
+    except (OSError, ValueError, TypeError, AudioError):
+        return {"installed": False, "state": "invalid"}
+
+
+def _execute(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
+    controls = ("start", "restart", "stop", "install", "update-engine", "remove")
+    voices = ("list", "add", "check", "info", "load", "unload", "update", "delete")
+    if action not in (*controls, *voices, "status", "discover", "verify", "hub"):
+        raise AudioError("operation", "Неизвестная операция")
+    if action == "hub":
+        return models.catalog(value)
+    if action in ("discover", "verify"):
+        return runtime.inspect(runtime.discover(config.executable), probe=action == "verify")
+    if config.endpoint:
+        if action in controls:
+            raise AudioError("external", "Внешним экземпляром управляет владелец")
+        info = probe(config.endpoint, config.timeout) | {"state": "external"}
+    else:
+        info = managed(config, action, notify)
+    if action in voices:
+        if "endpoint" not in info:
+            raise AudioError("stopped", "Сначала выполните audio start")
+        return models.manage(info["endpoint"], action, value, notify)
+    return info
+
+
+def installation(action: str, notify: Notify) -> dict[str, Any]:
+    if action != "install" and not runtime.active():
+        raise AudioError("missing", "Нет управляемой установки")
+    if action != "remove":
+        return runtime.install(notify)
+    runtime.finish_update(rollback=False)
+    folder = runtime.active()
+    if folder:
+        runtime.remove(folder)
+        (runtime.root() / "current").unlink()
+    return {"removed": True}
+
+
+def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
+    run = read()
+    process = run.process() if run else None
+    if action in ("stop", "restart"):
+        if run:
+            run.stop()
+        if action == "stop":
+            return {"state": "stopped"}
+        return start(config, notify)
+    if action in ("install", "update-engine", "remove"):
+        if process:
+            raise AudioError("running", "Сначала выполните audio stop")
+        return installation(action, notify)
+    if run and process:
+        result = ready(run, process, min(config.timeout, 5))
+        result["restart_required"] = (config.port, config.device, config.threads) != (
+            run.port,
+            run.device,
+            run.threads,
+        ) or bool(config.executable and config.executable != run.executable)
+        return result
+    if action == "start":
+        return start(config, notify)
+    check_port(config.port)
+    if run:
+        raise AudioError("crashed", "Процесс завершился или запись устарела. Выполните audio start")
+    path = runtime.discover(config.executable)
+    if not path or not path.is_file():
+        return {"state": "missing"}
+    return runtime.inspect(path) | {"state": "stopped"}
+
+
+def status(config: AudioConfig) -> Status:
+    return Status(**execute(config, "status"))
+
+
+def execute(
+    config: AudioConfig, action: str, value: str = "", *, notify: Notify = lambda _: None
+) -> dict[str, Any]:
+    try:
+        folder = runtime.root()
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if action in ("status", "discover", "hub"):
+            return _execute(config, action, value, notify)
+        with closing(sqlite3.connect(folder / "control.sqlite", timeout=2)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            return _execute(config, action, value, notify)
+    except sqlite3.Error as exc:
+        raise AudioError("busy", "Не удалось получить блокировку управления") from exc
+    except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:
+        raise AudioError("runtime", f"Ошибка доступа к ресурсу ({type(exc).__name__})") from exc
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError) as exc:
+        raise AudioError(
+            "invalid", "Проверьте UUID, источник, манифест и формат ответа API"
+        ) from exc

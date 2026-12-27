@@ -1,0 +1,147 @@
+"""Раздельные каналы API и публичных загрузок."""
+
+import contextlib
+import hashlib
+import json
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from http.client import HTTPException
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from uuid import uuid4
+
+LIMIT = 128 * 1024**2
+MODEL_LIMIT = 2 * 1024**3
+
+
+class AudioError(Exception):
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class Progress:
+    stage: str
+    completed: int = 0
+    total: int | None = None
+
+
+Notify = Callable[[Progress], None]
+
+
+class _Redirect(HTTPRedirectHandler):
+    def __init__(self, public: bool):
+        self.public = public
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self.public or urlsplit(newurl).scheme != "https":
+            raise AudioError("redirect", "Перенаправление запрещено")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(request: Request, timeout: float, public: bool):
+    handlers = [] if public else [ProxyHandler({})]
+    try:
+        return build_opener(*handlers, _Redirect(public)).open(request, timeout=timeout)
+    except HTTPError as exc:
+        with exc:
+            detail = ""
+            if not public:
+                with contextlib.suppress(ValueError, TypeError, KeyError, RecursionError):
+                    detail = str(json.loads(exc.read(4096))["detail"])[:500]
+            raise AudioError("http", f"HTTP {exc.code} {detail}".strip()) from exc
+    except (OSError, HTTPException) as exc:
+        raise AudioError("unavailable", "Нет соединения. Проверьте адрес, сеть и тайм-аут") from exc
+
+
+def request(
+    url: str,
+    method: str = "GET",
+    *,
+    timeout: float = 10,
+    public: bool = False,
+    body: Iterator[bytes] | None = None,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    req = Request(url, data=body, headers=headers or {}, method=method)
+    with _open(req, timeout, public) as response:
+        if response.status == 204:
+            return None
+        raw = response.read(LIMIT + 1)
+        if len(raw) <= LIMIT:
+            try:
+                return json.loads(raw)
+            except (ValueError, RecursionError):
+                pass
+    raise AudioError("incompatible", "Ожидался JSON AivisSpeech в пределах 128 МиБ")
+
+
+def download(
+    url: str,
+    target: Path,
+    notify: Notify,
+    *,
+    digest: str | None = None,
+    size: int | None = None,
+    limit: int = MODEL_LIMIT,
+) -> None:
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
+        raise AudioError("source", "Нужна прямая ссылка HTTPS")
+    actual = hashlib.sha256()
+    count = 0
+    deadline = time.monotonic() + 1800
+    with _open(Request(url), 60, True) as response, target.open("xb") as out:
+        length = response.headers.get("Content-Length")
+        total = int(length) if length else size
+        if total is not None and not 0 < total <= limit:
+            raise AudioError("size", "Недопустимый размер загрузки")
+        while chunk := response.read(1024**2):
+            count += len(chunk)
+            if count > limit or time.monotonic() > deadline:
+                raise AudioError("limit", "Превышено ограничение объёма или времени загрузки")
+            actual.update(chunk)
+            out.write(chunk)
+            notify(Progress("Загрузка", count, total))
+    if not count or any(n is not None and n != count for n in (size, total)):
+        raise AudioError("truncated", "Файл загружен не полностью")
+    if digest is not None and digest.lower() != actual.hexdigest():
+        raise AudioError("checksum", "Не совпадает SHA-256")
+
+
+def upload(endpoint: str, file: Path, notify: Notify) -> None:
+    boundary = uuid4().hex
+    start = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+        'filename="model.aivmx"\r\nContent-Type: application/octet-stream\r\n\r\n'
+    ).encode()
+    end = f"\r\n--{boundary}--\r\n".encode()
+    size = file.stat().st_size
+    if file.suffix.lower() != ".aivmx" or not file.is_file() or not 0 < size <= MODEL_LIMIT:
+        raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
+
+    def chunks() -> Iterator[bytes]:
+        yield start
+        with file.open("rb") as stream:
+            while chunk := stream.read(1024**2):
+                if stream.tell() > size:
+                    raise AudioError("model", "Размер модели изменился при чтении")
+                yield chunk
+                notify(Progress("Передача модели", stream.tell(), size))
+        yield end
+
+    request(
+        endpoint + "/aivm_models/install",
+        "POST",
+        timeout=300,
+        body=chunks(),
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(len(start) + size + len(end)),
+        },
+    )

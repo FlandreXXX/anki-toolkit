@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from anki_toolkit._version import __version__
-from anki_toolkit.core.config import Config, default_config, load_config_file
+from anki_toolkit.core.config import DEFAULT_MAPPING, Config, default_config, load_config_file
 from anki_toolkit.core.errors import ConfigError
 
-from . import dictionary, pitch
+from . import audio, dictionary, pitch
 from .arguments import InvalidInput, local_path
 
 if TYPE_CHECKING:
@@ -193,6 +193,9 @@ def build_parser() -> argparse.ArgumentParser:
         edit.add_argument("--json", action="store_true")
         edit.set_defaults(data_dir=None)
     _add_common_options(commands.add_parser("doctor", help="проверить локальное окружение"))
+    audio.add_commands(
+        commands.add_parser("audio", help="движок и голосовые модели"), _add_common_options
+    )
     dictionary.add_commands(
         commands.add_parser("dictionary", help="работа с локальными словарями"),
         _add_common_options,
@@ -224,6 +227,10 @@ def _add_common_options(command: argparse.ArgumentParser) -> None:
 def _resolve_config(args: argparse.Namespace) -> Config:
     """Прочитать файл (если задан) и наложить явные переопределения CLI."""
     overrides = {} if args.data_dir is None else {"dictionaries": {"data_dir": str(args.data_dir)}}
+    if args.command == "audio":
+        overrides["audio"] = {
+            k: v for k, v in vars(args).items() if k in DEFAULT_MAPPING["audio"] and v is not None
+        }
     if args.config is None:
         return Config.from_mapping(default_config().to_mapping() | overrides, source="<cli>")
     # Переопределение применяется до валидации: иначе корректный --data-dir не смог бы
@@ -403,6 +410,8 @@ def _run(args: argparse.Namespace) -> int:
     if isinstance(result, int):
         return result
     config = result
+    if args.command == "audio":
+        return audio.run(args, config.audio)
     if args.command == "dictionary":
         return _run_dictionary(args, config, as_json=as_json)
 
