@@ -21,6 +21,14 @@ export type Config = {
   schema_version: number;
   pitch_accent: { enabled: boolean };
   appearance: { theme: Theme };
+  audio: {
+    endpoint: string | null;
+    executable: string | null;
+    port: number;
+    device: 'cpu' | 'gpu';
+    threads: number;
+    timeout: number;
+  };
   dictionaries: { check_for_updates: boolean; data_dir: string | null };
   display: {
     high_tone_color: string;

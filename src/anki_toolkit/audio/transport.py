@@ -101,7 +101,14 @@ def download(
         total = int(length) if length else size
         if total is not None and not 0 < total <= limit:
             raise AudioError("size", "Недопустимый размер загрузки")
-        while chunk := response.read(1024**2):
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AudioError("limit", "Превышено ограничение объёма или времени загрузки")
+            _set_timeout(response, min(60, remaining))
+            chunk = response.read1(1024**2)
+            if not chunk:
+                break
             count += len(chunk)
             if count > limit or time.monotonic() > deadline:
                 raise AudioError("limit", "Превышено ограничение объёма или времени загрузки")
@@ -112,6 +119,13 @@ def download(
         raise AudioError("truncated", "Файл загружен не полностью")
     if digest is not None and digest.lower() != actual.hexdigest():
         raise AudioError("checksum", "Не совпадает SHA-256")
+
+
+def _set_timeout(response: Any, timeout: float) -> None:
+    raw = getattr(getattr(response, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is not None:
+        sock.settimeout(max(0.01, timeout))
 
 
 def upload(endpoint: str, file: Path, notify: Notify) -> None:
@@ -127,12 +141,16 @@ def upload(endpoint: str, file: Path, notify: Notify) -> None:
 
     def chunks() -> Iterator[bytes]:
         yield start
+        sent = 0
         with file.open("rb") as stream:
             while chunk := stream.read(1024**2):
-                if stream.tell() > size:
+                sent += len(chunk)
+                if sent > size:
                     raise AudioError("model", "Размер модели изменился при чтении")
                 yield chunk
-                notify(Progress("Передача модели", stream.tell(), size))
+                notify(Progress("Передача модели", sent, size))
+        if sent != size:
+            raise AudioError("model", "Размер модели изменился при чтении")
         yield end
 
     request(

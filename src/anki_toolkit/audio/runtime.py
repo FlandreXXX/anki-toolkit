@@ -45,9 +45,11 @@ def active(marker_name: str = "current") -> Path | None:
     if not marker.exists():
         return None
     name = json.loads(marker.read_text("utf8"))
-    path = root() / name
-    if not owned(path) or name != path.name:
+    path = root() / name if isinstance(name, str) else None
+    if path is None or name != path.name or not valid(path):
         raise AudioError("integrity", "Недействительный указатель установки")
+    if not path.with_suffix(CHECKSUM_SUFFIX).is_file():
+        return None
     return path
 
 
@@ -221,20 +223,24 @@ def release(folder: Path, notify: Notify) -> Path:
     return folder / names[0]
 
 
-def owned(folder: Path) -> bool:
+def valid(folder: Path) -> bool:
     return (
         folder.parent == root()
         and bool(re.fullmatch("runtime-[0-9a-f]{32}", folder.name))
         and not folder.is_symlink()
         and not folder.is_junction()
-        and folder.with_suffix(CHECKSUM_SUFFIX).is_file()
     )
+
+
+def owned(folder: Path) -> bool:
+    return valid(folder) and folder.with_suffix(CHECKSUM_SUFFIX).is_file()
 
 
 def remove(folder: Path) -> None:
     if not owned(folder):
         raise AudioError("ownership", "Каталог не принадлежит Toolkit")
-    shutil.rmtree(folder)
+    if folder.exists():
+        shutil.rmtree(folder)
     folder.with_suffix(CHECKSUM_SUFFIX).unlink(missing_ok=True)
 
 
@@ -244,9 +250,11 @@ def finish_update(*, rollback: bool) -> None:
     if previous and current:
         if rollback:
             save(root() / "current", previous.name)
-        (root() / "previous").unlink()
         if previous != current:
             remove(current if rollback else previous)
+        (root() / "previous").unlink()
+    elif not previous and (root() / "previous").exists():
+        (root() / "previous").unlink()
 
 
 def install(notify: Notify) -> dict[str, str]:

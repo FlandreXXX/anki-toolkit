@@ -3,14 +3,18 @@
 import hashlib
 import io
 import json
+import os
+import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import ClassVar, cast
 from unittest.mock import Mock
 
 import psutil
@@ -23,7 +27,7 @@ from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.core.errors import ConfigError
 
-from .audio_server import UID, Server
+from .audio_server import UID, Server, aivmx
 
 CONFIG = default_config().audio
 
@@ -91,13 +95,14 @@ def test_external(external, tmp_path):
     assert not service.state().exists()
     assert execute(external, "list") == {"models": []}
     file = tmp_path / "voice.aivmx"
-    file.write_bytes(b"bad")
+    file.write_bytes(aivmx(content=b"bad"))
     with pytest.raises(AudioError, match="422"):
         execute(external, "add", str(file))
-    file.write_bytes(b"payload")
+    payload = aivmx()
+    file.write_bytes(payload)
     events = []
     added = execute(external, "add", str(file), notify=events.append)
-    assert events[-1].completed == 7
+    assert events[-1].completed == len(payload)
     assert added["changed"][0]["uuid"] == UID
     assert execute(external, "list")["models"][0]["loaded"] is False
     assert execute(external, "info", UID)["speakers"][0]["styles"][0]["id"] == 13
@@ -273,7 +278,7 @@ def test_network_install(external, monkeypatch):
         if url.startswith(models.API):
             assert url.endswith(f"{UID}/download?model_type=AIVMX")
             assert kwargs == {"digest": metadata["checksum"], "size": 7}
-        path.write_bytes(b"payload")
+        path.write_bytes(aivmx())
 
     monkeypatch.setattr(models, "request", request)
     monkeypatch.setattr(models, "download", fetch)
@@ -356,7 +361,7 @@ def test_owned_server(monkeypatch, external):
         runtime, "inspect", Mock(return_value={"executable": sys.executable, "version": "1.3.1"})
     )
     monkeypatch.setattr(service.subprocess, "Popen", launch)
-    cfg = replace(CONFIG, port=port)
+    cfg = replace(CONFIG, port=port, executable=sys.executable)
     assert execute(cfg, "start")["state"] == "ready"
     assert execute(cfg, "status")["pid"] == 1337
     assert execute(cfg, "start")["restart_required"] is False
@@ -403,3 +408,228 @@ def test_disallowed_redirect_and_invalid_json(monkeypatch):
     monkeypatch.setattr(transport, "_open", Mock(return_value=response))
     with pytest.raises(AudioError, match="JSON"):
         transport.request("http://127.0.0.1/version")
+
+
+def test_upload_rejects_shrunk_file(monkeypatch, tmp_path):
+    source = tmp_path / "model.aivmx"
+    source.write_bytes(b"12345")
+
+    class Shrunk:
+        suffix = ".aivmx"
+
+        def is_file(self):
+            return True
+
+        def stat(self):
+            return SimpleNamespace(st_size=9)
+
+        def open(self, mode):
+            return source.open(mode)
+
+    def request(url, method="GET", **kwargs):
+        for _ in kwargs["body"]:
+            pass
+
+    monkeypatch.setattr(transport, "request", request)
+    with pytest.raises(AudioError, match="изменился"):
+        transport.upload("http://127.0.0.1", cast(Path, Shrunk()), Mock())
+
+
+def test_download_reads_available_chunks_until_deadline(monkeypatch, tmp_path):
+    class Slow(io.BytesIO):
+        status = 200
+        headers: ClassVar = {"Content-Length": "10"}
+
+        def read(self, size: int | None = -1) -> bytes:
+            raise AssertionError("read() ждёт заполнения всего блока")
+
+        def read1(self, size: int | None = -1) -> bytes:
+            return super().read1(min(size or 1, 1))
+
+    monkeypatch.setattr(transport, "_open", lambda *args: Slow(b"0123456789"))
+    monkeypatch.setattr(transport.time, "monotonic", Mock(side_effect=[0, 0, 1801]))
+    with pytest.raises(AudioError, match="ограничение"):
+        transport.download("https://example.org/model", tmp_path / "slow", Mock())
+
+
+def test_needs_restart_uses_normalized_selection(monkeypatch, tmp_path):
+    exe = tmp_path / "run.exe"
+    exe.write_bytes(b"")
+    running = service.Running(
+        1, 2.0, "token", str(exe.resolve()), CONFIG.port, CONFIG.device, CONFIG.threads
+    )
+    explicit = str(exe).replace("\\", "/") if os.name == "nt" else f"{exe.parent}/./{exe.name}"
+    monkeypatch.setattr(runtime, "discover", lambda value: Path(value) if value else None)
+    assert running.needs_restart(replace(CONFIG, executable=explicit)) is False
+
+    other = tmp_path / "other" / runtime.RUN
+    monkeypatch.setattr(runtime, "discover", lambda value: exe)
+    assert running.needs_restart(CONFIG) is False
+    monkeypatch.setattr(runtime, "discover", lambda value: other)
+    assert running.needs_restart(CONFIG) is True
+    monkeypatch.setattr(runtime, "discover", lambda value: None)
+    assert running.needs_restart(CONFIG) is True
+
+
+def test_linux_process_identity_uses_monotonic_start(monkeypatch):
+    process = Mock()
+    process.pid = 42
+    process.create_time.side_effect = lambda monotonic=False: 5.0 if monotonic else 100.0
+    process.exe.return_value = str(Path(sys.executable).resolve())
+    process.environ.return_value = {"ANKI_TOOLKIT_ENGINE": "token"}
+    monkeypatch.setattr(service.psutil, "LINUX", True)
+    monkeypatch.setattr(service.psutil, "Process", Mock(return_value=process))
+    run = service.Running(
+        42,
+        5.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        CONFIG.port,
+        CONFIG.device,
+        CONFIG.threads,
+    )
+    assert run.process() is process
+    process.create_time.assert_called_with(monotonic=True)
+    assert replace(run, created=100.0).process() is None
+
+
+def test_pending_launch_is_recovered_by_token(monkeypatch):
+    class Denied:
+        def environ(self):
+            raise psutil.AccessDenied()
+
+    process = Mock()
+    process.pid = 777
+    process.create_time.side_effect = lambda monotonic=False: 5.0
+    process.environ.return_value = {"ANKI_TOOLKIT_ENGINE": "token"}
+    monkeypatch.setattr(service.psutil, "process_iter", lambda: iter([Denied(), process]))
+    runtime.root().mkdir(parents=True)
+    pending = service.Running(
+        0, 0.0, "token", str(Path(sys.executable).resolve()), CONFIG.port, CONFIG.device, 0
+    )
+    runtime.save(service.state(), asdict(pending))
+    recovered = service.read()
+    assert recovered == replace(pending, pid=777, created=5.0)
+    assert json.loads(service.state().read_text("utf8"))["pid"] == 777
+
+    runtime.save(service.state(), asdict(pending))
+    monkeypatch.setattr(service.psutil, "process_iter", lambda: iter([]))
+    assert service.read() is None
+    assert not service.state().exists()
+
+
+def _managed_runtime(name: str) -> Path:
+    folder = runtime.root() / name
+    folder.mkdir(parents=True)
+    runtime.save(folder / "engine_manifest.json", {"uuid": runtime.ENGINE_ID, "version": "1.3.1"})
+    (folder / runtime.RUN).write_bytes(b"engine")
+    folder.with_suffix(runtime.CHECKSUM_SUFFIX).write_text("signature", "ascii")
+    return folder
+
+
+def test_finish_update_keeps_pointer_when_removal_fails(monkeypatch):
+    old = _managed_runtime("runtime-" + "a" * 32)
+    new = _managed_runtime("runtime-" + "b" * 32)
+    runtime.save(runtime.root() / "current", new.name)
+    runtime.save(runtime.root() / "previous", old.name)
+    real_remove = runtime.remove
+    failed = []
+
+    def remove(folder):
+        if not failed:
+            failed.append(folder)
+            raise OSError("занято")
+        real_remove(folder)
+
+    monkeypatch.setattr(runtime, "remove", remove)
+    with pytest.raises(OSError):
+        runtime.finish_update(rollback=False)
+    assert runtime.active("previous") == old
+    runtime.finish_update(rollback=False)
+    assert runtime.active() == new
+    assert not (runtime.root() / "previous").exists()
+    assert not old.exists()
+
+
+def test_remove_recovers_interrupted_deletion():
+    folder = _managed_runtime("runtime-" + "c" * 32)
+    runtime.save(runtime.root() / "current", folder.name)
+    shutil.rmtree(folder)
+    assert execute(CONFIG, "remove") == {"removed": True}
+    assert not folder.with_suffix(runtime.CHECKSUM_SUFFIX).exists()
+    assert not (runtime.root() / "current").exists()
+
+    folder = _managed_runtime("runtime-" + "d" * 32)
+    runtime.save(runtime.root() / "current", folder.name)
+    shutil.rmtree(folder)
+    folder.with_suffix(runtime.CHECKSUM_SUFFIX).unlink()
+    assert runtime.active() is None
+    assert execute(CONFIG, "remove") == {"removed": True}
+    assert not (runtime.root() / "current").exists()
+
+
+def test_install_requires_confirmed_model(external, monkeypatch, tmp_path):
+    first = tmp_path / "voice.aivmx"
+    first.write_bytes(aivmx())
+    assert execute(external, "add", str(first))["installed"] == [UID]
+    second = tmp_path / "other.aivmx"
+    other = "11111111-1111-4111-8111-111111111111"
+    second.write_bytes(aivmx(content=b"payload", uid=other))
+    monkeypatch.setattr(models, "upload", lambda *args: None)
+    with pytest.raises(AudioError, match="не подтвердил"):
+        execute(external, "add", str(second))
+    bad = tmp_path / "bad.aivmx"
+    bad.write_bytes(b"not an aivmx")
+    with pytest.raises(AudioError, match="манифест"):
+        execute(external, "add", str(bad))
+
+
+def test_external_operations_do_not_take_control_lock(external):
+    runtime.root().mkdir(parents=True)
+    with closing(sqlite3.connect(runtime.root() / "control.sqlite", timeout=0)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        assert execute(external, "list") == {"models": []}
+
+
+@pytest.mark.parametrize("version", ["1.3.1", "1.3.2"])
+def test_start_finalizes_pending_update(monkeypatch, version):
+    old = _managed_runtime("runtime-" + "e" * 32)
+    new = _managed_runtime("runtime-" + "f" * 32)
+    runtime.save(runtime.root() / "current", new.name)
+    runtime.save(runtime.root() / "previous", old.name)
+    (runtime.root() / "engine.log").write_bytes(b"")
+    exe = (new / runtime.RUN).resolve()
+    process = Mock()
+    process.create_time.side_effect = lambda monotonic=False: 5.0
+    process.exe.return_value = str(exe)
+    process.environ.return_value = {"ANKI_TOOLKIT_ENGINE": "token"}
+    process.net_connections.return_value = [
+        SimpleNamespace(status=psutil.CONN_LISTEN, laddr=("127.0.0.1", CONFIG.port))
+    ]
+    run = service.Running(55, 5.0, "token", str(exe), CONFIG.port, CONFIG.device, CONFIG.threads)
+    runtime.save(service.state(), asdict(run))
+    monkeypatch.setattr(service.psutil, "Process", Mock(return_value=process))
+    monkeypatch.setattr(
+        service,
+        "request",
+        Mock(
+            side_effect=[
+                version,
+                {"uuid": runtime.ENGINE_ID},
+                {"cpu": True, "cuda": False, "dml": False},
+            ]
+        ),
+    )
+    if version == "1.3.1":
+        result = execute(CONFIG, "start")
+        assert result["state"] == "ready"
+        assert not (runtime.root() / "previous").exists()
+        assert runtime.active() == new
+        assert not old.exists()
+    else:
+        with pytest.raises(AudioError, match="отличается от манифеста"):
+            execute(CONFIG, "start")
+        assert runtime.active() == old
+        assert not new.exists()
+        assert not service.state().exists()
+        process.terminate.assert_called_once()

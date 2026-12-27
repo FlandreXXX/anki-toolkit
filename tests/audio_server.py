@@ -6,6 +6,14 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 UID = "ac09666c-6ae1-4c73-b0e6-404aa5915cdb"
+
+
+def aivmx(content=b"payload", version="1.0.0", uid=UID):
+    manifest = {"uuid": uid, "version": version}
+    header = json.dumps({"__metadata__": {"aivm_manifest": json.dumps(manifest)}}).encode()
+    return len(header).to_bytes(8, "little") + header + content
+
+
 ENTRY = {
     "is_loaded": False,
     "is_update_available": True,

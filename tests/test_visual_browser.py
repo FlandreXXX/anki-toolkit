@@ -1405,6 +1405,30 @@ def test_compact_actions_shared_style_and_main_overflow(
         assert_window_width(surface)
 
 
+def test_defaults_preserve_audio_settings(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    audio = {
+        "endpoint": None,
+        "executable": None,
+        "port": 10202,
+        "device": "cpu",
+        "threads": 4,
+        "timeout": 240,
+    }
+    mapping = transport.config.to_mapping()
+    mapping["display"]["outline_width"] = 4
+    transport.config = Config.from_mapping(mapping | {"audio": audio})
+    page.reload()
+    page.wait_for_selector("[data-ready]")
+    page.get_by_role("button", name="По умолчанию").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="По умолчанию").click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
+    stored = transport.config.to_mapping()
+    assert stored["audio"] == audio
+    assert stored["display"]["outline_width"] == 2.5
+
+
 def test_late_search_replies_cannot_replace_the_current_form(
     visual_page: tuple[Page, Transport],
 ) -> None:

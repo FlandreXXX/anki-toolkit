@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import time
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
@@ -52,7 +52,7 @@ class Running:
         try:
             p = psutil.Process(self.pid)
             if (
-                p.create_time() == self.created
+                _started(p) == self.created
                 and Path(p.exe()) == Path(self.executable)
                 and p.environ().get("ANKI_TOOLKIT_ENGINE") == self.token
                 and self.token
@@ -69,11 +69,12 @@ class Running:
         )
 
     def needs_restart(self, config: AudioConfig) -> bool:
+        selected = runtime.discover(config.executable)
         return (config.port, config.device, config.threads) != (
             self.port,
             self.device,
             self.threads,
-        ) or bool(config.executable and config.executable != self.executable)
+        ) or (selected is None or Path(selected).resolve() != Path(self.executable))
 
     def stop(self) -> None:
         if p := self.process():
@@ -90,10 +91,40 @@ def state() -> Path:
     return runtime.root() / "process.json"
 
 
-def read() -> Running | None:
-    if state().exists():
-        return Running(**json.loads(state().read_text("utf8")))
+def _started(p: psutil.Process) -> float:
+    # На Linux create_time() зависит от btime и меняется при коррекции часов.
+    if psutil.LINUX:
+        return p.create_time(monotonic=True)  # type: ignore[call-arg]
+    return p.create_time()
+
+
+def _pending(token: str) -> psutil.Process | None:
+    for p in psutil.process_iter():
+        try:
+            if p.environ().get("ANKI_TOOLKIT_ENGINE") == token:
+                return p
+        except psutil.Error:
+            continue
     return None
+
+
+def read() -> Running | None:
+    if not state().exists():
+        return None
+    run = Running(**json.loads(state().read_text("utf8")))
+    if run.pid:
+        return run
+    p = _pending(run.token)
+    if p is None:
+        state().unlink(missing_ok=True)
+        return None
+    try:
+        run = replace(run, pid=p.pid, created=_started(p))
+    except psutil.NoSuchProcess:
+        state().unlink(missing_ok=True)
+        return None
+    runtime.save(state(), asdict(run))
+    return run
 
 
 def probe(endpoint: str, timeout: float) -> dict[str, Any]:
@@ -198,34 +229,29 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
     ]
     notify(Progress("Ожидание API. При первом запуске движок скачивает BERT и модели"))
     env = {k: v for k, v in os.environ.items() if not k.startswith("VV_")}
-    with (runtime.root() / "engine.log").open("wb") as log:
-        proc = subprocess.Popen(
-            args,
-            cwd=exe.parent,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            env=env | {"ANKI_TOOLKIT_ENGINE": token},
-            creationflags=runtime.FLAGS,
-            start_new_session=os.name != "nt",
-        )
+    run = Running(0, 0.0, token, str(exe), config.port, config.device, config.threads)
+    runtime.save(state(), asdict(run))
+    proc = None
     try:
-        run = Running(
-            proc.pid,
-            psutil.Process(proc.pid).create_time(),
-            token,
-            str(exe),
-            config.port,
-            config.device,
-            config.threads,
-        )
+        with (runtime.root() / "engine.log").open("wb") as log:
+            proc = subprocess.Popen(
+                args,
+                cwd=exe.parent,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=env | {"ANKI_TOOLKIT_ENGINE": token},
+                creationflags=runtime.FLAGS,
+                start_new_session=os.name != "nt",
+            )
+        run = replace(run, pid=proc.pid, created=_started(psutil.Process(proc.pid)))
         runtime.save(state(), asdict(run))
         result = wait(run, config.timeout)
         if result["version"] != info["version"]:
             raise AudioError("incompatible", "Версия API отличается от манифеста")
         return result
     except BaseException:
-        if proc.poll() is None:
+        if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait(10)
         state().unlink(missing_ok=True)
@@ -267,7 +293,20 @@ def _execute(config: AudioConfig, action: str, value: str, notify: Notify) -> di
 
 
 def installation(action: str, notify: Notify) -> dict[str, Any]:
-    if action != "install" and not runtime.active():
+    if action == "install":
+        return runtime.install(notify)
+    folder = runtime.active()
+    if folder is None:
+        marker = runtime.root() / "current"
+        if action == "remove" and marker.is_file():
+            marker.unlink()
+            previous = runtime.root() / "previous"
+            if previous.is_file():
+                pending = runtime.active("previous")
+                if pending:
+                    runtime.remove(pending)
+                previous.unlink()
+            return {"removed": True}
         raise AudioError("missing", "Нет управляемой установки")
     if action != "remove":
         return runtime.install(notify)
@@ -277,6 +316,20 @@ def installation(action: str, notify: Notify) -> dict[str, Any]:
         runtime.remove(folder)
         (runtime.root() / "current").unlink()
     return {"removed": True}
+
+
+def finalize(run: Running, result: dict[str, Any]) -> None:
+    if not (runtime.root() / "previous").exists():
+        return
+    folder = runtime.active()
+    if folder is None or Path(run.executable) != (folder / runtime.RUN).resolve():
+        return
+    manifest = runtime.inspect(folder / runtime.RUN)
+    if result.get("version") != manifest["version"]:
+        run.stop()
+        runtime.finish_update(rollback=True)
+        raise AudioError("incompatible", "Версия API отличается от манифеста")
+    runtime.finish_update(rollback=False)
 
 
 def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
@@ -294,6 +347,8 @@ def managed(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
         return installation(action, notify)
     if run and process:
         result = ready(run, process, min(config.timeout, 5))
+        if action == "start":
+            finalize(run, result)
         result["restart_required"] = run.needs_restart(config)
         return result
     if action == "start":
@@ -317,7 +372,7 @@ def execute(
     try:
         folder = runtime.root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if action in ("status", "discover", "hub"):
+        if config.endpoint or action in ("status", "discover", "hub"):
             return _execute(config, action, value, notify)
         with closing(sqlite3.connect(folder / "control.sqlite", timeout=2)) as db:
             db.execute("BEGIN IMMEDIATE")

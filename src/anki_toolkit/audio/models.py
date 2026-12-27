@@ -1,5 +1,6 @@
 """Каталог AivisHub и штатное хранилище движка."""
 
+import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -99,12 +100,30 @@ def installed(endpoint: str) -> dict[str, Model]:
     return {identifier(uid): model(item, uid) for uid, item in data.items()}
 
 
-def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, Any] | None:
-    info = None
+def manifest(path: Path) -> dict[str, str]:
+    """UUID и версия из заголовка safetensors-файла AIVMX."""
+    try:
+        with path.open("rb") as stream:
+            size = int.from_bytes(stream.read(8), "little")
+            if not 0 < size <= 100 * 1024**2:
+                raise ValueError
+            header = json.loads(stream.read(size).decode("utf8"))
+        data = json.loads(header["__metadata__"]["aivm_manifest"])
+        uid = identifier(data["uuid"])
+        version = data["version"]
+        if not isinstance(version, str) or not version:
+            raise ValueError
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        raise AudioError("model", "Не удалось прочитать манифест AIVMX") from exc
+    return {"uuid": uid, "version": version}
+
+
+def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, str]:
+    listed = None
     if source.startswith("https://") or not source.lower().endswith(".aivmx"):
         if source.startswith(HUB) or not source.startswith("https://"):
-            info = catalog(source)
-            url = API + info["uuid"] + "/download?model_type=AIVMX"
+            listed = catalog(source)
+            url = API + listed["uuid"] + "/download?model_type=AIVMX"
         else:
             url = source
         with TemporaryDirectory() as temp:
@@ -113,25 +132,29 @@ def transfer(endpoint: str, source: str, notify: Notify) -> dict[str, Any] | Non
                 url,
                 path,
                 notify,
-                digest=info["checksum"] if info else None,
-                size=info["file_size"] if info else None,
+                digest=listed["checksum"] if listed else None,
+                size=listed["file_size"] if listed else None,
             )
+            info = manifest(path)
+            if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
+                raise AudioError("model", "Манифест модели не совпадает с AivisHub")
             upload(endpoint, path, notify)
     else:
-        upload(endpoint, Path(source), notify)
-    return info
+        path = Path(source)
+        info = manifest(path)
+        upload(endpoint, path, notify)
+    return info | {"source": listed["source"] if listed else source.split("?")[0]}
 
 
 def install(endpoint: str, source: str, notify: Notify) -> dict[str, Any]:
     before = installed(endpoint)
     info = transfer(endpoint, source, notify)
     after = installed(endpoint)
-    if not after:
-        raise AudioError("model", "Движок не подтвердил установку")
-    if info and (info["uuid"] not in after or after[info["uuid"]].version != info["version"]):
-        raise AudioError("model", "Движок не подтвердил версию модели AivisHub")
+    installed_model = after.get(info["uuid"])
+    if installed_model is None or installed_model.version != info["version"]:
+        raise AudioError("model", "Движок не подтвердил установку модели")
     return {
-        "source": info["source"] if info else source.split("?")[0],
+        "source": info["source"],
         "changed": [asdict(v) for k, v in after.items() if before.get(k) != v],
         "installed": list(after),
     }
