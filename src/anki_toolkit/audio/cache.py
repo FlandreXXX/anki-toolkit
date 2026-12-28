@@ -5,8 +5,8 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16,10 +16,12 @@ if TYPE_CHECKING:
 import psutil
 
 from . import runtime
-from .transport import AudioError
+from .transport import AudioError, canonical_endpoint
 
 _INDEX = "index.sqlite"
 _DELETE_CLIP = "DELETE FROM clips WHERE key=?"
+_GENERATION = "generation"
+_STALE = "stale"
 
 
 def digest(*values: object) -> str:
@@ -31,11 +33,11 @@ def directory() -> Path:
 
 
 @contextmanager
-def transaction() -> Iterator[sqlite3.Connection]:
+def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
     try:
         folder = directory()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with closing(sqlite3.connect(folder / _INDEX)) as db, db:
+        with closing(sqlite3.connect(folder / _INDEX, timeout=max(0.0, timeout))) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS bindings(
@@ -47,21 +49,89 @@ def transaction() -> Iterator[sqlite3.Connection]:
                 checksum TEXT, used INTEGER, report TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS pins(
                 owner TEXT, pid INTEGER, started REAL, key TEXT, PRIMARY KEY(owner,key))""")
+            db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
             yield db
     except (sqlite3.Error, OSError) as exc:
         raise AudioError("cache", f"Ошибка аудиокэша: {exc}") from exc
 
 
+def _mark_stale() -> None:
+    with suppress(OSError):
+        (directory() / _STALE).touch(exist_ok=True)
+
+
+def stale() -> bool:
+    return (directory() / _STALE).exists()
+
+
+def _optional(action: Callable[[], None]) -> None:
+    try:
+        action()
+    except AudioError as exc:
+        if exc.kind != "cache":
+            raise
+        _mark_stale()
+
+
+def _meta_get(db: sqlite3.Connection, key: str) -> str | None:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def _meta_set(db: sqlite3.Connection, key: str, value: str) -> None:
+    db.execute(
+        "INSERT INTO meta(key,value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+
+
+def _generation(db: sqlite3.Connection) -> int:
+    try:
+        return int(_meta_get(db, _GENERATION) or 0)
+    except ValueError:
+        return 0
+
+
+def _bump_generation(db: sqlite3.Connection) -> None:
+    _meta_set(db, _GENERATION, str(_generation(db) + 1))
+
+
+def generation(db: sqlite3.Connection | None = None) -> int:
+    if db is not None:
+        return _generation(db)
+    if not (directory() / _INDEX).exists():
+        return 0
+    with transaction() as db:
+        return _generation(db)
+
+
 def invalidate(endpoint: str, model: str) -> None:
-    if (directory() / _INDEX).exists():
+    endpoint = canonical_endpoint(endpoint)
+
+    def apply() -> None:
         with transaction() as db:
             db.execute("DELETE FROM bindings WHERE endpoint=? AND model=?", (endpoint, model))
+            _bump_generation(db)
+
+    _optional(apply)
 
 
-def observe_engine(endpoint: str, version: str) -> None:
-    if (directory() / _INDEX).exists():
-        with transaction() as db:
-            db.execute("DELETE FROM bindings WHERE endpoint=? AND engine<>?", (endpoint, version))
+def observe_engine(endpoint: str, version: str, *, timeout: float = 5.0) -> None:
+    endpoint = canonical_endpoint(endpoint)
+
+    def apply() -> None:
+        with transaction(timeout) as db:
+            key = f"engine:{endpoint}"
+            previous = _meta_get(db, key)
+            deleted = db.execute(
+                "DELETE FROM bindings WHERE endpoint=? AND engine<>?", (endpoint, version)
+            ).rowcount
+            if (previous is not None and previous != version) or deleted:
+                _bump_generation(db)
+            _meta_set(db, key, version)
+
+    _optional(apply)
 
 
 def _voices(catalog: dict[str, "Model"]) -> dict[int, list[tuple[str, str, str]]]:
@@ -81,18 +151,63 @@ def _voices(catalog: dict[str, "Model"]) -> dict[int, list[tuple[str, str, str]]
 
 
 def observe_models(endpoint: str, catalog: dict[str, "Model"], *, complete: bool) -> None:
-    if not (directory() / _INDEX).exists():
-        return
+    endpoint = canonical_endpoint(endpoint)
     voices = _voices(catalog)
-    with transaction() as db:
-        rows = db.execute(
-            "SELECT DISTINCT model,version,speaker,style FROM bindings WHERE endpoint=?",
-            (endpoint,),
+    marks = {
+        uid: digest(
+            model.version,
+            sorted(
+                (speaker["uuid"], style["id"])
+                for speaker in model.speakers
+                for style in speaker["styles"]
+                if isinstance(style, dict)
+                and style.get("type") == "talk"
+                and type(style.get("id")) is int
+            ),
         )
-        for uid, version, speaker, style in rows.fetchall():
-            current = voices.get(style, [])
-            if (complete or uid in catalog or current) and current != [(uid, version, speaker)]:
-                db.execute("DELETE FROM bindings WHERE endpoint=? AND style=?", (endpoint, style))
+        for uid, model in catalog.items()
+    }
+
+    def apply() -> None:
+        with transaction() as db:
+            key = f"models:{endpoint}"
+            raw = _meta_get(db, key)
+            try:
+                loaded = json.loads(raw) if raw is not None else {}
+            except ValueError:
+                loaded = {}
+            previous = (
+                {name: value for name, value in loaded.items() if isinstance(value, str)}
+                if isinstance(loaded, dict)
+                else {}
+            )
+            was_complete = _meta_get(db, f"{key}:complete") == "1"
+            if was_complete and complete:
+                changed = previous != marks
+            elif was_complete:
+                changed = any(previous.get(uid) != mark for uid, mark in marks.items())
+            else:
+                changed = any(
+                    uid in previous and previous[uid] != mark for uid, mark in marks.items()
+                )
+            deleted = 0
+            rows = db.execute(
+                "SELECT DISTINCT model,version,speaker,style FROM bindings WHERE endpoint=?",
+                (endpoint,),
+            )
+            for uid, version, speaker, style in rows.fetchall():
+                current = voices.get(style, [])
+                if (complete or uid in catalog or current) and current != [(uid, version, speaker)]:
+                    deleted += db.execute(
+                        "DELETE FROM bindings WHERE endpoint=? AND style=?", (endpoint, style)
+                    ).rowcount
+            if changed or deleted:
+                _bump_generation(db)
+            _meta_set(db, key, json.dumps(marks if complete else previous | marks, sort_keys=True))
+            if complete:
+                _meta_set(db, f"{key}:complete", "1")
+
+    _optional(apply)
 
 
 def _path(key: str, fmt: str) -> Path:
@@ -130,7 +245,7 @@ def lookup(db: sqlite3.Connection, key: str, owner: str) -> tuple[Path, dict[str
         path.unlink(missing_ok=True)
         db.execute(_DELETE_CLIP, (key,))
         return None
-    db.execute("UPDATE clips SET used=? WHERE key=?", (time.time_ns(), key))
+    db.execute("UPDATE clips SET used=? WHERE key IN (?,?)", (time.time_ns(), key, row["source"]))
     pin(db, owner, key)
     return path, report
 
@@ -173,7 +288,9 @@ def publish(
 
 def _alive(pid: int, started: float) -> bool:
     try:
-        return psutil.Process(pid).create_time() == started
+        process = psutil.Process(pid)
+        # На Linux create_time() зависит от btime и меняется при коррекции часов.
+        return psutil.LINUX or process.create_time() == started
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
@@ -199,19 +316,42 @@ def _prune(db: sqlite3.Connection, excess: int) -> int:
 
 
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
-    with transaction() as db:
-        totals = (
-            "SELECT count(*),coalesce(sum(size),0),count(*) FILTER(WHERE key=source) FROM clips"
-        )
-        count, size, raw = db.execute(totals).fetchone()
-        removed = 0
-        if clear or prune:
-            removed = _prune(db, size if clear else size - limit)
-            known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
-            for path in directory().iterdir():
-                if path.name not in known and re.fullmatch(
-                    r"[a-f0-9]{64}\.(part|wav|mp3)", path.name
-                ):
-                    path.unlink()
+    try:
+        with transaction() as db:
+            totals = (
+                "SELECT count(*),coalesce(sum(size),0),count(*) FILTER(WHERE key=source) FROM clips"
+            )
             count, size, raw = db.execute(totals).fetchone()
-        return {"entries": count, "bytes": size, "sources": raw, "limit": limit, "removed": removed}
+            removed = 0
+            if clear or prune:
+                removed = _prune(db, size if clear else size - limit)
+                known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
+                for path in directory().iterdir():
+                    if path.name not in known and re.fullmatch(
+                        r"[a-f0-9]{64}\.(part|wav|mp3)", path.name
+                    ):
+                        path.unlink()
+                count, size, raw = db.execute(totals).fetchone()
+            result = {
+                "entries": count,
+                "bytes": size,
+                "sources": raw,
+                "limit": limit,
+                "removed": removed,
+            }
+    except AudioError as exc:
+        cause = exc.__cause__
+        corrupt = isinstance(cause, sqlite3.DatabaseError) and not isinstance(
+            cause, sqlite3.OperationalError
+        )
+        if not clear or exc.kind != "cache" or not corrupt:
+            raise
+        folder = directory()
+        (folder / _INDEX).unlink(missing_ok=True)
+        for path in folder.iterdir():
+            if path.name == _STALE or re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
+                path.unlink(missing_ok=True)
+        result = {"entries": 0, "bytes": 0, "sources": 0, "limit": limit, "removed": 0}
+    if clear:
+        (directory() / _STALE).unlink(missing_ok=True)
+    return result

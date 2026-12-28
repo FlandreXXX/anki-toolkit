@@ -12,7 +12,17 @@ from typing import Any
 from uuid import UUID
 
 from . import cache
-from .transport import CHUNK, MODEL_LIMIT, AudioError, Notify, Progress, download, request, upload
+from .transport import (
+    CHUNK,
+    MODEL_LIMIT,
+    AudioError,
+    Notify,
+    Progress,
+    canonical_endpoint,
+    download,
+    request,
+    upload,
+)
 
 HUB = "https://hub.aivis-project.com/aivm-models/"
 API = "https://api.aivis-project.com/v1/aivm-models/"
@@ -227,6 +237,7 @@ def model(data: dict[str, Any], uid: str) -> Model:
 
 
 def installed(endpoint: str) -> dict[str, Model]:
+    endpoint = canonical_endpoint(endpoint)
     data = request(endpoint + "/aivm_models", timeout=MODEL_INFO_TIMEOUT, operation="list")
     if not isinstance(data, dict):
         raise AudioError("incompatible", "Ожидался каталог AIVMX")
@@ -345,6 +356,7 @@ def install_prepared(
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
+    endpoint = canonical_endpoint(endpoint)
     if check_engine is not None:
         check_engine()
     before = installed(endpoint)
@@ -388,6 +400,7 @@ def manage(
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
+    endpoint = canonical_endpoint(endpoint)
     if action == "list":
         return {"models": [asdict(m) for m in installed(endpoint).values()]}
     if action == "add":

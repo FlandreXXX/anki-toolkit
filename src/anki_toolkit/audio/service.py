@@ -16,15 +16,25 @@ from dataclasses import asdict, dataclass, field, replace
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import psutil
 
-from anki_toolkit.core.config import AudioConfig, canonical_ip_address
+from anki_toolkit.core.config import AudioConfig
 
 from . import cache, models, runtime
-from .transport import CHUNK, MODEL_LIMIT, UNREACHABLE, AudioError, Notify, Progress, request
+from .transport import (
+    CHUNK,
+    MODEL_LIMIT,
+    UNREACHABLE,
+    AudioError,
+    Notify,
+    Progress,
+    canonical_endpoint,
+    request,
+)
+from .transport import endpoint_peer as _endpoint_peer
+from .transport import pinned_endpoint as _pinned_endpoint
 
 LOCK_TIMEOUT = 2.0
 PENDING_GRACE = 5.0
@@ -41,7 +51,6 @@ STOP_GRACE = 10.0
 KILL_GRACE = 5.0
 JOURNAL_TIMEOUT = 2.0
 FILE_CONFIRM_TIMEOUT = 60.0
-CONNECT_PROBE_TIMEOUT = 0.5
 GPU_LOG_CHUNK = 64 * 1024
 GPU_MARKER = b"Using GPU ("
 CPU_MARKER = b"Using CPU for inference"
@@ -914,6 +923,7 @@ def _check_deadline(deadline: float) -> None:
 def probe(endpoint: str, timeout: float, *, deadline: float | None = None) -> dict[str, Any]:
     overall = deadline if deadline is not None else time.monotonic() + timeout
     attempt = min(overall, time.monotonic() + timeout)
+    endpoint = canonical_endpoint(endpoint)
 
     def remaining() -> float:
         _check_deadline(attempt)
@@ -935,7 +945,8 @@ def probe(endpoint: str, timeout: float, *, deadline: float | None = None) -> di
         or any(type(devices.get(k)) is not bool for k in ("cuda", "dml"))
     ):
         raise AudioError("incompatible", "API не соответствует AivisSpeech Engine")
-    cache.observe_engine(endpoint, version)
+    cache.observe_engine(endpoint, version, timeout=remaining())
+    _check_deadline(attempt)
     return {"version": version, "devices": devices, "endpoint": endpoint}
 
 
@@ -1255,80 +1266,6 @@ def _managed_status(config: AudioConfig) -> dict[str, Any]:
     return _idle(config, run)
 
 
-def _connect_probe(family: int, socktype: int, proto: int, sockaddr: Any) -> bool:
-    try:
-        with socket.socket(family, socktype, proto) as sock:
-            sock.settimeout(CONNECT_PROBE_TIMEOUT)
-            sock.connect(sockaddr)
-    except OSError:
-        return False
-    return True
-
-
-def _normalize_peer_ip(family: int, ip: str) -> str:
-    if family != socket.AF_INET6:
-        return ip
-    try:
-        return str(canonical_ip_address(ip))
-    except ValueError:
-        return ip
-
-
-def _fallback_peer(addresses: list[tuple[int, int, int, str, Any]], port: int) -> tuple[str, int]:
-    for _, _, _, ip, _ in addresses:
-        if ip == LOOPBACK_HOST:
-            return ip, port
-    return (addresses[0][3], port) if addresses else (LOOPBACK_HOST, port)
-
-
-def _localhost_peer(port: int) -> tuple[str, int]:
-    """Фактический адрес, к которому подключится localhost в порядке getaddrinfo."""
-    try:
-        infos = socket.getaddrinfo("localhost", port, 0, socket.SOCK_STREAM)
-    except OSError:
-        return LOOPBACK_HOST, port
-    addresses: list[tuple[int, int, int, str, Any]] = []
-    for family, socktype, proto, _, sockaddr in infos:
-        if family not in (socket.AF_INET, socket.AF_INET6) or not sockaddr:
-            continue
-        ip = _normalize_peer_ip(family, str(sockaddr[0]))
-        addresses.append((family, socktype, proto, ip, sockaddr))
-    for family, socktype, proto, ip, sockaddr in addresses:
-        if _connect_probe(family, socktype, proto, sockaddr):
-            return ip, port
-    return _fallback_peer(addresses, port)
-
-
-def _endpoint_peer(endpoint: str) -> tuple[str, int] | None:
-    """Адрес и порт локального HTTP API; None для внешних и HTTPS-адресов."""
-    try:
-        parsed = urlsplit(endpoint)
-        host = parsed.hostname
-        if parsed.scheme.lower() != HTTP_SCHEME or not host:
-            return None
-        port = parsed.port or 80
-    except ValueError:
-        return None
-    if host.lower() == "localhost":
-        return _localhost_peer(port)
-    try:
-        address = canonical_ip_address(host)
-    except ValueError:
-        return None
-    if not address.is_loopback:
-        return None
-    return str(address), port
-
-
-def _pinned_endpoint(endpoint: str, peer: tuple[str, int] | None) -> str:
-    if peer is None:
-        return endpoint
-    host, port = peer
-    if ":" in host:
-        host = f"[{host}]"
-    return f"{HTTP_SCHEME}://{host}:{port}"
-
-
 def _target_is_own(peer: tuple[str, int] | None, run: Running | None) -> bool:
     if peer is None or run is None:
         return False
@@ -1392,6 +1329,7 @@ def _run_voice(
     endpoint: str,
     prepared: models.Prepared | None = None,
 ) -> dict[str, Any]:
+    endpoint = canonical_endpoint(endpoint)
     if action == "add":
         return models.manage(
             endpoint,

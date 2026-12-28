@@ -15,7 +15,7 @@ from anki_toolkit.core.speech import Profile
 
 from . import cache, dsp, service, speech
 from .cache import digest
-from .transport import AudioError
+from .transport import AudioError, canonical_endpoint
 
 _SYNTHESIS = threading.Lock()
 
@@ -137,6 +137,8 @@ class _Job:
     ) -> Recording | tuple[dict[str, Any], bytes] | None:
         if self.request.force:
             return None
+        if cache.stale():
+            raise AudioError("cache", "Аудиокэш требует очистки после сбоя инвалидации")
         with cache.transaction() as db:
             row = db.execute("SELECT * FROM bindings WHERE request=?", (self.key,)).fetchone()
         if not row or (self.profile.model and self.profile.model != row["model"]):
@@ -167,6 +169,7 @@ class _Job:
             state = service.execute(config.audio, "start")
             if state.get("restart_required") or state["state"] != "ready":
                 raise AudioError("engine", "Проверьте состояние и настройки локального движка")
+        generation = cache.generation()
         plan = speech.prepare(config, pronunciation, self.profile)
         self.times["prepare"] = perf_counter() - start
         start = perf_counter()
@@ -175,7 +178,7 @@ class _Job:
         voice = plan.voice
         identity: dict[str, Any] = {
             "request": self.key,
-            "endpoint": plan.endpoint,
+            "endpoint": canonical_endpoint(plan.endpoint),
             "engine": plan.version,
             "model": voice["model"],
             "version": voice["version"],
@@ -188,13 +191,14 @@ class _Job:
         source = digest(identity | {"stamp": ""}, hashlib.sha256(data).hexdigest())
         identity["source"] = source
         with cache.transaction() as db:
-            cache.publish(db, source, source, "wav", data, {}, owner)
-            db.execute(
-                """INSERT OR REPLACE INTO bindings VALUES
-                (:request,:endpoint,:engine,:model,:version,:speaker,:style,:stamp,:pronunciation,
-                 :source,:query)""",
-                identity,
-            )
+            if cache.generation(db) == generation:
+                cache.publish(db, source, source, "wav", data, {}, owner)
+                db.execute(
+                    """INSERT OR REPLACE INTO bindings VALUES
+                    (:request,:endpoint,:engine,:model,:version,:speaker,:style,:stamp,
+                     :pronunciation,:source,:query)""",
+                    identity,
+                )
         return identity, data
 
     def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
@@ -231,9 +235,9 @@ class Operation:
 
     @property
     def state(self) -> str:
-        if self._future.cancelled():
-            return "cancelled"
         if self._future.done():
+            if self._future.cancelled():
+                return "cancelled"
             return "error" if self._future.exception() else "success"
         return self._job.state
 
@@ -362,8 +366,12 @@ class GenerationQueue(AbstractContextManager):
             self._condition.notify()
         self._reader.shutdown()
         self._worker.join()
-        with cache.transaction() as db:
-            db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+        try:
+            with cache.transaction() as db:
+                db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+        except AudioError as exc:
+            if exc.kind != "cache":
+                raise
 
     def __exit__(self, *args: object) -> None:
         self.close()

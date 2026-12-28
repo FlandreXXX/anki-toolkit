@@ -61,12 +61,13 @@ def options(command: argparse.ArgumentParser, name: str) -> None:
             command.add_argument("--endpoint")
             command.add_argument("--timeout", type=int)
     if name in ("generate", "process", "measure", "get"):
-        command.add_argument(
-            "--bins",
-            type=int,
-            default=DEFAULT_BINS,
-            help=f"число интервалов огибающей, 0–{MAX_BINS}",
-        )
+        if name != "get":
+            command.add_argument(
+                "--bins",
+                type=int,
+                default=DEFAULT_BINS,
+                help=f"число интервалов огибающей, 0–{MAX_BINS}",
+            )
         command.add_argument("--ffmpeg", default="ffmpeg")
         command.add_argument("--ffprobe", default="ffprobe")
     if name in ("synthesize", "generate", "process"):
@@ -220,7 +221,12 @@ def _get(args: argparse.Namespace, config: Config, profile: Profile) -> dict[str
                 recording = op.result()
                 entry.update(asdict(recording), path=str(recording.path))
                 if args.output and entry is results[0]:
-                    _save(args.output, recording.path.read_bytes())
+                    try:
+                        _save(args.output, recording.path.read_bytes())
+                    except OSError as exc:
+                        raise AudioError(
+                            "file", f"Не удалось записать файл {args.output}: {exc}"
+                        ) from exc
                     entry["output"] = str(args.output)
             except AudioError as exc:
                 entry["error"] = {"kind": exc.kind, "message": str(exc)}

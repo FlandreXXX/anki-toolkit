@@ -5,11 +5,14 @@ import io
 import json
 import math
 import shutil
+import sqlite3
 import struct
+import time
 import wave
 from concurrent.futures import CancelledError
 from dataclasses import replace
 from threading import Event, Thread
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,7 +20,7 @@ import pytest
 
 from anki_toolkit.audio import cache, speech
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
-from anki_toolkit.audio.generation import GenerationQueue, Request
+from anki_toolkit.audio.generation import GenerationQueue, Operation, Request
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config, default_config
@@ -1041,6 +1044,126 @@ def test_known_voice_changes(generation):
         assert queue.submit(request).result(5).origin == "generated"
 
 
+def test_cache_hit_updates_source_usage(generation):
+    config, _, processor = generation
+    request = Request("雨")
+    with GenerationQueue(config, processor=processor) as queue:
+        result = queue.submit(request).result(5)
+        with cache.transaction() as db:
+            db.execute("UPDATE clips SET used=0")
+        assert queue.submit(request).result(5).origin == "hit"
+        with cache.transaction() as db:
+            used = dict(db.execute("SELECT key,used FROM clips").fetchall())
+        assert used[result.key] > 0
+        assert used[result.source] > 0
+
+
+def test_cache_invalidation_uses_canonical_local_endpoint(generation):
+    config, _, processor = generation
+    port = urlsplit(config.audio.endpoint).port
+    assert port
+    local = replace(config, audio=replace(config.audio, endpoint=f"http://localhost:{port}"))
+    with GenerationQueue(local, processor=processor) as queue:
+        first = queue.submit(Request("雨")).result(5)
+        assert first.identity["endpoint"] == f"http://127.0.0.1:{port}"
+        cache.invalidate(f"http://127.0.0.1:{port}", UID)
+        assert queue.submit(Request("雨")).result(5).origin == "generated"
+
+
+def test_late_synthesis_does_not_publish_invalidated_binding(generation, monkeypatch):
+    config, _, processor = generation
+    entered, release = Event(), Event()
+    original = speech.synthesize
+
+    def blocked(plan):
+        entered.set()
+        assert release.wait(5)
+        return original(plan)
+
+    monkeypatch.setattr(speech, "synthesize", blocked)
+    try:
+        with GenerationQueue(config, processor=processor) as queue:
+            operation = queue.submit(Request("雨"))
+            assert entered.wait(5)
+            cache.observe_engine(config.audio.endpoint, "2.0.0")
+            release.set()
+            assert operation.result(5).origin == "generated"
+            with cache.transaction() as db:
+                assert db.execute("SELECT count(*) FROM bindings").fetchone()[0] == 0
+    finally:
+        release.set()
+
+
+def test_operation_state_checks_done_before_cancel():
+    class RacingFuture:
+        def __init__(self):
+            self.cancelled_called = False
+
+        def cancelled(self):
+            self.cancelled_called = True
+            return False
+
+        def done(self):
+            return self.cancelled_called
+
+        def exception(self):
+            raise CancelledError
+
+    operation = Operation(SimpleNamespace(id="job", state="running"))  # type: ignore[arg-type]
+    operation._future = RacingFuture()  # type: ignore[assignment]
+    assert operation.state == "running"
+
+
+def test_pin_liveness_ignores_clock_correction_on_linux(monkeypatch):
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            raise AssertionError("create_time не нужен на Linux")
+
+    monkeypatch.setattr(cache.psutil, "LINUX", True)
+    monkeypatch.setattr(cache.psutil, "Process", Process)
+    assert cache._alive(123, 1.0)
+
+
+def test_corrupt_cache_does_not_block_direct_operations(generation):
+    config, _, processor = generation
+    cache.directory().mkdir(parents=True, exist_ok=True)
+    (cache.directory() / "index.sqlite").write_bytes(b"damaged")
+    assert speech.service.status(config.audio)["state"] == "external"
+    assert speech.models.installed(config.audio.endpoint)
+    plan = speech.prepare(
+        config, speech.analyze(config, "あめ{雨}", accent=1), config.audio.profile("word")
+    )
+    assert speech.synthesize(plan)
+    with (
+        pytest.raises(AudioError) as captured,
+        GenerationQueue(config, processor=processor) as queue,
+    ):
+        queue.submit(Request("雨")).result(5)
+    assert captured.value.kind == "cache"
+    assert cache.maintain(0, clear=True)["entries"] == 0
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(Request("雨")).result(5).origin == "generated"
+
+
+def test_probe_honors_timeout_while_cache_is_locked(engine):
+    opts, _ = engine
+    cache.directory().mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(cache.directory() / "index.sqlite")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        with pytest.raises(AudioError) as captured:
+            speech.service.probe(opts[1], 0.2)
+        assert captured.value.kind == "unavailable"
+        assert time.monotonic() - started < 1.5
+    finally:
+        db.rollback()
+        db.close()
+
+
 @tools
 def test_cached_cli(engine, capsys, tmp_path):
     opts, requests = engine
@@ -1050,7 +1173,7 @@ def test_cached_cli(engine, capsys, tmp_path):
     assert json.loads(capsys.readouterr().out)["origin"] == "generated"
     assert out.read_bytes()
     requests.clear()
-    assert main([*args, "--ffmpeg", "absent", "--bins", "1"]) == 0
+    assert main([*args, "--ffmpeg", "absent"]) == 0
     assert json.loads(capsys.readouterr().out)["origin"] == "hit"
     assert main([*args, "--settings", '{"format":"wav"}']) == 0
     assert json.loads(capsys.readouterr().out)["origin"] == "source"
@@ -1063,6 +1186,31 @@ def test_cached_cli(engine, capsys, tmp_path):
     ]
     assert main(["audio", "cache", "--clear", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["removed"] == 3
+
+
+@tools
+def test_cached_cli_copy_conflict_keeps_other_results(engine, capsys, tmp_path, monkeypatch):
+    import anki_toolkit.cli.speech as cli_speech
+
+    opts, _ = engine
+    out = tmp_path / "copy.mp3"
+    original = cli_speech._save
+
+    def conflicted(path, data):
+        if path == out:
+            path.write_bytes(b"other")
+        return original(path, data)
+
+    monkeypatch.setattr(cli_speech, "_save", conflicted)
+    result = main(
+        ["audio", "get", "雨", "--style-id", "13", *opts, "--background", "雪", "-o", str(out)]
+    )
+    assert result == 4
+    document = json.loads(capsys.readouterr().out)
+    assert document["failed"] == 1
+    assert [item["state"] for item in document["results"]] == ["error", "success"]
+    assert document["results"][0]["error"]["kind"] == "file"
+    assert out.read_bytes() == b"other"
 
 
 def test_cache_hit_during_generation_and_shutdown(generation, monkeypatch):
