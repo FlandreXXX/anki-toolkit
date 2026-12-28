@@ -58,7 +58,10 @@ def options(command: argparse.ArgumentParser, name: str) -> None:
 
 
 def _save(path: Path, data: bytes) -> None:
-    target = local_path(path)
+    try:
+        target = local_path(path)
+    except argparse.ArgumentTypeError as exc:
+        raise AudioError("output", str(exc)) from exc
     # Готовая запись появляется целиком, даже если другой процесс успел занять имя.
     with NamedTemporaryFile(dir=target.parent, delete_on_close=False) as stream:
         stream.write(data)

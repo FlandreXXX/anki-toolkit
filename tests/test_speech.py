@@ -1,5 +1,6 @@
 """Контракт озвучивания без скачивания моделей и без Anki."""
 
+import argparse
 import io
 import json
 import math
@@ -17,7 +18,7 @@ from anki_toolkit.audio.dsp import Processor, pcm
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config, default_config
-from anki_toolkit.core.errors import ConfigError
+from anki_toolkit.core.errors import ConfigError, ConfigUnknownKeyError, ConfigValueError
 from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryService
 
@@ -39,6 +40,27 @@ def tone(amplitude=9000):
             )
         )
     return data.getvalue()
+
+
+def tone_at(rate, channels, frames, amplitude=9000):
+    data = io.BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setparams((channels, 2, rate, 0, "NONE", ""))
+        values = [
+            struct.pack("<h", int(amplitude * math.sin(2 * math.pi * i / 49)))
+            for i in range(frames)
+        ]
+        stream.writeframes(b"".join(value * channels for value in values))
+    return data.getvalue()
+
+
+def riff_wav(channels, data, junk=None):
+    fmt = struct.pack("<HHIIHH", 1, channels, 44100, 44100 * channels * 2, channels * 2, 16)
+    body = b"fmt " + struct.pack("<I", len(fmt)) + fmt
+    if junk is not None:
+        body += b"JUNK" + struct.pack("<I", 1000) + junk
+    body += b"data" + struct.pack("<I", len(data)) + data
+    return b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body
 
 
 @pytest.mark.parametrize(
@@ -73,6 +95,37 @@ def test_bad_profiles(bad):
         Config.from_mapping({"audio": {"profiles": {"test": bad}}})
 
 
+@pytest.mark.parametrize(
+    ("profile", "parameter"),
+    [
+        ({"bogus": 1}, "audio.profiles.voice.bogus"),
+        ({"compressor": {"bogus": 1}}, "audio.profiles.voice.compressor.bogus"),
+        ({"eq": [{"hz": 650, "db": 0, "q": 1, "bogus": 1}]}, "audio.profiles.voice.eq[0].bogus"),
+    ],
+)
+def test_profile_unknown_key_is_typed(profile, parameter):
+    with pytest.raises(ConfigUnknownKeyError) as captured:
+        Config.from_mapping({"audio": {"profiles": {"voice": profile}}})
+    assert captured.value.kind == "unknown_key"
+    assert captured.value.parameter == parameter
+
+
+def test_invalid_profile_value_keeps_parameter():
+    with pytest.raises(ConfigValueError) as captured:
+        Config.from_mapping({"audio": {"profiles": {"voice": {"speed": 0}}}})
+    assert captured.value.kind == "invalid_value"
+    assert captured.value.parameter == "audio.profiles"
+
+
+@pytest.mark.parametrize("key", ("word_profile", "sentence_profile"))
+@pytest.mark.parametrize("value", ("missing", 123))
+def test_invalid_profile_reference_names_parameter(key, value):
+    with pytest.raises(ConfigValueError) as captured:
+        Config.from_mapping({"audio": {"profiles": {"voice": {}}, key: value}})
+    assert captured.value.kind == "invalid_value"
+    assert captured.value.parameter == f"audio.{key}"
+
+
 def test_profiles(tmp_path, capsys):
     path = tmp_path / "voice.json"
     values = {
@@ -92,6 +145,7 @@ def test_profiles(tmp_path, capsys):
     assert profile.compressor
     assert profile.compressor.ratio == 3
     assert config.audio.profile("sentence").tempo == 0.9
+    assert Config.from_mapping({"audio": {"word_profile": None}}).audio.profile("word") == Profile()
     changed = profile.updated({"compressor": {"attack_ms": 22}}).compressor
     assert changed
     assert changed.ratio == 3
@@ -159,6 +213,54 @@ def test_no_guess():
     ):
         with pytest.raises(AudioError):
             speech.analyze(config, value, **options)
+
+
+def test_analyze_wraps_input_errors():
+    config = default_config()
+    options: dict[str, Any]
+    for value, options in (
+        ("{語", {}),
+        ("あめ{雨}", {"accent": 3}),
+        ("あめ{雨}", {"accent": -1}),
+    ):
+        with pytest.raises(AudioError) as captured:
+            speech.analyze(config, value, **options)
+        assert captured.value.kind == "input"
+
+
+def test_reading_aliases_and_iteration_marks():
+    config = default_config()
+    assert speech.analyze(config, "つづく{続く}").reading == "ツヅク"
+    assert speech.analyze(config, "つづく{続く}", accent=2).notation == "ツヅ'ク"
+    assert speech.analyze(config, "はなぢ{鼻血}").reading == "ハナヂ"
+    assert speech.analyze(config, "を{乎}").reading == "ヲ"
+    assert speech.analyze(config, "ゐ{井}").reading == "ヰ"
+    assert speech.analyze(config, "かゝ{書}", accent=2).reading == "カカ"
+    assert speech.analyze(config, "かゝ{書}", accent=2).notation == "カカ'"
+    assert speech.analyze(config, "さゞ{笹}", accent=2).reading == "サザ"
+    assert speech.analyze(config, "さゞ{笹}", accent=2).notation == "サザ'"
+
+
+def test_prepare_accepts_canonical_engine_moras(monkeypatch):
+    config = default_config()
+    monkeypatch.setattr(
+        speech.service,
+        "status",
+        lambda audio: {"state": "ready", "endpoint": "http://127.0.0.1:10101", "version": "1.3.1"},
+    )
+    monkeypatch.setattr(speech, "_voice", lambda endpoint, profile: {"model": "test"})
+    monkeypatch.setattr(
+        speech,
+        "request",
+        lambda url, method, **kwargs: {
+            "accent_phrases": [
+                {"moras": [{"text": "ツ"}, {"text": "ズ"}, {"text": "ク"}], "accent": 1}
+            ]
+        },
+    )
+    plan = speech.prepare(config, speech.analyze(config, "つづく{続く}"), Profile(style_id=1))
+    assert plan.pronunciation.reading == "ツヅク"
+    assert plan.query["accent_phrases"][0]["moras"][1]["text"] == "ズ"
 
 
 @pytest.fixture
@@ -388,3 +490,56 @@ def test_output_conflict_keeps_previous_file(tmp_path):
         _save(path, b"new")
     assert path.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_output_revalidation_is_operation_error(engine, tmp_path, capsys, monkeypatch):
+    import anki_toolkit.cli.speech as cli_speech
+
+    opts, _ = engine
+    original = cli_speech.local_path
+    calls = 0
+
+    def flaky(value, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise argparse.ArgumentTypeError(
+                "Укажите прямой локальный путь без переходов вверх и ссылок."
+            )
+        return original(value, **kwargs)
+
+    monkeypatch.setattr(cli_speech, "local_path", flaky)
+    output = tmp_path / "voice.wav"
+    assert main(["audio", "synthesize", "雨", "--style-id", "13", "-o", str(output), *opts]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "output"
+    assert not output.exists()
+
+
+@tools
+def test_measure_uses_single_snapshot(tmp_path, monkeypatch):
+    first = tmp_path / "first.wav"
+    first.write_bytes(tone())
+    original = Processor._run
+    calls = 0
+
+    def swapping_run(tool, args, data=b""):
+        nonlocal calls
+        result = original(tool, args, data)
+        calls += 1
+        if calls == 1:
+            first.write_bytes(tone_at(48000, 2, 9600))
+        return result
+
+    monkeypatch.setattr(Processor, "_run", staticmethod(swapping_run))
+    track = Processor().measure(first, 4)
+    assert (track.format, track.rate, track.channels) == ("wav", 44100, 1)
+    assert track.seconds == pytest.approx(0.2, abs=0.001)
+    assert calls == 2
+
+
+def test_pcm_rejects_broken_chunks():
+    with pytest.raises(AudioError):
+        pcm(riff_wav(1, b"\x01\x02" * 10 + b"\x03"))
+    with pytest.raises(AudioError):
+        pcm(riff_wav(1, b"\x01\x02" * 20, junk=b""))

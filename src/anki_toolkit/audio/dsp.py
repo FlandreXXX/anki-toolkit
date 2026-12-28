@@ -17,6 +17,9 @@ from anki_toolkit.core.speech import Profile
 
 from .transport import AudioError
 
+# WAV PCM16 120 с при 96 кГц и двух каналах занимает меньше 47 МиБ.
+_MEASURE_LIMIT = 64 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class Track:
@@ -39,22 +42,38 @@ class Processing:
     attempts: int
 
 
+def _data_chunk_size(data: bytes) -> int | None:
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return None
+    offset = 12
+    while offset + 8 <= len(data):
+        name = data[offset : offset + 4]
+        size = int.from_bytes(data[offset + 4 : offset + 8], "little")
+        if name == b"data":
+            return size
+        offset += 8 + size + (size & 1)
+    return None
+
+
 def pcm(data: bytes) -> tuple[int, int, bytes]:
     try:
         with wave.open(io.BytesIO(data), "rb") as wav:
             rate, channels, count = wav.getframerate(), wav.getnchannels(), wav.getnframes()
+            declared = _data_chunk_size(data)
             if (
                 wav.getsampwidth() != 2
                 or channels not in (1, 2)
                 or not 8000 <= rate <= 96000
                 or count > rate * 120
+                or declared is None
+                or declared % (2 * channels)
             ):
                 raise ValueError
             samples = wav.readframes(count)
             if len(samples) != 2 * count * channels or not any(samples):
                 raise ValueError
             return rate, channels, samples
-    except (wave.Error, EOFError, ValueError) as exc:
+    except (wave.Error, EOFError, RuntimeError, ValueError) as exc:
         raise AudioError(
             "wav", "Нужен целый непустой WAV PCM16 до 120 с, 8–96 кГц, mono/stereo"
         ) from exc
@@ -151,39 +170,51 @@ class Processor:
         )
 
     def measure(self, path: Path, bins: int = 128) -> Track:
-        info, _ = self._run(
-            self.ffprobe,
-            [
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-format_whitelist",
-                "wav,mp3",
-                "-show_entries",
-                "stream=codec_name,sample_rate,channels",
-                "-select_streams",
-                "a:0",
-                "-of",
-                "json",
-                str(path.absolute()),
-            ],
-        )
-        streams = json.loads(info)["streams"]
-        if not streams or streams[0]["codec_name"] not in ("mp3", "pcm_s16le"):
-            raise AudioError("format", "Нужен MP3 или PCM16 WAV")
-        stream = streams[0]
-        fmt = "mp3" if stream["codec_name"] == "mp3" else "wav"
-        rate, channels = int(stream["sample_rate"]), stream["channels"]
-        if channels not in (1, 2) or not 8000 <= rate <= 96000:
-            raise AudioError("format", "Нужен mono/stereo, 8–96 кГц")
-        raw, log = self._decode(
-            ["-f", fmt, "-t", "121", "-i", str(path.absolute())],
-            "[0:a]asplit[out][final];" + _meter("final"),
-        )
-        if len(raw) > 120 * rate * channels * 4:
-            raise AudioError("duration", "Дорожка длиннее 120 с")
-        return _track(fmt, rate, channels, raw, _levels(log, "final"), bins)
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot = Path(folder) / f"track{path.suffix.lower()}"
+            total = 0
+            try:
+                with path.open("rb") as source, snapshot.open("wb") as target:
+                    while chunk := source.read(1024 * 1024):
+                        total += len(chunk)
+                        if total > _MEASURE_LIMIT:
+                            raise AudioError("duration", "Дорожка длиннее 120 с")
+                        target.write(chunk)
+            except OSError as exc:
+                raise AudioError("file", f"Не удалось прочитать файл: {path}") from exc
+            info, _ = self._run(
+                self.ffprobe,
+                [
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file",
+                    "-format_whitelist",
+                    "wav,mp3",
+                    "-show_entries",
+                    "stream=codec_name,sample_rate,channels",
+                    "-select_streams",
+                    "a:0",
+                    "-of",
+                    "json",
+                    str(snapshot),
+                ],
+            )
+            streams = json.loads(info)["streams"]
+            if not streams or streams[0]["codec_name"] not in ("mp3", "pcm_s16le"):
+                raise AudioError("format", "Нужен MP3 или PCM16 WAV")
+            stream = streams[0]
+            fmt = "mp3" if stream["codec_name"] == "mp3" else "wav"
+            rate, channels = int(stream["sample_rate"]), stream["channels"]
+            if channels not in (1, 2) or not 8000 <= rate <= 96000:
+                raise AudioError("format", "Нужен mono/stereo, 8–96 кГц")
+            raw, log = self._decode(
+                ["-f", fmt, "-t", "121", "-i", str(snapshot)],
+                "[0:a]asplit[out][final];" + _meter("final"),
+            )
+            if len(raw) > 120 * rate * channels * 4:
+                raise AudioError("duration", "Дорожка длиннее 120 с")
+            return _track(fmt, rate, channels, raw, _levels(log, "final"), bins)
 
     def process(self, data: bytes, p: Profile, bins: int = 128) -> tuple[bytes, Processing]:
         rate, channels, samples = pcm(data)

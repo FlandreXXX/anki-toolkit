@@ -11,7 +11,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -25,7 +25,7 @@ from anki_toolkit.core.errors import (
     ConfigValueError,
     Message,
 )
-from anki_toolkit.core.speech import Profile
+from anki_toolkit.core.speech import Band, Compressor, Profile
 
 SCHEMA_VERSION: int = 1
 FREQUENCY_RULES = "frequency.rules"
@@ -35,6 +35,9 @@ MAX_CONFIG_BYTES: int = 1024 * 1024
 
 _COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 _THEMES = frozenset({"inherit", "light", "dark"})
+_PROFILE_FIELDS = frozenset(field.name for field in fields(Profile))
+_BAND_FIELDS = frozenset(field.name for field in fields(Band))
+_COMPRESSOR_FIELDS = frozenset(field.name for field in fields(Compressor))
 DISPLAY_RANGES = MappingProxyType(
     {
         "outline_width": (0.0, 8.0),
@@ -269,7 +272,31 @@ def _profiles(raw: Any) -> dict[str, Profile] | None:
         return None
     if not isinstance(raw, dict) or not all(isinstance(k, str) and k.strip() for k in raw):
         raise ValueError("Ожидается объект с непустыми именами профилей")
-    return {name: Profile().updated(values) for name, values in raw.items()}
+    result = {}
+    for name, values in raw.items():
+        path = f"audio.profiles.{name}"
+        _reject_unknown_fields(values, _PROFILE_FIELDS, path)
+        if isinstance(values, dict):
+            _reject_unknown_fields(
+                values.get("compressor"), _COMPRESSOR_FIELDS, f"{path}.compressor"
+            )
+            bands = values.get("eq")
+            if isinstance(bands, (list, tuple)):
+                for index, band in enumerate(bands):
+                    _reject_unknown_fields(band, _BAND_FIELDS, f"{path}.eq[{index}]")
+        result[name] = Profile().updated(values)
+    return result
+
+
+def _reject_unknown_fields(value: Any, allowed: frozenset[str], parameter: str) -> None:
+    if not isinstance(value, dict):
+        return
+    unknown = sorted((key for key in value if key not in allowed), key=_safe_text)
+    if unknown:
+        raise ConfigUnknownKeyError(
+            "неизвестный ключ конфигурации",
+            parameter=f"{parameter}.{_safe_text(unknown[0])}",
+        )
 
 
 def _audio(data: Mapping[str, Any]) -> AudioConfig:
@@ -284,14 +311,16 @@ def _audio(data: Mapping[str, Any]) -> AudioConfig:
     endpoint = _endpoint(data["endpoint"])
     _data_dir(data["executable"], "audio.executable")
     try:
-        result = AudioConfig(
-            **{**data, "endpoint": endpoint, "profiles": _profiles(data["profiles"])}
-        )
-        result.profile("word")
-        result.profile("sentence")
-        return result
+        profiles = _profiles(data["profiles"])
     except ValueError as exc:
         raise ConfigValueError(str(exc), parameter="audio.profiles") from exc
+    result = AudioConfig(**{**data, "endpoint": endpoint, "profiles": profiles})
+    for key, mode in (("word_profile", "word"), ("sentence_profile", "sentence")):
+        try:
+            result.profile(mode, getattr(result, key))
+        except ValueError as exc:
+            raise ConfigValueError(str(exc), parameter=f"audio.{key}") from exc
+    return result
 
 
 def _endpoint(value: Any) -> str | None:

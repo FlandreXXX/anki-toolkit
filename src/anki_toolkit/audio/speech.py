@@ -1,6 +1,7 @@
 """Подготовка произношения и синтез через уже работающий AivisSpeech."""
 
 import json
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,7 @@ class Prepared:
 
 
 _KATA = str.maketrans({n: n + 96 for n in range(0x3041, 0x3097)})
+_ALIASES = str.maketrans({"ヅ": "ズ", "ヂ": "ジ", "ヲ": "オ", "ヰ": "イ", "ヱ": "エ"})
 _VOWELS = {
     c: v
     for v, row in (
@@ -63,7 +65,17 @@ _VOWELS = {
 def _kana(morae: tuple[Mora, ...]) -> list[str]:
     parts = []
     for mora in morae:
-        text = mora.text.translate(_KATA)
+        text = mora.text
+        if text in "ゝゞヽヾ":
+            if not parts:
+                raise AudioError("reading", "Знак повтора не может начинать чтение")
+            text = parts[-1]
+            if mora.text in "ゞヾ":
+                text = unicodedata.normalize("NFC", text + "\u3099")
+                if len(text) != 1:
+                    raise AudioError("reading", "Знак озвончения нельзя применить к этой кане")
+        else:
+            text = text.translate(_KATA)
         if text == "ー":
             if not parts or parts[-1][-1] not in _VOWELS:
                 raise AudioError("reading", "Укажите долгий гласный явно")
@@ -114,7 +126,10 @@ def _word(
         return Pronunciation(reading, result, reading, limitation="Акцент определяет движок")
     if accent is not None:
         position = accent
-        contour = interpret(accent, len(parts))
+        try:
+            contour = interpret(accent, len(parts))
+        except ValueError as exc:
+            raise AudioError("input", str(exc)) from exc
         selected = None
     else:
         position, contour = _variant(item, selected)
@@ -145,7 +160,10 @@ def analyze(
     if mode != "word":
         raise AudioError("input", "Укажите режим word или sentence")
     value = text if "{" in text or "}" in text else "{" + text + "}"
-    parsed = parse_request(value)
+    try:
+        parsed = parse_request(value)
+    except ValueError as exc:
+        raise AudioError("input", str(exc)) from exc
     if parsed.mode not in ("auto", "single"):
         raise AudioError("input", "Для синтеза выберите одно чтение")
     directory = config.dictionaries.data_dir
@@ -226,7 +244,9 @@ def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> P
         ):
             raise AudioError("accent", "Движок изменил заданную позицию акцента")
     actual = "".join(m["text"] for phrase in phrases for m in phrase["moras"])
-    if pronunciation.reading and actual != pronunciation.reading:
+    if pronunciation.reading and actual.translate(_ALIASES) != pronunciation.reading.translate(
+        _ALIASES
+    ):
         raise AudioError("reading", f"Движок вернул {actual}. Проверьте чтение и задайте --accent")
     query.update(
         accent_phrases=phrases,
