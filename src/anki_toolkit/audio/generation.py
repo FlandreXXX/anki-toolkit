@@ -24,6 +24,7 @@ _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
 _Guard = Callable[[], AbstractContextManager[bool]]
+_CLOSED = "Очередь закрыта"
 
 
 @dataclass(frozen=True)
@@ -117,13 +118,13 @@ class _Job:
     def protected(self) -> Iterator[None]:
         with self.enter() as allowed:
             if not allowed:
-                raise AudioError("closed", "Очередь закрыта")
+                raise AudioError("closed", _CLOSED)
             yield
 
     def check(self) -> None:
         with self.enter() as allowed:
             if not allowed:
-                raise AudioError("closed", "Очередь закрыта")
+                raise AudioError("closed", _CLOSED)
 
     def analyze(self, config: Config) -> speech.Pronunciation:
         if self.pronunciation is None:
@@ -306,7 +307,7 @@ class GenerationQueue(AbstractContextManager):
         request = replace(request, profile=profile)
         with self._condition:
             if self._closed:
-                raise AudioError("closed", "Очередь закрыта")
+                raise AudioError("closed", _CLOSED)
             job = self._jobs.get(request)
             if job is None:
                 if len(self._jobs) >= self.capacity:
