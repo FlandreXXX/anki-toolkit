@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from .models import Model
@@ -57,27 +58,27 @@ def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
 
 def _mark_stale() -> None:
     with suppress(OSError):
-        (directory() / _STALE).write_text(str(time.time_ns()), encoding="utf-8")
+        folder = directory() / _STALE
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (folder / uuid4().hex).write_text("", encoding="utf-8")
+
+
+def _stale_tokens() -> list[str]:
+    try:
+        return [entry.name for entry in (directory() / _STALE).iterdir()]
+    except OSError:
+        return []
 
 
 def stale() -> bool:
-    return (directory() / _STALE).exists()
+    return bool(_stale_tokens())
 
 
-def _stale_token() -> str | None:
-    try:
-        return (directory() / _STALE).read_text("utf-8")
-    except OSError:
-        return None
-
-
-def _clear_stale(token: str | None) -> None:
-    if token is None:
-        return
-    marker = directory() / _STALE
-    with suppress(OSError):
-        if marker.read_text("utf-8") == token:
-            marker.unlink(missing_ok=True)
+def _clear_stale(tokens: list[str]) -> None:
+    folder = directory() / _STALE
+    for name in tokens:
+        with suppress(OSError):
+            (folder / name).unlink(missing_ok=True)
 
 
 def _optional(action: Callable[[], None]) -> None:
@@ -123,13 +124,13 @@ def generation(db: sqlite3.Connection | None = None) -> int:
 
 
 def repair_stale() -> None:
-    if not stale():
+    tokens = _stale_tokens()
+    if not tokens:
         return
-    token = _stale_token()
     with transaction() as db:
         db.execute("DELETE FROM bindings")
         _bump_generation(db)
-    _clear_stale(token)
+    _clear_stale(tokens)
 
 
 def invalidate(endpoint: str, model: str) -> None:
@@ -396,14 +397,15 @@ def _reset_corrupt(limit: int) -> dict[str, int]:
     folder = directory()
     (folder / _INDEX).unlink(missing_ok=True)
     for path in folder.iterdir():
-        if path.name == _STALE or re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
+        if re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
             path.unlink(missing_ok=True)
+    _clear_stale(_stale_tokens())
     return {"entries": 0, "bytes": 0, "sources": 0, "limit": limit, "removed": 0}
 
 
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
-    was_stale = stale()
-    token = _stale_token() if was_stale else None
+    tokens = _stale_tokens()
+    was_stale = bool(tokens)
     try:
         result = _maintain(limit, prune=prune, clear=clear, reset_stale=clear and was_stale)
     except AudioError as exc:
@@ -415,5 +417,5 @@ def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[st
             raise
         result = _reset_corrupt(limit)
     if clear and was_stale:
-        _clear_stale(token)
+        _clear_stale(tokens)
     return result
