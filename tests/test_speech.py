@@ -1134,7 +1134,7 @@ def test_late_synthesis_does_not_publish_invalidated_binding(generation, monkeyp
         with GenerationQueue(config, processor=processor) as queue:
             operation = queue.submit(Request("雨"))
             assert entered.wait(5)
-            cache.observe_engine(config.audio.endpoint, "2.0.0")
+            cache.observe_engine(config.audio.endpoint, "2.0.0", timeout=0)
             release.set()
             assert operation.result(5).origin == "generated"
             with cache.transaction() as db:
@@ -1260,7 +1260,7 @@ def test_stale_marker_write_failure_blocks_hit_until_repair(generation, monkeypa
             patch.setattr(cache, "transaction", locked)
             patch.setattr(Path, "mkdir", fail_mkdir)
             patch.setattr(Path, "unlink", fail_unlink)
-            cache.observe_engine(config.audio.endpoint, "2.0.0")
+            cache.observe_models(config.audio.endpoint, {}, complete=True)
         assert cache.stale()
         assert queue.submit(request).result(5).origin == "generated"
         assert not cache.stale()
@@ -1334,22 +1334,43 @@ def test_repair_stale_keeps_marker_if_transaction_fails(generation, monkeypatch)
         assert not cache.stale()
 
 
-def test_probe_ignores_locked_cache(engine):
-    opts, _ = engine
-    cache.directory().mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(cache.directory() / "index.sqlite")
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        started = time.monotonic()
-        result = speech.service.probe(opts[1], 0.2)
-        assert result["version"]
-        assert time.monotonic() - started < 1.5
-        assert cache.stale()
-    finally:
-        db.rollback()
-        db.close()
-    cache.repair_stale()
-    assert not cache.stale()
+def test_probe_ignores_locked_cache(generation):
+    config, _, processor = generation
+    request = Request("雨")
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "generated"
+        db = sqlite3.connect(cache.directory() / "index.sqlite")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            started = time.monotonic()
+            result = speech.service.probe(config.audio.endpoint, 0.2)
+            assert result["version"]
+            assert time.monotonic() - started < 1.5
+            assert not cache.stale()
+            assert cache._pending_observations()
+        finally:
+            db.rollback()
+            db.close()
+        assert queue.submit(request).result(5).origin == "hit"
+        assert not cache._pending_observations()
+
+
+def test_deferred_engine_observation_invalidates_changed_engine(generation):
+    config, _, processor = generation
+    request = Request("雨")
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "generated"
+        db = sqlite3.connect(cache.directory() / "index.sqlite")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            cache.observe_engine(config.audio.endpoint, "2.0.0", timeout=0)
+            assert cache._pending_observations()
+        finally:
+            db.rollback()
+            db.close()
+        assert queue.submit(request).result(5).origin == "generated"
+        assert not cache._pending_observations()
+        assert queue.submit(request).result(5).origin == "hit"
 
 
 @tools

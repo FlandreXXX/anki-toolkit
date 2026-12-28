@@ -24,6 +24,7 @@ _DELETE_CLIP = "DELETE FROM clips WHERE key=?"
 _GENERATION = "generation"
 _STALE = "stale"
 _OWNERS = "owners"
+_PENDING = "pending"
 SCHEMA_VERSION = 1
 _STALE_FAILURES = 0
 _STALE_LOCK = threading.Lock()
@@ -112,6 +113,67 @@ def _clear_stale(tokens: list[str]) -> None:
             (folder / name).unlink(missing_ok=True)
 
 
+def _pending_names() -> list[str]:
+    folder = directory() / _PENDING
+    try:
+        return sorted(
+            entry.name
+            for entry in folder.iterdir()
+            if entry.is_file() and not entry.name.endswith(".part")
+        )
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise AudioError("cache", f"Ошибка чтения отложенных наблюдений: {exc}") from exc
+
+
+def _pending_observations() -> list[tuple[str, str, str, str]]:
+    folder = directory() / _PENDING
+    names = _pending_names()
+    pending = []
+    for name in names:
+        try:
+            data = json.loads((folder / name).read_text("utf-8"))
+        except OSError as exc:
+            raise AudioError("cache", f"Ошибка чтения отложенного наблюдения: {exc}") from exc
+        except ValueError as exc:
+            raise AudioError("cache", "Повреждён маркер наблюдения движка") from exc
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("endpoint"), str)
+            or not isinstance(data.get("version"), str)
+            or not isinstance(data.get("configured"), str)
+        ):
+            raise AudioError("cache", "Повреждён маркер наблюдения движка")
+        pending.append((name, data["endpoint"], data["version"], data["configured"]))
+    return pending
+
+
+def _mark_pending_engine(endpoint: str, version: str, configured: str) -> None:
+    temporary = None
+    try:
+        folder = directory() / _PENDING
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        name = f"{time.time_ns():020d}-{uuid4().hex}"
+        payload = json.dumps({"endpoint": endpoint, "version": version, "configured": configured})
+        temporary = folder / f"{name}.part"
+        temporary.write_text(payload, encoding="utf-8")
+        temporary.replace(folder / name)
+    except OSError:
+        _mark_stale()
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+
+
+def _clear_pending(names: list[str]) -> None:
+    folder = directory() / _PENDING
+    for name in names:
+        with suppress(OSError):
+            (folder / name).unlink(missing_ok=True)
+
+
 def _optional(action: Callable[[], None]) -> None:
     try:
         action()
@@ -157,13 +219,18 @@ def generation(db: sqlite3.Connection | None = None) -> int:
 def repair_stale() -> None:
     failures = _stale_failures()
     tokens = _stale_tokens()
-    if not tokens and not failures:
+    pending = _pending_observations()
+    if not tokens and not failures and not pending:
         return
     with transaction() as db:
-        db.execute("DELETE FROM bindings")
-        _bump_generation(db)
+        if tokens or failures:
+            db.execute("DELETE FROM bindings")
+            _bump_generation(db)
+        for _, endpoint, version, configured in pending:
+            _apply_engine(db, endpoint, version, configured)
     _ack_stale(failures)
     _clear_stale(tokens)
+    _clear_pending([name for name, *_ in pending])
 
 
 def invalidate(endpoint: str, model: str) -> None:
@@ -177,6 +244,20 @@ def invalidate(endpoint: str, model: str) -> None:
     _optional(apply)
 
 
+def _apply_engine(db: sqlite3.Connection, endpoint: str, version: str, configured: str) -> None:
+    key = f"engine:{endpoint}"
+    previous = _meta_get(db, key)
+    deleted = db.execute(
+        "DELETE FROM bindings WHERE endpoint=? AND engine<>?", (endpoint, version)
+    ).rowcount
+    moved = db.execute(
+        "DELETE FROM bindings WHERE configured=? AND endpoint<>?", (configured, endpoint)
+    ).rowcount
+    if (previous is not None and previous != version) or deleted or moved:
+        _bump_generation(db)
+    _meta_set(db, key, version)
+
+
 def observe_engine(
     endpoint: str,
     version: str,
@@ -186,22 +267,13 @@ def observe_engine(
 ) -> None:
     alias = configured if configured is not None else endpoint
     endpoint = canonical_endpoint(endpoint)
-
-    def apply() -> None:
+    try:
         with transaction(timeout) as db:
-            key = f"engine:{endpoint}"
-            previous = _meta_get(db, key)
-            deleted = db.execute(
-                "DELETE FROM bindings WHERE endpoint=? AND engine<>?", (endpoint, version)
-            ).rowcount
-            moved = db.execute(
-                "DELETE FROM bindings WHERE configured=? AND endpoint<>?", (alias, endpoint)
-            ).rowcount
-            if (previous is not None and previous != version) or deleted or moved:
-                _bump_generation(db)
-            _meta_set(db, key, version)
-
-    _optional(apply)
+            _apply_engine(db, endpoint, version, alias)
+    except AudioError as exc:
+        if exc.kind != "cache":
+            raise
+        _mark_pending_engine(endpoint, version, alias)
 
 
 def _voices(catalog: dict[str, "Model"]) -> dict[int, list[tuple[str, str, str]]]:
@@ -560,7 +632,8 @@ def _reset_corrupt(limit: int) -> dict[str, int]:
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
     failures = _stale_failures()
     tokens = _stale_tokens()
-    was_stale = bool(tokens) or failures > 0
+    pending = _pending_names() if clear else []
+    was_stale = bool(tokens) or failures > 0 or bool(pending)
     try:
         result = _maintain(limit, prune=prune, clear=clear, reset_stale=clear and was_stale)
     except AudioError as exc:
@@ -574,4 +647,6 @@ def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[st
     if clear and was_stale:
         _ack_stale(failures)
         _clear_stale(tokens)
+    if clear:
+        _clear_pending(pending)
     return result
