@@ -1282,8 +1282,9 @@ def test_unreadable_stale_markers_block_hit(generation, monkeypatch):
 
         with monkeypatch.context() as patch:
             patch.setattr(Path, "iterdir", fail_iterdir)
+            operation = queue.submit(request)
             with pytest.raises(AudioError) as captured:
-                queue.submit(request).result(5)
+                operation.result(5)
         assert captured.value.kind == "cache"
         assert queue.submit(request).result(5).origin == "generated"
         assert queue.submit(request).result(5).origin == "hit"

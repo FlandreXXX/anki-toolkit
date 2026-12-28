@@ -371,19 +371,21 @@ class GenerationQueue(AbstractContextManager):
     def close(self) -> None:
         with self._condition:
             self._closed = True
-            for job in list(self._jobs.values()):
-                if job.state != "running":
-                    for op in job.consumers:
-                        op.cancel()
+            operations = [
+                op for job in self._jobs.values() if job.state != "running" for op in job.consumers
+            ]
             self._condition.notify()
-        self._reader.shutdown()
-        self._worker.join()
+        for op in operations:
+            op.cancel()
         try:
-            with cache.transaction() as db:
-                db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
-        except AudioError as exc:
-            if exc.kind != "cache":
-                raise
+            self._reader.shutdown()
+            self._worker.join()
+            try:
+                with cache.transaction() as db:
+                    db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+            except AudioError as exc:
+                if exc.kind != "cache":
+                    raise
         finally:
             claim, self._claim = self._claim, None
             if claim is not None:
