@@ -260,11 +260,9 @@ def _project(
     audio_token: str = "",
     front_audio_token: str = "",
 ) -> str:
-    front_positions: set[int] = set()
-    for source, target in ((front_token, token), (front_audio_token, audio_token)):
-        if source and target:
-            front_positions.update(m.start() for m in re.finditer(source, html))
-            html = html.replace(source, target)
+    html, front_positions = _replace_front_tokens(
+        html, token, audio_token, front_token, front_audio_token
+    )
     tokens = [name for name in (token, audio_token) if name and name in html]
     if not tokens or "data-atk-pitch-field" in expected:
         return expected
@@ -272,25 +270,51 @@ def _project(
         return expected
     if sum(html.count(name) for name in tokens) > 2 * _MAX_FIELDS:
         return expected
+    positions = _visible_positions(html, token, audio_token)
+    pattern = _projection_pattern(token, audio_token)
+    return pattern.sub(
+        lambda match: _expand_slot(match, audio_token, positions, front_positions), html
+    )
+
+
+def _replace_front_tokens(
+    html: str,
+    token: str,
+    audio_token: str,
+    front_token: str,
+    front_audio_token: str,
+) -> tuple[str, set[int]]:
+    positions: set[int] = set()
+    for source, target in ((front_token, token), (front_audio_token, audio_token)):
+        if source and target:
+            positions.update(m.start() for m in re.finditer(source, html))
+            html = html.replace(source, target)
+    return html, positions
+
+
+def _visible_positions(html: str, token: str, audio_token: str) -> set[int]:
     positions = _Slots(html, token).positions
     if audio_token:
         positions |= _Slots(html, audio_token).positions
+    return positions
 
-    pattern = _projection_pattern(token, audio_token)
 
-    def expand(match: re.Match[str]) -> str:
-        audio = match.group("audio") if audio_token else None
-        value = audio if audio is not None else match.group("regular")
-        if match.start() not in positions:
-            return value
-        origin = "front" if match.start() in front_positions else "audio"
-        if audio is not None:
-            return _audio_slot(value, origin)
-        if "_audio" in value:
-            return _audio_fields(value, origin)
-        return pending_field(value, value)
-
-    return pattern.sub(expand, html)
+def _expand_slot(
+    match: re.Match[str],
+    audio_token: str,
+    positions: set[int],
+    front_positions: set[int],
+) -> str:
+    audio = match.group("audio") if audio_token else None
+    value = audio if audio is not None else match.group("regular")
+    if match.start() not in positions:
+        return value
+    origin = "front" if match.start() in front_positions else "audio"
+    if audio is not None:
+        return _audio_slot(value, origin)
+    if "_audio" in value:
+        return _audio_fields(value, origin)
+    return pending_field(value, value)
 
 
 def _strip_tokens(html: str, *tokens: str) -> str:
