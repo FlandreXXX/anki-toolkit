@@ -73,6 +73,8 @@ def _save(path: Path, data: bytes) -> None:
             stream.write(data)
             stream.close()
             target.hardlink_to(stream.name)
+    except FileExistsError:
+        raise
     except OSError as exc:
         raise AudioError("file", f"Не удалось записать файл {target}: {exc}") from exc
 

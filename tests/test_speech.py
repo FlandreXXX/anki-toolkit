@@ -753,9 +753,8 @@ def test_output_conflict_keeps_previous_file(tmp_path):
 
     path = tmp_path / "voice.wav"
     path.write_bytes(b"previous")
-    with pytest.raises(AudioError) as captured:
+    with pytest.raises(FileExistsError):
         _save(path, b"new")
-    assert captured.value.kind == "file"
     assert path.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [path]
 
