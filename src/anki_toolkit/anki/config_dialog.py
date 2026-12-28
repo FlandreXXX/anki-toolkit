@@ -182,6 +182,52 @@ def _web_exports(asset_dir: str, card_dir: str) -> str:
     )
 
 
+def _stored_config(manager: Any, addon: str) -> Config:
+    stored = manager.getConfig(addon)
+    if stored is None:
+        raise ValueError("Anki не удалось прочитать конфигурацию дополнения.")
+    return Config.from_mapping(stored)
+
+
+def _dictionary_path(folder: Path, config: Config) -> Path:
+    directory = config.dictionaries.data_dir
+    return Path(directory) if directory else dictionary_directory(folder)
+
+
+def _claim_automatic_check(state: list[float | None]) -> bool:
+    now = monotonic()
+    last = state[0]
+    if last is not None and now - last < 3600:
+        return False
+    state[0] = now
+    return True
+
+
+def _restart_warning() -> None:
+    _utils.showWarning(
+        translate("Для продолжения работы перезапустите Anki.", host_locale()),
+        parent=_aqt.mw,
+    )
+
+
+def _create_config_dialog(
+    addon: str,
+    asset_dir: str,
+    get_config: Callable[[], Config],
+    get_path: Callable[[Config], Path],
+    claim_check: Callable[[], bool],
+) -> "ConfigDialog | None":
+    with lifetime.use() as allowed:
+        if not allowed:
+            return None
+        config = _config_for_window(get_config)
+        if config is None:
+            return None
+        dialog = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
+        dialog.setWindowModality(_qt.Qt.WindowModality.WindowModal)
+        return dialog
+
+
 def register(module: str) -> None:
     manager = _aqt.mw.addonManager
     addon = manager.addonFromModule(module)
@@ -194,14 +240,10 @@ def register(module: str) -> None:
     _initialize_defaults(folder / "config.json")
 
     def get_config() -> Config:
-        stored = manager.getConfig(addon)
-        if stored is None:
-            raise ValueError("Anki не удалось прочитать конфигурацию дополнения.")
-        return Config.from_mapping(stored)
+        return _stored_config(manager, addon)
 
     def get_path(config: Config) -> Path:
-        directory = config.dictionaries.data_dir
-        return Path(directory) if directory else dictionary_directory(folder)
+        return _dictionary_path(folder, config)
 
     audio = card_pitch.register(
         get_config,
@@ -212,38 +254,25 @@ def register(module: str) -> None:
     )
 
     active: ConfigDialog | None = None
-    last_automatic_check: float | None = None
+    check_state: list[float | None] = [None]
 
     _guard_install(manager, addon, lambda: active, audio.close if audio else None)
 
     def claim_check() -> bool:
-        nonlocal last_automatic_check
-        now = monotonic()
-        if last_automatic_check is not None and now - last_automatic_check < 3600:
-            return False
-        last_automatic_check = now
-        return True
+        return _claim_automatic_check(check_state)
 
     def open_config() -> None:
         nonlocal active
         if lifetime.stopped.is_set():
-            _utils.showWarning(
-                translate("Для продолжения работы перезапустите Anki.", host_locale()),
-                parent=_aqt.mw,
-            )
+            _restart_warning()
             return
         if active is not None:
             active.raise_()
             active.activateWindow()
             return
-        with lifetime.use() as allowed:
-            if not allowed:
-                return
-            config = _config_for_window(get_config)
-            if config is None:
-                return
-            active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
-            active.setWindowModality(_qt.Qt.WindowModality.WindowModal)
+        active = _create_config_dialog(addon, asset_dir, get_config, get_path, claim_check)
+        if active is None:
+            return
         try:
             active.exec()
         finally:

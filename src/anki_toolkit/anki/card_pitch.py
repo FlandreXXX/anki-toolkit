@@ -261,34 +261,22 @@ def _project(
     front_audio_token: str = "",
 ) -> str:
     front_positions: set[int] = set()
-    if front_token:
-        front_positions.update(m.start() for m in re.finditer(front_token, html))
-        html = html.replace(front_token, token)
-    if front_audio_token and audio_token:
-        front_positions.update(m.start() for m in re.finditer(front_audio_token, html))
-        html = html.replace(front_audio_token, audio_token)
-    has_regular = token in html
-    has_audio = bool(audio_token) and audio_token in html
-    if not (has_regular or has_audio) or "data-atk-pitch-field" in expected:
+    for source, target in ((front_token, token), (front_audio_token, audio_token)):
+        if source and target:
+            front_positions.update(m.start() for m in re.finditer(source, html))
+            html = html.replace(source, target)
+    tokens = [name for name in (token, audio_token) if name and name in html]
+    if not tokens or "data-atk-pitch-field" in expected:
         return expected
-    raw = html.replace(token, "")
-    if audio_token:
-        raw = raw.replace(audio_token, "")
-    if raw != expected:
+    if _strip_tokens(html, *tokens) != expected:
         return expected
-    total = html.count(token) + (html.count(audio_token) if audio_token else 0)
-    if total > 2 * _MAX_FIELDS:
+    if sum(html.count(name) for name in tokens) > 2 * _MAX_FIELDS:
         return expected
     positions = _Slots(html, token).positions
     if audio_token:
         positions |= _Slots(html, audio_token).positions
 
-    regular = f"{re.escape(token)}(?P<regular>.*?){re.escape(token)}"
-    if audio_token:
-        audio = f"{re.escape(audio_token)}(?P<audio>.*?){re.escape(audio_token)}"
-        pattern = re.compile(f"{audio}|{regular}", re.DOTALL)
-    else:
-        pattern = re.compile(regular, re.DOTALL)
+    pattern = _projection_pattern(token, audio_token)
 
     def expand(match: re.Match[str]) -> str:
         audio = match.group("audio") if audio_token else None
@@ -303,6 +291,20 @@ def _project(
         return pending_field(value, value)
 
     return pattern.sub(expand, html)
+
+
+def _strip_tokens(html: str, *tokens: str) -> str:
+    for token in tokens:
+        html = html.replace(token, "")
+    return html
+
+
+def _projection_pattern(token: str, audio_token: str) -> re.Pattern[str]:
+    regular = f"{re.escape(token)}(?P<regular>.*?){re.escape(token)}"
+    if not audio_token:
+        return re.compile(regular, re.DOTALL)
+    audio = f"{re.escape(audio_token)}(?P<audio>.*?){re.escape(audio_token)}"
+    return re.compile(f"{audio}|{regular}", re.DOTALL)
 
 
 def _trace_prepare(outcome: str) -> None:
@@ -355,6 +357,24 @@ def _join_nodes(nodes: list[Any], front: str | None) -> str | None:
     return "".join(parts)
 
 
+def _mark_slot(match: re.Match[str], requests: set[str], token: str, audio_token: str) -> str:
+    parsed = _slot_request(match)
+    if not parsed or parsed[0] not in requests:
+        return match[0]
+    if parsed[1]:
+        plain = "{{" + parsed[0] + "}}" if match.group(1) is not None else "<%" + parsed[0] + "%>"
+        return audio_token + plain + audio_token
+    return token + match[0] + token
+
+
+def _slot_outcome(counts: list[int]) -> str:
+    if not any(counts):
+        return "missing"
+    if max(counts) > 2 * _MAX_FIELDS:
+        return "limit"
+    return "detected"
+
+
 def _prepare(output: Any, context: Any) -> None:
     card = context.card()
     card._atk_fields = {}
@@ -366,32 +386,19 @@ def _prepare(output: Any, context: Any) -> None:
     token = uuid4().hex
     audio_token = uuid4().hex
 
-    def slot(match: re.Match[str]) -> str:
-        parsed = _slot_request(match)
-        if not parsed or parsed[0] not in requests:
-            return match[0]
-        if parsed[1]:
-            plain = (
-                "{{" + parsed[0] + "}}" if match.group(1) is not None else "<%" + parsed[0] + "%>"
-            )
-            return audio_token + plain + audio_token
-        return token + match[0] + token
-
     probe = copy(context)
     probe._template = template
     probe._template["ord"] = card.ord
     for key in ("qfmt", "afmt"):
-        probe._template[key] = _SLOT.sub(slot, probe._template[key])
+        probe._template[key] = _SLOT.sub(
+            lambda match: _mark_slot(match, requests, token, audio_token),
+            probe._template[key],
+        )
     counts = [
         probe._template[key].count(token) + probe._template[key].count(audio_token)
         for key in ("qfmt", "afmt")
     ]
-    if not any(counts):
-        outcome = "missing"
-    elif max(counts) > 2 * _MAX_FIELDS:
-        outcome = "limit"
-    else:
-        outcome = "detected"
+    outcome = _slot_outcome(counts)
     if trace := active_trace.get():
         trace.event("card", "slots", outcome, source="anki", counts=[n // 2 for n in counts])
     if outcome == "detected":
