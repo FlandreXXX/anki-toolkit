@@ -173,18 +173,18 @@ class _Job:
         data = speech.synthesize(plan)
         self.times["synthesis"] = perf_counter() - start
         voice = plan.voice
-        identity = dict(
-            request=self.key,
-            endpoint=plan.endpoint,
-            engine=plan.version,
-            model=voice["model"],
-            version=voice["version"],
-            speaker=voice["speaker"],
-            style=voice["style"]["id"],
-            stamp=self.stamp,
-            pronunciation=digest(asdict(pronunciation)),
-            query=digest(plan.query),
-        )
+        identity: dict[str, Any] = {
+            "request": self.key,
+            "endpoint": plan.endpoint,
+            "engine": plan.version,
+            "model": voice["model"],
+            "version": voice["version"],
+            "speaker": voice["speaker"],
+            "style": voice["style"]["id"],
+            "stamp": self.stamp,
+            "pronunciation": digest(asdict(pronunciation)),
+            "query": digest(plan.query),
+        }
         source = digest(identity | {"stamp": ""}, hashlib.sha256(data).hexdigest())
         identity["source"] = source
         with cache.transaction() as db:

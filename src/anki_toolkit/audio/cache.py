@@ -18,6 +18,9 @@ import psutil
 from . import runtime
 from .transport import AudioError
 
+_INDEX = "index.sqlite"
+_DELETE_CLIP = "DELETE FROM clips WHERE key=?"
+
 
 def digest(*values: object) -> str:
     return hashlib.sha256(json.dumps(values, sort_keys=True, allow_nan=False).encode()).hexdigest()
@@ -32,7 +35,7 @@ def transaction() -> Iterator[sqlite3.Connection]:
     try:
         folder = directory()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with closing(sqlite3.connect(folder / "index.sqlite")) as db, db:
+        with closing(sqlite3.connect(folder / _INDEX)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS bindings(
@@ -50,13 +53,13 @@ def transaction() -> Iterator[sqlite3.Connection]:
 
 
 def invalidate(endpoint: str, model: str) -> None:
-    if (directory() / "index.sqlite").exists():
+    if (directory() / _INDEX).exists():
         with transaction() as db:
             db.execute("DELETE FROM bindings WHERE endpoint=? AND model=?", (endpoint, model))
 
 
 def observe_engine(endpoint: str, version: str) -> None:
-    if (directory() / "index.sqlite").exists():
+    if (directory() / _INDEX).exists():
         with transaction() as db:
             db.execute("DELETE FROM bindings WHERE endpoint=? AND engine<>?", (endpoint, version))
 
@@ -78,7 +81,7 @@ def _voices(catalog: dict[str, "Model"]) -> dict[int, list[tuple[str, str, str]]
 
 
 def observe_models(endpoint: str, catalog: dict[str, "Model"], *, complete: bool) -> None:
-    if not (directory() / "index.sqlite").exists():
+    if not (directory() / _INDEX).exists():
         return
     voices = _voices(catalog)
     with transaction() as db:
@@ -111,7 +114,7 @@ def lookup(db: sqlite3.Connection, key: str, owner: str) -> tuple[Path, dict[str
     if not row:
         return None
     if row["format"] not in ("mp3", "wav"):
-        db.execute("DELETE FROM clips WHERE key=?", (key,))
+        db.execute(_DELETE_CLIP, (key,))
         return None
     path = _path(key, row["format"])
     try:
@@ -125,7 +128,7 @@ def lookup(db: sqlite3.Connection, key: str, owner: str) -> tuple[Path, dict[str
         valid = False
     if not valid or not isinstance(report, dict):
         path.unlink(missing_ok=True)
-        db.execute("DELETE FROM clips WHERE key=?", (key,))
+        db.execute(_DELETE_CLIP, (key,))
         return None
     db.execute("UPDATE clips SET used=? WHERE key=?", (time.time_ns(), key))
     pin(db, owner, key)
@@ -188,7 +191,7 @@ def _prune(db: sqlite3.Connection, excess: int) -> int:
         if excess <= 0:
             break
         _path(key, fmt).unlink(missing_ok=True)
-        db.execute("DELETE FROM clips WHERE key=?", (key,))
+        db.execute(_DELETE_CLIP, (key,))
         excess -= size
         removed += 1
     db.execute("DELETE FROM bindings WHERE source NOT IN (SELECT source FROM clips)")
@@ -211,4 +214,4 @@ def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[st
                 ):
                     path.unlink()
             count, size, raw = db.execute(totals).fetchone()
-        return dict(entries=count, bytes=size, sources=raw, limit=limit, removed=removed)
+        return {"entries": count, "bytes": size, "sources": raw, "limit": limit, "removed": removed}

@@ -905,11 +905,14 @@ def test_cache_effective_inputs(generation, monkeypatch, tmp_path):
             hit = queue.submit(
                 replace(request, profile=replace(profile, speed=1.0, kbps=64))
             ).result(5)
-            assert hit.origin == "hit" and hit.path == result.path
+            assert hit.origin == "hit"
+            assert hit.path == result.path
             assert processor.calls == 1
             effects = queue.submit(replace(request, profile=replace(profile, eq=()))).result(5)
-            assert effects.origin == "source" and effects.key != hit.key
-        assert processor.calls == 2 and not requests
+            assert effects.origin == "source"
+            assert effects.key != hit.key
+        assert processor.calls == 2
+        assert not requests
         DictionaryService(tmp_path / "dict").save_user_entry("空く", "あく", (1,))
         assert queue.submit(request).result(5).origin == "hit"
         assert not requests
@@ -928,8 +931,9 @@ def test_cache_effective_inputs(generation, monkeypatch, tmp_path):
             Request("すく{空く}"),
             replace(request, profile=replace(profile, style_id=99)),
         ):
+            operation = queue.submit(other)
             with pytest.raises(AudioError):
-                queue.submit(other).result(5)
+                operation.result(5)
 
 
 def test_cache_recovery_and_budget(generation, tmp_path, monkeypatch):
@@ -952,7 +956,9 @@ def test_cache_recovery_and_budget(generation, tmp_path, monkeypatch):
         assert queue.submit(request).result(5).origin == "generated"
         assert requests
     stats = cache.maintain(len(tone()), prune=True)
-    assert stats["removed"] == 1 and stats["sources"] == 0 and stats["bytes"] == len(tone())
+    assert stats["removed"] == 1
+    assert stats["sources"] == 0
+    assert stats["bytes"] == len(tone())
     with GenerationQueue(config, processor=processor) as queue:
         assert queue.submit(request).result(5).origin == "hit"
     assert cache.maintain(0, clear=True)["entries"] == 0
@@ -964,8 +970,9 @@ def test_cache_recovery_and_budget(generation, tmp_path, monkeypatch):
                 raise OSError("Прервано")
 
             patch.setattr(type(tmp_path), "replace", interrupt)
+            operation = queue.submit(request)
             with pytest.raises(AudioError, match="Прервано"):
-                queue.submit(request).result(5)
+                operation.result(5)
         assert cache.maintain(0)["entries"] == 0
         assert queue.submit(request).result(5).origin == "generated"
 
@@ -989,15 +996,18 @@ def test_queue_order_failure_and_cancellation(generation, monkeypatch):
     monkeypatch.setattr(speech, "synthesize", synthesize)
     with GenerationQueue(config, capacity=4, processor=processor) as queue:
         first = queue.submit(Request("一"))
-        assert started.wait(5) and first.state == "running"
+        assert started.wait(5)
+        assert first.state == "running"
         second = queue.submit(Request("二"), background=True)
         cancelled = queue.submit(Request("四"), background=True)
         third = queue.submit(Request("三"))
         duplicate = queue.submit(Request("一"))
-        assert duplicate.id != first.id and duplicate.job_id == first.job_id
+        assert duplicate.id != first.id
+        assert duplicate.job_id == first.job_id
         with pytest.raises(AudioError, match="заполнена"):
             queue.submit(Request("五"))
-        assert first.cancel() and cancelled.cancel()
+        assert first.cancel()
+        assert cancelled.cancel()
         assert first.state == "cancelled"
         release.set()
         assert duplicate.result(5).origin == "generated"
@@ -1079,7 +1089,8 @@ def test_cache_hit_during_generation_and_shutdown(generation, monkeypatch):
             waiting.result(3)
         release.set()
         closer.join(5)
-        assert not closer.is_alive() and active.state == "success"
+        assert not closer.is_alive()
+        assert active.state == "success"
     finally:
         release.set()
         queue.close()
@@ -1098,11 +1109,14 @@ def test_dictionary_change_and_processing_retry(generation, tmp_path, monkeypatc
                 raise AudioError("dsp", "Ошибка обработки")
 
             patch.setattr(processor, "process", failed)
+            operation = queue.submit(request)
             with pytest.raises(AudioError, match="Ошибка обработки"):
-                queue.submit(request).result(5)
+                operation.result(5)
         requests.clear()
         retry = queue.submit(request).result(5)
-        assert not requests and retry.origin == "source" and retry.source != initial.source
+        assert not requests
+        assert retry.origin == "source"
+        assert retry.source != initial.source
         with cache.transaction() as db:
             db.execute("UPDATE clips SET report='{' WHERE key=?", (retry.key,))
         assert queue.submit(request).result(5).origin == "source"
@@ -1119,11 +1133,13 @@ def test_missing_style_and_local_start(generation, monkeypatch):
 
     monkeypatch.setattr(speech.service, "execute", start)
     with GenerationQueue(local, processor=processor) as queue:
+        operation = queue.submit(Request("雨", profile=Profile()))
         with pytest.raises(AudioError, match="style_id"):
-            queue.submit(Request("雨", profile=Profile())).result(5)
+            operation.result(5)
         assert not calls
+        operation = queue.submit(Request("雨"))
         with pytest.raises(AudioError, match="настройки"):
-            queue.submit(Request("雨")).result(5)
+            operation.result(5)
         assert calls == ["start"]
         with pytest.raises(AudioError, match="режим"):
             queue.submit(Request("雨", mode="unknown"))
