@@ -1462,8 +1462,9 @@ def test_generation_guard_rejects_closed_operation(generation):
 
     queue = GenerationQueue(config, processor=processor, guard=guard)
     try:
+        operation = queue.submit(Request("雨"))
         with pytest.raises(AudioError) as captured:
-            queue.submit(Request("雨")).result(5)
+            operation.result(5)
         assert captured.value.kind == "closed"
         assert not requests
     finally:

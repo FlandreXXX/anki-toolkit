@@ -121,8 +121,9 @@ class _Job:
             yield
 
     def check(self) -> None:
-        with self.protected():
-            pass
+        with self.enter() as allowed:
+            if not allowed:
+                raise AudioError("closed", "Очередь закрыта")
 
     def analyze(self, config: Config) -> speech.Pronunciation:
         if self.pronunciation is None:

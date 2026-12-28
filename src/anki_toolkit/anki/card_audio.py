@@ -307,14 +307,14 @@ class CardAudio:
         self.release()
 
     def release(self) -> None:
-        if not self.player.playing:
+        if not self.player.playing and not self._shutdown:
             self.session.worker.submit(self.session.close)
 
     def shutdown(self) -> None:
         if self._shutdown:
             return
-        self._shutdown = True
         self.close()
+        self._shutdown = True
         self.session.worker.shutdown(wait=False)
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:

@@ -416,6 +416,7 @@ def test_shutdown_stops_playback_and_closes_worker(tmp_path):
     av.stop_and_clear_queue.assert_called_once()
     assert player.player.playing is None
     assert closed.wait(2)
+    player.close()
     with pytest.raises(RuntimeError):
         player.session.worker.submit(lambda: None)
 
