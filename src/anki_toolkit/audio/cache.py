@@ -150,57 +150,77 @@ def _voices(catalog: dict[str, "Model"]) -> dict[int, list[tuple[str, str, str]]
     return voices
 
 
+def _model_marks(catalog: dict[str, "Model"]) -> dict[str, str]:
+    marks = {}
+    for uid, model in catalog.items():
+        voices = sorted(
+            (speaker["uuid"], style["id"])
+            for speaker in model.speakers
+            for style in speaker["styles"]
+            if isinstance(style, dict)
+            and style.get("type") == "talk"
+            and type(style.get("id")) is int
+        )
+        marks[uid] = digest(model.version, voices)
+    return marks
+
+
+def _load_marks(raw: str | None) -> dict[str, str]:
+    if raw is None:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    return {name: value for name, value in loaded.items() if isinstance(value, str)}
+
+
+def _models_changed(
+    previous: dict[str, str], marks: dict[str, str], *, was_complete: bool, complete: bool
+) -> bool:
+    if was_complete and complete:
+        return previous != marks
+    if was_complete:
+        return any(previous.get(uid) != mark for uid, mark in marks.items())
+    return any(uid in previous and previous[uid] != mark for uid, mark in marks.items())
+
+
+def _delete_stale_bindings(
+    db: sqlite3.Connection,
+    endpoint: str,
+    voices: dict[int, list[tuple[str, str, str]]],
+    catalog: dict[str, "Model"],
+    *,
+    complete: bool,
+) -> int:
+    deleted = 0
+    rows = db.execute(
+        "SELECT DISTINCT model,version,speaker,style FROM bindings WHERE endpoint=?",
+        (endpoint,),
+    )
+    for uid, version, speaker, style in rows.fetchall():
+        current = voices.get(style, [])
+        if (complete or uid in catalog or current) and current != [(uid, version, speaker)]:
+            deleted += db.execute(
+                "DELETE FROM bindings WHERE endpoint=? AND style=?", (endpoint, style)
+            ).rowcount
+    return deleted
+
+
 def observe_models(endpoint: str, catalog: dict[str, "Model"], *, complete: bool) -> None:
     endpoint = canonical_endpoint(endpoint)
     voices = _voices(catalog)
-    marks = {
-        uid: digest(
-            model.version,
-            sorted(
-                (speaker["uuid"], style["id"])
-                for speaker in model.speakers
-                for style in speaker["styles"]
-                if isinstance(style, dict)
-                and style.get("type") == "talk"
-                and type(style.get("id")) is int
-            ),
-        )
-        for uid, model in catalog.items()
-    }
+    marks = _model_marks(catalog)
 
     def apply() -> None:
         with transaction() as db:
             key = f"models:{endpoint}"
-            raw = _meta_get(db, key)
-            try:
-                loaded = json.loads(raw) if raw is not None else {}
-            except ValueError:
-                loaded = {}
-            previous = (
-                {name: value for name, value in loaded.items() if isinstance(value, str)}
-                if isinstance(loaded, dict)
-                else {}
-            )
+            previous = _load_marks(_meta_get(db, key))
             was_complete = _meta_get(db, f"{key}:complete") == "1"
-            if was_complete and complete:
-                changed = previous != marks
-            elif was_complete:
-                changed = any(previous.get(uid) != mark for uid, mark in marks.items())
-            else:
-                changed = any(
-                    uid in previous and previous[uid] != mark for uid, mark in marks.items()
-                )
-            deleted = 0
-            rows = db.execute(
-                "SELECT DISTINCT model,version,speaker,style FROM bindings WHERE endpoint=?",
-                (endpoint,),
-            )
-            for uid, version, speaker, style in rows.fetchall():
-                current = voices.get(style, [])
-                if (complete or uid in catalog or current) and current != [(uid, version, speaker)]:
-                    deleted += db.execute(
-                        "DELETE FROM bindings WHERE endpoint=? AND style=?", (endpoint, style)
-                    ).rowcount
+            changed = _models_changed(previous, marks, was_complete=was_complete, complete=complete)
+            deleted = _delete_stale_bindings(db, endpoint, voices, catalog, complete=complete)
             if changed or deleted:
                 _bump_generation(db)
             _meta_set(db, key, json.dumps(marks if complete else previous | marks, sort_keys=True))
@@ -315,30 +335,46 @@ def _prune(db: sqlite3.Connection, excess: int) -> int:
     return removed
 
 
+def _cache_totals(db: sqlite3.Connection) -> tuple[int, int, int]:
+    return db.execute(
+        "SELECT count(*),coalesce(sum(size),0),count(*) FILTER(WHERE key=source) FROM clips"
+    ).fetchone()
+
+
+def _maintain(limit: int, *, prune: bool, clear: bool) -> dict[str, int]:
+    with transaction() as db:
+        count, size, raw = _cache_totals(db)
+        removed = 0
+        if clear or prune:
+            removed = _prune(db, size if clear else size - limit)
+            known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
+            for path in directory().iterdir():
+                if path.name not in known and re.fullmatch(
+                    r"[a-f0-9]{64}\.(part|wav|mp3)", path.name
+                ):
+                    path.unlink()
+            count, size, raw = _cache_totals(db)
+        return {
+            "entries": count,
+            "bytes": size,
+            "sources": raw,
+            "limit": limit,
+            "removed": removed,
+        }
+
+
+def _reset_corrupt(limit: int) -> dict[str, int]:
+    folder = directory()
+    (folder / _INDEX).unlink(missing_ok=True)
+    for path in folder.iterdir():
+        if path.name == _STALE or re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
+            path.unlink(missing_ok=True)
+    return {"entries": 0, "bytes": 0, "sources": 0, "limit": limit, "removed": 0}
+
+
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
     try:
-        with transaction() as db:
-            totals = (
-                "SELECT count(*),coalesce(sum(size),0),count(*) FILTER(WHERE key=source) FROM clips"
-            )
-            count, size, raw = db.execute(totals).fetchone()
-            removed = 0
-            if clear or prune:
-                removed = _prune(db, size if clear else size - limit)
-                known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
-                for path in directory().iterdir():
-                    if path.name not in known and re.fullmatch(
-                        r"[a-f0-9]{64}\.(part|wav|mp3)", path.name
-                    ):
-                        path.unlink()
-                count, size, raw = db.execute(totals).fetchone()
-            result = {
-                "entries": count,
-                "bytes": size,
-                "sources": raw,
-                "limit": limit,
-                "removed": removed,
-            }
+        result = _maintain(limit, prune=prune, clear=clear)
     except AudioError as exc:
         cause = exc.__cause__
         corrupt = isinstance(cause, sqlite3.DatabaseError) and not isinstance(
@@ -346,12 +382,7 @@ def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[st
         )
         if not clear or exc.kind != "cache" or not corrupt:
             raise
-        folder = directory()
-        (folder / _INDEX).unlink(missing_ok=True)
-        for path in folder.iterdir():
-            if path.name == _STALE or re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
-                path.unlink(missing_ok=True)
-        result = {"entries": 0, "bytes": 0, "sources": 0, "limit": limit, "removed": 0}
+        result = _reset_corrupt(limit)
     if clear:
         (directory() / _STALE).unlink(missing_ok=True)
     return result

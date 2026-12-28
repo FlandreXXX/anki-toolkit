@@ -41,6 +41,7 @@ MAX_REPEATS = 4
 DETAIL_LIMIT = 500
 ERROR_BODY_LIMIT = 4096
 LOOPBACK_HOST = "127.0.0.1"
+HTTP_SCHEME = "http"
 CONNECT_PROBE_TIMEOUT = 0.5
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
@@ -140,7 +141,7 @@ def endpoint_peer(endpoint: str) -> tuple[str, int] | None:
     try:
         parsed = urlsplit(endpoint)
         host = parsed.hostname
-        if parsed.scheme.lower() != "http" or not host:
+        if parsed.scheme.lower() != HTTP_SCHEME or not host:
             return None
         port = parsed.port or 80
     except ValueError:
@@ -162,7 +163,7 @@ def pinned_endpoint(endpoint: str, peer: tuple[str, int] | None) -> str:
     host, port = peer
     if ":" in host:
         host = f"[{host}]"
-    return f"http://{host}:{port}"
+    return f"{HTTP_SCHEME}://{host}:{port}"
 
 
 def canonical_endpoint(endpoint: str) -> str:

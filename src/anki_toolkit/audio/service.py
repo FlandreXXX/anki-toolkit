@@ -25,6 +25,7 @@ from anki_toolkit.core.config import AudioConfig
 from . import cache, models, runtime
 from .transport import (
     CHUNK,
+    HTTP_SCHEME,
     MODEL_LIMIT,
     UNREACHABLE,
     AudioError,
@@ -68,7 +69,6 @@ RESERVED_MESSAGE = "Порт зарезервирован внешней опе�
 JOURNAL_CORRUPT_MESSAGE = "Повреждён журнал незавершённых операций с моделями"
 MODELS_CATALOG_ERROR = "Ожидался каталог AIVMX"
 WAIT_TIMEOUT_MESSAGE = "Истекло ожидание API. Проверьте engine.log"
-HTTP_SCHEME = "http"
 LOOPBACK_HOST = "127.0.0.1"
 UNSENT_ERRNOS = frozenset(
     {errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EADDRNOTAVAIL}

@@ -1137,11 +1137,10 @@ def test_corrupt_cache_does_not_block_direct_operations(generation):
         config, speech.analyze(config, "あめ{雨}", accent=1), config.audio.profile("word")
     )
     assert speech.synthesize(plan)
-    with (
-        pytest.raises(AudioError) as captured,
-        GenerationQueue(config, processor=processor) as queue,
-    ):
-        queue.submit(Request("雨")).result(5)
+    with GenerationQueue(config, processor=processor) as queue:
+        operation = queue.submit(Request("雨"))
+        with pytest.raises(AudioError) as captured:
+            operation.result(5)
     assert captured.value.kind == "cache"
     assert cache.maintain(0, clear=True)["entries"] == 0
     with GenerationQueue(config, processor=processor) as queue:

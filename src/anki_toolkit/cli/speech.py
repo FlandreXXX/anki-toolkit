@@ -217,22 +217,24 @@ def _get(args: argparse.Namespace, config: Config, profile: Profile) -> dict[str
             except AudioError as exc:
                 entry.update(state="error", error={"kind": exc.kind, "message": str(exc)})
         for entry, op in pending:
-            try:
-                recording = op.result()
-                entry.update(asdict(recording), path=str(recording.path))
-                if args.output and entry is results[0]:
-                    try:
-                        _save(args.output, recording.path.read_bytes())
-                    except OSError as exc:
-                        raise AudioError(
-                            "file", f"Не удалось записать файл {args.output}: {exc}"
-                        ) from exc
-                    entry["output"] = str(args.output)
-            except AudioError as exc:
-                entry["error"] = {"kind": exc.kind, "message": str(exc)}
-            entry["state"] = "error" if "error" in entry else op.state
+            _collect(entry, op, args.output, entry is results[0])
     if len(results) == 1:
         if error := results[0].get("error"):
             raise AudioError(error["kind"], error["message"])
         return results[0]
     return {"results": results, "failed": sum("error" in item for item in results)}
+
+
+def _collect(entry: dict[str, Any], op: Any, output: Path | None, first: bool) -> None:
+    try:
+        recording = op.result()
+        entry.update(asdict(recording), path=str(recording.path))
+        if output and first:
+            try:
+                _save(output, recording.path.read_bytes())
+            except OSError as exc:
+                raise AudioError("file", f"Не удалось записать файл {output}: {exc}") from exc
+            entry["output"] = str(output)
+    except AudioError as exc:
+        entry["error"] = {"kind": exc.kind, "message": str(exc)}
+    entry["state"] = "error" if "error" in entry else op.state
