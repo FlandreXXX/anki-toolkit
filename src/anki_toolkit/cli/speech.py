@@ -98,7 +98,8 @@ def run(args: argparse.Namespace, config: Config) -> dict[str, Any]:
     if not 0 <= getattr(args, "bins", 0) <= 4096:
         raise AudioError("input", "Число интервалов должно быть от 0 до 4096")
     if args.action == "measure":
-        return asdict(Processor(args.ffmpeg, args.ffprobe).measure(args.input, args.bins))
+        path = local_path(args.input)
+        return asdict(Processor(args.ffmpeg, args.ffprobe).measure(path, args.bins))
     if args.action == "analyze":
         return asdict(_analyze(args, config))
     profile = _profile(args, config)
