@@ -105,6 +105,7 @@ class _Job:
     key: str = ""
     effects: str = ""
     pronunciation: speech.Pronunciation | None = None
+    engines: set[str] | None = None
 
     def analyze(self, config: Config) -> speech.Pronunciation:
         r = self.request
@@ -156,7 +157,7 @@ class _Job:
         start = perf_counter()
         pronunciation = self.analyze(config)
         if not config.audio.endpoint:
-            state = service.execute(config.audio, "start")
+            state = service.execute(config.audio, "start", engines=self.engines)
             if state.get("restart_required") or state["state"] != "ready":
                 raise AudioError("engine", "Проверьте состояние и настройки локального движка")
         plan = speech.prepare(config, pronunciation, self.profile)
@@ -181,15 +182,16 @@ class _Job:
         }
         source = digest(identity | {"stamp": ""}, hashlib.sha256(data).hexdigest())
         identity["source"] = source
+        identity["automatic"] = _automatic(self.request, pronunciation)
         with cache.transaction() as db:
             if cache.generation(db) == generation:
                 cache.publish(db, source, source, "wav", data, {}, owner)
                 db.execute(
                     """INSERT OR REPLACE INTO bindings(
                     request,endpoint,configured,engine,model,version,speaker,style,stamp,
-                    pronunciation,source,query) VALUES
+                    pronunciation,source,query,automatic) VALUES
                     (:request,:endpoint,:configured,:engine,:model,:version,:speaker,:style,
-                     :stamp,:pronunciation,:source,:query)""",
+                     :stamp,:pronunciation,:source,:query,:automatic)""",
                     identity,
                 )
         return identity, data
@@ -217,6 +219,12 @@ class _Job:
             return Recording(
                 path, key, source, "source" if found else "generated", identity, details, self.times
             )
+
+
+def _automatic(request: Request, pronunciation: speech.Pronunciation) -> str:
+    if request.mode == "sentence" or pronunciation.notation:
+        return ""
+    return "accent" if pronunciation.reading else "reading"
 
 
 class Operation:
@@ -247,9 +255,15 @@ class Operation:
 
 class GenerationQueue(AbstractContextManager):
     def __init__(
-        self, config: Config, *, capacity: int = 64, processor: dsp.Processor | None = None
+        self,
+        config: Config,
+        *,
+        capacity: int = 64,
+        processor: dsp.Processor | None = None,
+        engines: set[str] | None = None,
     ):
         self.config = config
+        self.engines = engines
         self.processor = processor or dsp.Processor()
         self.capacity = capacity
         self.owner = uuid4().hex
@@ -273,7 +287,7 @@ class GenerationQueue(AbstractContextManager):
             if job is None:
                 if len(self._jobs) >= self.capacity:
                     raise AudioError("full", "Очередь заполнена")
-                job = _Job(request, profile, background)
+                job = _Job(request, profile, background, engines=self.engines)
                 self._jobs[request] = job
 
             operation = Operation(job, self)

@@ -15,7 +15,7 @@ from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Event
+from threading import Event, current_thread, main_thread
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
@@ -113,7 +113,12 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
-def _guard_install(manager: Any, addon: str, current: Callable[[], "ConfigDialog | None"]) -> None:
+def _guard_install(
+    manager: Any,
+    addon: str,
+    current: Callable[[], "ConfigDialog | None"],
+    stop_audio: Callable[[], None] | None = None,
+) -> None:
     hook = _aqt.gui_hooks.addon_manager_will_install_addon
 
     def close() -> None:
@@ -123,6 +128,11 @@ def _guard_install(manager: Any, addon: str, current: Callable[[], "ConfigDialog
     def before_install(owner: Any, package: str) -> None:
         if owner is not manager or package != addon:
             return
+        if stop_audio:
+            if current_thread() is main_thread():
+                stop_audio()
+            else:
+                _aqt.mw.taskman.run_on_main(stop_audio)
         idle = lifetime.stop()
         _aqt.mw.taskman.run_on_main(close)
         if not idle:
@@ -189,17 +199,18 @@ def register(module: str) -> None:
         directory = config.dictionaries.data_dir
         return Path(directory) if directory else dictionary_directory(folder)
 
-    card_pitch.register(
+    audio = card_pitch.register(
         get_config,
         get_path,
         f"/_addons/{quote(addon)}/{quote(card_dir)}",
         resources_dir() / "card-pitch",
+        audio_packages=folder / "user_files" / "audio",
     )
 
     active: ConfigDialog | None = None
     last_automatic_check: float | None = None
 
-    _guard_install(manager, addon, lambda: active)
+    _guard_install(manager, addon, lambda: active, audio.close if audio else None)
 
     def claim_check() -> bool:
         nonlocal last_automatic_check

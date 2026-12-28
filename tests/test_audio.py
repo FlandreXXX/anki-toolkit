@@ -3775,3 +3775,30 @@ def test_wait_retries_after_hung_attempt_within_overall_timeout(monkeypatch, con
             service.probe(run.endpoint, 0.2, deadline=deadline)
         assert error.value.kind == "unavailable"
         assert time.monotonic() - before < 0.8
+
+
+def test_card_session_only_stops_its_own_launch(config, monkeypatch):
+    process = Mock()
+    run = Mock(token="owned")
+    run.process.return_value = process
+    current: list[Mock | None] = [None]
+    monkeypatch.setattr(service, "_owned_state", lambda: current[0])
+
+    def launch(*args):
+        current[0] = run
+        return {"state": "ready"}
+
+    monkeypatch.setattr(service, "start", launch)
+    monkeypatch.setattr(service, "_live", lambda *a: {"state": "ready"})
+    first = set()
+    other = set()
+    execute(config, "start", engines=first)
+    execute(config, "start", engines=other)
+    assert first == {"owned"} and not other
+    assert execute(config, "stop", engines=other)["state"] == "unowned"
+    run.stop.assert_not_called()
+    execute(config, "stop", engines=first)
+    run.stop.assert_called_once()
+    run.token = "restarted"
+    assert execute(config, "stop", engines=first)["state"] == "unowned"
+    run.stop.assert_called_once()

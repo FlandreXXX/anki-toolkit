@@ -62,6 +62,8 @@ def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
             columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
             if "configured" not in columns:
                 db.execute("ALTER TABLE bindings ADD COLUMN configured TEXT")
+            if "automatic" not in columns:
+                db.execute("ALTER TABLE bindings ADD COLUMN automatic TEXT")
             if version != SCHEMA_VERSION:
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield db

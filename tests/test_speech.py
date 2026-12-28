@@ -1560,7 +1560,8 @@ def test_missing_style_and_local_start(generation, monkeypatch):
     local = replace(config, audio=replace(config.audio, endpoint=None))
     calls = []
 
-    def start(audio, action):
+    def start(audio, action, *, engines):
+        assert engines is None
         calls.append(action)
         return {"state": "ready", "restart_required": True}
 
@@ -1578,3 +1579,16 @@ def test_missing_style_and_local_start(generation, monkeypatch):
             queue.submit(Request("雨", mode="unknown"))
     with pytest.raises(ConfigValueError):
         Config.from_mapping({"audio": {"cache_mib": 0}})
+
+
+def test_automatic_pronunciation_on_cached_cards(generation, monkeypatch):
+    config, _, processor = generation
+    requests = [Request("あめ{雨}"), Request("{雨}"), Request("雨。", "sentence")]
+    with GenerationQueue(config, processor=processor) as queue:
+        originals = [queue.submit(r).result(5) for r in requests]
+        assert [r.identity["automatic"] for r in originals] == ["accent", "reading", ""]
+    monkeypatch.setattr(speech, "analyze", lambda *a, **kw: pytest.fail("Лишний разбор"))
+    with GenerationQueue(config, processor=processor) as queue:
+        hits = [queue.submit(r).result(5) for r in requests]
+        assert [r.identity["automatic"] for r in hits] == ["accent", "reading", ""]
+        assert all(r.origin == "hit" for r in hits)

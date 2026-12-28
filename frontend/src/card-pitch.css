@@ -13,3 +13,71 @@
 .anki-toolkit-pitch .atk-contour-frame {
   direction: ltr;
 }
+
+.atk-audio {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  min-width: 24px;
+  min-height: 24px;
+  margin: 0 .12em;
+  padding: 0;
+  vertical-align: middle;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font: inherit;
+  box-shadow: none;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.atk-audio::before {
+  content: "";
+  width: 46%;
+  height: 46%;
+  background: currentColor;
+  clip-path: polygon(18% 0, 100% 50%, 18% 100%);
+}
+
+.atk-audio[aria-disabled=true] {
+  cursor: progress;
+}
+
+.atk-audio:is([data-state=waiting], [data-state=generating])::before {
+  background: none;
+  border: .12em solid;
+  border-top-color: transparent;
+  border-radius: 50%;
+  clip-path: none;
+  animation: atk-spin .85s linear infinite;
+}
+
+.atk-audio[data-state=waiting]::before {
+  border-style: dotted;
+  animation-duration: 2s;
+}
+
+.atk-audio[data-state=playing]::before {
+  clip-path: polygon(0 25%,20% 25%,20% 75%,0 75%,0 25%,40% 25%,40% 0,60% 0,60% 100%,40% 100%,40% 25%,80% 25%,80% 10%,100% 10%,100% 90%,80% 90%,80% 25%);
+}
+
+.atk-audio[data-state=error]::before {
+  clip-path: polygon(36% 0,64% 0,60% 65%,40% 65%,40% 80%,60% 80%,60% 100%,40% 100%,40% 65%);
+}
+
+.atk-audio:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@keyframes atk-spin {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.atk-audio[data-state]::before { animation: none; }
+}

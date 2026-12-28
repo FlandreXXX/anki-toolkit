@@ -1628,18 +1628,26 @@ def _live_or_start(
     notify: Notify,
     run: Running | None,
     process: psutil.Process | None,
+    engines: set[str] | None,
 ) -> dict[str, Any]:
     if run and not run.pid:
         return {"state": "starting"}
     if run and process:
         return _live(config, run, process, action)
     if action == "start":
-        return start(config, notify)
+        result = start(config, notify)
+        if engines is not None and (launched := _owned_state()):
+            engines.add(launched.token)
+        return result
     return _idle(config, run)
 
 
-def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
+def _managed_action(
+    config: AudioConfig, action: str, notify: Notify, engines: set[str] | None
+) -> dict[str, Any]:
     run = _owned_state()
+    if action == "stop" and engines is not None and (not run or run.token not in engines):
+        return {"state": "unowned"}
     _ensure_no_pending()
     process = run.process() if run and run.pid else None
     if action in ("stop", "restart"):
@@ -1648,7 +1656,7 @@ def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[st
         if process:
             raise AudioError("running", "Сначала выполните audio stop")
         return installation(action, notify)
-    return _live_or_start(config, action, notify, run, process)
+    return _live_or_start(config, action, notify, run, process, engines)
 
 
 def _execute_unlocked(config: AudioConfig, action: str, value: str) -> dict[str, Any]:
@@ -1728,7 +1736,12 @@ def status(config: AudioConfig) -> Status:
 
 
 def execute(
-    config: AudioConfig, action: str, value: str = "", *, notify: Notify = lambda _: None
+    config: AudioConfig,
+    action: str,
+    value: str = "",
+    *,
+    notify: Notify = lambda _: None,
+    engines: set[str] | None = None,
 ) -> dict[str, Any]:
     try:
         folder = runtime.root()
@@ -1755,7 +1768,7 @@ def execute(
         if action in VOICES:
             return _voices(config, action, value, notify)
         with _lock(CONTROL_DB):
-            return _managed_action(config, action, notify)
+            return _managed_action(config, action, notify, engines)
     except sqlite3.Error as exc:
         raise AudioError("busy", BUSY_MESSAGE) from exc
     except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:
