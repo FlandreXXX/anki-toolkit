@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import replace
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -376,6 +377,64 @@ def test_layout_visibility_and_preview_close(host, tmp_path):
         player.buttons(card, "reviewQuestion", marked("{雨}_audio"), default_config(), tmp_path)
         == "{雨}_audio"
     )
+
+
+def test_preview_positions_skip_duplicate_answer_media(host):
+    player, _, _ = host
+    button = audio.Button(("雨", "word"), False, 1)
+    output = SimpleNamespace(question_av_tags=["same"], answer_av_tags=["same", "other"])
+    card = SimpleNamespace(render_output=lambda: output)
+    show = audio.Show(card, True, Mock(), [button])
+    tags = ["same", "other"]
+    player.ordered(show, tags, SimpleNamespace(_show_both_sides=True), True)
+    assert tags == ["same", button, "other"]
+
+
+def test_slow_render_keeps_buttons_alive(host, tmp_path):
+    player, reviewer, timer = host
+    _, show, _ = render(host, tmp_path)
+    script = reviewer.web.evalWithCallback.call_args.args[0]
+    assert all(button.key in script for button in show.buttons)
+    timer.run(2000)
+    assert all(button.active for button in show.buttons)
+    callback = reviewer.web.evalWithCallback.call_args.args[1]
+    player.session.submit = Mock()
+    callback([button.key for button in show.buttons])
+    assert show.visible == show.buttons
+    for button in show.buttons:
+        button.task.result(2)
+    assert player.session.submit.call_count == 2
+
+
+def test_shutdown_stops_playback_and_closes_worker(tmp_path):
+    av = Mock()
+    player = audio.CardAudio(tmp_path, av, Timer())
+    closed = Event()
+    player.session.close = closed.set
+    player.player.playing = audio.Button(("雨", "word"), False, 0)
+    player.shutdown()
+    av.stop_and_clear_queue.assert_called_once()
+    assert player.player.playing is None
+    assert closed.wait(2)
+    with pytest.raises(RuntimeError):
+        player.session.worker.submit(lambda: None)
+
+
+def test_session_releases_lifetime_token_between_operations(tmp_path, monkeypatch):
+    from anki_toolkit.anki.lifetime import Lifetime
+
+    life = Lifetime()
+    monkeypatch.setattr(audio, "lifetime", life)
+    queue = Mock(config=default_config())
+    construct = Mock(return_value=queue)
+    monkeypatch.setattr("anki_toolkit.audio.generation.GenerationQueue", construct)
+    session = audio.Session(tmp_path)
+    try:
+        session.submit(audio.Button(("雨", "word"), False, 0), queue.config)
+        assert life.stop(timeout=0)
+    finally:
+        session.close()
+        session.worker.shutdown()
 
 
 def test_registration_and_shutdown(tmp_path, monkeypatch):

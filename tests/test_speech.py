@@ -1453,6 +1453,23 @@ def test_cache_hit_during_generation_and_shutdown(generation, monkeypatch):
         queue.close()
 
 
+def test_generation_guard_rejects_closed_operation(generation):
+    config, requests, processor = generation
+
+    @contextmanager
+    def guard():
+        yield False
+
+    queue = GenerationQueue(config, processor=processor, guard=guard)
+    try:
+        with pytest.raises(AudioError) as captured:
+            queue.submit(Request("雨")).result(5)
+        assert captured.value.kind == "closed"
+        assert not requests
+    finally:
+        queue.close()
+
+
 def test_closed_queue_failed_pin_cleanup_is_pruned(generation, monkeypatch):
     config, _, processor = generation
     request = Request("雨")

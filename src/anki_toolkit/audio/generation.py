@@ -2,8 +2,9 @@
 
 import hashlib
 import threading
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
@@ -22,6 +23,7 @@ _SYNTHESIS = threading.Lock()
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
+_Guard = Callable[[], AbstractContextManager[bool]]
 
 
 @dataclass(frozen=True)
@@ -106,22 +108,38 @@ class _Job:
     effects: str = ""
     pronunciation: speech.Pronunciation | None = None
     engines: set[str] | None = None
+    guard: _Guard | None = None
+
+    def enter(self) -> AbstractContextManager[bool]:
+        return nullcontext(True) if self.guard is None else self.guard()
+
+    @contextmanager
+    def protected(self) -> Iterator[None]:
+        with self.enter() as allowed:
+            if not allowed:
+                raise AudioError("closed", "Очередь закрыта")
+            yield
+
+    def check(self) -> None:
+        with self.protected():
+            pass
 
     def analyze(self, config: Config) -> speech.Pronunciation:
-        r = self.request
         if self.pronunciation is None:
-            self.pronunciation = replace(
-                speech.analyze(
-                    config,
-                    r.text,
-                    r.mode,
-                    accent=r.accent,
-                    variant=r.variant,
-                    engine_accent=r.engine_accent,
-                ),
-                analysis=None,
-                limitation=None,
-            )
+            with self.protected():
+                r = self.request
+                self.pronunciation = replace(
+                    speech.analyze(
+                        config,
+                        r.text,
+                        r.mode,
+                        accent=r.accent,
+                        variant=r.variant,
+                        engine_accent=r.engine_accent,
+                    ),
+                    analysis=None,
+                    limitation=None,
+                )
         return self.pronunciation
 
     def find(
@@ -156,10 +174,12 @@ class _Job:
     def synthesize(self, config: Config, owner: str) -> tuple[dict[str, Any], bytes]:
         start = perf_counter()
         pronunciation = self.analyze(config)
+        self.check()
         if not config.audio.endpoint:
             state = service.execute(config.audio, "start", engines=self.engines)
             if state.get("restart_required") or state["state"] != "ready":
                 raise AudioError("engine", "Проверьте состояние и настройки локального движка")
+        self.check()
         plan = speech.prepare(config, pronunciation, self.profile)
         self.times["prepare"] = perf_counter() - start
         start = perf_counter()
@@ -199,7 +219,8 @@ class _Job:
     def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
         with _SYNTHESIS:
             self.key, self.effects = _keys(config, self.request, self.profile)
-            stamp = _stamp(config, self.request.mode)
+            with self.protected():
+                stamp = _stamp(config, self.request.mode)
             if self.stamp != stamp:
                 self.pronunciation = None
                 self.stamp = stamp
@@ -261,9 +282,11 @@ class GenerationQueue(AbstractContextManager):
         capacity: int = 64,
         processor: dsp.Processor | None = None,
         engines: set[str] | None = None,
+        guard: _Guard | None = None,
     ):
         self.config = config
         self.engines = engines
+        self.guard = guard
         self.processor = processor or dsp.Processor()
         self.capacity = capacity
         self.owner = uuid4().hex
@@ -287,7 +310,7 @@ class GenerationQueue(AbstractContextManager):
             if job is None:
                 if len(self._jobs) >= self.capacity:
                     raise AudioError("full", "Очередь заполнена")
-                job = _Job(request, profile, background, engines=self.engines)
+                job = _Job(request, profile, background, engines=self.engines, guard=self.guard)
                 self._jobs[request] = job
 
             operation = Operation(job, self)

@@ -8,7 +8,6 @@ import re
 import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from html import escape, unescape
 from importlib import import_module
@@ -135,30 +134,30 @@ class Session:
         self.worker = ThreadPoolExecutor(1)
         self.queues: list[GenerationQueue] = []
         self.engines: set[str] = set()
-        self.stack = ExitStack()
 
     def submit(self, button: Button, config: Config) -> None:
         if not button.active or lifetime.stopped.is_set():
             return
-        if not self.queues:
-            vendor = Path(__file__).resolve().parents[2]
-            sys.path[:0] = [str(self.packages), str(vendor)]
-            try:
-                import_module("psutil")
-            finally:
-                sys.path.remove(str(self.packages))
-                sys.path.remove(str(vendor))
-        from anki_toolkit.audio.generation import GenerationQueue, Request
-
-        queue = next((q for q in self.queues if q.config == config), None)
-        if queue is None:
-            if not self.queues and not self.stack.enter_context(lifetime.use()):
+        with lifetime.use() as allowed:
+            if not allowed:
                 return
-            queue = GenerationQueue(config, engines=self.engines)
-            self.queues.append(queue)
-        button.operation = queue.submit(Request(*button.request))
-        if not button.active:
-            button.operation.cancel()
+            if not self.queues:
+                vendor = Path(__file__).resolve().parents[2]
+                sys.path[:0] = [str(self.packages), str(vendor)]
+                try:
+                    import_module("psutil")
+                finally:
+                    sys.path.remove(str(self.packages))
+                    sys.path.remove(str(vendor))
+            from anki_toolkit.audio.generation import GenerationQueue, Request
+
+            queue = next((q for q in self.queues if q.config == config), None)
+            if queue is None:
+                queue = GenerationQueue(config, engines=self.engines, guard=lifetime.use)
+                self.queues.append(queue)
+            button.operation = queue.submit(Request(*button.request))
+            if not button.active:
+                button.operation.cancel()
 
     def close(self) -> None:
         queues, self.queues = self.queues, []
@@ -174,7 +173,6 @@ class Session:
             _LOG.exception("Не удалось освободить ресурсы озвучивания.")
         finally:
             self.engines.clear()
-            self.stack.close()
 
 
 @dataclass
@@ -186,12 +184,17 @@ class Show:
     config: Config | None = None
     visible: list[Button] = field(default_factory=list)
     repeated: bool = False
+    rendered: bool = False
+    hidden: bool = False
 
-    def tags(self, native: list[Any]) -> list[Any]:
+    def tags(self, native: list[Any], positions: list[int] | None = None) -> list[Any]:
         result = native.copy()
         for button in reversed(self.buttons):
             if not button.front:
-                result.insert(button.before, button)
+                index = button.before
+                if positions is not None:
+                    index = positions[min(index, len(positions) - 1)]
+                result.insert(index, button)
         return result
 
     def update(self, button: Button, state: str) -> None:
@@ -271,6 +274,7 @@ class CardAudio:
         self.layouts: set[Any] = set()
         self.reviewer: Any = None
         self.history: dict[Any, Show] = {}
+        self._shutdown = False
 
     def layout(self, host: Any) -> None:
         self.layouts.add(host)
@@ -297,11 +301,21 @@ class CardAudio:
             self.clear(host)
         self.layouts.clear()
         self.history.clear()
+        if self.player.playing:
+            self.player.av.stop_and_clear_queue()
+            self.player.playing = None
         self.release()
 
     def release(self) -> None:
         if not self.player.playing:
             self.session.worker.submit(self.session.close)
+
+    def shutdown(self) -> None:
+        if self._shutdown:
+            return
+        self._shutdown = True
+        self.close()
+        self.session.worker.shutdown(wait=False)
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
         self.idle.stop()
@@ -339,12 +353,16 @@ class CardAudio:
             output.question_av_tags = tags.copy()
         if tags is output.answer_av_tags:
             output.answer_av_tags = tags.copy()
-        ordered = show.tags(tags)
         if answer and getattr(host, "_show_both_sides", False):
             question = output.question_av_tags
-            ordered = question + show.tags(tags[len(question) :])
+            positions = [0]
+            for tag in output.answer_av_tags:
+                positions.append(positions[-1] + (tag not in question))
+            ordered = question + show.tags(tags[len(question) :], positions)
             for button in reversed([b for b in show.buttons if b.front]):
                 ordered.insert(button.before, button)
+        else:
+            ordered = show.tags(tags)
         tags[:] = ordered
 
     def autoplay(self, tags: list[Any], side: str, host: Any) -> None:
@@ -360,7 +378,7 @@ class CardAudio:
         self.ordered(show, tags, host, answer)
 
     def expire(self, show: Show) -> None:
-        if not show.visible:
+        if not show.visible and (show.hidden or not show.rendered):
             for button in show.buttons:
                 button.cancel()
             self.player.advance()
@@ -388,6 +406,8 @@ class CardAudio:
         buttons = iter(show.buttons)
         flag = import_module("anki.collection").Config.Bool.HIDE_AUDIO_PLAY_BUTTONS
         hidden = card.col.get_config_bool(flag)
+        show.rendered = True
+        show.hidden = hidden
         result = _MARK.sub(lambda _: next(buttons).html(hidden), marked)
         self.timer.singleShot(0, lambda: self.inspect(host, show, 40))
         return result
@@ -410,9 +430,10 @@ class CardAudio:
                     button.cancel()
             self.player.advance()
 
+        selector = ", ".join(f'[data-atk-audio="{button.key}"]' for button in show.buttons)
         show.web.evalWithCallback(
             f"""(() => {{
-              if (!document.querySelector('[data-atk-audio="{show.buttons[0].key}"]')) return null;
+              if (!document.querySelector('{selector}')) return null;
               const visible = [];
               for (const b of document.querySelectorAll('[data-atk-audio]')) {{
                 if (!b.checkVisibility({{opacityProperty:true,visibilityProperty:true}})) continue;
@@ -447,7 +468,7 @@ class CardAudio:
             button.error = (
                 "psutil" if isinstance(exc, ImportError) else getattr(exc, "kind", "generation")
             )
-            _LOG.warning("Ошибка озвучивания карточки (%s): %s", button.error, exc)
+            _LOG.warning("Ошибка озвучивания карточки (%s): %s", button.error, exc, exc_info=True)
             show.update(button, "error")
             self.player.advance()
             return
@@ -568,7 +589,7 @@ def register(gui: Any, packages: Path) -> CardAudio | None:
     gui.webview_did_receive_js_message.append(audio.message)
     gui.reviewer_will_end.append(lambda: audio.leave(audio.reviewer))
     gui.profile_will_close.append(audio.close)
-    qt.QApplication.instance().aboutToQuit.connect(audio.close)
+    qt.QApplication.instance().aboutToQuit.connect(audio.shutdown)
     for name in ("aqt.reviewer", "aqt.browser.previewer"):
         module: Any = import_module(name)
         module.replay_audio = partial(audio.replay, module.replay_audio)

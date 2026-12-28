@@ -256,7 +256,7 @@ def register(module: str) -> None:
     active: ConfigDialog | None = None
     check_state: list[float | None] = [None]
 
-    _guard_install(manager, addon, lambda: active, audio.close if audio else None)
+    _guard_install(manager, addon, lambda: active, audio.shutdown if audio else None)
 
     def claim_check() -> bool:
         return _claim_automatic_check(check_state)
