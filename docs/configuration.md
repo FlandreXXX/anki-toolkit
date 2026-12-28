@@ -53,6 +53,7 @@
 | `audio.port` | int | порт loopback от 1 до 65535 | `10101` |
 | `audio.threads` | int | от 0 до 1024, 0 передаёт выбор движку | `0` |
 | `audio.device` | str | `cpu` или `gpu` | `"cpu"` |
+| `audio.cache_mib` | int | бюджет аудиофайлов в МиБ для `audio cache --prune`, от 1 до 1048576 | `512` |
 | `audio.timeout` | int | ожидание запуска, проверки API и отдельных запросов синтеза в секундах от 1 до 3600 | `180` |
 | `audio.profiles` | объект или null | [именованные профили озвучивания и обработки](audio.md#именованные-профили) | `null` |
 | `audio.word_profile`, `audio.sentence_profile` | str или null | имя существующего профиля для слова и предложения соответственно | `null` |
@@ -101,7 +102,7 @@
     "font_scale": 1.0
   },
   "appearance": {"theme": "inherit"},
-  "audio": {"endpoint": null, "executable": null, "port": 10101, "device": "cpu", "threads": 0, "timeout": 180, "profiles": null, "word_profile": null, "sentence_profile": null},
+  "audio": {"endpoint": null, "executable": null, "port": 10101, "device": "cpu", "threads": 0, "timeout": 180, "cache_mib": 512, "profiles": null, "word_profile": null, "sentence_profile": null},
   "frequency": {"rules": [], "overwrite": false}
 }
 ```

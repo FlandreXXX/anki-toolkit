@@ -23,7 +23,7 @@ import psutil
 
 from anki_toolkit.core.config import AudioConfig, canonical_ip_address
 
-from . import models, runtime
+from . import cache, models, runtime
 from .transport import CHUNK, MODEL_LIMIT, UNREACHABLE, AudioError, Notify, Progress, request
 
 LOCK_TIMEOUT = 2.0
@@ -935,6 +935,7 @@ def probe(endpoint: str, timeout: float, *, deadline: float | None = None) -> di
         or any(type(devices.get(k)) is not bool for k in ("cuda", "dml"))
     ):
         raise AudioError("incompatible", "API не соответствует AivisSpeech Engine")
+    cache.observe_engine(endpoint, version)
     return {"version": version, "devices": devices, "endpoint": endpoint}
 
 

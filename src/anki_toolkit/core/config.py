@@ -75,6 +75,7 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
                 "device": "cpu",
                 "threads": 0,
                 "timeout": 180,
+                "cache_mib": 512,
                 "profiles": None,
                 "word_profile": None,
                 "sentence_profile": None,
@@ -248,6 +249,7 @@ class AudioConfig:
     profiles: dict[str, Profile] | None = None
     word_profile: str | None = None
     sentence_profile: str | None = None
+    cache_mib: int = 512
 
     def to_mapping(self) -> dict[str, Any]:
         data = asdict(self)
@@ -299,7 +301,12 @@ def _reject_unknown_fields(value: Any, allowed: frozenset[str], parameter: str) 
 
 
 def _audio(data: Mapping[str, Any]) -> AudioConfig:
-    for key, low, high in (("port", 1, 65535), ("threads", 0, 1024), ("timeout", 1, 3600)):
+    for key, low, high in (
+        ("port", 1, 65535),
+        ("threads", 0, 1024),
+        ("timeout", 1, 3600),
+        ("cache_mib", 1, 1048576),
+    ):
         value = data[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigValueError(

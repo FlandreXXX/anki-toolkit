@@ -7,14 +7,17 @@ import math
 import shutil
 import struct
 import wave
-from threading import Thread
+from concurrent.futures import CancelledError
+from dataclasses import replace
+from threading import Event, Thread
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from anki_toolkit.audio import speech
-from anki_toolkit.audio.dsp import Processor, pcm
+from anki_toolkit.audio import cache, speech
+from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
+from anki_toolkit.audio.generation import GenerationQueue, Request
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config, default_config
@@ -852,3 +855,277 @@ def test_pcm_rejects_broken_chunks():
     malformed_tail = with_tail(valid, b"LIST" + struct.pack("<I", 1000))
     with pytest.raises(AudioError):
         pcm(malformed_tail)
+
+
+class CountingProcessor(Processor):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def process(self, data, p, bins=0):
+        self.calls += 1
+        track = Track("wav", 44100, 1, 0.2, -19, -2, [])
+        return data, Processing(track, track, p, 0, None, 1)
+
+
+@pytest.fixture
+def generation(engine, tmp_path):
+    opts, requests = engine
+    config = Config.from_mapping(
+        {
+            "audio": {
+                "endpoint": opts[1],
+                "profiles": {
+                    "a": {"style_id": 13, "format": "wav"},
+                    "b": {"style_id": 13, "format": "wav"},
+                },
+                "word_profile": "a",
+                "sentence_profile": "b",
+            },
+            "dictionaries": {"data_dir": str(tmp_path / "dict")},
+        }
+    )
+    return config, requests, CountingProcessor()
+
+
+def test_cache_effective_inputs(generation, monkeypatch, tmp_path):
+    config, requests, processor = generation
+    request = Request("あめ{雨}", accent=1)
+    with GenerationQueue(config, processor=processor) as queue:
+        result = queue.submit(request).result(5)
+        assert result.origin == "generated"
+        assert result.path.read_bytes() == tone()
+        assert processor.calls == 1
+    requests.clear()
+    profile = config.audio.profile("word", "b")
+    with GenerationQueue(config, processor=processor) as queue:
+        with monkeypatch.context() as patch:
+            patch.setattr(speech, "analyze", lambda *a, **kw: pytest.fail("Лишний разбор"))
+            patch.setattr(speech.service, "status", lambda *_: pytest.fail("Лишний HTTP"))
+            hit = queue.submit(
+                replace(request, profile=replace(profile, speed=1.0, kbps=64))
+            ).result(5)
+            assert hit.origin == "hit" and hit.path == result.path
+            assert processor.calls == 1
+            effects = queue.submit(replace(request, profile=replace(profile, eq=()))).result(5)
+            assert effects.origin == "source" and effects.key != hit.key
+        assert processor.calls == 2 and not requests
+        DictionaryService(tmp_path / "dict").save_user_entry("空く", "あく", (1,))
+        assert queue.submit(request).result(5).origin == "hit"
+        assert not requests
+        changed = queue.submit(replace(request, profile=replace(profile, pitch=0.1))).result(5)
+        assert changed.source != result.source
+        assert queue.submit(replace(request, force=True)).result(5).origin == "generated"
+        for other in (
+            Request("あめ{雨}", engine_accent=True),
+            Request("雨", "sentence"),
+            Request("雨？", "sentence"),
+            Request("雨！", "sentence"),
+        ):
+            assert queue.submit(other).result(5).origin == "generated"
+        for other in (
+            Request("あめ{雨}", accent=2),
+            Request("すく{空く}"),
+            replace(request, profile=replace(profile, style_id=99)),
+        ):
+            with pytest.raises(AudioError):
+                queue.submit(other).result(5)
+
+
+def test_cache_recovery_and_budget(generation, tmp_path, monkeypatch):
+    config, requests, processor = generation
+    request = Request("雨", "sentence")
+    part = cache.directory() / ("1" * 64 + ".part")
+    with GenerationQueue(config, processor=processor) as queue:
+        result = queue.submit(request).result(5)
+        requests.clear()
+        part.write_bytes(b"unfinished")
+        assert cache.maintain(0, clear=True)["entries"] == 2
+        assert not part.exists()
+        result.path.write_bytes(bytes(result.path.stat().st_size))
+        assert queue.submit(request).result(5).origin == "source"
+        result.path.unlink()
+        assert queue.submit(request).result(5).origin == "source"
+        assert not requests
+        result.path.unlink()
+        (result.path.parent / (result.source + ".wav")).unlink()
+        assert queue.submit(request).result(5).origin == "generated"
+        assert requests
+    stats = cache.maintain(len(tone()), prune=True)
+    assert stats["removed"] == 1 and stats["sources"] == 0 and stats["bytes"] == len(tone())
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "hit"
+    assert cache.maintain(0, clear=True)["entries"] == 0
+    assert not result.path.exists()
+    with GenerationQueue(config, processor=processor) as queue:
+        with monkeypatch.context() as patch:
+
+            def interrupt(*args):
+                raise OSError("Прервано")
+
+            patch.setattr(type(tmp_path), "replace", interrupt)
+            with pytest.raises(AudioError, match="Прервано"):
+                queue.submit(request).result(5)
+        assert cache.maintain(0)["entries"] == 0
+        assert queue.submit(request).result(5).origin == "generated"
+
+
+def test_queue_order_failure_and_cancellation(generation, monkeypatch):
+    config, _, processor = generation
+    started, release = Event(), Event()
+    order = []
+    original = speech.synthesize
+
+    def synthesize(plan):
+        text = plan.pronunciation.text
+        order.append(text)
+        if text == "一":
+            started.set()
+            assert release.wait(5)
+        if text == "二":
+            raise AudioError("timeout", "Истекло время")
+        return original(plan)
+
+    monkeypatch.setattr(speech, "synthesize", synthesize)
+    with GenerationQueue(config, capacity=4, processor=processor) as queue:
+        first = queue.submit(Request("一"))
+        assert started.wait(5) and first.state == "running"
+        second = queue.submit(Request("二"), background=True)
+        cancelled = queue.submit(Request("四"), background=True)
+        third = queue.submit(Request("三"))
+        duplicate = queue.submit(Request("一"))
+        assert duplicate.id != first.id and duplicate.job_id == first.job_id
+        with pytest.raises(AudioError, match="заполнена"):
+            queue.submit(Request("五"))
+        assert first.cancel() and cancelled.cancel()
+        assert first.state == "cancelled"
+        release.set()
+        assert duplicate.result(5).origin == "generated"
+        assert third.result(5).origin == "generated"
+        with pytest.raises(AudioError, match="Истекло"):
+            second.result(5)
+        assert second.state == "error"
+        assert queue.submit(Request("五")).result(5).origin == "generated"
+        assert order == ["一", "三", "二", "五"]
+    with pytest.raises(AudioError, match="закрыта"):
+        queue.submit(Request("六"))
+
+
+def test_known_voice_changes(generation):
+    config, _, processor = generation
+    endpoint = config.audio.endpoint
+    assert endpoint
+    with GenerationQueue(config, processor=processor) as queue:
+        request = Request("雨")
+        result = queue.submit(request).result(5)
+        cache.observe_engine("https://example.org", "other")
+        catalog = speech.models.installed(endpoint)
+        assert queue.submit(request).result(5).origin == "hit"
+        cache.observe_models(endpoint, {UID: replace(catalog[UID], version="2")}, complete=False)
+        assert queue.submit(request).result(5).origin == "generated"
+        cache.observe_engine(endpoint, result.identity["engine"] + "1")
+        assert queue.submit(request).result(5).origin == "generated"
+        cache.invalidate(endpoint, UID)
+        assert queue.submit(request).result(5).origin == "generated"
+        cache.observe_models(endpoint, {}, complete=True)
+        assert queue.submit(request).result(5).origin == "generated"
+
+
+@tools
+def test_cached_cli(engine, capsys, tmp_path):
+    opts, requests = engine
+    out = tmp_path / "copy.mp3"
+    args = ["audio", "get", "雨", "--style-id", "13", *opts]
+    assert main([*args, "-o", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["origin"] == "generated"
+    assert out.read_bytes()
+    requests.clear()
+    assert main([*args, "--ffmpeg", "absent", "--bins", "1"]) == 0
+    assert json.loads(capsys.readouterr().out)["origin"] == "hit"
+    assert main([*args, "--settings", '{"format":"wav"}']) == 0
+    assert json.loads(capsys.readouterr().out)["origin"] == "source"
+    assert not requests
+    assert main([*args, "--background", "雨", "--interactive", "すく{空く}"]) == 4
+    assert [r["state"] for r in json.loads(capsys.readouterr().out)["results"]] == [
+        "success",
+        "success",
+        "error",
+    ]
+    assert main(["audio", "cache", "--clear", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["removed"] == 3
+
+
+def test_cache_hit_during_generation_and_shutdown(generation, monkeypatch):
+    config, _, processor = generation
+    entered, release = Event(), Event()
+    original = speech.synthesize
+
+    def blocked(plan):
+        entered.set()
+        assert release.wait(5)
+        return original(plan)
+
+    queue = GenerationQueue(config, processor=processor)
+    try:
+        hit = queue.submit(Request("雨")).result(5)
+        monkeypatch.setattr(speech, "synthesize", blocked)
+        active = queue.submit(Request("雪"))
+        assert entered.wait(5)
+        assert queue.submit(Request("雨")).result(3).path == hit.path
+        waiting = queue.submit(Request("風"))
+        closer = Thread(target=queue.close)
+        closer.start()
+        with pytest.raises(CancelledError):
+            waiting.result(3)
+        release.set()
+        closer.join(5)
+        assert not closer.is_alive() and active.state == "success"
+    finally:
+        release.set()
+        queue.close()
+
+
+def test_dictionary_change_and_processing_retry(generation, tmp_path, monkeypatch):
+    config, requests, processor = generation
+    dictionary = DictionaryService(tmp_path / "dict")
+    request = Request("あめ{雨}")
+    with GenerationQueue(config, processor=processor) as queue:
+        initial = queue.submit(request).result(5)
+        dictionary.save_user_entry("雨", "あめ", (1,))
+        with monkeypatch.context() as patch:
+
+            def failed(*args):
+                raise AudioError("dsp", "Ошибка обработки")
+
+            patch.setattr(processor, "process", failed)
+            with pytest.raises(AudioError, match="Ошибка обработки"):
+                queue.submit(request).result(5)
+        requests.clear()
+        retry = queue.submit(request).result(5)
+        assert not requests and retry.origin == "source" and retry.source != initial.source
+        with cache.transaction() as db:
+            db.execute("UPDATE clips SET report='{' WHERE key=?", (retry.key,))
+        assert queue.submit(request).result(5).origin == "source"
+
+
+def test_missing_style_and_local_start(generation, monkeypatch):
+    config, _, processor = generation
+    local = replace(config, audio=replace(config.audio, endpoint=None))
+    calls = []
+
+    def start(audio, action):
+        calls.append(action)
+        return {"state": "ready", "restart_required": True}
+
+    monkeypatch.setattr(speech.service, "execute", start)
+    with GenerationQueue(local, processor=processor) as queue:
+        with pytest.raises(AudioError, match="style_id"):
+            queue.submit(Request("雨", profile=Profile())).result(5)
+        assert not calls
+        with pytest.raises(AudioError, match="настройки"):
+            queue.submit(Request("雨")).result(5)
+        assert calls == ["start"]
+        with pytest.raises(AudioError, match="режим"):
+            queue.submit(Request("雨", mode="unknown"))
+    with pytest.raises(ConfigValueError):
+        Config.from_mapping({"audio": {"cache_mib": 0}})

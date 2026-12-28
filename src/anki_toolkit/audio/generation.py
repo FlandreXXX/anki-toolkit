@@ -1,0 +1,369 @@
+"""Асинхронное получение дорожек для нескольких потребителей одного процесса."""
+
+import hashlib
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import AbstractContextManager
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from time import perf_counter
+from typing import Any
+from uuid import uuid4
+
+from anki_toolkit.core.config import Config
+from anki_toolkit.core.speech import Profile
+
+from . import cache, dsp, service, speech
+from .cache import digest
+from .transport import AudioError
+
+_SYNTHESIS = threading.Lock()
+
+
+@dataclass(frozen=True)
+class Request:
+    text: str
+    mode: str = "word"
+    accent: int | None = None
+    variant: int | None = None
+    engine_accent: bool = False
+    profile: Profile | None = None
+    force: bool = False
+
+
+@dataclass(frozen=True)
+class Recording:
+    path: Path
+    key: str
+    source: str
+    origin: str
+    identity: dict[str, Any]
+    processing: dict[str, Any]
+    seconds: dict[str, float]
+
+
+def _signature(path: Path) -> tuple[str, int, int, int]:
+    info = path.stat()
+    return str(path.resolve()), info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _stamp(config: Config, mode: str) -> str:
+    directory = config.dictionaries.data_dir
+    if mode == "sentence" or not directory:
+        return ""
+    return digest([_signature(p) for p in sorted(Path(directory).glob("*.sqlite3*"))])
+
+
+def _canonical(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_canonical(x) for x in value)
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def _keys(config: Config, request: Request, profile: Profile) -> tuple[str, str]:
+    audio = config.audio
+    scope: object = audio.endpoint
+    if not scope:
+        path = service.runtime.discover(audio.executable)
+        scope = (
+            audio.port,
+            audio.executable,
+            _signature(path) if path and path.is_file() else None,
+        )
+    options = asdict(request)
+    options.pop("profile")
+    options.pop("force")
+    settings = asdict(profile)
+    synthesis = {
+        k: settings.pop(k)
+        for k in (
+            "style_id",
+            "speed",
+            "tempo",
+            "expression",
+            "pitch",
+            "volume",
+            "before",
+            "after",
+            "source_rate",
+            "source_channels",
+        )
+    }
+    settings.pop("model")
+    if not profile.normalize:
+        settings.pop("lufs")
+        settings.pop("peak_dbtp")
+    if profile.format == "wav":
+        settings.pop("kbps")
+    return digest(1, scope, options, _canonical(synthesis)), digest(1, _canonical(settings))
+
+
+@dataclass
+class _Job:
+    request: Request
+    profile: Profile
+    background: bool
+    id: str = field(default_factory=lambda: uuid4().hex)
+    consumers: list["Operation"] = field(default_factory=list)
+    started: float = field(default_factory=perf_counter)
+    times: dict[str, float] = field(default_factory=dict)
+    state: str = "checking"
+    stamp: str = ""
+    key: str = ""
+    effects: str = ""
+    pronunciation: speech.Pronunciation | None = None
+
+    def analyze(self, config: Config) -> speech.Pronunciation:
+        r = self.request
+        if self.pronunciation is None:
+            self.pronunciation = replace(
+                speech.analyze(
+                    config,
+                    r.text,
+                    r.mode,
+                    accent=r.accent,
+                    variant=r.variant,
+                    engine_accent=r.engine_accent,
+                ),
+                analysis=None,
+                limitation=None,
+            )
+        return self.pronunciation
+
+    def find(
+        self, config: Config, owner: str, *, raw: bool = False
+    ) -> Recording | tuple[dict[str, Any], bytes] | None:
+        if self.request.force:
+            return None
+        with cache.transaction() as db:
+            row = db.execute("SELECT * FROM bindings WHERE request=?", (self.key,)).fetchone()
+        if not row or (self.profile.model and self.profile.model != row["model"]):
+            return None
+        if row["stamp"] != self.stamp and row["pronunciation"] != digest(
+            asdict(self.analyze(config))
+        ):
+            return None
+        identity = dict(row)
+        source = row["source"]
+        key = digest(source, self.effects)
+        with cache.transaction() as db:
+            if not db.execute(
+                "SELECT 1 FROM bindings WHERE request=? AND source=?", (self.key, source)
+            ).fetchone():
+                return None
+            db.execute("UPDATE bindings SET stamp=? WHERE request=?", (self.stamp, self.key))
+            if hit := cache.lookup(db, key, owner):
+                return Recording(hit[0], key, source, "hit", identity, hit[1], self.times)
+            if raw and (hit := cache.lookup(db, source, owner)):
+                return identity, hit[0].read_bytes()
+        return None
+
+    def synthesize(self, config: Config, owner: str) -> tuple[dict[str, Any], bytes]:
+        start = perf_counter()
+        pronunciation = self.analyze(config)
+        if not config.audio.endpoint:
+            state = service.execute(config.audio, "start")
+            if state.get("restart_required") or state["state"] != "ready":
+                raise AudioError("engine", "Проверьте состояние и настройки локального движка")
+        plan = speech.prepare(config, pronunciation, self.profile)
+        self.times["prepare"] = perf_counter() - start
+        start = perf_counter()
+        data = speech.synthesize(plan)
+        self.times["synthesis"] = perf_counter() - start
+        voice = plan.voice
+        identity = dict(
+            request=self.key,
+            endpoint=plan.endpoint,
+            engine=plan.version,
+            model=voice["model"],
+            version=voice["version"],
+            speaker=voice["speaker"],
+            style=voice["style"]["id"],
+            stamp=self.stamp,
+            pronunciation=digest(asdict(pronunciation)),
+            query=digest(plan.query),
+        )
+        source = digest(identity | {"stamp": ""}, hashlib.sha256(data).hexdigest())
+        identity["source"] = source
+        with cache.transaction() as db:
+            cache.publish(db, source, source, "wav", data, {}, owner)
+            db.execute(
+                """INSERT OR REPLACE INTO bindings VALUES
+                (:request,:endpoint,:engine,:model,:version,:speaker,:style,:stamp,:pronunciation,
+                 :source,:query)""",
+                identity,
+            )
+        return identity, data
+
+    def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
+        with _SYNTHESIS:
+            self.key, self.effects = _keys(config, self.request, self.profile)
+            stamp = _stamp(config, self.request.mode)
+            if self.stamp != stamp:
+                self.pronunciation = None
+                self.stamp = stamp
+            found = self.find(config, owner, raw=True)
+            if isinstance(found, Recording):
+                return found
+            identity, data = found or self.synthesize(config, owner)
+            source = identity["source"]
+            key = digest(source, self.effects)
+            start = perf_counter()
+            output, report = processor.process(data, self.profile, 0)
+            self.times["processing"] = perf_counter() - start
+            details = asdict(report.output) | {"gain_db": report.gain_db}
+            details.pop("envelope")
+            with cache.transaction() as db:
+                path = cache.publish(db, key, source, self.profile.format, output, details, owner)
+            return Recording(
+                path, key, source, "source" if found else "generated", identity, details, self.times
+            )
+
+
+class Operation:
+    def __init__(self, job: _Job):
+        self.id = uuid4().hex
+        self.job_id = job.id
+        self._job = job
+        self._future: Future[Recording] = Future()
+
+    @property
+    def state(self) -> str:
+        if self._future.cancelled():
+            return "cancelled"
+        if self._future.done():
+            return "error" if self._future.exception() else "success"
+        return self._job.state
+
+    def cancel(self) -> bool:
+        return self._future.cancel()
+
+    def result(self, timeout: float | None = None) -> Recording:
+        return self._future.result(timeout)
+
+
+class GenerationQueue(AbstractContextManager):
+    def __init__(
+        self, config: Config, *, capacity: int = 64, processor: dsp.Processor | None = None
+    ):
+        self.config = config
+        self.processor = processor or dsp.Processor()
+        self.capacity = capacity
+        self.owner = uuid4().hex
+        self._condition = threading.Condition()
+        self._jobs: dict[Request, _Job] = {}
+        self._closed = False
+        self._reader = ThreadPoolExecutor(1)
+        self._worker = threading.Thread(target=self._run)
+        self._worker.start()
+
+    def submit(self, request: Request, *, background: bool = False) -> Operation:
+        if request.mode not in ("word", "sentence"):
+            raise AudioError("input", "Укажите режим word или sentence")
+        profile = request.profile or self.config.audio.profile(request.mode)
+        request = replace(request, profile=profile)
+        with self._condition:
+            if self._closed:
+                raise AudioError("closed", "Очередь закрыта")
+            job = self._jobs.get(request)
+            if job is None:
+                if len(self._jobs) >= self.capacity:
+                    raise AudioError("full", "Очередь заполнена")
+                job = _Job(request, profile, background)
+                self._jobs[request] = job
+
+            operation = Operation(job)
+            job.consumers.append(operation)
+            if len(job.consumers) == 1:
+                self._reader.submit(self._perform, job, False)
+            job.background &= background
+            return operation
+
+    def _next(self) -> _Job | None:
+        background = None
+        for job in self._jobs.values():
+            if job.state == "waiting" and not job.background:
+                return job
+            if job.state == "checking" and not job.background:
+                return None
+            if job.state == "waiting" and background is None:
+                background = job
+        return background
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                self._condition.wait_for(lambda: self._closed or self._next())
+                if self._closed:
+                    return
+                job = self._next()
+                assert job
+                job.state = "running"
+            self._perform(job, True)
+
+    def _check(self, job: _Job) -> Recording | None:
+        if job.profile.style_id is None:
+            raise AudioError("voice", "Укажите style_id из audio list")
+        job.key, job.effects = _keys(self.config, job.request, job.profile)
+        job.stamp = _stamp(self.config, job.request.mode)
+        result = job.find(self.config, self.owner)
+        if isinstance(result, Recording):
+            return result
+        with self._condition:
+            job.state = "waiting"
+            self._condition.notify()
+        return None
+
+    def _perform(self, job: _Job, generate: bool) -> None:
+        try:
+            with self._condition:
+                if all(op.state == "cancelled" for op in job.consumers):
+                    self._jobs.pop(job.request)
+                    self._condition.notify()
+                    return
+            result = (
+                job.generate(self.config, self.owner, self.processor)
+                if generate
+                else self._check(job)
+            )
+            if result is None:
+                return
+            job.times["total"] = perf_counter() - job.started
+            self._finish(job, result, None)
+        except Exception as exc:
+            error = (
+                exc
+                if isinstance(exc, AudioError)
+                else AudioError("generation", f"Ошибка генерации: {exc}")
+            )
+            self._finish(job, None, error)
+
+    def _finish(self, job: _Job, result: Recording | None, error: AudioError | None) -> None:
+        with self._condition:
+            self._jobs.pop(job.request, None)
+            self._condition.notify()
+            for op in job.consumers:
+                if op._future.set_running_or_notify_cancel():
+                    if error:
+                        op._future.set_exception(error)
+                    else:
+                        assert result
+                        op._future.set_result(result)
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            for job in self._jobs.values():
+                if job.state != "running":
+                    for op in job.consumers:
+                        op.cancel()
+            self._condition.notify()
+        self._reader.shutdown()
+        self._worker.join()
+        with cache.transaction() as db:
+            db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
