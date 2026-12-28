@@ -171,14 +171,8 @@ def _request(command: str, last_id: int) -> tuple[int, str, dict[str, Any]]:
     return rid, action, args
 
 
-def register(module: str) -> None:
-    manager = _aqt.mw.addonManager
-    addon = manager.addonFromModule(module)
-    folder = Path(manager.addonsFolder(addon))
-    root = resources_dir().resolve().relative_to(folder.resolve()).as_posix()
-    asset_dir = f"{root}/configuration"
-    card_dir = f"{root}/card-pitch"
-    exports = "|".join(
+def _web_exports(asset_dir: str, card_dir: str) -> str:
+    return "|".join(
         re.escape(f"{directory}/{file}")
         for directory, files in (
             (asset_dir, _ASSET_NAMES),
@@ -186,6 +180,16 @@ def register(module: str) -> None:
         )
         for file in files
     )
+
+
+def register(module: str) -> None:
+    manager = _aqt.mw.addonManager
+    addon = manager.addonFromModule(module)
+    folder = Path(manager.addonsFolder(addon))
+    root = resources_dir().resolve().relative_to(folder.resolve()).as_posix()
+    asset_dir = f"{root}/configuration"
+    card_dir = f"{root}/card-pitch"
+    exports = _web_exports(asset_dir, card_dir)
     manager.setWebExports(addon, rf"^(?:{exports})$")
     _initialize_defaults(folder / "config.json")
 

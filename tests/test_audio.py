@@ -3794,7 +3794,8 @@ def test_card_session_only_stops_its_own_launch(config, monkeypatch):
     other = set()
     execute(config, "start", engines=first)
     execute(config, "start", engines=other)
-    assert first == {"owned"} and not other
+    assert first == {"owned"}
+    assert not other
     assert execute(config, "stop", engines=other)["state"] == "unowned"
     run.stop.assert_not_called()
     execute(config, "stop", engines=first)

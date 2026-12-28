@@ -1,5 +1,6 @@
 """Позиции, видимость и штатная очередь звука Anki."""
 
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -72,8 +73,90 @@ def test_front_side_and_native_indices():
     html = "first[anki:play:q:0]{雨}_audiofirst[anki:play:a:0]other[文。]_audioother"
     result = pitch._project(html, raw, "other", "first")
     front, back = audio.positions(result, True)
-    assert front.front and not back.front and front.before == 1
+    assert front.front
+    assert not back.front
+    assert front.before == 1
     assert audio.Show(None, True, None, [front, back]).tags(["a", "b"]) == ["a", back, "b"]
+
+
+def test_template_audio_slot_and_front_side():
+    fields = {"Ударение": "まゆげ{眉毛}", "Аудио": "[文。]_audio"}
+    template = {
+        "qfmt": "<div>{{text:Ударение}}</div><div>{{audio:Ударение}}</div>",
+        "afmt": "{{FrontSide}}<hr id=answer><div>{{audio:Аудио}}</div>",
+    }
+    card = SimpleNamespace(ord=0, template=lambda: template)
+    backend = SimpleNamespace(extract_av_tags=lambda **kw: SimpleNamespace(text=kw["text"]))
+    slot = re.compile(r"{{(?:text:|audio:)?([^{}]+)}}")
+
+    def render(text):
+        return slot.sub(lambda match: fields[match[1]], text)
+
+    class Context:
+        _template = None
+
+        def note(self):
+            return fields
+
+        def card(self):
+            return card
+
+        def col(self):
+            return SimpleNamespace(_backend=backend)
+
+        def _partially_render(self):
+            template = self._template
+            assert template is not None
+            return SimpleNamespace(
+                qnodes=[render(template["qfmt"])],
+                anodes=[
+                    SimpleNamespace(field_name="FrontSide", filters=[]),
+                    render(template["afmt"].removeprefix("{{FrontSide}}")),
+                ],
+            )
+
+    question = "<div>まゆげ{眉毛}</div><div>まゆげ{眉毛}</div>"
+    answer = question + "<hr id=answer><div>[文。]_audio</div>"
+    output = SimpleNamespace(question_text=question, answer_text=answer)
+    pitch._prepare(output, Context())
+    raw_q, marked_q = card._atk_fields[False]
+    raw_a, marked_a = card._atk_fields[True]
+    assert raw_q == question
+    assert raw_a == answer
+    assert marked_q.count('data-atk-pitch-field="@audio"') == 1
+    assert marked_q.count('data-atk-pitch-field="まゆげ{眉毛}"') == 1
+    assert [button.request for button in audio.positions(marked_q, False)] == [
+        ("まゆげ{眉毛}", "word")
+    ]
+    front, back = audio.positions(marked_a, True)
+    assert front.front
+    assert front.request == ("まゆげ{眉毛}", "word")
+    assert not back.front
+    assert back.request == ("文。", "sentence")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[文。",
+        "[[文。]]",
+        "текст {雨}",
+        "{}",
+        "[<b>雨</b>]",
+        "[sound:a.mp3]_audio",
+        "[anki:play:q:1]_audio",
+        "[type:Back]_audio",
+    ],
+)
+def test_template_audio_slot_stays_literal(value):
+    token = "a" * 32
+    html = token + value + token
+    assert pitch._project(html, value, "r" * 32, audio_token=token) == value
+
+
+@pytest.mark.parametrize("value", ["[文。", "[[文。]]", "[文。]хвост"])
+def test_parse_rejects_incomplete_sentence(value):
+    assert audio.parse(value) is None
 
 
 class Reviewer:
@@ -159,8 +242,10 @@ def test_native_playback_and_stale_results(host, tmp_path):
     player, reviewer, timer = host
     tags, show, result = render(host, tmp_path)
     first, hidden = show.buttons
-    assert tags == [first, "q", hidden] and reviewer.card.question_av_tags() == ["q"]
-    assert result.count("<button ") == 2 and "_audio" not in result
+    assert tags == [first, "q", hidden]
+    assert reviewer.card.question_av_tags() == ["q"]
+    assert result.count("<button ") == 2
+    assert "_audio" not in result
     assert show.config.dictionaries.data_dir == str(tmp_path)
     done = Mock()
     player.player.play(first, done)
@@ -180,13 +265,15 @@ def test_native_playback_and_stale_results(host, tmp_path):
     reviewer.web.evalWithCallback.call_args.args[1]([first.key])
     first.task.result(2)
     timer.run(25)
-    assert first.state == "generating" and not hidden.active
+    assert first.state == "generating"
+    assert not hidden.active
     op.state = "success"
     timer.run(50)
     first.task.result(2)
     timer.run(50)
     reviewer.web.evalWithCallback.call_args.args[1](True)
-    assert first.state == "ready" and "accent" in first.title()
+    assert first.state == "ready"
+    assert "accent" in first.title()
     done.assert_called_once()
     av = player.player.av
     av.insert_file.assert_called_once_with(str(tmp_path / "verified.wav"))
@@ -208,7 +295,8 @@ def test_native_playback_and_stale_results(host, tmp_path):
     player.leave(reviewer)
     callback([first.key])
     player.message((False, None), "atk-audio:" + first.key, reviewer)
-    assert av.play_tags.call_count == 1 and timer.isActive()
+    assert av.play_tags.call_count == 1
+    assert timer.isActive()
 
 
 def test_manual_only_error_retry_and_replay(host, tmp_path):
@@ -223,12 +311,14 @@ def test_manual_only_error_retry_and_replay(host, tmp_path):
     for button in show.buttons:
         assert button.task.exception(2)
         timer.run(25)
-        assert button.state == "error" and "Dictionary" in button.title()
+        assert button.state == "error"
+        assert "Dictionary" in button.title()
     av = player.player.av
     av.play_tags.assert_not_called()
     av.insert_file.assert_not_called()
     player.message((False, None), "atk-audio:" + first.key, reviewer)
-    assert first.state == "waiting" and not first.error
+    assert first.state == "waiting"
+    assert not first.error
     player.replay(Mock(), card, False)
     av.play_tags.assert_called_once_with([first, "q", second, "a"])
     card.replay_question_audio_on_answer_side.return_value = False
@@ -276,7 +366,8 @@ def test_layout_visibility_and_preview_close(host, tmp_path):
     front, back = player.shows[preview].buttons
     assert tags == [front, "q", back, "a"]
     preview.finished.connect.call_args.args[0](0)
-    assert not front.active and layout_show.buttons[0].active
+    assert not front.active
+    assert layout_show.buttons[0].active
     assert not timer.isActive()
     layout.finished.connect.call_args.args[0](0)
     assert timer.isActive()
@@ -321,7 +412,8 @@ def test_session_ownership_and_cancellation(tmp_path, monkeypatch):
         assert construct.call_count == 1
         assert queue.submit.call_args_list[0].args[0] == generation.Request("まゆげ{眉毛}")
         button.cancel()
-        assert button.operation and second.operation
+        assert button.operation
+        assert second.operation
         first_op.cancel.assert_called_once()
         other_op.cancel.assert_not_called()
         session.submit(button, queue.config)

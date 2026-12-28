@@ -34,6 +34,7 @@ REQUEST = re.compile(
 _MARK = re.compile(r'<span data-atk-pitch-field="@(audio|front)">([^<]*)</span>')
 _MEDIA = re.compile(r"\[anki:play:([qa]):(\d+)\]")
 _PREFIX = "atk-audio:"
+_LABEL = "audio."
 _IDLE_MS = 90_000
 
 
@@ -42,7 +43,11 @@ def parse(raw: str) -> tuple[str, str] | None:
     if any(c in value for c in "<>\0"):
         return None
     if value.startswith("["):
+        if not value.endswith("]") or value.startswith(("[sound:", "[anki:", "[type:")):
+            return None
         text = value[1:-1]
+        if "[" in text or "]" in text:
+            return None
         return (text, "sentence") if text.strip() and len(text) <= 300 else None
     try:
         if len(value) <= 300 and parse_request(value).mode in ("single", "auto"):
@@ -73,7 +78,7 @@ class Button:
 
     def title(self) -> str:
         locale = host_locale()
-        text = label("audio." + self.state, locale)
+        text = label(_LABEL + self.state, locale)
         if self.error:
             reason = {
                 "voice": "voice",
@@ -84,13 +89,13 @@ class Button:
                 "contour": "pronunciation",
             }.get(self.error)
             if reason:
-                return label("audio." + reason, locale) + ". " + text
+                return label(_LABEL + reason, locale) + ". " + text
             return f"{text} ({self.error})"
         if self.recording and self.request[1] == "word":
             automatic = self.recording.identity.get("automatic")
             if automatic != "":
                 text += " · " + label(
-                    "audio." + (automatic if automatic in ("reading", "accent") else "unknown"),
+                    _LABEL + (automatic if automatic in ("reading", "accent") else "unknown"),
                     locale,
                 )
         return text
@@ -243,9 +248,11 @@ class Playback:
             done()
 
     def toggle_pause(self) -> None:
+        # Пауза остаётся у штатного проигрывателя Anki.
         pass
 
     def seek_relative(self, _seconds: int) -> None:
+        # Перемотка остаётся у штатного проигрывателя Anki.
         pass
 
     def shutdown(self) -> None:
@@ -285,7 +292,8 @@ class CardAudio:
 
     def close(self) -> None:
         self.idle.stop()
-        for host in list(self.shows):
+        while self.shows:
+            host = next(iter(self.shows))
             self.clear(host)
         self.layouts.clear()
         self.history.clear()
@@ -312,26 +320,19 @@ class CardAudio:
         self.shows[host] = show
         return show
 
-    def autoplay(self, tags: list[Any], side: str, host: Any) -> None:
-        if lifetime.stopped.is_set():
-            return
-        answer = side == "answer"
+    def current(self, host: Any, answer: bool) -> Show | None:
         if host in self.layouts:
-            show = self.shows.get(host)
-        elif hasattr(host, "_web"):
+            return self.shows.get(host)
+        if hasattr(host, "_web"):
             if host not in self.shows:
                 host.finished.connect(lambda _: self.leave(host))
-            show = self.begin(host, host.card(), answer, host._web)
-        elif hasattr(host, "web"):
+            return self.begin(host, host.card(), answer, host._web)
+        if hasattr(host, "web"):
             self.reviewer = host
-            show = self.begin(host, host.card, answer, host.web)
-        else:
-            return
-        if not show or not show.buttons:
-            return
-        self.timer.singleShot(2000, lambda: self.expire(show))
-        if show.repeated or not show.card.autoplay():
-            return
+            return self.begin(host, host.card, answer, host.web)
+        return None
+
+    def ordered(self, show: Show, tags: list[Any], host: Any, answer: bool) -> None:
         # Anki передаёт сам список TemplateRenderOutput. Индексы ссылок должны сохраниться.
         output = show.card.render_output()
         if tags is output.question_av_tags:
@@ -339,13 +340,24 @@ class CardAudio:
         if tags is output.answer_av_tags:
             output.answer_av_tags = tags.copy()
         ordered = show.tags(tags)
-        if getattr(host, "_show_both_sides", False) and answer:
+        if answer and getattr(host, "_show_both_sides", False):
             question = output.question_av_tags
-            front = [b for b in show.buttons if b.front]
             ordered = question + show.tags(tags[len(question) :])
-            for button in reversed(front):
+            for button in reversed([b for b in show.buttons if b.front]):
                 ordered.insert(button.before, button)
         tags[:] = ordered
+
+    def autoplay(self, tags: list[Any], side: str, host: Any) -> None:
+        if lifetime.stopped.is_set():
+            return
+        answer = side == "answer"
+        show = self.current(host, answer)
+        if not show or not show.buttons:
+            return
+        self.timer.singleShot(2000, lambda: self.expire(show))
+        if show.repeated or not show.card.autoplay():
+            return
+        self.ordered(show, tags, host, answer)
 
     def expire(self, show: Show) -> None:
         if not show.visible:
