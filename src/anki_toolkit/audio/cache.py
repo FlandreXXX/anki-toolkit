@@ -64,13 +64,14 @@ def stale() -> bool:
     return (directory() / _STALE).exists()
 
 
-def _optional(action: Callable[[], None]) -> None:
+def _optional(action: Callable[[], None], *, stale_on_error: bool = False) -> None:
     try:
         action()
     except AudioError as exc:
         if exc.kind != "cache":
             raise
-        _mark_stale()
+        if stale_on_error:
+            _mark_stale()
 
 
 def _meta_get(db: sqlite3.Connection, key: str) -> str | None:
@@ -114,7 +115,7 @@ def invalidate(endpoint: str, model: str) -> None:
             db.execute("DELETE FROM bindings WHERE endpoint=? AND model=?", (endpoint, model))
             _bump_generation(db)
 
-    _optional(apply)
+    _optional(apply, stale_on_error=True)
 
 
 def observe_engine(endpoint: str, version: str, *, timeout: float = 5.0) -> None:
@@ -341,12 +342,14 @@ def _cache_totals(db: sqlite3.Connection) -> tuple[int, int, int]:
     ).fetchone()
 
 
-def _maintain(limit: int, *, prune: bool, clear: bool) -> dict[str, int]:
+def _maintain(limit: int, *, prune: bool, clear: bool, reset_stale: bool) -> dict[str, int]:
     with transaction() as db:
         count, size, raw = _cache_totals(db)
         removed = 0
         if clear or prune:
             removed = _prune(db, size if clear else size - limit)
+            if clear and (reset_stale or stale()):
+                db.execute("DELETE FROM bindings")
             known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
             for path in directory().iterdir():
                 if path.name not in known and re.fullmatch(
@@ -373,8 +376,9 @@ def _reset_corrupt(limit: int) -> dict[str, int]:
 
 
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
+    was_stale = stale()
     try:
-        result = _maintain(limit, prune=prune, clear=clear)
+        result = _maintain(limit, prune=prune, clear=clear, reset_stale=clear and was_stale)
     except AudioError as exc:
         cause = exc.__cause__
         corrupt = isinstance(cause, sqlite3.DatabaseError) and not isinstance(
@@ -383,6 +387,6 @@ def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[st
         if not clear or exc.kind != "cache" or not corrupt:
             raise
         result = _reset_corrupt(limit)
-    if clear:
+    if clear and was_stale:
         (directory() / _STALE).unlink(missing_ok=True)
     return result

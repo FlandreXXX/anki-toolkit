@@ -1147,6 +1147,41 @@ def test_corrupt_cache_does_not_block_direct_operations(generation):
         assert queue.submit(Request("雨")).result(5).origin == "generated"
 
 
+def test_observe_failure_does_not_disable_cache(generation, monkeypatch):
+    config, _, processor = generation
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(Request("雨")).result(5).origin == "generated"
+        with monkeypatch.context() as patch:
+
+            def locked(*args, **kwargs):
+                raise AudioError("cache", "database is locked")
+
+            patch.setattr(cache, "transaction", locked)
+            cache.observe_engine(config.audio.endpoint, "2.0.0")
+            cache.observe_models(config.audio.endpoint, {}, complete=True)
+        assert not cache.stale()
+        assert queue.submit(Request("雨")).result(5).origin == "hit"
+
+
+def test_clear_removes_stale_bindings_of_pinned_clips(generation, monkeypatch):
+    config, _, processor = generation
+    request = Request("雨")
+    with GenerationQueue(config, processor=processor) as queue:
+        first = queue.submit(request).result(5)
+        with monkeypatch.context() as patch:
+
+            def locked(*args, **kwargs):
+                raise AudioError("cache", "database is locked")
+
+            patch.setattr(cache, "transaction", locked)
+            cache.invalidate(config.audio.endpoint, UID)
+        assert cache.stale()
+        assert cache.maintain(0, clear=True)["entries"] == 2
+        assert not cache.stale()
+        assert first.path.exists()
+        assert queue.submit(request).result(5).origin == "generated"
+
+
 def test_probe_honors_timeout_while_cache_is_locked(engine):
     opts, _ = engine
     cache.directory().mkdir(parents=True, exist_ok=True)
