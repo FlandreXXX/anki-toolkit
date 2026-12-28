@@ -1147,7 +1147,7 @@ def test_corrupt_cache_does_not_block_direct_operations(generation):
         assert queue.submit(Request("雨")).result(5).origin == "generated"
 
 
-def test_observe_failure_does_not_disable_cache(generation, monkeypatch):
+def test_observe_failure_marks_cache_stale_and_recovers(generation, monkeypatch):
     config, _, processor = generation
     with GenerationQueue(config, processor=processor) as queue:
         assert queue.submit(Request("雨")).result(5).origin == "generated"
@@ -1159,6 +1159,8 @@ def test_observe_failure_does_not_disable_cache(generation, monkeypatch):
             patch.setattr(cache, "transaction", locked)
             cache.observe_engine(config.audio.endpoint, "2.0.0")
             cache.observe_models(config.audio.endpoint, {}, complete=True)
+        assert cache.stale()
+        assert queue.submit(Request("雨")).result(5).origin == "generated"
         assert not cache.stale()
         assert queue.submit(Request("雨")).result(5).origin == "hit"
 
@@ -1176,7 +1178,9 @@ def test_clear_removes_stale_bindings_of_pinned_clips(generation, monkeypatch):
             patch.setattr(cache, "transaction", locked)
             cache.invalidate(config.audio.endpoint, UID)
         assert cache.stale()
+        before = cache.generation()
         assert cache.maintain(0, clear=True)["entries"] == 2
+        assert cache.generation() > before
         assert not cache.stale()
         assert first.path.exists()
         assert queue.submit(request).result(5).origin == "generated"

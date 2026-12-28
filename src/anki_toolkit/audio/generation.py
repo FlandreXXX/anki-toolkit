@@ -137,8 +137,7 @@ class _Job:
     ) -> Recording | tuple[dict[str, Any], bytes] | None:
         if self.request.force:
             return None
-        if cache.stale():
-            raise AudioError("cache", "Аудиокэш требует очистки после сбоя инвалидации")
+        cache.repair_stale()
         with cache.transaction() as db:
             row = db.execute("SELECT * FROM bindings WHERE request=?", (self.key,)).fetchone()
         if not row or (self.profile.model and self.profile.model != row["model"]):

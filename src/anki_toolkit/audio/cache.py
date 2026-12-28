@@ -64,14 +64,13 @@ def stale() -> bool:
     return (directory() / _STALE).exists()
 
 
-def _optional(action: Callable[[], None], *, stale_on_error: bool = False) -> None:
+def _optional(action: Callable[[], None]) -> None:
     try:
         action()
     except AudioError as exc:
         if exc.kind != "cache":
             raise
-        if stale_on_error:
-            _mark_stale()
+        _mark_stale()
 
 
 def _meta_get(db: sqlite3.Connection, key: str) -> str | None:
@@ -107,6 +106,16 @@ def generation(db: sqlite3.Connection | None = None) -> int:
         return _generation(db)
 
 
+def repair_stale() -> None:
+    folder = directory()
+    if not (folder / _STALE).exists():
+        return
+    with transaction() as db:
+        db.execute("DELETE FROM bindings")
+        _bump_generation(db)
+        (folder / _STALE).unlink(missing_ok=True)
+
+
 def invalidate(endpoint: str, model: str) -> None:
     endpoint = canonical_endpoint(endpoint)
 
@@ -115,7 +124,7 @@ def invalidate(endpoint: str, model: str) -> None:
             db.execute("DELETE FROM bindings WHERE endpoint=? AND model=?", (endpoint, model))
             _bump_generation(db)
 
-    _optional(apply, stale_on_error=True)
+    _optional(apply)
 
 
 def observe_engine(endpoint: str, version: str, *, timeout: float = 5.0) -> None:
@@ -350,6 +359,7 @@ def _maintain(limit: int, *, prune: bool, clear: bool, reset_stale: bool) -> dic
             removed = _prune(db, size if clear else size - limit)
             if clear and (reset_stale or stale()):
                 db.execute("DELETE FROM bindings")
+                _bump_generation(db)
             known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
             for path in directory().iterdir():
                 if path.name not in known and re.fullmatch(
