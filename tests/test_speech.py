@@ -717,6 +717,10 @@ def test_source_size_limit_is_not_duration_error(tmp_path, monkeypatch, capsys):
     assert error["kind"] == "file"
     assert "Файл дорожки больше 1 МиБ" in error["message"]
     assert not output.exists()
+    with pytest.raises(AudioError) as captured:
+        processor.process(path.read_bytes(), Profile(), 0)
+    assert captured.value.kind == "file"
+    assert "Файл дорожки больше 1 МиБ" in str(captured.value)
 
 
 @tools

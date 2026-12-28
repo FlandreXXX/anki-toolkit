@@ -246,6 +246,7 @@ class Processor:
     def process(
         self, data: bytes, p: Profile, bins: int = DEFAULT_BINS
     ) -> tuple[bytes, Processing]:
+        check_source_size(len(data))
         rate, channels, samples = pcm(data)
         if any(b.hz >= rate / 2 for b in p.eq):
             raise AudioError("eq", "Частота EQ слишком высока для исходного WAV")
