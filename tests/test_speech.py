@@ -705,8 +705,9 @@ def test_source_size_limit_is_not_duration_error(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(dsp_module, "MAX_SOURCE_BYTES", 1024 * 1024)
     path = tmp_path / "large.wav"
     path.write_bytes(b"\0" * (1024 * 1024 + 1))
+    processor = dsp_module.Processor()
     with pytest.raises(AudioError) as captured:
-        dsp_module.Processor().measure(path)
+        processor.measure(path)
     assert captured.value.kind == "file"
     assert "Файл дорожки больше 1 МиБ" in str(captured.value)
     assert "длин" not in str(captured.value).lower()

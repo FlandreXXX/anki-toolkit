@@ -19,7 +19,7 @@ from anki_toolkit.modules.pitch_accent import (
     analyze_request,
     interpret,
 )
-from anki_toolkit.modules.pitch_accent.reading import parse_request
+from anki_toolkit.modules.pitch_accent.reading import ReadingRequest, parse_request
 
 from . import models, service
 from .dsp import pcm
@@ -168,6 +168,20 @@ def _dictionary_failure(result: Analysis | RequestAnalysis) -> Diagnostic | None
     return None
 
 
+def _check_dictionary(
+    result: Analysis | RequestAnalysis,
+    parsed: ReadingRequest,
+    accent: int | None,
+    engine_accent: bool,
+) -> None:
+    failure = _dictionary_failure(result)
+    if failure is None:
+        return
+    if parsed.mode == "single" and (accent is not None or engine_accent):
+        return
+    raise AudioError("dictionary", f"Ошибка словаря: {failure.message}")
+
+
 def analyze(
     config: Config,
     text: str,
@@ -197,11 +211,7 @@ def analyze(
     result = analyze_request(value, DictionaryService(Path(directory) if directory else None))
     if result.status == "invalid_input":
         raise AudioError("input", "Некорректное чтение или написание")
-    failure = _dictionary_failure(result)
-    if failure is not None and not (
-        parsed.mode == "single" and (accent is not None or engine_accent)
-    ):
-        raise AudioError("dictionary", f"Ошибка словаря: {failure.message}")
+    _check_dictionary(result, parsed, accent, engine_accent)
     return _word(result, parsed.term, accent, variant, engine_accent)
 
 
