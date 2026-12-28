@@ -286,18 +286,19 @@ def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> P
     actual = "".join(m["text"] for phrase in phrases for m in phrase["moras"])
     if pronunciation.reading and _canonical(actual) != _canonical(pronunciation.reading):
         raise AudioError("reading", f"Движок вернул {actual}. Проверьте чтение и задайте --accent")
+    synthesis = profile.synthesis_settings()
     query.update(
         accent_phrases=phrases,
         kana=pronunciation.text,
-        speedScale=profile.speed,
-        tempoDynamicsScale=profile.tempo,
-        intonationScale=profile.expression,
-        pitchScale=profile.pitch,
-        volumeScale=profile.volume,
-        prePhonemeLength=profile.before,
-        postPhonemeLength=profile.after,
-        outputSamplingRate=profile.source_rate,
-        outputStereo=profile.source_channels == 2,
+        speedScale=synthesis["speed"],
+        tempoDynamicsScale=synthesis["tempo"],
+        intonationScale=synthesis["expression"],
+        pitchScale=synthesis["pitch"],
+        volumeScale=synthesis["volume"],
+        prePhonemeLength=synthesis["before"],
+        postPhonemeLength=synthesis["after"],
+        outputSamplingRate=synthesis["source_rate"],
+        outputStereo=synthesis["source_channels"] == 2,
     )
     return Prepared(endpoint, state["version"], voice, pronunciation, query, profile, timeout)
 

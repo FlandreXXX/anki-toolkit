@@ -28,6 +28,8 @@ from urllib.request import (
 )
 from uuid import uuid4
 
+from anki_toolkit.core.config import canonical_ip_address
+
 CHUNK = 1024**2
 LIMIT = 128 * 1024**2
 MODEL_LIMIT = 2 * 1024**3
@@ -38,6 +40,9 @@ MAX_REDIRECTS = 10
 MAX_REPEATS = 4
 DETAIL_LIMIT = 500
 ERROR_BODY_LIMIT = 4096
+LOOPBACK_HOST = "127.0.0.1"
+HTTP_SCHEME = "http"
+CONNECT_PROBE_TIMEOUT = 0.5
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
 API_INCOMPLETE = "Ответ API получен не полностью: размер не совпадает с Content-Length"
@@ -85,6 +90,85 @@ class Progress:
 
 
 Notify = Callable[[Progress], None]
+
+
+def _connect_probe(family: int, socktype: int, proto: int, sockaddr: Any) -> bool:
+    try:
+        with socket.socket(family, socktype, proto) as sock:
+            sock.settimeout(CONNECT_PROBE_TIMEOUT)
+            sock.connect(sockaddr)
+    except OSError:
+        return False
+    return True
+
+
+def _normalize_peer_ip(family: int, ip: str) -> str:
+    if family != socket.AF_INET6:
+        return ip
+    try:
+        return str(canonical_ip_address(ip))
+    except ValueError:
+        return ip
+
+
+def _fallback_peer(addresses: list[tuple[int, int, int, str, Any]], port: int) -> tuple[str, int]:
+    for _, _, _, ip, _ in addresses:
+        if ip == LOOPBACK_HOST:
+            return ip, port
+    return (addresses[0][3], port) if addresses else (LOOPBACK_HOST, port)
+
+
+def _localhost_peer(port: int) -> tuple[str, int]:
+    """Фактический адрес, к которому подключится localhost в порядке getaddrinfo."""
+    try:
+        infos = socket.getaddrinfo("localhost", port, 0, socket.SOCK_STREAM)
+    except OSError:
+        return LOOPBACK_HOST, port
+    addresses: list[tuple[int, int, int, str, Any]] = []
+    for family, socktype, proto, _, sockaddr in infos:
+        if family not in (socket.AF_INET, socket.AF_INET6) or not sockaddr:
+            continue
+        ip = _normalize_peer_ip(family, str(sockaddr[0]))
+        addresses.append((family, socktype, proto, ip, sockaddr))
+    for family, socktype, proto, ip, sockaddr in addresses:
+        if _connect_probe(family, socktype, proto, sockaddr):
+            return ip, port
+    return _fallback_peer(addresses, port)
+
+
+def endpoint_peer(endpoint: str) -> tuple[str, int] | None:
+    """Адрес и порт локального HTTP API; None для внешних и HTTPS-адресов."""
+    try:
+        parsed = urlsplit(endpoint)
+        host = parsed.hostname
+        if parsed.scheme.lower() != HTTP_SCHEME or not host:
+            return None
+        port = parsed.port or 80
+    except ValueError:
+        return None
+    if host.lower() == "localhost":
+        return _localhost_peer(port)
+    try:
+        address = canonical_ip_address(host)
+    except ValueError:
+        return None
+    if not address.is_loopback:
+        return None
+    return str(address), port
+
+
+def pinned_endpoint(endpoint: str, peer: tuple[str, int] | None) -> str:
+    if peer is None:
+        return endpoint
+    host, port = peer
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{HTTP_SCHEME}://{host}:{port}"
+
+
+def canonical_endpoint(endpoint: str) -> str:
+    """Устойчивая идентичность локального экземпляра для кэша и сетевых запросов."""
+    return pinned_endpoint(endpoint, endpoint_peer(endpoint))
 
 
 class _Deadline(TimeoutError):

@@ -11,10 +11,13 @@ from typing import Any
 
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.core.config import Config
+from anki_toolkit.core.speech import Profile
 
 from .arguments import local_path
 
 COMMANDS = {
+    "get": "получить дорожку через кэш и очередь",
+    "cache": "статистика и очистка аудиокэша",
     "analyze": "выбрать чтение и акцент без движка",
     "prepare": "подготовить запрос AivisSpeech",
     "synthesize": "сохранить исходный WAV",
@@ -27,6 +30,16 @@ COMMANDS = {
 def options(command: argparse.ArgumentParser, name: str) -> None:
     from anki_toolkit.audio.dsp import DEFAULT_BINS, MAX_BINS
 
+    if name == "cache":
+        group = command.add_mutually_exclusive_group()
+        group.add_argument("--prune", action="store_true", help="освободить место до лимита")
+        group.add_argument("--clear", action="store_true", help="удалить все свободные записи")
+        return
+    if name == "get":
+        command.add_argument("-o", "--output", type=local_path)
+        command.add_argument("--force", action="store_true", help="повторить синтез")
+        command.add_argument("--background", action="append", default=[], metavar="TEXT")
+        command.add_argument("--interactive", action="append", default=[], metavar="TEXT")
     if name in ("measure", "process"):
         command.add_argument("input", type=local_path)
     else:
@@ -47,13 +60,14 @@ def options(command: argparse.ArgumentParser, name: str) -> None:
             command.add_argument("--model", help="требуемый UUID модели")
             command.add_argument("--endpoint")
             command.add_argument("--timeout", type=int)
-    if name in ("generate", "process", "measure"):
-        command.add_argument(
-            "--bins",
-            type=int,
-            default=DEFAULT_BINS,
-            help=f"число интервалов огибающей, 0–{MAX_BINS}",
-        )
+    if name in ("generate", "process", "measure", "get"):
+        if name != "get":
+            command.add_argument(
+                "--bins",
+                type=int,
+                default=DEFAULT_BINS,
+                help=f"число интервалов огибающей, 0–{MAX_BINS}",
+            )
         command.add_argument("--ffmpeg", default="ffmpeg")
         command.add_argument("--ffprobe", default="ffprobe")
     if name in ("synthesize", "generate", "process"):
@@ -98,7 +112,7 @@ def _profile(args: argparse.Namespace, config: Config):
         profile = config.audio.profile(args.mode, args.speech_profile).updated(settings)
     except ValueError as exc:
         raise AudioError("input", str(exc)) from exc
-    if args.action != "prepare":
+    if args.action != "prepare" and args.output is not None:
         _check_path(args.output, "wav" if args.action == "synthesize" else profile.format)
     if raw := getattr(args, "raw", None):
         _check_path(raw, "wav")
@@ -117,6 +131,10 @@ def run(args: argparse.Namespace, config: Config) -> dict[str, Any]:
 def _run(args: argparse.Namespace, config: Config) -> dict[str, Any]:
     from anki_toolkit.audio import dsp, speech
 
+    if args.action == "cache":
+        from anki_toolkit.audio.cache import maintain
+
+        return maintain(config.audio.cache_mib * 1024**2, prune=args.prune, clear=args.clear)
     dsp.check_bins(getattr(args, "bins", 0))
     if args.action == "measure":
         try:
@@ -127,6 +145,8 @@ def _run(args: argparse.Namespace, config: Config) -> dict[str, Any]:
     if args.action == "analyze":
         return asdict(_analyze(args, config))
     profile = _profile(args, config)
+    if args.action == "get":
+        return _get(args, config, profile)
     result: dict[str, Any] = {}
     if args.action == "process":
         try:
@@ -170,3 +190,51 @@ def _analyze(args: argparse.Namespace, config: Config):
         variant=args.variant,
         engine_accent=args.engine_accent,
     )
+
+
+def _get(args: argparse.Namespace, config: Config, profile: Profile) -> dict[str, Any]:
+    from anki_toolkit.audio.dsp import Processor
+    from anki_toolkit.audio.generation import GenerationQueue, Request
+
+    items = [
+        (args.text, False),
+        *((t, True) for t in args.background),
+        *((t, False) for t in args.interactive),
+    ]
+    results = []
+    with GenerationQueue(config, processor=Processor(args.ffmpeg, args.ffprobe)) as queue:
+        pending = []
+        for text, background in items:
+            request = Request(
+                text, args.mode, args.accent, args.variant, args.engine_accent, profile, args.force
+            )
+            entry: dict[str, Any] = {"text": text, "background": background}
+            results.append(entry)
+            try:
+                op = queue.submit(request, background=background)
+                entry.update(id=op.id, job_id=op.job_id, initial=op.state)
+                pending.append((entry, op))
+            except AudioError as exc:
+                entry.update(state="error", error={"kind": exc.kind, "message": str(exc)})
+        for entry, op in pending:
+            _collect(entry, op, args.output, entry is results[0])
+    if len(results) == 1:
+        if error := results[0].get("error"):
+            raise AudioError(error["kind"], error["message"])
+        return results[0]
+    return {"results": results, "failed": sum("error" in item for item in results)}
+
+
+def _collect(entry: dict[str, Any], op: Any, output: Path | None, first: bool) -> None:
+    try:
+        recording = op.result()
+        entry.update(asdict(recording), path=str(recording.path))
+        if output and first:
+            try:
+                _save(output, recording.path.read_bytes())
+            except OSError as exc:
+                raise AudioError("file", f"Не удалось записать файл {output}: {exc}") from exc
+            entry["output"] = str(output)
+    except AudioError as exc:
+        entry["error"] = {"kind": exc.kind, "message": str(exc)}
+    entry["state"] = "error" if "error" in entry else op.state

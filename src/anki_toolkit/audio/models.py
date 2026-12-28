@@ -11,7 +11,18 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import UUID
 
-from .transport import CHUNK, MODEL_LIMIT, AudioError, Notify, Progress, download, request, upload
+from . import cache
+from .transport import (
+    CHUNK,
+    MODEL_LIMIT,
+    AudioError,
+    Notify,
+    Progress,
+    canonical_endpoint,
+    download,
+    request,
+    upload,
+)
 
 HUB = "https://hub.aivis-project.com/aivm-models/"
 API = "https://api.aivis-project.com/v1/aivm-models/"
@@ -226,10 +237,13 @@ def model(data: dict[str, Any], uid: str) -> Model:
 
 
 def installed(endpoint: str) -> dict[str, Model]:
+    endpoint = canonical_endpoint(endpoint)
     data = request(endpoint + "/aivm_models", timeout=MODEL_INFO_TIMEOUT, operation="list")
     if not isinstance(data, dict):
         raise AudioError("incompatible", "Ожидался каталог AIVMX")
-    return {identifier(uid): model(item, uid) for uid, item in data.items()}
+    catalog = {identifier(uid): model(item, uid) for uid, item in data.items()}
+    cache.observe_models(endpoint, catalog, complete=True)
+    return catalog
 
 
 def manifest(path: Path) -> dict[str, str]:
@@ -342,12 +356,15 @@ def install_prepared(
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
+    endpoint = canonical_endpoint(endpoint)
     if check_engine is not None:
         check_engine()
     before = installed(endpoint)
+    cache.invalidate(endpoint, info["uuid"])
     _run_callback(before_mutation)
     upload(endpoint, path, notify)
     _run_callback(after_mutation)
+    cache.invalidate(endpoint, info["uuid"])
     after = installed(endpoint)
     installed_model = after.get(info["uuid"])
     if installed_model is None or installed_model.version != info["version"]:
@@ -383,6 +400,7 @@ def manage(
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
+    endpoint = canonical_endpoint(endpoint)
     if action == "list":
         return {"models": [asdict(m) for m in installed(endpoint).values()]}
     if action == "add":
@@ -402,9 +420,11 @@ def manage(
     uid = identifier(value)
     url = endpoint + "/aivm_models/" + uid
     current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
+    cache.observe_models(endpoint, {uid: current}, complete=False)
     if action in ("info", "check"):
         return asdict(current)
     if action == "delete":
+        cache.invalidate(endpoint, uid)
         _run_callback(before_mutation)
         request(url + "/uninstall", "DELETE", timeout=MODEL_INFO_TIMEOUT, operation="delete")
         _run_callback(after_mutation)
@@ -414,8 +434,11 @@ def manage(
     if action not in ("load", "unload", "update"):
         raise AudioError("operation", "Неизвестная операция с моделью")
     notify(Progress("Ожидание ответа движка"))
+    if action == "update":
+        cache.invalidate(endpoint, uid)
     _request_model_action(url, action, before_mutation, after_mutation)
     result = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
+    cache.observe_models(endpoint, {uid: result}, complete=False)
     if (action == "update" and result.version == current.version) or (
         action != "update" and result.loaded != (action == "load")
     ):
