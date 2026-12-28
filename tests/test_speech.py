@@ -12,6 +12,7 @@ import wave
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from anki_toolkit.audio import cache, speech
+from anki_toolkit.audio import cache, speech, transport
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
 from anki_toolkit.audio.generation import GenerationQueue, Operation, Request
 from anki_toolkit.audio.transport import AudioError
@@ -1025,6 +1026,33 @@ def test_queue_order_failure_and_cancellation(generation, monkeypatch):
         queue.submit(Request("六"))
 
 
+def test_cancel_waiting_frees_queue_capacity(generation, monkeypatch):
+    config, _, processor = generation
+    entered, release = Event(), Event()
+    original = speech.synthesize
+
+    def synthesize(plan):
+        if plan.pronunciation.text == "一":
+            entered.set()
+            assert release.wait(5)
+        return original(plan)
+
+    monkeypatch.setattr(speech, "synthesize", synthesize)
+    queue = GenerationQueue(config, capacity=2, processor=processor)
+    try:
+        first = queue.submit(Request("一"))
+        assert entered.wait(5)
+        waiting = queue.submit(Request("二"), background=True)
+        assert waiting.cancel()
+        third = queue.submit(Request("三"))
+        release.set()
+        assert first.result(5).origin == "generated"
+        assert third.result(5).origin == "generated"
+    finally:
+        release.set()
+        queue.close()
+
+
 def test_known_voice_changes(generation):
     config, _, processor = generation
     endpoint = config.audio.endpoint
@@ -1071,6 +1099,26 @@ def test_cache_invalidation_uses_canonical_local_endpoint(generation):
         assert queue.submit(Request("雨")).result(5).origin == "generated"
 
 
+def test_localhost_peer_change_invalidates_binding(generation, monkeypatch):
+    config, _, processor = generation
+    port = urlsplit(config.audio.endpoint).port
+    assert port
+    local = replace(config, audio=replace(config.audio, endpoint=f"http://localhost:{port}"))
+    with GenerationQueue(local, processor=processor) as queue:
+        request = Request("雨")
+        first = queue.submit(request).result(5)
+        assert first.identity["endpoint"] == f"http://127.0.0.1:{port}"
+        with monkeypatch.context() as patch:
+
+            def no_peer(*args):
+                raise AssertionError("Попадание в кэш не должно разрешать адрес")
+
+            patch.setattr(transport, "endpoint_peer", no_peer)
+            assert queue.submit(request).result(5).origin == "hit"
+        cache.observe_engine(f"http://[::1]:{port}", "2.0.0", configured=local.audio.endpoint)
+        assert queue.submit(request).result(5).origin == "generated"
+
+
 def test_late_synthesis_does_not_publish_invalidated_binding(generation, monkeypatch):
     config, _, processor = generation
     entered, release = Event(), Event()
@@ -1095,6 +1143,28 @@ def test_late_synthesis_does_not_publish_invalidated_binding(generation, monkeyp
         release.set()
 
 
+def test_model_update_during_prepare_still_publishes_binding(generation, monkeypatch):
+    config, _, processor = generation
+    original = speech.models.installed
+    changed = False
+
+    def installed(endpoint):
+        nonlocal changed
+        catalog = original(endpoint)
+        if not changed:
+            changed = True
+            updated = {UID: replace(catalog[UID], version=f"{catalog[UID].version}-new")}
+            cache.observe_models(endpoint, updated, complete=False)
+            return updated
+        return catalog
+
+    monkeypatch.setattr(speech.models, "installed", installed)
+    with GenerationQueue(config, processor=processor) as queue:
+        request = Request("雨")
+        assert queue.submit(request).result(5).origin == "generated"
+        assert queue.submit(request).result(5).origin == "hit"
+
+
 def test_operation_state_checks_done_before_cancel():
     class RacingFuture:
         def __init__(self):
@@ -1115,17 +1185,16 @@ def test_operation_state_checks_done_before_cancel():
     assert operation.state == "running"
 
 
-def test_pin_liveness_ignores_clock_correction_on_linux(monkeypatch):
-    class Process:
-        def __init__(self, pid):
-            self.pid = pid
-
-        def create_time(self):
-            raise AssertionError("create_time не нужен на Linux")
-
-    monkeypatch.setattr(cache.psutil, "LINUX", True)
-    monkeypatch.setattr(cache.psutil, "Process", Process)
-    assert cache._alive(123, 1.0)
+def test_owner_claims_track_live_queues(generation):
+    owner = "a" * 32
+    stream = cache.claim(owner)
+    try:
+        assert cache._owner_alive(owner)
+        assert owner in cache._active_owners()
+    finally:
+        cache.release(owner, stream)
+    assert not cache._owner_alive(owner)
+    assert owner not in cache._active_owners()
 
 
 def test_corrupt_cache_does_not_block_direct_operations(generation):
@@ -1164,6 +1233,60 @@ def test_observe_failure_marks_cache_stale_and_recovers(generation, monkeypatch)
         assert queue.submit(Request("雨")).result(5).origin == "generated"
         assert not cache.stale()
         assert queue.submit(Request("雨")).result(5).origin == "hit"
+
+
+def test_stale_marker_write_failure_blocks_hit_until_repair(generation, monkeypatch):
+    config, _, processor = generation
+    request = Request("雨")
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "generated"
+        real_mkdir = Path.mkdir
+        real_unlink = Path.unlink
+
+        def fail_mkdir(self, *args, **kwargs):
+            if self.name == cache._STALE:
+                raise OSError("диск переполнен")
+            return real_mkdir(self, *args, **kwargs)
+
+        def fail_unlink(self, *args, **kwargs):
+            if self.name == cache._INDEX:
+                raise OSError("диск переполнен")
+            return real_unlink(self, *args, **kwargs)
+
+        def locked(*args, **kwargs):
+            raise AudioError("cache", "database is locked")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cache, "transaction", locked)
+            patch.setattr(Path, "mkdir", fail_mkdir)
+            patch.setattr(Path, "unlink", fail_unlink)
+            cache.observe_engine(config.audio.endpoint, "2.0.0")
+        assert cache.stale()
+        assert queue.submit(request).result(5).origin == "generated"
+        assert not cache.stale()
+        assert queue.submit(request).result(5).origin == "hit"
+
+
+def test_unreadable_stale_markers_block_hit(generation, monkeypatch):
+    config, _, processor = generation
+    request = Request("雨")
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "generated"
+        cache._mark_stale()
+        real_iterdir = Path.iterdir
+
+        def fail_iterdir(self):
+            if self.name == cache._STALE:
+                raise PermissionError("нет доступа")
+            return real_iterdir(self)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", fail_iterdir)
+            with pytest.raises(AudioError) as captured:
+                queue.submit(request).result(5)
+        assert captured.value.kind == "cache"
+        assert queue.submit(request).result(5).origin == "generated"
+        assert queue.submit(request).result(5).origin == "hit"
 
 
 def test_clear_removes_stale_bindings_of_pinned_clips(generation, monkeypatch):
@@ -1210,20 +1333,22 @@ def test_repair_stale_keeps_marker_if_transaction_fails(generation, monkeypatch)
         assert not cache.stale()
 
 
-def test_probe_honors_timeout_while_cache_is_locked(engine):
+def test_probe_ignores_locked_cache(engine):
     opts, _ = engine
     cache.directory().mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(cache.directory() / "index.sqlite")
     try:
         db.execute("BEGIN IMMEDIATE")
         started = time.monotonic()
-        with pytest.raises(AudioError) as captured:
-            speech.service.probe(opts[1], 0.2)
-        assert captured.value.kind == "unavailable"
+        result = speech.service.probe(opts[1], 0.2)
+        assert result["version"]
         assert time.monotonic() - started < 1.5
+        assert cache.stale()
     finally:
         db.rollback()
         db.close()
+    cache.repair_stale()
+    assert not cache.stale()
 
 
 @tools
@@ -1304,6 +1429,82 @@ def test_cache_hit_during_generation_and_shutdown(generation, monkeypatch):
     finally:
         release.set()
         queue.close()
+
+
+def test_closed_queue_failed_pin_cleanup_is_pruned(generation, monkeypatch):
+    config, _, processor = generation
+    request = Request("雨")
+    queue = GenerationQueue(config, processor=processor)
+    queue.submit(request).result(5)
+
+    def locked(*args, **kwargs):
+        raise AudioError("cache", "database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "transaction", locked)
+        queue.close()
+    with cache.transaction() as db:
+        assert db.execute("SELECT count(*) FROM pins").fetchone()[0] > 0
+    assert cache.maintain(0, prune=True)["entries"] == 0
+    with cache.transaction() as db:
+        assert db.execute("SELECT count(*) FROM pins").fetchone()[0] == 0
+
+
+def test_corrupt_reset_waits_for_active_queue(generation):
+    config, _, processor = generation
+    queue = GenerationQueue(config, processor=processor)
+    try:
+        cache.directory().mkdir(parents=True, exist_ok=True)
+        (cache.directory() / "index.sqlite").write_bytes(b"damaged")
+        clip = cache.directory() / ("a" * 64 + ".wav")
+        clip.write_bytes(b"active")
+        with pytest.raises(AudioError) as captured:
+            cache.maintain(0, clear=True)
+        assert captured.value.kind == "cache"
+        assert clip.exists()
+    finally:
+        queue.close()
+    assert cache.maintain(0, clear=True)["entries"] == 0
+    assert not clip.exists()
+
+
+def test_dictionary_stamp_ignores_journal_race(generation, tmp_path, monkeypatch):
+    config, _, processor = generation
+    dictionary = DictionaryService(tmp_path / "dict")
+    dictionary.save_user_entry("雨", "あめ", (1,))
+    request = Request("あめ{雨}")
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "generated"
+        (tmp_path / "dict" / "archives.sqlite3-journal").write_bytes(b"journal")
+        with monkeypatch.context() as patch:
+            patch.setattr(speech, "analyze", lambda *args, **kwargs: pytest.fail("Лишний разбор"))
+            assert queue.submit(request).result(5).origin == "hit"
+
+
+def test_profile_parts_cover_all_fields():
+    profile = Profile()
+    synthesis = profile.synthesis_settings()
+    processing = profile.processing_settings()
+    fields = set(Profile.__dataclass_fields__)
+    assert set(synthesis) | set(processing) | {"model"} == fields
+    assert not set(synthesis) & set(processing)
+    wav = Profile(normalize=False, format="wav")
+    assert "lufs" not in wav.processing_settings()
+    assert "kbps" not in wav.processing_settings()
+
+
+def test_cache_schema_version_is_explicit(generation):
+    with cache.transaction() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == cache.SCHEMA_VERSION
+    db = sqlite3.connect(cache.directory() / "index.sqlite")
+    try:
+        db.execute("PRAGMA user_version = 999")
+        db.commit()
+    finally:
+        db.close()
+    with pytest.raises(AudioError) as captured:
+        cache.maintain(0, clear=True)
+    assert captured.value.kind == "cache"
 
 
 def test_dictionary_change_and_processing_retry(generation, tmp_path, monkeypatch):

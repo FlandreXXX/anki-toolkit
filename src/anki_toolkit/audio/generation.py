@@ -12,12 +12,16 @@ from uuid import uuid4
 
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.speech import Profile
+from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 
 from . import cache, dsp, service, speech
 from .cache import digest
 from .transport import AudioError, canonical_endpoint
 
 _SYNTHESIS = threading.Lock()
+_SYNTHESIS_KEY_VERSION = 1
+_PROCESSING_KEY_VERSION = 1
+_DICTIONARY_STAMP_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -51,7 +55,11 @@ def _stamp(config: Config, mode: str) -> str:
     directory = config.dictionaries.data_dir
     if mode == "sentence" or not directory:
         return ""
-    return digest([_signature(p) for p in sorted(Path(directory).glob("*.sqlite3*"))])
+    try:
+        generations = DictionaryService(Path(directory)).frequency_generations()
+    except DictionaryError as exc:
+        raise AudioError("dictionary", f"Ошибка словаря: {exc.message}") from exc
+    return digest(_DICTIONARY_STAMP_VERSION, sorted(generations.items()))
 
 
 def _canonical(value: Any) -> Any:
@@ -75,29 +83,12 @@ def _keys(config: Config, request: Request, profile: Profile) -> tuple[str, str]
     options = asdict(request)
     options.pop("profile")
     options.pop("force")
-    settings = asdict(profile)
-    synthesis = {
-        k: settings.pop(k)
-        for k in (
-            "style_id",
-            "speed",
-            "tempo",
-            "expression",
-            "pitch",
-            "volume",
-            "before",
-            "after",
-            "source_rate",
-            "source_channels",
-        )
-    }
-    settings.pop("model")
-    if not profile.normalize:
-        settings.pop("lufs")
-        settings.pop("peak_dbtp")
-    if profile.format == "wav":
-        settings.pop("kbps")
-    return digest(1, scope, options, _canonical(synthesis)), digest(1, _canonical(settings))
+    synthesis = profile.synthesis_settings()
+    processing = profile.processing_settings()
+    return (
+        digest(_SYNTHESIS_KEY_VERSION, scope, options, _canonical(synthesis)),
+        digest(_PROCESSING_KEY_VERSION, _canonical(processing)),
+    )
 
 
 @dataclass
@@ -168,16 +159,17 @@ class _Job:
             state = service.execute(config.audio, "start")
             if state.get("restart_required") or state["state"] != "ready":
                 raise AudioError("engine", "Проверьте состояние и настройки локального движка")
-        generation = cache.generation()
         plan = speech.prepare(config, pronunciation, self.profile)
         self.times["prepare"] = perf_counter() - start
         start = perf_counter()
+        generation = cache.generation()
         data = speech.synthesize(plan)
         self.times["synthesis"] = perf_counter() - start
         voice = plan.voice
         identity: dict[str, Any] = {
             "request": self.key,
             "endpoint": canonical_endpoint(plan.endpoint),
+            "configured": config.audio.endpoint,
             "engine": plan.version,
             "model": voice["model"],
             "version": voice["version"],
@@ -193,9 +185,11 @@ class _Job:
             if cache.generation(db) == generation:
                 cache.publish(db, source, source, "wav", data, {}, owner)
                 db.execute(
-                    """INSERT OR REPLACE INTO bindings VALUES
-                    (:request,:endpoint,:engine,:model,:version,:speaker,:style,:stamp,
-                     :pronunciation,:source,:query)""",
+                    """INSERT OR REPLACE INTO bindings(
+                    request,endpoint,configured,engine,model,version,speaker,style,stamp,
+                    pronunciation,source,query) VALUES
+                    (:request,:endpoint,:configured,:engine,:model,:version,:speaker,:style,
+                     :stamp,:pronunciation,:source,:query)""",
                     identity,
                 )
         return identity, data
@@ -226,10 +220,11 @@ class _Job:
 
 
 class Operation:
-    def __init__(self, job: _Job):
+    def __init__(self, job: _Job, queue: "GenerationQueue | None" = None):
         self.id = uuid4().hex
         self.job_id = job.id
         self._job = job
+        self._queue = queue
         self._future: Future[Recording] = Future()
 
     @property
@@ -241,7 +236,10 @@ class Operation:
         return self._job.state
 
     def cancel(self) -> bool:
-        return self._future.cancel()
+        cancelled = self._future.cancel()
+        if cancelled and self._queue is not None:
+            self._queue._cancelled(self)
+        return cancelled
 
     def result(self, timeout: float | None = None) -> Recording:
         return self._future.result(timeout)
@@ -255,6 +253,7 @@ class GenerationQueue(AbstractContextManager):
         self.processor = processor or dsp.Processor()
         self.capacity = capacity
         self.owner = uuid4().hex
+        self._claim = cache.claim(self.owner)
         self._condition = threading.Condition()
         self._jobs: dict[Request, _Job] = {}
         self._closed = False
@@ -277,12 +276,26 @@ class GenerationQueue(AbstractContextManager):
                 job = _Job(request, profile, background)
                 self._jobs[request] = job
 
-            operation = Operation(job)
+            operation = Operation(job, self)
             job.consumers.append(operation)
             if len(job.consumers) == 1:
                 self._reader.submit(self._perform, job, False)
             job.background &= background
             return operation
+
+    def _cancelled(self, operation: Operation) -> None:
+        with self._condition:
+            job = operation._job
+            if self._jobs.get(job.request) is not job or job.state not in ("checking", "waiting"):
+                return
+            if any(op.state != "cancelled" for op in job.consumers):
+                return
+            self._jobs.pop(job.request, None)
+            self._condition.notify()
+
+    def _drop(self, job: _Job) -> None:
+        if self._jobs.get(job.request) is job:
+            self._jobs.pop(job.request, None)
 
     def _next(self) -> _Job | None:
         background = None
@@ -323,7 +336,7 @@ class GenerationQueue(AbstractContextManager):
         try:
             with self._condition:
                 if all(op.state == "cancelled" for op in job.consumers):
-                    self._jobs.pop(job.request)
+                    self._drop(job)
                     self._condition.notify()
                     return
             result = (
@@ -345,7 +358,7 @@ class GenerationQueue(AbstractContextManager):
 
     def _finish(self, job: _Job, result: Recording | None, error: AudioError | None) -> None:
         with self._condition:
-            self._jobs.pop(job.request, None)
+            self._drop(job)
             self._condition.notify()
             for op in job.consumers:
                 if op._future.set_running_or_notify_cancel():
@@ -358,7 +371,7 @@ class GenerationQueue(AbstractContextManager):
     def close(self) -> None:
         with self._condition:
             self._closed = True
-            for job in self._jobs.values():
+            for job in list(self._jobs.values()):
                 if job.state != "running":
                     for op in job.consumers:
                         op.cancel()
@@ -371,6 +384,10 @@ class GenerationQueue(AbstractContextManager):
         except AudioError as exc:
             if exc.kind != "cache":
                 raise
+        finally:
+            claim, self._claim = self._claim, None
+            if claim is not None:
+                cache.release(self.owner, claim)
 
     def __exit__(self, *args: object) -> None:
         self.close()

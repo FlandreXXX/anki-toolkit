@@ -26,6 +26,7 @@ from . import cache, models, runtime
 from .transport import (
     CHUNK,
     HTTP_SCHEME,
+    LOOPBACK_HOST,
     MODEL_LIMIT,
     UNREACHABLE,
     AudioError,
@@ -69,7 +70,6 @@ RESERVED_MESSAGE = "Порт зарезервирован внешней опе�
 JOURNAL_CORRUPT_MESSAGE = "Повреждён журнал незавершённых операций с моделями"
 MODELS_CATALOG_ERROR = "Ожидался каталог AIVMX"
 WAIT_TIMEOUT_MESSAGE = "Истекло ожидание API. Проверьте engine.log"
-LOOPBACK_HOST = "127.0.0.1"
 UNSENT_ERRNOS = frozenset(
     {errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EADDRNOTAVAIL}
 )
@@ -920,9 +920,16 @@ def _check_deadline(deadline: float) -> None:
         raise AudioError("unavailable", UNREACHABLE)
 
 
-def probe(endpoint: str, timeout: float, *, deadline: float | None = None) -> dict[str, Any]:
+def probe(
+    endpoint: str,
+    timeout: float,
+    *,
+    deadline: float | None = None,
+    configured: str | None = None,
+) -> dict[str, Any]:
     overall = deadline if deadline is not None else time.monotonic() + timeout
     attempt = min(overall, time.monotonic() + timeout)
+    configured = configured or endpoint
     endpoint = canonical_endpoint(endpoint)
 
     def remaining() -> float:
@@ -945,8 +952,7 @@ def probe(endpoint: str, timeout: float, *, deadline: float | None = None) -> di
         or any(type(devices.get(k)) is not bool for k in ("cuda", "dml"))
     ):
         raise AudioError("incompatible", "API не соответствует AivisSpeech Engine")
-    cache.observe_engine(endpoint, version, timeout=remaining())
-    _check_deadline(attempt)
+    cache.observe_engine(endpoint, version, configured=configured, timeout=0)
     return {"version": version, "devices": devices, "endpoint": endpoint}
 
 
@@ -1328,18 +1334,26 @@ def _run_voice(
     notify: Notify,
     endpoint: str,
     prepared: models.Prepared | None = None,
+    configured: str | None = None,
 ) -> dict[str, Any]:
+    configured = configured or endpoint
     endpoint = canonical_endpoint(endpoint)
+
+    def check_engine() -> dict[str, Any]:
+        if configured == endpoint:
+            return probe(endpoint, config.timeout)
+        return probe(endpoint, config.timeout, configured=configured)
+
     if action == "add":
         return models.manage(
             endpoint,
             action,
             value,
             notify,
-            check_engine=lambda: probe(endpoint, config.timeout),
+            check_engine=check_engine,
             prepared=prepared,
         )
-    probe(endpoint, config.timeout)
+    check_engine()
     return models.manage(endpoint, action, value, notify)
 
 
@@ -1352,7 +1366,15 @@ def _own_voice(
     endpoint: str,
     prepared: models.Prepared | None,
     confirmation: SnapshotConfirmation | None = None,
+    configured: str | None = None,
 ) -> dict[str, Any]:
+    configured = configured or endpoint
+
+    def check_engine() -> dict[str, Any]:
+        if configured == endpoint:
+            return probe(endpoint, config.timeout)
+        return probe(endpoint, config.timeout, configured=configured)
+
     if action == "add":
         return _guarded_add(
             run,
@@ -1360,11 +1382,11 @@ def _own_voice(
             notify,
             endpoint,
             prepared,
-            lambda: probe(endpoint, config.timeout),
+            check_engine,
             config.timeout,
             confirmation,
         )
-    probe(endpoint, config.timeout)
+    check_engine()
     return _guarded_mutation(run, action, value, notify, endpoint)
 
 
@@ -1423,11 +1445,21 @@ def _dispatch_endpoint_voice(
         target = _pinned_endpoint(endpoint, peer)
         if run is not None and _target_is_own(peer, run):
             _ensure_no_pending()
-            return _own_voice(config, run, action, value, notify, target, prepared, confirmation)
+            return _own_voice(
+                config,
+                run,
+                action,
+                value,
+                notify,
+                target,
+                prepared,
+                confirmation,
+                configured=endpoint,
+            )
         if peer is not None and peer[0] == LOOPBACK_HOST:
             reserved = _reserve_port(peer[1])
     try:
-        return _run_voice(config, action, value, notify, target, prepared)
+        return _run_voice(config, action, value, notify, target, prepared, configured=endpoint)
     finally:
         if reserved is not None:
             _release_port(reserved)

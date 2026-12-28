@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
@@ -14,8 +16,6 @@ from uuid import uuid4
 if TYPE_CHECKING:
     from .models import Model
 
-import psutil
-
 from . import runtime
 from .transport import AudioError, canonical_endpoint
 
@@ -23,6 +23,10 @@ _INDEX = "index.sqlite"
 _DELETE_CLIP = "DELETE FROM clips WHERE key=?"
 _GENERATION = "generation"
 _STALE = "stale"
+_OWNERS = "owners"
+SCHEMA_VERSION = 1
+_STALE_FAILURES = 0
+_STALE_LOCK = threading.Lock()
 
 
 def digest(*values: object) -> str:
@@ -41,37 +45,64 @@ def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(folder / _INDEX, timeout=max(0.0, timeout))) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, SCHEMA_VERSION):
+                raise AudioError("cache", f"Неподдерживаемая версия схемы аудиокэша: {version}")
             db.execute("""CREATE TABLE IF NOT EXISTS bindings(
-                request TEXT PRIMARY KEY, endpoint TEXT, engine TEXT, model TEXT,
+                request TEXT PRIMARY KEY, endpoint TEXT, configured TEXT, engine TEXT, model TEXT,
                 version TEXT, speaker TEXT, style INTEGER, stamp TEXT, pronunciation TEXT,
                 source TEXT, query TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS clips(
                 key TEXT PRIMARY KEY, source TEXT, format TEXT, size INTEGER,
                 checksum TEXT, used INTEGER, report TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS pins(
-                owner TEXT, pid INTEGER, started REAL, key TEXT, PRIMARY KEY(owner,key))""")
+                owner TEXT, key TEXT, PRIMARY KEY(owner,key))""")
             db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
+            if "configured" not in columns:
+                db.execute("ALTER TABLE bindings ADD COLUMN configured TEXT")
+            if version != SCHEMA_VERSION:
+                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield db
     except (sqlite3.Error, OSError) as exc:
         raise AudioError("cache", f"Ошибка аудиокэша: {exc}") from exc
 
 
 def _mark_stale() -> None:
-    with suppress(OSError):
+    try:
         folder = directory() / _STALE
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         (folder / uuid4().hex).write_text("", encoding="utf-8")
+    except OSError:
+        global _STALE_FAILURES
+        with _STALE_LOCK:
+            _STALE_FAILURES += 1
+        with suppress(OSError):
+            (directory() / _INDEX).unlink(missing_ok=True)
+
+
+def _stale_failures() -> int:
+    with _STALE_LOCK:
+        return _STALE_FAILURES
+
+
+def _ack_stale(count: int) -> None:
+    global _STALE_FAILURES
+    with _STALE_LOCK:
+        _STALE_FAILURES = max(0, _STALE_FAILURES - count)
 
 
 def _stale_tokens() -> list[str]:
     try:
         return [entry.name for entry in (directory() / _STALE).iterdir()]
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise AudioError("cache", f"Ошибка чтения маркеров устаревания: {exc}") from exc
 
 
 def stale() -> bool:
-    return bool(_stale_tokens())
+    return _stale_failures() > 0 or bool(_stale_tokens())
 
 
 def _clear_stale(tokens: list[str]) -> None:
@@ -124,12 +155,14 @@ def generation(db: sqlite3.Connection | None = None) -> int:
 
 
 def repair_stale() -> None:
+    failures = _stale_failures()
     tokens = _stale_tokens()
-    if not tokens:
+    if not tokens and not failures:
         return
     with transaction() as db:
         db.execute("DELETE FROM bindings")
         _bump_generation(db)
+    _ack_stale(failures)
     _clear_stale(tokens)
 
 
@@ -144,7 +177,14 @@ def invalidate(endpoint: str, model: str) -> None:
     _optional(apply)
 
 
-def observe_engine(endpoint: str, version: str, *, timeout: float = 5.0) -> None:
+def observe_engine(
+    endpoint: str,
+    version: str,
+    *,
+    configured: str | None = None,
+    timeout: float = 5.0,
+) -> None:
+    alias = configured if configured is not None else endpoint
     endpoint = canonical_endpoint(endpoint)
 
     def apply() -> None:
@@ -154,7 +194,10 @@ def observe_engine(endpoint: str, version: str, *, timeout: float = 5.0) -> None
             deleted = db.execute(
                 "DELETE FROM bindings WHERE endpoint=? AND engine<>?", (endpoint, version)
             ).rowcount
-            if (previous is not None and previous != version) or deleted:
+            moved = db.execute(
+                "DELETE FROM bindings WHERE configured=? AND endpoint<>?", (alias, endpoint)
+            ).rowcount
+            if (previous is not None and previous != version) or deleted or moved:
                 _bump_generation(db)
             _meta_set(db, key, version)
 
@@ -263,12 +306,129 @@ def _path(key: str, fmt: str) -> Path:
     return directory() / f"{key}.{fmt}"
 
 
+def _try_lock(stream: Any) -> bool:
+    try:
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(stream: Any) -> None:
+    stream.seek(0)
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def _owner_path(owner: str) -> Path | None:
+    if not re.fullmatch("[a-f0-9]{32}", owner):
+        return None
+    return directory() / _OWNERS / f"{owner}.lock"
+
+
+def claim(owner: str) -> Any:
+    path = _owner_path(owner)
+    if path is None:
+        raise AudioError("cache", "Некорректный идентификатор владельца кэша")
+    folder = path.parent
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stream = path.open("a+b")
+    except OSError as exc:
+        raise AudioError("cache", f"Ошибка защиты кэша: {exc}") from exc
+    try:
+        if stream.seek(0, 2) == 0:
+            stream.write(b"0")
+            stream.flush()
+        if not _try_lock(stream):
+            raise AudioError("cache", "Защита кэша уже занята")
+    except OSError as exc:
+        stream.close()
+        raise AudioError("cache", f"Ошибка защиты кэша: {exc}") from exc
+    except AudioError:
+        stream.close()
+        raise
+    return stream
+
+
+def release(owner: str, stream: Any) -> None:
+    with suppress(OSError):
+        _unlock(stream)
+    with suppress(OSError):
+        stream.close()
+    path = _owner_path(owner)
+    if path is not None:
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def _owner_alive(owner: str) -> bool:
+    path = _owner_path(owner)
+    if path is None:
+        return False
+    try:
+        stream = path.open("r+b")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        if stream.seek(0, 2) == 0:
+            stream.write(b"0")
+            stream.flush()
+        if _try_lock(stream):
+            _unlock(stream)
+            return False
+        return True
+    except OSError:
+        return True
+    finally:
+        with suppress(OSError):
+            stream.close()
+
+
+def _drop_claim(owner: str) -> None:
+    path = _owner_path(owner)
+    if path is not None:
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def _active_owners() -> list[str]:
+    folder = directory() / _OWNERS
+    try:
+        entries = list(folder.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise AudioError("cache", f"Ошибка проверки владельцев кэша: {exc}") from exc
+    active = []
+    for entry in entries:
+        if entry.suffix != ".lock" or _owner_path(entry.stem) is None:
+            continue
+        if _owner_alive(entry.stem):
+            active.append(entry.stem)
+        else:
+            _drop_claim(entry.stem)
+    return active
+
+
 def pin(db: sqlite3.Connection, owner: str, key: str) -> None:
-    process = psutil.Process()
-    db.execute(
-        "INSERT OR IGNORE INTO pins VALUES (?,?,?,?)",
-        (owner, process.pid, process.create_time(), key),
-    )
+    db.execute("INSERT OR IGNORE INTO pins(owner,key) VALUES (?,?)", (owner, key))
 
 
 def lookup(db: sqlite3.Connection, key: str, owner: str) -> tuple[Path, dict[str, Any]] | None:
@@ -333,21 +493,11 @@ def publish(
     return path
 
 
-def _alive(pid: int, started: float) -> bool:
-    try:
-        process = psutil.Process(pid)
-        # На Linux create_time() зависит от btime и меняется при коррекции часов.
-        return psutil.LINUX or process.create_time() == started
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied:
-        return True
-
-
 def _prune(db: sqlite3.Connection, excess: int) -> int:
-    for owner, pid, started in db.execute("SELECT DISTINCT owner,pid,started FROM pins").fetchall():
-        if not _alive(pid, started):
+    for (owner,) in db.execute("SELECT DISTINCT owner FROM pins").fetchall():
+        if not _owner_alive(owner):
             db.execute("DELETE FROM pins WHERE owner=?", (owner,))
+            _drop_claim(owner)
     removed = 0
     rows = db.execute("""SELECT key,format,size FROM clips
         WHERE key NOT IN (SELECT key FROM pins) ORDER BY used""").fetchall()
@@ -394,6 +544,10 @@ def _maintain(limit: int, *, prune: bool, clear: bool, reset_stale: bool) -> dic
 
 
 def _reset_corrupt(limit: int) -> dict[str, int]:
+    if _active_owners():
+        raise AudioError(
+            "cache", "Активные очереди используют кэш; повторите очистку после их закрытия"
+        )
     folder = directory()
     (folder / _INDEX).unlink(missing_ok=True)
     for path in folder.iterdir():
@@ -404,8 +558,9 @@ def _reset_corrupt(limit: int) -> dict[str, int]:
 
 
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
+    failures = _stale_failures()
     tokens = _stale_tokens()
-    was_stale = bool(tokens)
+    was_stale = bool(tokens) or failures > 0
     try:
         result = _maintain(limit, prune=prune, clear=clear, reset_stale=clear and was_stale)
     except AudioError as exc:
@@ -417,5 +572,6 @@ def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[st
             raise
         result = _reset_corrupt(limit)
     if clear and was_stale:
+        _ack_stale(failures)
         _clear_stale(tokens)
     return result
