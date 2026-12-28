@@ -11,7 +11,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -25,6 +25,7 @@ from anki_toolkit.core.errors import (
     ConfigValueError,
     Message,
 )
+from anki_toolkit.core.speech import Band, Compressor, Profile
 
 SCHEMA_VERSION: int = 1
 FREQUENCY_RULES = "frequency.rules"
@@ -34,6 +35,10 @@ MAX_CONFIG_BYTES: int = 1024 * 1024
 
 _COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 _THEMES = frozenset({"inherit", "light", "dark"})
+_UNKNOWN_KEY_MESSAGE = "неизвестный ключ конфигурации"
+_PROFILE_FIELDS = frozenset(field.name for field in fields(Profile))
+_BAND_FIELDS = frozenset(field.name for field in fields(Band))
+_COMPRESSOR_FIELDS = frozenset(field.name for field in fields(Compressor))
 DISPLAY_RANGES = MappingProxyType(
     {
         "outline_width": (0.0, 8.0),
@@ -70,6 +75,9 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
                 "device": "cpu",
                 "threads": 0,
                 "timeout": 180,
+                "profiles": None,
+                "word_profile": None,
+                "sentence_profile": None,
             }
         ),
         "appearance": MappingProxyType({"theme": "inherit"}),
@@ -175,8 +183,7 @@ def _rule(raw: Any) -> FrequencyRule:
     unknown = sorted(set(raw) - names, key=_safe_text)
     if unknown:
         raise ConfigUnknownKeyError(
-            "неизвестный ключ конфигурации",
-            parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}",
+            _UNKNOWN_KEY_MESSAGE, parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}"
         )
     if set(raw) | {"deck", "pos", "reading"} != names:
         raise invalid
@@ -238,6 +245,57 @@ class AudioConfig:
     device: str
     threads: int
     timeout: int
+    profiles: dict[str, Profile] | None = None
+    word_profile: str | None = None
+    sentence_profile: str | None = None
+
+    def to_mapping(self) -> dict[str, Any]:
+        data = asdict(self)
+        for profile in (data["profiles"] or {}).values():
+            profile["eq"] = list(profile["eq"])
+        return data
+
+    def profile(self, mode: str, name: str | None = None) -> Profile:
+        if mode not in ("word", "sentence"):
+            raise ValueError("Укажите режим word или sentence")
+        if name is None:
+            name = self.word_profile if mode == "word" else self.sentence_profile
+        if name is None:
+            return Profile()
+        if not isinstance(name, str) or name not in (self.profiles or {}):
+            raise ValueError("Нет такого профиля озвучивания")
+        return (self.profiles or {})[name]
+
+
+def _profiles(raw: Any) -> dict[str, Profile] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not all(isinstance(k, str) and k.strip() for k in raw):
+        raise ValueError("Ожидается объект с непустыми именами профилей")
+    result = {}
+    for name, values in raw.items():
+        path = f"audio.profiles.{name}"
+        _reject_unknown_fields(values, _PROFILE_FIELDS, path)
+        if isinstance(values, dict):
+            _reject_unknown_fields(
+                values.get("compressor"), _COMPRESSOR_FIELDS, f"{path}.compressor"
+            )
+            bands = values.get("eq")
+            if isinstance(bands, (list, tuple)):
+                for index, band in enumerate(bands):
+                    _reject_unknown_fields(band, _BAND_FIELDS, f"{path}.eq[{index}]")
+        result[name] = Profile().updated(values)
+    return result
+
+
+def _reject_unknown_fields(value: Any, allowed: frozenset[str], parameter: str) -> None:
+    if not isinstance(value, dict):
+        return
+    unknown = sorted((key for key in value if key not in allowed), key=_safe_text)
+    if unknown:
+        raise ConfigUnknownKeyError(
+            _UNKNOWN_KEY_MESSAGE, parameter=f"{parameter}.{_safe_text(unknown[0])}"
+        )
 
 
 def _audio(data: Mapping[str, Any]) -> AudioConfig:
@@ -251,7 +309,17 @@ def _audio(data: Mapping[str, Any]) -> AudioConfig:
         raise ConfigValueError("ожидается cpu или gpu", parameter="audio.device")
     endpoint = _endpoint(data["endpoint"])
     _data_dir(data["executable"], "audio.executable")
-    return AudioConfig(**({**data, "endpoint": endpoint}))
+    try:
+        profiles = _profiles(data["profiles"])
+    except ValueError as exc:
+        raise ConfigValueError(str(exc), parameter="audio.profiles") from exc
+    result = AudioConfig(**{**data, "endpoint": endpoint, "profiles": profiles})
+    for key, mode in (("word_profile", "word"), ("sentence_profile", "sentence")):
+        try:
+            result.profile(mode, getattr(result, key))
+        except ValueError as exc:
+            raise ConfigValueError(str(exc), parameter=f"audio.{key}") from exc
+    return result
 
 
 def _endpoint(value: Any) -> str | None:
@@ -382,7 +450,7 @@ class Config:
                 "padding": self.display.padding,
                 "font_scale": self.display.font_scale,
             },
-            "audio": asdict(self.audio),
+            "audio": self.audio.to_mapping(),
             "appearance": {"theme": self.appearance.theme},
             "frequency": {
                 "rules": [r.to_mapping() for r in self.frequency.rules],
@@ -627,8 +695,7 @@ def _reject_unknown(section: Mapping[str, Any], schema: Mapping[str, Any], *, pr
     if unknown:
         key = _safe_text(unknown[0])
         raise ConfigUnknownKeyError(
-            "неизвестный ключ конфигурации",
-            parameter=f"{prefix}.{key}" if prefix else key,
+            _UNKNOWN_KEY_MESSAGE, parameter=f"{prefix}.{key}" if prefix else key
         )
     # Обход вложенных секций: владелец допустимых ключей у каждого уровня — сама схема,
     # поэтому её ключи всегда строки и перевода с защитой не требуют.

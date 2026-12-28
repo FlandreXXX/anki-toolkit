@@ -1,4 +1,4 @@
-"""Команды управления движком и голосами."""
+"""Команды управления AivisSpeech, голосами, синтеза и обработки речи."""
 
 import argparse
 import json
@@ -6,13 +6,19 @@ import sys
 from collections.abc import Callable
 
 from anki_toolkit.audio.transport import AudioError, Progress
-from anki_toolkit.core.config import AudioConfig
+from anki_toolkit.core.config import Config
+
+from . import speech
 
 
 def add_commands(
     parser: argparse.ArgumentParser, common: Callable[[argparse.ArgumentParser], None]
 ) -> None:
     commands = parser.add_subparsers(dest="action", required=True)
+    for name, description in speech.COMMANDS.items():
+        command = commands.add_parser(name, help=description)
+        common(command)
+        speech.options(command, name)
     for name, description in {
         "discover": "найти движок",
         "verify": "проверить установку и зависимости",
@@ -56,11 +62,14 @@ def progress(event: Progress) -> None:
     print(event.stage + suffix, file=sys.stderr)
 
 
-def run(args: argparse.Namespace, config: AudioConfig) -> int:
+def run(args: argparse.Namespace, config: Config) -> int:
     from anki_toolkit.audio.service import execute
 
     try:
-        result = execute(config, args.action, getattr(args, "value", ""), notify=progress)
+        if args.action in speech.COMMANDS:
+            result = speech.run(args, config)
+        else:
+            result = execute(config.audio, args.action, getattr(args, "value", ""), notify=progress)
     except (AudioError, KeyboardInterrupt) as exc:
         kind = exc.kind if isinstance(exc, AudioError) else "cancelled"
         result = {"error": {"kind": kind, "message": str(exc) or "Операция прервана"}}
