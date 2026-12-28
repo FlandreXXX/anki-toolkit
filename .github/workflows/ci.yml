@@ -265,6 +265,9 @@ jobs:
       - name: Установка зависимостей интерфейса из файла блокировки
         run: pnpm --dir frontend install --frozen-lockfile
 
+      - name: FFmpeg и FFprobe для проверки готовых WAV и MP3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Тесты с покрытием (pytest)
         # Покрытие снимается по производственному пакету: `--cov=anki_toolkit`
         # исключает сами тесты из отчёта. NODE_V8_COVERAGE заставляет Node

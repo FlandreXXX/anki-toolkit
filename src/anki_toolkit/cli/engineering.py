@@ -396,7 +396,11 @@ def doctor(config: Config, args: argparse.Namespace) -> tuple[int, dict[str, Any
         installed = version("anki-toolkit")
     except PackageNotFoundError:
         installed = None
+    from anki_toolkit.audio.service import local
+
     effective = config.to_mapping()
+    effective["audio"]["endpoint"] = None
+    effective["audio"]["executable"] = None
     effective["dictionaries"]["data_dir"] = None
     origins = {
         f"{section}.{key}": "file"
@@ -410,6 +414,7 @@ def doctor(config: Config, args: argparse.Namespace) -> tuple[int, dict[str, Any
         origins["dictionaries.data_dir"] = "override"
     directory = "configured" if path else "unset"
     info: dict[str, Any] = {
+        "audio": local(config.audio),
         "installed": installed,
         "origins": origins,
         "effective": effective,

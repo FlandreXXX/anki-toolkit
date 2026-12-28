@@ -6,6 +6,10 @@
 
 Используйте установленную команду `anki-toolkit` или `python -m anki_toolkit`. В корне исходников можно запускать `uv run anki-toolkit` (среда разработчика) или `uv run --no-dev anki-toolkit` (пользовательская установка).
 
+## Движок, голосовые модели и озвучивание
+
+Команды `anki-toolkit audio` управляют AivisSpeech Engine и моделями AIVMX. Для [озвучивания](audio.md#синтез-и-обработка) доступны `analyze`, `prepare`, `synthesize`, `generate`, `process` и `measure`. Начните с `anki-toolkit audio discover` или `anki-toolkit audio status --json`. [Установка, запуск, подключение и все операции с голосами](audio.md).
+
 ## Оценка частотности
 
 Установите дополнительную зависимость `frequency` флагом `--extra frequency` по [инструкции анализа](frequency-analysis.md). В JSON у каждого кандидата есть тип `unit` и происхождение `origin` (`user` для личной записи, `lexical` для лексического варианта). Команда принимает японский текст, `--unit auto|word|expression` и, для слов, `--reading`, `--pos` и `--sublemma`. Доступны общие параметры ниже.

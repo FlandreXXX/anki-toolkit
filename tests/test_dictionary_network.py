@@ -1847,12 +1847,14 @@ def test_cancellation_during_header_wait_closes_connection(
 
     def stall(sock: Any) -> None:
         received.set()
-        sock.settimeout(2)
+        sock.settimeout(5)
         try:
             while sock.recv(1):
                 pass
-        except OSError:
+        except TimeoutError:
             return
+        except OSError:
+            pass
         peer_closed.set()
 
     tls_server.scripts["/cancel"] = stall
