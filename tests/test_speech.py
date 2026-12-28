@@ -685,8 +685,10 @@ def test_old_audio_errors_propagate(monkeypatch, error):
         raise error
 
     monkeypatch.setattr(service, "execute", fail)
+    args = argparse.Namespace(action="status", json=True)
+    config = default_config()
     with pytest.raises(type(error)):
-        audio.run(argparse.Namespace(action="status", json=True), default_config())
+        audio.run(args, config)
 
 
 @pytest.mark.parametrize("bins", (-1, 4097))
@@ -717,8 +719,10 @@ def test_source_size_limit_is_not_duration_error(tmp_path, monkeypatch, capsys):
     assert error["kind"] == "file"
     assert "Файл дорожки больше 1 МиБ" in error["message"]
     assert not output.exists()
+    data = path.read_bytes()
+    profile = Profile()
     with pytest.raises(AudioError) as captured:
-        processor.process(path.read_bytes(), Profile(), 0)
+        processor.process(data, profile, 0)
     assert captured.value.kind == "file"
     assert "Файл дорожки больше 1 МиБ" in str(captured.value)
 
@@ -727,8 +731,9 @@ def test_source_size_limit_is_not_duration_error(tmp_path, monkeypatch, capsys):
 def test_measure_format_message(tmp_path):
     path = tmp_path / "narrow.wav"
     path.write_bytes(tone_at(4000, 1, 1000))
+    processor = Processor()
     with pytest.raises(AudioError, match="Поддерживаются моно и стерео"):
-        Processor().measure(path)
+        processor.measure(path)
 
 
 @tools
