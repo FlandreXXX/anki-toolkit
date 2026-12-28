@@ -57,11 +57,27 @@ def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
 
 def _mark_stale() -> None:
     with suppress(OSError):
-        (directory() / _STALE).touch(exist_ok=True)
+        (directory() / _STALE).write_text(str(time.time_ns()), encoding="utf-8")
 
 
 def stale() -> bool:
     return (directory() / _STALE).exists()
+
+
+def _stale_token() -> str | None:
+    try:
+        return (directory() / _STALE).read_text("utf-8")
+    except OSError:
+        return None
+
+
+def _clear_stale(token: str | None) -> None:
+    if token is None:
+        return
+    marker = directory() / _STALE
+    with suppress(OSError):
+        if marker.read_text("utf-8") == token:
+            marker.unlink(missing_ok=True)
 
 
 def _optional(action: Callable[[], None]) -> None:
@@ -107,13 +123,13 @@ def generation(db: sqlite3.Connection | None = None) -> int:
 
 
 def repair_stale() -> None:
-    folder = directory()
-    if not (folder / _STALE).exists():
+    if not stale():
         return
+    token = _stale_token()
     with transaction() as db:
         db.execute("DELETE FROM bindings")
         _bump_generation(db)
-        (folder / _STALE).unlink(missing_ok=True)
+    _clear_stale(token)
 
 
 def invalidate(endpoint: str, model: str) -> None:
@@ -387,6 +403,7 @@ def _reset_corrupt(limit: int) -> dict[str, int]:
 
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
     was_stale = stale()
+    token = _stale_token() if was_stale else None
     try:
         result = _maintain(limit, prune=prune, clear=clear, reset_stale=clear and was_stale)
     except AudioError as exc:
@@ -398,5 +415,5 @@ def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[st
             raise
         result = _reset_corrupt(limit)
     if clear and was_stale:
-        (directory() / _STALE).unlink(missing_ok=True)
+        _clear_stale(token)
     return result

@@ -10,6 +10,7 @@ import struct
 import time
 import wave
 from concurrent.futures import CancelledError
+from contextlib import contextmanager
 from dataclasses import replace
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -1184,6 +1185,29 @@ def test_clear_removes_stale_bindings_of_pinned_clips(generation, monkeypatch):
         assert not cache.stale()
         assert first.path.exists()
         assert queue.submit(request).result(5).origin == "generated"
+
+
+def test_repair_stale_keeps_marker_if_transaction_fails(generation, monkeypatch):
+    config, _, processor = generation
+    request = Request("雨")
+    with GenerationQueue(config, processor=processor) as queue:
+        queue.submit(request).result(5)
+        cache._mark_stale()
+        real = cache.transaction
+
+        @contextmanager
+        def failing():
+            with real() as db:
+                yield db
+                raise AudioError("cache", "диск переполнен")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cache, "transaction", failing)
+            with pytest.raises(AudioError):
+                cache.repair_stale()
+        assert cache.stale()
+        assert queue.submit(request).result(5).origin == "generated"
+        assert not cache.stale()
 
 
 def test_probe_honors_timeout_while_cache_is_locked(engine):
