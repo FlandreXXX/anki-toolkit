@@ -45,13 +45,19 @@ class Processing:
 def _data_chunk_size(data: bytes) -> int | None:
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         return None
+    end = 8 + int.from_bytes(data[4:8], "little")
+    if end > len(data):
+        return None
     offset = 12
-    while offset + 8 <= len(data):
+    while offset + 8 <= end:
         name = data[offset : offset + 4]
         size = int.from_bytes(data[offset + 4 : offset + 8], "little")
+        payload = offset + 8
+        if payload + size > end:
+            return None
         if name == b"data":
             return size
-        offset += 8 + size + (size & 1)
+        offset = payload + size + (size & 1)
     return None
 
 

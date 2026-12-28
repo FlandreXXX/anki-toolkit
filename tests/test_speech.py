@@ -63,6 +63,10 @@ def riff_wav(channels, data, junk=None):
     return b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body
 
 
+def oversized_riff(wav):
+    return wav[:4] + struct.pack("<I", len(wav)) + wav[8:]
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -516,6 +520,29 @@ def test_output_revalidation_is_operation_error(engine, tmp_path, capsys, monkey
     assert not output.exists()
 
 
+def test_measure_revalidation_is_operation_error(tmp_path, capsys, monkeypatch):
+    import anki_toolkit.cli.speech as cli_speech
+
+    source = tmp_path / "source.wav"
+    source.write_bytes(tone())
+    original = cli_speech.local_path
+    calls = 0
+
+    def flaky(value, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise argparse.ArgumentTypeError(
+                "Укажите прямой локальный путь без переходов вверх и ссылок."
+            )
+        return original(value, **kwargs)
+
+    monkeypatch.setattr(cli_speech, "local_path", flaky)
+    assert main(["audio", "measure", str(source), "--json"]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "file"
+
+
 @tools
 def test_measure_uses_single_snapshot(tmp_path, monkeypatch):
     first = tmp_path / "first.wav"
@@ -545,3 +572,6 @@ def test_pcm_rejects_broken_chunks():
     truncated_junk = riff_wav(1, b"\x01\x02" * 20, junk=b"")
     with pytest.raises(AudioError):
         pcm(truncated_junk)
+    overlong_container = oversized_riff(riff_wav(1, b"\x01\x00" * 20))
+    with pytest.raises(AudioError):
+        pcm(overlong_container)
