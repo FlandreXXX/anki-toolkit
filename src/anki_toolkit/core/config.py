@@ -35,6 +35,7 @@ MAX_CONFIG_BYTES: int = 1024 * 1024
 
 _COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 _THEMES = frozenset({"inherit", "light", "dark"})
+_UNKNOWN_KEY_MESSAGE = "неизвестный ключ конфигурации"
 _PROFILE_FIELDS = frozenset(field.name for field in fields(Profile))
 _BAND_FIELDS = frozenset(field.name for field in fields(Band))
 _COMPRESSOR_FIELDS = frozenset(field.name for field in fields(Compressor))
@@ -182,8 +183,7 @@ def _rule(raw: Any) -> FrequencyRule:
     unknown = sorted(set(raw) - names, key=_safe_text)
     if unknown:
         raise ConfigUnknownKeyError(
-            "неизвестный ключ конфигурации",
-            parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}",
+            _UNKNOWN_KEY_MESSAGE, parameter=f"{FREQUENCY_RULES}.{_safe_text(unknown[0])}"
         )
     if set(raw) | {"deck", "pos", "reading"} != names:
         raise invalid
@@ -294,8 +294,7 @@ def _reject_unknown_fields(value: Any, allowed: frozenset[str], parameter: str) 
     unknown = sorted((key for key in value if key not in allowed), key=_safe_text)
     if unknown:
         raise ConfigUnknownKeyError(
-            "неизвестный ключ конфигурации",
-            parameter=f"{parameter}.{_safe_text(unknown[0])}",
+            _UNKNOWN_KEY_MESSAGE, parameter=f"{parameter}.{_safe_text(unknown[0])}"
         )
 
 
@@ -696,8 +695,7 @@ def _reject_unknown(section: Mapping[str, Any], schema: Mapping[str, Any], *, pr
     if unknown:
         key = _safe_text(unknown[0])
         raise ConfigUnknownKeyError(
-            "неизвестный ключ конфигурации",
-            parameter=f"{prefix}.{key}" if prefix else key,
+            _UNKNOWN_KEY_MESSAGE, parameter=f"{prefix}.{key}" if prefix else key
         )
     # Обход вложенных секций: владелец допустимых ключей у каждого уровня — сама схема,
     # поэтому её ключи всегда строки и перевода с защитой не требуют.

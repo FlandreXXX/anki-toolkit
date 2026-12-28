@@ -62,20 +62,23 @@ _VOWELS = {
 }
 
 
+def _mora_kana(parts: list[str], mora: Mora) -> str:
+    if mora.text not in "ゝゞヽヾ":
+        return mora.text.translate(_KATA)
+    if not parts:
+        raise AudioError("reading", "Знак повтора не может начинать чтение")
+    if mora.text in "ゝヽ":
+        return parts[-1]
+    text = unicodedata.normalize("NFC", parts[-1] + "\u3099")
+    if len(text) != 1:
+        raise AudioError("reading", "Знак озвончения нельзя применить к этой кане")
+    return text
+
+
 def _kana(morae: tuple[Mora, ...]) -> list[str]:
     parts = []
     for mora in morae:
-        text = mora.text
-        if text in "ゝゞヽヾ":
-            if not parts:
-                raise AudioError("reading", "Знак повтора не может начинать чтение")
-            text = parts[-1]
-            if mora.text in "ゞヾ":
-                text = unicodedata.normalize("NFC", text + "\u3099")
-                if len(text) != 1:
-                    raise AudioError("reading", "Знак озвончения нельзя применить к этой кане")
-        else:
-            text = text.translate(_KATA)
+        text = _mora_kana(parts, mora)
         if text == "ー":
             if not parts or parts[-1][-1] not in _VOWELS:
                 raise AudioError("reading", "Укажите долгий гласный явно")

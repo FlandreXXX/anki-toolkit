@@ -539,7 +539,9 @@ def test_measure_uses_single_snapshot(tmp_path, monkeypatch):
 
 
 def test_pcm_rejects_broken_chunks():
+    odd_frame = riff_wav(1, b"\x01\x02" * 10 + b"\x03")
     with pytest.raises(AudioError):
-        pcm(riff_wav(1, b"\x01\x02" * 10 + b"\x03"))
+        pcm(odd_frame)
+    truncated_junk = riff_wav(1, b"\x01\x02" * 20, junk=b"")
     with pytest.raises(AudioError):
-        pcm(riff_wav(1, b"\x01\x02" * 20, junk=b""))
+        pcm(truncated_junk)

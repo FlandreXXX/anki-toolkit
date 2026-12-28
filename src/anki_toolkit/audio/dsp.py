@@ -171,7 +171,7 @@ class Processor:
 
     def measure(self, path: Path, bins: int = 128) -> Track:
         with tempfile.TemporaryDirectory() as folder:
-            snapshot = Path(folder) / f"track{path.suffix.lower()}"
+            snapshot = Path(folder) / "track"
             total = 0
             try:
                 with path.open("rb") as source, snapshot.open("wb") as target:
