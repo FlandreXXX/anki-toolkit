@@ -49,16 +49,19 @@ def _data_chunk_size(data: bytes) -> int | None:
     if end > len(data):
         return None
     offset = 12
-    while offset + 8 <= end:
+    found: int | None = None
+    while offset < end:
+        if offset + 8 > end:
+            return None
         name = data[offset : offset + 4]
         size = int.from_bytes(data[offset + 4 : offset + 8], "little")
         payload = offset + 8
         if payload + size > end:
             return None
-        if name == b"data":
-            return size
+        if name == b"data" and found is None:
+            found = size
         offset = payload + size + (size & 1)
-    return None
+    return found if offset == end else None
 
 
 def pcm(data: bytes) -> tuple[int, int, bytes]:

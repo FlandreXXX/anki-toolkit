@@ -67,6 +67,11 @@ def oversized_riff(wav):
     return wav[:4] + struct.pack("<I", len(wav)) + wav[8:]
 
 
+def with_tail(wav, tail):
+    body = wav[12:] + tail
+    return b"RIFF" + struct.pack("<I", len(body) + 4) + b"WAVE" + body
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -575,3 +580,8 @@ def test_pcm_rejects_broken_chunks():
     overlong_container = oversized_riff(riff_wav(1, b"\x01\x00" * 20))
     with pytest.raises(AudioError):
         pcm(overlong_container)
+    valid = riff_wav(1, b"\x01\x00" * 20)
+    assert len(pcm(with_tail(valid, b"LIST" + struct.pack("<I", 4) + b"INFO"))[2]) == 40
+    malformed_tail = with_tail(valid, b"LIST" + struct.pack("<I", 1000))
+    with pytest.raises(AudioError):
+        pcm(malformed_tail)
