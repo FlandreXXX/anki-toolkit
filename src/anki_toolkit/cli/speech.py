@@ -25,6 +25,8 @@ COMMANDS = {
 
 
 def options(command: argparse.ArgumentParser, name: str) -> None:
+    from anki_toolkit.audio.dsp import DEFAULT_BINS, MAX_BINS
+
     if name in ("measure", "process"):
         command.add_argument("input", type=local_path)
     else:
@@ -47,7 +49,10 @@ def options(command: argparse.ArgumentParser, name: str) -> None:
             command.add_argument("--timeout", type=int)
     if name in ("generate", "process", "measure"):
         command.add_argument(
-            "--bins", type=int, default=128, help="число интервалов огибающей, 0–4096"
+            "--bins",
+            type=int,
+            default=DEFAULT_BINS,
+            help=f"число интервалов огибающей, 0–{MAX_BINS}",
         )
         command.add_argument("--ffmpeg", default="ffmpeg")
         command.add_argument("--ffprobe", default="ffprobe")
@@ -63,10 +68,13 @@ def _save(path: Path, data: bytes) -> None:
     except argparse.ArgumentTypeError as exc:
         raise AudioError("output", str(exc)) from exc
     # Готовая запись появляется целиком, даже если другой процесс успел занять имя.
-    with NamedTemporaryFile(dir=target.parent, delete_on_close=False) as stream:
-        stream.write(data)
-        stream.close()
-        target.hardlink_to(stream.name)
+    try:
+        with NamedTemporaryFile(dir=target.parent, delete_on_close=False) as stream:
+            stream.write(data)
+            stream.close()
+            target.hardlink_to(stream.name)
+    except OSError as exc:
+        raise AudioError("file", f"Не удалось записать файл {target}: {exc}") from exc
 
 
 def _check_path(path: Path, fmt: str) -> None:
@@ -75,13 +83,19 @@ def _check_path(path: Path, fmt: str) -> None:
 
 
 def _profile(args: argparse.Namespace, config: Config):
-    settings = json.loads(args.settings)
+    try:
+        settings = json.loads(args.settings)
+    except json.JSONDecodeError as exc:
+        raise AudioError("input", "Параметры --settings содержат некорректный JSON") from exc
     if not isinstance(settings, dict):
         raise AudioError("input", "Параметры должны быть объектом JSON")
     settings.update(
         {k: v for k, v in vars(args).items() if k in ("style_id", "model") and v is not None}
     )
-    profile = config.audio.profile(args.mode, args.speech_profile).updated(settings)
+    try:
+        profile = config.audio.profile(args.mode, args.speech_profile).updated(settings)
+    except ValueError as exc:
+        raise AudioError("input", str(exc)) from exc
     if args.action != "prepare":
         _check_path(args.output, "wav" if args.action == "synthesize" else profile.format)
     if raw := getattr(args, "raw", None):
@@ -92,24 +106,33 @@ def _profile(args: argparse.Namespace, config: Config):
 
 
 def run(args: argparse.Namespace, config: Config) -> dict[str, Any]:
-    from anki_toolkit.audio import speech
-    from anki_toolkit.audio.dsp import Processor
+    try:
+        return _run(args, config)
+    except OSError as exc:
+        raise AudioError("file", f"Не удалось выполнить файловую операцию: {exc}") from exc
 
-    if not 0 <= getattr(args, "bins", 0) <= 4096:
-        raise AudioError("input", "Число интервалов должно быть от 0 до 4096")
+
+def _run(args: argparse.Namespace, config: Config) -> dict[str, Any]:
+    from anki_toolkit.audio import dsp, speech
+
+    dsp.check_bins(getattr(args, "bins", 0))
     if args.action == "measure":
         try:
             path = local_path(args.input)
         except argparse.ArgumentTypeError as exc:
             raise AudioError("file", str(exc)) from exc
-        return asdict(Processor(args.ffmpeg, args.ffprobe).measure(path, args.bins))
+        return asdict(dsp.Processor(args.ffmpeg, args.ffprobe).measure(path, args.bins))
     if args.action == "analyze":
         return asdict(_analyze(args, config))
     profile = _profile(args, config)
     result: dict[str, Any] = {}
     if args.action == "process":
-        with args.input.open("rb") as stream:
-            data = stream.read(50 * 1024**2)
+        try:
+            with args.input.open("rb") as stream:
+                data = stream.read(dsp.MAX_SOURCE_BYTES + 1)
+        except OSError as exc:
+            raise AudioError("file", f"Не удалось прочитать файл {args.input}: {exc}") from exc
+        dsp.check_source_size(len(data))
     else:
         print("Подготовка произношения", file=sys.stderr)
         plan = speech.prepare(config, _analyze(args, config), profile)
@@ -126,7 +149,7 @@ def run(args: argparse.Namespace, config: Config) -> dict[str, Any]:
     if args.action != "synthesize":
         print("Обработка и контроль дорожки", file=sys.stderr)
         start = perf_counter()
-        data, report = Processor(args.ffmpeg, args.ffprobe).process(data, profile, args.bins)
+        data, report = dsp.Processor(args.ffmpeg, args.ffprobe).process(data, profile, args.bins)
         result["processing_seconds"] = perf_counter() - start
         result["processing"] = asdict(report)
     _save(args.output, data)

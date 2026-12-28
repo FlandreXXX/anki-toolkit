@@ -1,4 +1,4 @@
-"""Команды управления движком и голосами."""
+"""Команды управления AivisSpeech, голосами, синтеза и обработки речи."""
 
 import argparse
 import json
@@ -70,13 +70,8 @@ def run(args: argparse.Namespace, config: Config) -> int:
             result = speech.run(args, config)
         else:
             result = execute(config.audio, args.action, getattr(args, "value", ""), notify=progress)
-    except (AudioError, KeyboardInterrupt, ValueError, OSError) as exc:
-        if isinstance(exc, AudioError):
-            kind = exc.kind
-        elif isinstance(exc, KeyboardInterrupt):
-            kind = "cancelled"
-        else:
-            kind = "file" if isinstance(exc, OSError) else "input"
+    except (AudioError, KeyboardInterrupt) as exc:
+        kind = exc.kind if isinstance(exc, AudioError) else "cancelled"
         result = {"error": {"kind": kind, "message": str(exc) or "Операция прервана"}}
         print(
             json.dumps(result, ensure_ascii=args.json), file=sys.stdout if args.json else sys.stderr

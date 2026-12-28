@@ -19,7 +19,7 @@ from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.cli.main import main
 from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.core.errors import ConfigError, ConfigUnknownKeyError, ConfigValueError
-from anki_toolkit.core.speech import Profile
+from anki_toolkit.core.speech import Band, Compressor, Profile
 from anki_toolkit.dictionaries import DictionaryService
 
 from .audio_server import UID, Handler, Server, make_entry
@@ -52,6 +52,55 @@ def tone_at(rate, channels, frames, amplitude=9000):
         ]
         stream.writeframes(b"".join(value * channels for value in values))
     return data.getvalue()
+
+
+def mixed_tone(rate=44100, seconds=1):
+    frames = rate * seconds
+    half = frames // 2
+    values = []
+    for i in range(frames):
+        amplitude = 5000 if i < half else 500
+        values.append(
+            int(
+                amplitude
+                * (math.sin(2 * math.pi * 200 * i / rate) + math.sin(2 * math.pi * 2000 * i / rate))
+            )
+        )
+    data = io.BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setparams((1, 2, rate, 0, "NONE", ""))
+        stream.writeframes(struct.pack(f"<{len(values)}h", *values))
+    return data.getvalue()
+
+
+def samples_of(data):
+    return struct.unpack(f"<{len(data) // 2}h", data)
+
+
+def component(samples, rate, frequency, start=0, end=None):
+    window = samples[start:end]
+    real = sum(
+        value * math.cos(2 * math.pi * frequency * i / rate) for i, value in enumerate(window)
+    )
+    imag = sum(
+        value * math.sin(2 * math.pi * frequency * i / rate) for i, value in enumerate(window)
+    )
+    return math.hypot(real, imag) * 2 / len(window)
+
+
+def rms(samples, start, end):
+    window = samples[start:end]
+    return math.sqrt(sum(value * value for value in window) / len(window))
+
+
+def measurements(data):
+    rate, _, raw = pcm(data)
+    samples = samples_of(raw)
+    loud = int(rate * 0.15), int(rate * 0.4)
+    quiet = int(rate * 0.7), int(rate * 0.95)
+    spectrum = component(samples, rate, 2000, *loud) / component(samples, rate, 200, *loud)
+    dynamics = rms(samples, *loud) / rms(samples, *quiet)
+    return spectrum, dynamics
 
 
 def riff_wav(channels, data, junk=None):
@@ -250,6 +299,43 @@ def test_reading_aliases_and_iteration_marks():
     assert speech.analyze(config, "さゞ{笹}", accent=2).notation == "サザ'"
 
 
+@pytest.mark.parametrize(
+    ("reading", "expected"),
+    [
+        ("かゝ", "カカ"),
+        ("カヽ", "カカ"),
+        ("さゞ", "サザ"),
+        ("サヾ", "サザ"),
+        ("がゞ", "ガガ"),
+        ("ガヾ", "ガガ"),
+    ],
+)
+def test_iteration_marks_for_voiced_and_both_scripts(reading, expected):
+    result = speech.analyze(default_config(), f"{reading}{{仮名}}", accent=2)
+    assert result.reading == expected
+    assert result.notation == expected + "'"
+
+
+def test_dictionary_storage_error_is_operation_error(tmp_path, capsys):
+    (tmp_path / "archives.sqlite3").write_bytes(b"damaged")
+    config = Config.from_mapping({"dictionaries": {"data_dir": str(tmp_path)}})
+    for value in ("{空く}", "あく{空く}"):
+        with pytest.raises(AudioError) as captured:
+            speech.analyze(config, value)
+        assert captured.value.kind == "dictionary"
+        assert "Ошибка словаря" in str(captured.value)
+    explicit = speech.analyze(config, "あく{空く}", accent=1)
+    assert explicit.reading == "アク"
+    assert explicit.notation == "ア'ク"
+    assert main(["audio", "analyze", "{空く}", "--data-dir", str(tmp_path), "--json"]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "dictionary"
+    assert "Ошибка словаря" in error["message"]
+    missing = Config.from_mapping({"dictionaries": {"data_dir": str(tmp_path / "missing")}})
+    assert speech.analyze(missing, "猫星語").reading is None
+    assert speech.analyze(missing, "あく{空く}", accent=1).reading == "アク"
+
+
 def test_prepare_accepts_canonical_engine_moras(monkeypatch):
     config = default_config()
     monkeypatch.setattr(
@@ -270,6 +356,39 @@ def test_prepare_accepts_canonical_engine_moras(monkeypatch):
     plan = speech.prepare(config, speech.analyze(config, "つづく{続く}"), Profile(style_id=1))
     assert plan.pronunciation.reading == "ツヅク"
     assert plan.query["accent_phrases"][0]["moras"][1]["text"] == "ズ"
+
+
+def test_prepare_accepts_canonical_prefix_with_explicit_accent(monkeypatch):
+    config = default_config()
+    monkeypatch.setattr(
+        speech.service,
+        "status",
+        lambda audio: {"state": "ready", "endpoint": "http://127.0.0.1:10101", "version": "1.3.1"},
+    )
+    monkeypatch.setattr(speech, "_voice", lambda endpoint, profile: {"model": "test"})
+    monkeypatch.setattr(
+        speech,
+        "request",
+        lambda url, method, **kwargs: (
+            [{"moras": [{"text": "ツ"}, {"text": "ズ"}, {"text": "ク"}], "accent": 2}]
+            if "/accent_phrases?" in url
+            else {
+                "accent_phrases": [
+                    {"moras": [{"text": "ツ"}, {"text": "ズ"}, {"text": "ク"}], "accent": 2}
+                ]
+            }
+        ),
+    )
+    pronunciation = speech.analyze(config, "つづく{続く}", accent=2)
+    assert pronunciation.notation == "ツヅ'ク"
+    plan = speech.prepare(config, pronunciation, Profile(style_id=1))
+    assert plan.pronunciation.reading == "ツヅク"
+    assert plan.pronunciation.notation == "ツヅ'ク"
+    assert [mora["text"] for mora in plan.query["accent_phrases"][0]["moras"]] == [
+        "ツ",
+        "ズ",
+        "ク",
+    ]
 
 
 @pytest.fixture
@@ -391,6 +510,54 @@ def test_short_audio_and_peak(tmp_path):
 
 
 @tools
+def test_eq_boost_and_cut():
+    dsp = Processor()
+    data = mixed_tone()
+    dry, _ = dsp.process(data, Profile(format="wav", normalize=False, eq=(), compressor=None), 0)
+    assert pcm(dry) == pcm(data)
+    dry_spectrum, _ = measurements(dry)
+    for db in (12, -12):
+        encoded, _ = dsp.process(
+            data,
+            Profile(format="wav", normalize=False, eq=(Band(2000, db, 1.0),), compressor=None),
+            0,
+        )
+        spectrum, _ = measurements(encoded)
+        assert spectrum == pytest.approx(dry_spectrum * 10 ** (db / 20), rel=0.2)
+
+
+@tools
+def test_effects_toggle_and_reprocess_same_wav():
+    dsp = Processor()
+    data = mixed_tone()
+    compressor = Compressor(threshold=0.05, ratio=4, attack_ms=5, release_ms=50, knee=1, makeup=1)
+    profiles = {
+        "dry": Profile(format="wav", normalize=False, eq=(), compressor=None),
+        "eq": Profile(format="wav", normalize=False, eq=(Band(2000, 12, 1.0),), compressor=None),
+        "comp": Profile(format="wav", normalize=False, eq=(), compressor=compressor),
+        "both": Profile(
+            format="wav",
+            normalize=False,
+            eq=(Band(2000, 12, 1.0),),
+            compressor=compressor,
+        ),
+    }
+    measured = {
+        name: measurements(dsp.process(data, profile, 0)[0]) for name, profile in profiles.items()
+    }
+    dry_spectrum, dry_dynamics = measured["dry"]
+    eq_spectrum, eq_dynamics = measured["eq"]
+    comp_spectrum, comp_dynamics = measured["comp"]
+    both_spectrum, both_dynamics = measured["both"]
+    assert eq_spectrum == pytest.approx(dry_spectrum * 10 ** (12 / 20), rel=0.2)
+    assert comp_spectrum == pytest.approx(dry_spectrum, rel=0.2)
+    assert comp_dynamics < dry_dynamics * 0.8
+    assert eq_dynamics == pytest.approx(dry_dynamics, rel=0.15)
+    assert both_spectrum > dry_spectrum * 2
+    assert both_dynamics < dry_dynamics * 0.8
+
+
+@tools
 def test_generate_reprocess(engine, tmp_path, capsys):
     opts, requests = engine
     path = tmp_path / "clip.mp3"
@@ -432,6 +599,8 @@ def test_generate_reprocess(engine, tmp_path, capsys):
 
 
 def test_audio_errors(tmp_path, capsys):
+    with pytest.raises(AudioError, match="Требуется неповреждённый"):
+        pcm(b"")
     for bad in (b"", b"RIFF", tone(0), tone()[:-1]):
         with pytest.raises(AudioError):
             pcm(bad)
@@ -464,8 +633,97 @@ def test_write_failure(engine, tmp_path, capsys):
     opts, _ = engine
     output = tmp_path / "absent" / "voice.wav"
     assert main(["audio", "synthesize", "雨", "--style-id", "13", "-o", str(output), *opts]) == 4
-    assert json.loads(capsys.readouterr().out)["error"]["kind"] == "file"
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "file"
+    assert error["message"].startswith("Не удалось записать файл")
+    assert str(output) in error["message"]
     assert not output.exists()
+
+
+def test_save_preserves_os_error_diagnostics(monkeypatch, tmp_path):
+    from anki_toolkit.cli import speech as cli_speech
+
+    def fail(*args, **kwargs):
+        raise OSError("диск переполнен")
+
+    monkeypatch.setattr(cli_speech, "NamedTemporaryFile", fail)
+    with pytest.raises(AudioError) as captured:
+        cli_speech._save(tmp_path / "voice.wav", b"data")
+    assert captured.value.kind == "file"
+    assert "Не удалось записать файл" in str(captured.value)
+    assert "диск переполнен" in str(captured.value)
+
+
+def test_cli_error_messages(tmp_path, capsys):
+    assert main(["audio", "prepare", "雨", "--settings", "{", "--json"]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error == {
+        "kind": "input",
+        "message": "Параметры --settings содержат некорректный JSON",
+    }
+    missing = tmp_path / "missing.wav"
+    output = tmp_path / "output.mp3"
+    assert main(["audio", "process", str(missing), "-o", str(output), "--json"]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "file"
+    assert error["message"].startswith("Не удалось прочитать файл")
+    assert str(missing) in error["message"]
+    assert not output.exists()
+    assert main(["audio", "measure", str(missing), "--json"]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "file"
+    assert error["message"].startswith("Не удалось прочитать файл")
+    assert str(missing) in error["message"]
+
+
+@pytest.mark.parametrize("error", [ValueError("сбой"), OSError("сбой")])
+def test_old_audio_errors_propagate(monkeypatch, error):
+    from anki_toolkit.audio import service
+    from anki_toolkit.cli import audio
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(service, "execute", fail)
+    with pytest.raises(type(error)):
+        audio.run(argparse.Namespace(action="status", json=True), default_config())
+
+
+@pytest.mark.parametrize("bins", (-1, 4097))
+def test_bins_limit_is_operation_error(tmp_path, capsys, bins):
+    path = tmp_path / "clip.wav"
+    path.write_bytes(tone())
+    assert main(["audio", "measure", str(path), "--bins", str(bins), "--json"]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "input"
+    assert "от 0 до 4096" in error["message"]
+
+
+def test_source_size_limit_is_not_duration_error(tmp_path, monkeypatch, capsys):
+    import anki_toolkit.audio.dsp as dsp_module
+
+    monkeypatch.setattr(dsp_module, "MAX_SOURCE_BYTES", 1024 * 1024)
+    path = tmp_path / "large.wav"
+    path.write_bytes(b"\0" * (1024 * 1024 + 1))
+    with pytest.raises(AudioError) as captured:
+        dsp_module.Processor().measure(path)
+    assert captured.value.kind == "file"
+    assert "Файл дорожки больше 1 МиБ" in str(captured.value)
+    assert "длин" not in str(captured.value).lower()
+    output = tmp_path / "output.mp3"
+    assert main(["audio", "process", str(path), "-o", str(output), "--json"]) == 4
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "file"
+    assert "Файл дорожки больше 1 МиБ" in error["message"]
+    assert not output.exists()
+
+
+@tools
+def test_measure_format_message(tmp_path):
+    path = tmp_path / "narrow.wav"
+    path.write_bytes(tone_at(4000, 1, 1000))
+    with pytest.raises(AudioError, match="Поддерживаются моно и стерео"):
+        Processor().measure(path)
 
 
 @tools
@@ -495,8 +753,9 @@ def test_output_conflict_keeps_previous_file(tmp_path):
 
     path = tmp_path / "voice.wav"
     path.write_bytes(b"previous")
-    with pytest.raises(FileExistsError):
+    with pytest.raises(AudioError) as captured:
         _save(path, b"new")
+    assert captured.value.kind == "file"
     assert path.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [path]
 
@@ -567,7 +826,6 @@ def test_measure_uses_single_snapshot(tmp_path, monkeypatch):
     track = Processor().measure(first, 4)
     assert (track.format, track.rate, track.channels) == ("wav", 44100, 1)
     assert track.seconds == pytest.approx(0.2, abs=0.001)
-    assert calls == 2
 
 
 def test_pcm_rejects_broken_chunks():

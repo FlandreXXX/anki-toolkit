@@ -9,10 +9,11 @@ from urllib.parse import urlencode
 
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.speech import Profile
-from anki_toolkit.dictionaries import DictionaryService
+from anki_toolkit.dictionaries import DictionaryService, ErrorKind
 from anki_toolkit.modules.pitch_accent import (
     Analysis,
     Contour,
+    Diagnostic,
     Mora,
     RequestAnalysis,
     analyze_request,
@@ -60,6 +61,11 @@ _VOWELS = {
     )
     for c in row
 }
+_BENIGN_DICTIONARY_ERRORS = frozenset({ErrorKind.NOT_CONFIGURED, ErrorKind.STORAGE_MISSING})
+
+
+def _canonical(text: str) -> str:
+    return text.translate(_ALIASES)
 
 
 def _mora_kana(parts: list[str], mora: Mora) -> str:
@@ -69,10 +75,9 @@ def _mora_kana(parts: list[str], mora: Mora) -> str:
         raise AudioError("reading", "Знак повтора не может начинать чтение")
     if mora.text in "ゝヽ":
         return parts[-1]
-    text = unicodedata.normalize("NFC", parts[-1] + "\u3099")
-    if len(text) != 1:
-        raise AudioError("reading", "Знак озвончения нельзя применить к этой кане")
-    return text
+    base = unicodedata.normalize("NFD", parts[-1])[0]
+    text = unicodedata.normalize("NFC", base + "\u3099")
+    return text if len(text) == 1 else parts[-1]
 
 
 def _kana(morae: tuple[Mora, ...]) -> list[str]:
@@ -144,6 +149,25 @@ def _word(
     return Pronunciation(term, result, reading, selected, "".join(parts), note, position)
 
 
+def _dictionary_failure(result: Analysis | RequestAnalysis) -> Diagnostic | None:
+    if isinstance(result, RequestAnalysis):
+        if result.status != "dictionary_error":
+            return None
+        diagnostics = (result.diagnostic, *(item.diagnostic for item in result.analyses))
+    else:
+        diagnostics = (result.diagnostic,)
+    for diagnostic in diagnostics:
+        if (
+            diagnostic is not None
+            and diagnostic.dictionary_kind is not None
+            and diagnostic.dictionary_kind not in _BENIGN_DICTIONARY_ERRORS
+        ):
+            return diagnostic
+    if isinstance(result, RequestAnalysis) and result.status == "dictionary_error":
+        return Diagnostic("dictionary_error", "Ошибка словарного хранилища")
+    return None
+
+
 def analyze(
     config: Config,
     text: str,
@@ -173,6 +197,11 @@ def analyze(
     result = analyze_request(value, DictionaryService(Path(directory) if directory else None))
     if result.status == "invalid_input":
         raise AudioError("input", "Некорректное чтение или написание")
+    failure = _dictionary_failure(result)
+    if failure is not None and not (
+        parsed.mode == "single" and (accent is not None or engine_accent)
+    ):
+        raise AudioError("dictionary", f"Ошибка словаря: {failure.message}")
     return _word(result, parsed.term, accent, variant, engine_accent)
 
 
@@ -240,16 +269,12 @@ def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> P
     phrases = _phrases(query.get("accent_phrases"))
     if notation := pronunciation.notation:
         phrases = _phrases(post("accent_phrases", notation, is_kana="true"))
-        if (
-            len(phrases) != 1
-            or "".join(m["text"] for m in phrases[0]["moras"][: phrases[0]["accent"]])
-            != notation.split("'")[0]
-        ):
+        if len(phrases) != 1 or _canonical(
+            "".join(m["text"] for m in phrases[0]["moras"][: phrases[0]["accent"]])
+        ) != _canonical(notation.split("'")[0]):
             raise AudioError("accent", "Движок изменил заданную позицию акцента")
     actual = "".join(m["text"] for phrase in phrases for m in phrase["moras"])
-    if pronunciation.reading and actual.translate(_ALIASES) != pronunciation.reading.translate(
-        _ALIASES
-    ):
+    if pronunciation.reading and _canonical(actual) != _canonical(pronunciation.reading):
         raise AudioError("reading", f"Движок вернул {actual}. Проверьте чтение и задайте --accent")
     query.update(
         accent_phrases=phrases,

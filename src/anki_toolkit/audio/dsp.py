@@ -18,7 +18,21 @@ from anki_toolkit.core.speech import Profile
 from .transport import AudioError
 
 # WAV PCM16 120 с при 96 кГц и двух каналах занимает меньше 47 МиБ.
-_MEASURE_LIMIT = 64 * 1024 * 1024
+MAX_SECONDS = 120
+DECODE_SECONDS = MAX_SECONDS + 1
+DEFAULT_BINS = 128
+MAX_BINS = 4096
+MAX_SOURCE_BYTES = 64 * 1024 * 1024
+
+
+def check_source_size(size: int) -> None:
+    if size > MAX_SOURCE_BYTES:
+        raise AudioError("file", f"Файл дорожки больше {MAX_SOURCE_BYTES // (1024 * 1024)} МиБ")
+
+
+def check_bins(bins: int) -> None:
+    if type(bins) is not int or not 0 <= bins <= MAX_BINS:
+        raise AudioError("input", f"Число интервалов должно быть от 0 до {MAX_BINS}")
 
 
 @dataclass(frozen=True)
@@ -73,7 +87,7 @@ def pcm(data: bytes) -> tuple[int, int, bytes]:
                 wav.getsampwidth() != 2
                 or channels not in (1, 2)
                 or not 8000 <= rate <= 96000
-                or count > rate * 120
+                or count > rate * MAX_SECONDS
                 or declared is None
                 or declared % (2 * channels)
             ):
@@ -84,15 +98,18 @@ def pcm(data: bytes) -> tuple[int, int, bytes]:
             return rate, channels, samples
     except (wave.Error, EOFError, RuntimeError, ValueError) as exc:
         raise AudioError(
-            "wav", "Нужен целый непустой WAV PCM16 до 120 с, 8–96 кГц, mono/stereo"
+            "wav",
+            (
+                f"Требуется неповреждённый непустой WAV PCM16 до {MAX_SECONDS} с, "
+                "8–96 кГц, с одним или двумя каналами"
+            ),
         ) from exc
 
 
 def _track(
     fmt: str, rate: int, channels: int, raw: bytes, levels: tuple[float, float], bins: int
 ) -> Track:
-    if type(bins) is not int or not 0 <= bins <= 4096:
-        raise AudioError("input", "Число интервалов должно быть от 0 до 4096")
+    check_bins(bins)
     samples = array("h" if fmt == "wav-source" else "f")
     samples.frombytes(raw)
     if sys.byteorder != "little":
@@ -178,7 +195,7 @@ class Processor:
             data,
         )
 
-    def measure(self, path: Path, bins: int = 128) -> Track:
+    def measure(self, path: Path, bins: int = DEFAULT_BINS) -> Track:
         with tempfile.TemporaryDirectory() as folder:
             snapshot = Path(folder) / "track"
             total = 0
@@ -186,11 +203,12 @@ class Processor:
                 with path.open("rb") as source, snapshot.open("wb") as target:
                     while chunk := source.read(1024 * 1024):
                         total += len(chunk)
-                        if total > _MEASURE_LIMIT:
-                            raise AudioError("duration", "Дорожка длиннее 120 с")
+                        check_source_size(total)
                         target.write(chunk)
             except OSError as exc:
-                raise AudioError("file", f"Не удалось прочитать файл: {path}") from exc
+                raise AudioError(
+                    "file", f"Не удалось прочитать файл или сохранить снимок {path}: {exc}"
+                ) from exc
             info, _ = self._run(
                 self.ffprobe,
                 [
@@ -216,16 +234,18 @@ class Processor:
             fmt = "mp3" if stream["codec_name"] == "mp3" else "wav"
             rate, channels = int(stream["sample_rate"]), stream["channels"]
             if channels not in (1, 2) or not 8000 <= rate <= 96000:
-                raise AudioError("format", "Нужен mono/stereo, 8–96 кГц")
+                raise AudioError("format", "Поддерживаются моно и стерео, 8–96 кГц")
             raw, log = self._decode(
-                ["-f", fmt, "-t", "121", "-i", str(snapshot)],
+                ["-f", fmt, "-t", str(DECODE_SECONDS), "-i", str(snapshot)],
                 "[0:a]asplit[out][final];" + _meter("final"),
             )
-            if len(raw) > 120 * rate * channels * 4:
-                raise AudioError("duration", "Дорожка длиннее 120 с")
+            if len(raw) > MAX_SECONDS * rate * channels * 4:
+                raise AudioError("duration", f"Дорожка длиннее {MAX_SECONDS} с")
             return _track(fmt, rate, channels, raw, _levels(log, "final"), bins)
 
-    def process(self, data: bytes, p: Profile, bins: int = 128) -> tuple[bytes, Processing]:
+    def process(
+        self, data: bytes, p: Profile, bins: int = DEFAULT_BINS
+    ) -> tuple[bytes, Processing]:
         rate, channels, samples = pcm(data)
         if any(b.hz >= rate / 2 for b in p.eq):
             raise AudioError("eq", "Частота EQ слишком высока для исходного WAV")
