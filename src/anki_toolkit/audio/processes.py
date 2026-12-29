@@ -6,7 +6,7 @@ from typing import Any
 
 
 def kill_tree(process: subprocess.Popen[Any], timeout: float = 1.0) -> None:
-    """Завершить процесс с потомками, не ожидая их бесконечно."""
+    """Завершить процесс с потомками; без psutil завершается только process."""
     try:
         import psutil
     except ImportError:

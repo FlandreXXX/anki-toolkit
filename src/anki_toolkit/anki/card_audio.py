@@ -314,16 +314,36 @@ class Playback:
         self.playing: Button | None = None
         self.started = False
         self.handed = False
+        self._busy = False
+        self._deferred: list[tuple[Button, Callable]] = []
 
     def rank_for_tag(self, tag: Any) -> int | None:
         return 0 if isinstance(tag, Button) else None
 
     def play(self, tag: Button, on_done: Callable) -> None:
+        if self._busy:
+            self._deferred.append((tag, on_done))
+            return
         self.waiting = tag
         self.done = on_done
-        self.advance()
+        self._drain(self._advance_once)
 
     def advance(self) -> None:
+        if self._busy:
+            return
+        self._drain(self._advance_once)
+
+    def _drain(self, action: Callable[[], None]) -> None:
+        self._busy = True
+        try:
+            action()
+            while self._deferred:
+                self.waiting, self.done = self._deferred.pop(0)
+                self._advance_once()
+        finally:
+            self._busy = False
+
+    def _advance_once(self) -> None:
         button = self.waiting
         if not button:
             return
@@ -338,9 +358,15 @@ class Playback:
                 return
         elif button.active:
             button.cancel()
-        self.stop()
+        self._stop_once()
 
     def stop(self) -> None:
+        if self._busy:
+            self._stop_once()
+            return
+        self._drain(self._stop_once)
+
+    def _stop_once(self) -> None:
         self.waiting = None
         done, self.done = self.done, None
         if done:

@@ -23,7 +23,7 @@ class DaemonExecutor:
         future: Future[Any] = Future()
         with self._lock:
             if self._closed:
-                raise RuntimeError("cannot schedule new futures after shutdown")
+                raise RuntimeError("Нельзя добавлять задачи после остановки исполнителя")
             self._jobs.put((future, fn, args, kwargs))
         return future
 

@@ -368,6 +368,29 @@ def test_close_or_unconfirmed_never_plays(host, tmp_path):
     done.assert_called_once()
 
 
+def test_cancelled_playback_chain_does_not_overflow_stack():
+    av = Mock()
+    player = audio.Playback(av)
+    buttons = [audio.Button(("雨", "word"), False, index, active=False) for index in range(400)]
+    seen = []
+    index = 0
+
+    def next_button():
+        nonlocal index
+        if index == len(buttons):
+            return
+        button = buttons[index]
+        index += 1
+        seen.append(button.before)
+        player.play(button, next_button)
+
+    next_button()
+    assert seen == list(range(400))
+    assert player.waiting is None
+    assert player.done is None
+    av.insert_file.assert_not_called()
+
+
 def test_layout_visibility_and_preview_close(host, tmp_path):
     player, reviewer, timer = host
     card = reviewer.card

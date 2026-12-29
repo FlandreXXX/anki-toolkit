@@ -90,7 +90,7 @@ def transaction(
             db.execute("""CREATE TABLE IF NOT EXISTS bindings(
                 request TEXT PRIMARY KEY, endpoint TEXT, configured TEXT, engine TEXT, model TEXT,
                 version TEXT, speaker TEXT, style INTEGER, stamp TEXT, pronunciation TEXT,
-                source TEXT, query TEXT)""")
+                source TEXT, query TEXT, automatic TEXT, rules_version INTEGER)""")
             db.execute("""CREATE TABLE IF NOT EXISTS clips(
                 key TEXT PRIMARY KEY, source TEXT, format TEXT, size INTEGER,
                 checksum TEXT, used INTEGER, report TEXT)""")
@@ -102,6 +102,8 @@ def transaction(
                 db.execute("ALTER TABLE bindings ADD COLUMN configured TEXT")
             if "automatic" not in columns:
                 db.execute("ALTER TABLE bindings ADD COLUMN automatic TEXT")
+            if "rules_version" not in columns:
+                db.execute("ALTER TABLE bindings ADD COLUMN rules_version INTEGER")
             if version != SCHEMA_VERSION:
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield db

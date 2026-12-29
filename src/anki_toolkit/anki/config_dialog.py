@@ -15,7 +15,7 @@ from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Event, current_thread, main_thread
+from threading import Event, Lock, current_thread, main_thread
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
@@ -153,8 +153,16 @@ def _guard_install(
 
 def _stop_audio_on_main(stop_audio: Callable[[], bool | None]) -> bool | None:
     done: Future[bool | None] = Future()
+    started = False
+    cancelled = False
+    lock = Lock()
 
     def run() -> None:
+        nonlocal started
+        with lock:
+            if cancelled:
+                return
+            started = True
         try:
             result = stop_audio()
         except Exception as exc:
@@ -167,8 +175,10 @@ def _stop_audio_on_main(stop_audio: Callable[[], bool | None]) -> bool | None:
 
     _aqt.mw.taskman.run_on_main(run)
     wait([done], timeout=_INSTALL_STOP_TIMEOUT)
-    if not done.done():
-        return False
+    with lock:
+        if not started:
+            cancelled = True
+            return False
     return done.result()
 
 

@@ -24,6 +24,7 @@ _SYNTHESIS = threading.Lock()
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
+_PRONUNCIATION_RULES_VERSION = 2
 _CLOSED = "Очередь закрыта"
 
 
@@ -142,14 +143,21 @@ class _Job:
             row = db.execute("SELECT * FROM bindings WHERE request=?", (self.key,)).fetchone()
         if not row or (self.profile.model and self.profile.model != row["model"]):
             return None
-        recheck = row["stamp"] != self.stamp or row["automatic"] is None
+        recheck = (
+            row["stamp"] != self.stamp
+            or row["automatic"] is None
+            or (
+                row["automatic"] == "accent"
+                and row["rules_version"] != _PRONUNCIATION_RULES_VERSION
+            )
+        )
         pronunciation = self.analyze(config) if recheck else None
-        if pronunciation is not None and row["pronunciation"] != digest(asdict(pronunciation)):
-            return None
         identity = dict(row)
-        if row["automatic"] is None:
-            assert pronunciation is not None
+        if pronunciation is not None:
+            if row["pronunciation"] != digest(asdict(pronunciation)):
+                return None
             identity["automatic"] = _automatic(self.request, pronunciation)
+        identity["rules_version"] = _PRONUNCIATION_RULES_VERSION
         source = row["source"]
         key = digest(source, self.effects)
         with cache.transaction(cancel=self.cancel) as db:
@@ -158,8 +166,8 @@ class _Job:
             ).fetchone():
                 return None
             db.execute(
-                "UPDATE bindings SET stamp=?, automatic=? WHERE request=?",
-                (self.stamp, identity["automatic"], self.key),
+                "UPDATE bindings SET stamp=?, automatic=?, rules_version=? WHERE request=?",
+                (self.stamp, identity["automatic"], _PRONUNCIATION_RULES_VERSION, self.key),
             )
             if hit := cache.lookup(db, key, owner):
                 return Recording(hit[0], key, source, "hit", identity, hit[1], self.times)
@@ -201,15 +209,16 @@ class _Job:
         source = digest(identity | {"stamp": ""}, hashlib.sha256(data).hexdigest())
         identity["source"] = source
         identity["automatic"] = _automatic(self.request, pronunciation)
+        identity["rules_version"] = _PRONUNCIATION_RULES_VERSION
         with cache.transaction(cancel=self.cancel) as db:
             if cache.generation(db) == generation:
                 cache.publish(db, source, source, "wav", data, {}, owner)
                 db.execute(
                     """INSERT OR REPLACE INTO bindings(
                     request,endpoint,configured,engine,model,version,speaker,style,stamp,
-                    pronunciation,source,query,automatic) VALUES
+                    pronunciation,source,query,automatic,rules_version) VALUES
                     (:request,:endpoint,:configured,:engine,:model,:version,:speaker,:style,
-                     :stamp,:pronunciation,:source,:query,:automatic)""",
+                     :stamp,:pronunciation,:source,:query,:automatic,:rules_version)""",
                     identity,
                 )
         return identity, data

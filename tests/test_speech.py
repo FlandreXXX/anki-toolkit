@@ -31,6 +31,7 @@ from anki_toolkit.anki import card_audio
 from anki_toolkit.audio import cache, dsp, runtime, service, speech, transport
 from anki_toolkit.audio import generation as generation_module
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
+from anki_toolkit.audio.executor import DaemonExecutor
 from anki_toolkit.audio.generation import GenerationQueue, Operation, Request
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.cli.main import main
@@ -2759,6 +2760,109 @@ def test_old_cache_invalid_accent_is_revalidated(generation, tmp_path, monkeypat
             operation.result(5)
     assert captured.value.kind == "accent"
     assert not requests
+
+
+def test_old_cache_automatic_accent_invalid_accent_is_revalidated(
+    generation, tmp_path, monkeypatch
+):
+    config, requests, processor = generation
+    dictionary = DictionaryService(tmp_path / "dict")
+    dictionary.import_archive(
+        archive(tmp_path / "bad.zip", index("r1"), [pitch(90)]), source_id="reference"
+    )
+    monkeypatch.setattr(
+        speech,
+        "prepare",
+        lambda config, pronunciation, profile, *, cancel=None: speech.Prepared(
+            config.audio.endpoint or "http://127.0.0.1:10101",
+            "1.3.1",
+            {"model": "model", "version": "1", "speaker": "speaker", "style": {"id": 13}},
+            pronunciation,
+            {"notation": pronunciation.notation},
+            profile,
+            10,
+        ),
+    )
+    monkeypatch.setattr(speech, "synthesize", lambda plan, *, cancel=None: tone())
+    request = Request("もんく{文句}")
+    profile = config.audio.profile("word")
+    old_rule = Request("もんく{文句}", engine_accent=True)
+    with GenerationQueue(config, processor=processor) as queue:
+        old = queue.submit(old_rule).result(5)
+    key, _ = generation_module._keys(config, request, profile)
+    stamp = generation_module._stamp(config, "word")
+    identity = dict(old.identity)
+    identity.update(request=key, automatic="accent", stamp=stamp)
+    with sqlite3.connect(cache.directory() / "index.sqlite") as db:
+        db.execute("ALTER TABLE bindings DROP COLUMN rules_version")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
+        assert "rules_version" not in columns
+        db.execute(
+            """INSERT OR REPLACE INTO bindings(
+            request,endpoint,configured,engine,model,version,speaker,style,stamp,
+            pronunciation,source,query,automatic) VALUES
+            (:request,:endpoint,:configured,:engine,:model,:version,:speaker,:style,
+             :stamp,:pronunciation,:source,:query,:automatic)""",
+            identity,
+        )
+        db.commit()
+    assert old.path.exists()
+    requests.clear()
+    with GenerationQueue(config, processor=processor) as queue:
+        operation = queue.submit(request)
+        with pytest.raises(AudioError) as captured:
+            operation.result(5)
+    assert captured.value.kind == "accent"
+    assert not requests
+
+
+def test_old_cache_automatic_accent_revalidates_once(generation, monkeypatch):
+    config, requests, processor = generation
+    request = Request("あめ{雨}")
+    with GenerationQueue(config, processor=processor) as queue:
+        original = queue.submit(request).result(5)
+        calls = processor.calls
+    with sqlite3.connect(cache.directory() / "index.sqlite") as db:
+        assert db.execute("SELECT automatic FROM bindings").fetchone()[0] == "accent"
+        db.execute("ALTER TABLE bindings DROP COLUMN rules_version")
+        db.commit()
+    requests.clear()
+    original_analyze = speech.analyze
+    analyzed = []
+
+    def counting_analyze(*args, **kwargs):
+        analyzed.append(args[1])
+        return original_analyze(*args, **kwargs)
+
+    monkeypatch.setattr(speech, "analyze", counting_analyze)
+    with GenerationQueue(config, processor=processor) as queue:
+        hit = queue.submit(request).result(5)
+        assert hit.origin == "hit"
+        assert hit.path == original.path
+        assert hit.path.exists()
+        assert hit.identity["automatic"] == "accent"
+        assert analyzed == ["あめ{雨}"]
+        assert processor.calls == calls
+        with cache.transaction() as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
+            assert "rules_version" in columns
+            assert (
+                db.execute("SELECT rules_version FROM bindings").fetchone()[0]
+                == generation_module._PRONUNCIATION_RULES_VERSION
+            )
+    monkeypatch.setattr(speech, "analyze", lambda *a, **kw: pytest.fail("Лишний разбор"))
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "hit"
+    assert not requests
+
+
+def test_daemon_executor_rejects_submit_after_shutdown():
+    executor = DaemonExecutor()
+    executor.shutdown()
+    with pytest.raises(
+        RuntimeError, match=r"^Нельзя добавлять задачи после остановки исполнителя$"
+    ):
+        executor.submit(lambda: None)
 
 
 def test_ffmpeg_timeout_belongs_to_dsp_contract(monkeypatch):
