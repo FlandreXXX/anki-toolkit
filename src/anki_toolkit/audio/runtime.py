@@ -15,7 +15,7 @@ from pathlib import Path, PureWindowsPath
 from threading import Event, Thread
 from uuid import uuid4
 
-from .transport import CANCELLED_MESSAGE, AudioError, Notify, Progress, download, request
+from .transport import CANCELLED_MESSAGE, CHUNK, AudioError, Notify, Progress, download, request
 
 ENGINE_ID = "1b4a5014-d9fd-11ee-b97d-83c170a68ed3"
 REPO = "Aivis-Project/AivisSpeech-Engine"
@@ -114,7 +114,12 @@ def discover(explicit: str | None) -> Path | None:
 def fingerprint(folder: Path, cancel: Event | None = None) -> str:
     digest = hashlib.sha256()
     base = folder.resolve()
-    for path in sorted(folder.rglob("*")):
+    entries = []
+    for path in folder.rglob("*"):
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        entries.append(path)
+    for path in sorted(entries):
         if cancel is not None and cancel.is_set():
             raise AudioError("closed", CANCELLED_MESSAGE)
         if path.is_junction():
@@ -133,7 +138,14 @@ def fingerprint(folder: Path, cancel: Event | None = None) -> str:
         elif path.is_file():
             digest.update(relative.encode() + b"\0")
             with path.open("rb") as stream:
-                digest.update(hashlib.file_digest(stream, "sha256").digest())
+                file_hash = hashlib.sha256()
+                while chunk := stream.read(CHUNK):
+                    if cancel is not None and cancel.is_set():
+                        raise AudioError("closed", CANCELLED_MESSAGE)
+                    file_hash.update(chunk)
+                if cancel is not None and cancel.is_set():
+                    raise AudioError("closed", CANCELLED_MESSAGE)
+            digest.update(file_hash.digest())
     return digest.hexdigest()
 
 

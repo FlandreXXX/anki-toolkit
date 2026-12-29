@@ -45,9 +45,13 @@ _LOG = logging.getLogger(__name__)
 _DEFAULT_DISPLAY = default_config().display
 _CACHE_SIZE = 256
 _CACHE_TEXT_LIMIT = 4096
-_MAX_FIELDS = 16
-# Предел полей и подстановок в одном шаблоне или запросе карточки: общая
-# защита сложности подготовки тонального акцента и аудио.
+# Независимые пределы подготовки карточки: поля-кандидаты заметки,
+# подстановки в одной стороне шаблона, запросы в одном поле и размеченные поля.
+_MAX_CANDIDATE_FIELDS = 16
+_MAX_TEMPLATE_SLOTS = 16
+_MAX_REQUESTS_PER_FIELD = 16
+_MAX_MARKED_FIELDS = 16
+# Предел длины запроса тонального акцента и числа вариантов в нём.
 _MAX_FIELD = 512
 _MAX_PAIRS = 32
 _MAX_PART = 192
@@ -214,7 +218,7 @@ class _Slots(HTMLParser):
 
 def _audio_fields(value: str, origin: str) -> str:
     matches = list(card_audio.REQUEST.finditer(value))
-    if not matches or len(matches) > _MAX_FIELDS:
+    if not matches or len(matches) > _MAX_REQUESTS_PER_FIELD:
         return value
     probe = uuid4().hex
     slots = _Slots(card_audio.REQUEST.sub(probe, value), probe)
@@ -273,7 +277,7 @@ def _project(
         return expected
     if _strip_tokens(html, *tokens) != expected:
         return expected
-    if sum(html.count(name) for name in tokens) > 2 * _MAX_FIELDS:
+    if sum(html.count(name) for name in tokens) > 2 * _MAX_TEMPLATE_SLOTS:
         return expected
     positions = _visible_positions(html, token, audio_token)
     pattern = _projection_pattern(token, audio_token)
@@ -361,7 +365,7 @@ def _requests(note: Any, audio_names: Collection[str] = ()) -> set[str]:
         if not audio and (len(raw) > _MAX_FIELD or "{" not in raw):
             continue
         candidates += 1
-        if candidates > _MAX_FIELDS:
+        if candidates > _MAX_CANDIDATE_FIELDS:
             _trace_prepare("limit")
             return set()
         if audio:
@@ -399,7 +403,7 @@ def _mark_slot(match: re.Match[str], requests: set[str], token: str, audio_token
 def _slot_outcome(counts: list[int]) -> str:
     if not any(counts):
         return "missing"
-    if max(counts) > 2 * _MAX_FIELDS:
+    if max(counts) > 2 * _MAX_TEMPLATE_SLOTS:
         return "limit"
     return "detected"
 
@@ -584,7 +588,10 @@ class CardPitch:
         if not _FIELD.search(html):
             return html
 
-        if not config.pitch_accent.enabled or html.count('data-atk-pitch-field="') > _MAX_FIELDS:
+        if (
+            not config.pitch_accent.enabled
+            or html.count('data-atk-pitch-field="') > _MAX_MARKED_FIELDS
+        ):
             if trace := active_trace.get():
                 trace.event(
                     "card",

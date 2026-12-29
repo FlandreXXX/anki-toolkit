@@ -1150,6 +1150,30 @@ def test_fingerprint_tracks_internal_directory_link():
     assert runtime.fingerprint(folder) != first
 
 
+def test_running_stop_honors_deadline(monkeypatch, tmp_path):
+    state = tmp_path / "process.json"
+    state.write_text("{}", encoding="utf8")
+    process = Mock()
+    process.wait.side_effect = [psutil.TimeoutExpired(0.01), psutil.TimeoutExpired(0.01)]
+    run = service.Running(
+        123,
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    monkeypatch.setattr(service.Running, "process", lambda _self: process)
+    monkeypatch.setattr(service, "state", lambda: state)
+    with pytest.raises(AudioError) as captured:
+        run.stop(0.01)
+    assert captured.value.kind == "busy"
+    process.terminate.assert_called_once()
+    process.kill.assert_called_once()
+    assert state.exists()
+
+
 def test_install_requires_confirmed_model_version(external, monkeypatch, tmp_path):
     first = tmp_path / "voice.aivmx"
     first.write_bytes(aivmx())

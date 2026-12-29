@@ -1,6 +1,9 @@
 """Позиции, видимость и штатная очередь звука Anki."""
 
 import re
+import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
@@ -175,6 +178,7 @@ class Timer:
         self.timeout = Mock()
         self.pending = []
         self.active = False
+        self.delays: list[float] = []
 
     def __call__(self):
         return self
@@ -190,6 +194,7 @@ class Timer:
 
     def start(self, delay):
         self.active = True
+        self.delays.append(delay)
 
     def singleShot(self, delay, callback):
         self.pending.append((delay, callback))
@@ -392,6 +397,18 @@ def test_layout_visibility_and_preview_close(host, tmp_path):
     )
 
 
+def test_idle_release_is_scheduled_by_card_adapter(host):
+    player, reviewer, timer = host
+    closed = Event()
+    player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
+    player.leave(reviewer)
+    assert timer.delays == [audio._IDLE_MS] == [90_000]
+    callback = timer.timeout.connect.call_args.args[0]
+    assert callback.__self__ is player
+    callback()
+    assert closed.wait(2)
+
+
 def test_preview_positions_skip_duplicate_answer_media(host):
     player, _, _ = host
     button = audio.Button(("雨", "word"), False, 1)
@@ -487,9 +504,25 @@ def test_registration_and_shutdown(tmp_path, monkeypatch):
     modules["aqt.qt"].QApplication.instance().aboutToQuit.connect.assert_called_once_with(
         controller.quit
     )
+    gui.av_player_will_play.append.assert_called_once_with(controller.will_play)
+    gui.profile_did_open.append.assert_called_once_with(controller.open)
     gui.reviewer_will_end.append.call_args.args[0]()
     gui.profile_will_close.append.call_args.args[0]()
     controller.session.worker.shutdown()
+
+
+def test_profile_reopen_restores_controller(host, tmp_path):
+    player, reviewer, _timer = host
+    player.player.av.players = [player.player]
+    player.close()
+    assert player.current(reviewer, False) is None
+    player.player.av.players.clear()
+    player.open()
+    assert player.player.av.players == [player.player]
+    tags, show, result = render(host, tmp_path)
+    assert tags
+    assert result.count("<button ") == 2
+    assert player.shows[reviewer] is show
 
 
 def test_session_ownership_and_cancellation(tmp_path, monkeypatch):
@@ -500,7 +533,7 @@ def test_session_ownership_and_cancellation(tmp_path, monkeypatch):
     monkeypatch.setattr(generation, "GenerationQueue", construct)
     stopped: list[tuple] = []
 
-    def stop(config, action, *, engines):
+    def stop(config, action, *, engines, timeout=None):
         stopped.append((config, action, set(engines)))
 
     monkeypatch.setattr(service, "execute", stop)
@@ -733,11 +766,53 @@ def test_queued_unstarted_file_releases_after_queue_clear(host, tmp_path):
     button.recording = _recording(tmp_path / "queued.wav")
     player.player.playing = button
     player.player.started = False
+    player.player.handed = False
     closed = Event()
     player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
     player.close()
     player.player.av.stop_and_clear_queue.assert_called_once()
     assert player.player.playing is None
+    assert closed.wait(2)
+
+
+def test_handed_unstarted_file_keeps_protection_until_native_end(host, tmp_path):
+    player, _, _ = host
+    button = audio.Button(("雨", "word"), False, 0)
+    path = tmp_path / "handed.wav"
+    button.recording = _recording(path)
+    player.player.av.insert_file = Mock()
+    player.player.play(button, Mock())
+    assert player.player.playing is button
+    assert not player.player.started
+    assert not player.player.handed
+    player.will_play(SimpleNamespace(filename=str(path)))
+    assert player.player.handed
+    closed = Event()
+    player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
+    player.close()
+    player.player.av.stop_and_clear_queue.assert_called_once()
+    assert player.player.playing is button
+    assert not closed.wait(0.2)
+    player.ended(Mock())
+    assert player.player.playing is None
+    assert not player.player.handed
+    assert closed.wait(2)
+
+
+def test_shutdown_refuses_handed_unstarted_playback(host, tmp_path):
+    player, _, _ = host
+    button = audio.Button(("雨", "word"), False, 0)
+    button.recording = _recording(tmp_path / "handed.wav")
+    player.player.playing = button
+    player.player.handed = True
+    closed = Event()
+    player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
+    assert player.shutdown() is False
+    assert player.player.playing is button
+    assert not player._closing
+    assert not closed.is_set()
+    player.close()
+    player.ended(Mock())
     assert closed.wait(2)
 
 
@@ -782,7 +857,9 @@ def test_quit_closes_session_during_started_native_playback(host, tmp_path):
     player.session.close = close
     player.quit()
     player.player.av.stop_and_clear_queue.assert_called_once()
-    assert calls == [(True, None)]
+    assert len(calls) == 1
+    assert calls[0][0] is True
+    assert 0 < calls[0][1] <= audio._SESSION_CLOSE_TIMEOUT
     assert player.player.playing is button
     assert closed.wait(2)
     with pytest.raises(RuntimeError):
@@ -807,7 +884,10 @@ def test_quit_stops_worker_when_close_fails(host, tmp_path):
 
     player.session.close = close
     player.quit()
-    assert calls == [(True, None)]
+    assert len(calls) == 2
+    assert all(
+        keep_pins and 0 < timeout <= audio._SESSION_CLOSE_TIMEOUT for keep_pins, timeout in calls
+    )
     assert player.player.playing is button
     with pytest.raises(RuntimeError):
         player.session.worker.submit(lambda: None)
@@ -828,7 +908,78 @@ def test_quit_without_started_playback_closes_normally(tmp_path):
     av.stop_and_clear_queue.assert_called_once()
     assert len(calls) == 1
     assert calls[0][0] is False
+    assert 0 < calls[0][1] <= audio._SESSION_CLOSE_TIMEOUT
     assert player.player.playing is None
+
+
+def test_quit_bounds_exit_with_delayed_worker(tmp_path):
+    script = textwrap.dedent(
+        """
+        import threading
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from anki_toolkit.anki import card_audio
+
+        card_audio._SESSION_CLOSE_TIMEOUT = 0.2
+
+        class Timer:
+            def __init__(self):
+                self.timeout = SimpleNamespace(connect=lambda _callback: None)
+
+            def __call__(self):
+                return self
+
+            def setSingleShot(self, _value):
+                pass
+
+            def isActive(self):
+                return False
+
+            def stop(self):
+                pass
+
+            def start(self, _delay):
+                pass
+
+            def singleShot(self, _delay, _callback):
+                pass
+
+        player = card_audio.CardAudio(
+            Path("."),
+            SimpleNamespace(players=[], stop_and_clear_queue=lambda: None),
+            Timer,
+        )
+        entered = threading.Event()
+        calls = []
+
+        def delayed_close(*, keep_pins=False, timeout=None):
+            calls.append((keep_pins, timeout))
+            entered.set()
+            time.sleep(60)
+
+        player.session.close = delayed_close
+        button = card_audio.Button(("雨", "word"), False, 0)
+        button.recording = SimpleNamespace(path=Path("queued.wav"))
+        player.player.playing = button
+        player.player.handed = True
+        player.quit()
+        assert entered.wait(2)
+        assert calls[0][0] is True
+        assert 0 < calls[0][1] <= 0.2
+        print("quit-finished")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "quit-finished" in result.stdout
 
 
 def test_partial_buttons_expire_only_missing(host, tmp_path):
@@ -870,12 +1021,68 @@ def test_hidden_first_button_does_not_stop_discovery_for_second(host, tmp_path):
     assert player.session.submit.call_count == 1
 
 
+def test_hidden_first_button_advances_waiting_native_queue(host, tmp_path):
+    player, reviewer, timer = host
+    tags, show, _ = render(host, tmp_path)
+    first, second = show.buttons
+    done = Mock()
+    player.session.submit = Mock()
+    player.player.play(tags[0], done)
+    reviewer.web.evalWithCallback.call_args.args[1]({"present": [first.key], "visible": []})
+    assert not first.active
+    assert second.active
+    done.assert_called_once_with()
+    assert player.player.waiting is None
+    late = reviewer.web.evalWithCallback.call_args.args[1]
+    timer.run(2000)
+    late({"present": [first.key, second.key], "visible": [first.key, second.key]})
+    done.assert_called_once()
+    assert player.session.submit.call_count == 0
+
+
+def test_all_hidden_buttons_release_waiting_placeholder_once(host, tmp_path):
+    player, reviewer, timer = host
+    tags, show, _ = render(host, tmp_path)
+    done = Mock()
+    player.session.submit = Mock()
+    player.player.play(tags[0], done)
+    timer.run(2000)
+    assert not any(button.active for button in show.buttons)
+    done.assert_called_once_with()
+    assert player.player.waiting is None
+    late = reviewer.web.evalWithCallback.call_args.args[1]
+    late(
+        {
+            "present": [button.key for button in show.buttons],
+            "visible": [button.key for button in show.buttons],
+        }
+    )
+    done.assert_called_once()
+    assert player.session.submit.call_count == 0
+
+
+def test_hidden_button_before_native_sound_keeps_queue_available(host, tmp_path):
+    player, reviewer, timer = host
+    tags, show, _ = render(host, tmp_path)
+    first = show.buttons[0]
+    done = Mock()
+    player.session.submit = Mock()
+    player.player.play(first, done)
+    assert "q" in tags
+    reviewer.web.evalWithCallback.call_args.args[1]({"present": [first.key], "visible": []})
+    done.assert_called_once_with()
+    assert player.player.waiting is None
+    assert tags[1] == "q"
+    timer.run(50)
+    done.assert_called_once()
+
+
 @pytest.mark.parametrize(
     ("locale", "expected"),
     [
         ("ru", "Проверьте голос и профиль. Не удалось озвучить. Повторить"),
         ("en", "Check the voice and profile. Audio generation failed. Retry"),
-        ("zh-Hans", "请检查声音和配置. 音频生成失败，重试"),
+        ("zh-Hans", "请检查声音和配置。音频生成失败，重试"),
     ],
 )
 def test_button_error_titles_are_localized(monkeypatch, locale, expected):
@@ -917,8 +1124,8 @@ def test_button_error_reasons_are_localized(monkeypatch, error, key):
     for locale in ("ru", "en", "zh-Hans"):
         monkeypatch.setattr(audio, "host_locale", lambda locale=locale: locale)
         button = audio.Button(("雨", "word"), False, 0, state="error", error=error)
-        assert button.title() == (
-            audio.label(key, locale) + ". " + audio.label("audio.error", locale)
+        assert button.title() == audio.label("audio.errorTitle", locale).format(
+            reason=audio.label(key, locale), text=audio.label("audio.error", locale)
         )
 
 
@@ -950,6 +1157,42 @@ def test_button_automatic_unknown_and_known_origin(monkeypatch):
     assert "pitch accent" not in explicit.title()
 
 
+@pytest.mark.parametrize(
+    ("locale", "accent", "unknown", "pronunciation"),
+    [
+        (
+            "ru",
+            "Тональный акцент определил движок",
+            "Источник тонального акцента неизвестен",
+            "Не удалось воспроизвести чтение или тональный акцент",
+        ),
+        (
+            "zh-Hans",
+            "引擎选择了音高重音",
+            "音高重音来源未知",
+            "无法还原读音或音高重音",
+        ),
+    ],
+)
+def test_button_titles_use_consistent_pitch_accent_terminology(
+    monkeypatch, locale, accent, unknown, pronunciation
+):
+    monkeypatch.setattr(audio, "host_locale", lambda: locale)
+    assert (
+        accent
+        in audio.Button(
+            ("雨", "word"), False, 0, state="ready", recording=_recording("", "accent")
+        ).title()
+    )
+    assert (
+        unknown
+        in audio.Button(
+            ("雨", "word"), False, 0, state="ready", recording=_recording("", None)
+        ).title()
+    )
+    assert audio.label("audio.pronunciation", locale) == pronunciation
+
+
 def test_shared_audio_text_limit_boundaries():
     assert AUDIO_TEXT_LIMIT == 300
     accepted = "あ" * AUDIO_TEXT_LIMIT
@@ -970,11 +1213,34 @@ def test_shared_audio_text_limit_boundaries():
 
 def test_inline_audio_field_limit_is_named_boundary():
     base = "{雨}_audio"
-    allowed = base + "x" * (32768 - len(base))
-    too_long = base + "x" * (32769 - len(base))
+    allowed = base + " " * (32768 - len(base))
+    too_long = base + " " * (32769 - len(base))
+    assert audio.REQUEST.findall(allowed)
+    assert audio.REQUEST.findall(too_long)
     assert pitch._is_audio_field("Поле", allowed, set())
     assert not pitch._is_audio_field("Поле", too_long, set())
     assert pitch._is_audio_field("Поле", too_long, {"Поле"})
+    marked = pitch._audio_fields(allowed, "audio")
+    assert marked.startswith('<span data-atk-pitch-field="@audio">')
+    assert marked.endswith(" ")
+    assert len(audio.positions(marked, False)) == 1
+    assert pitch._requests({"Поле": allowed}) == {"Поле"}
+    assert pitch._requests({"Поле": too_long}) == set()
+
+
+def test_composite_card_limits_are_independent():
+    request = "{雨}_audio"
+    requests = " ".join([request] * 16)
+    assert pitch._audio_fields(requests, "audio").count('data-atk-pitch-field="@audio"') == 16
+    over = " ".join([request] * 17)
+    assert pitch._audio_fields(over, "audio") == over
+    fields = {f"Поле{index}": " ".join([request] * 4) for index in range(5)}
+    assert pitch._requests(fields) == set(fields)
+    marked = "".join(pitch._audio_fields(value, "audio") for value in fields.values())
+    assert len(audio.positions(marked, False)) == 20
+    assert pitch._requests({f"Поле{index}": request for index in range(17)}) == set()
+    assert pitch._slot_outcome([34]) == "limit"
+    assert pitch._slot_outcome([32]) == "detected"
 
 
 def test_card_uses_effective_personal_dictionary_when_visual_accent_disabled(host, tmp_path):

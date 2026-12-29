@@ -2,7 +2,7 @@
 
 import hashlib
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -17,6 +17,7 @@ from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 
 from . import cache, dsp, service, speech
 from .cache import digest
+from .executor import DaemonExecutor
 from .transport import AudioError, canonical_endpoint
 
 _SYNTHESIS = threading.Lock()
@@ -141,11 +142,14 @@ class _Job:
             row = db.execute("SELECT * FROM bindings WHERE request=?", (self.key,)).fetchone()
         if not row or (self.profile.model and self.profile.model != row["model"]):
             return None
-        if row["stamp"] != self.stamp and row["pronunciation"] != digest(
-            asdict(self.analyze(config))
-        ):
+        recheck = row["stamp"] != self.stamp or row["automatic"] is None
+        pronunciation = self.analyze(config) if recheck else None
+        if pronunciation is not None and row["pronunciation"] != digest(asdict(pronunciation)):
             return None
         identity = dict(row)
+        if row["automatic"] is None:
+            assert pronunciation is not None
+            identity["automatic"] = _automatic(self.request, pronunciation)
         source = row["source"]
         key = digest(source, self.effects)
         with cache.transaction(cancel=self.cancel) as db:
@@ -153,7 +157,10 @@ class _Job:
                 "SELECT 1 FROM bindings WHERE request=? AND source=?", (self.key, source)
             ).fetchone():
                 return None
-            db.execute("UPDATE bindings SET stamp=? WHERE request=?", (self.stamp, self.key))
+            db.execute(
+                "UPDATE bindings SET stamp=?, automatic=? WHERE request=?",
+                (self.stamp, identity["automatic"], self.key),
+            )
             if hit := cache.lookup(db, key, owner):
                 return Recording(hit[0], key, source, "hit", identity, hit[1], self.times)
             if raw and (hit := cache.lookup(db, source, owner)):
@@ -297,9 +304,11 @@ class GenerationQueue(AbstractContextManager):
         self._jobs: dict[Request, _Job] = {}
         self._closed = False
         self._cancel = cancel or Event()
-        self._reader = ThreadPoolExecutor(1)
+        self._reader = DaemonExecutor()
         self._reader_futures: set[Future] = set()
-        self._worker = threading.Thread(target=self._run)
+        self._worker = threading.Thread(
+            target=self._run, daemon=True, name="anki-toolkit-generation"
+        )
         self._worker.start()
 
     def submit(self, request: Request, *, background: bool = False) -> Operation:

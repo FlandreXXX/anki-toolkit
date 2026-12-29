@@ -1,9 +1,11 @@
 """Контракт озвучивания без скачивания моделей и без Anki."""
 
 import argparse
+import hashlib
 import io
 import json
 import math
+import os
 import shutil
 import sqlite3
 import struct
@@ -26,6 +28,7 @@ import pytest
 
 from anki_toolkit.anki import card_audio
 from anki_toolkit.audio import cache, runtime, service, speech, transport
+from anki_toolkit.audio import generation as generation_module
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
 from anki_toolkit.audio.generation import GenerationQueue, Operation, Request
 from anki_toolkit.audio.transport import AudioError
@@ -2094,8 +2097,8 @@ def test_session_close_reports_partial_failure_and_keeps_protection(tmp_path, mo
     events = []
     stopped = []
 
-    def stop(config, action, *, engines):
-        stopped.append((config, action, set(engines)))
+    def stop(config, action, *, engines, timeout=None):
+        stopped.append((config, action, set(engines), timeout))
 
     monkeypatch.setattr(service, "execute", stop)
     first = Mock()
@@ -2121,7 +2124,8 @@ def test_session_close_reports_partial_failure_and_keeps_protection(tmp_path, mo
     assert events[:2] == ["cancel1", "cancel2"]
     assert "close2" in events
     assert "close1" in events
-    assert session.queues == [first]
+    assert session.queues == []
+    assert session.closing == [first]
     assert session.engines == {"owned"}
     assert stopped == []
     assert not life.stop(timeout=0)
@@ -2129,9 +2133,173 @@ def test_session_close_reports_partial_failure_and_keeps_protection(tmp_path, mo
     session.close(timeout=0.5)
     assert session.queues == []
     assert session.engines == set()
-    assert stopped == [(default_config().audio, "stop", {"owned"})]
+    assert len(stopped) == 1
+    assert stopped[0][:3] == (default_config().audio, "stop", {"owned"})
+    assert 0 < stopped[0][3] <= 0.5
     assert life.stop(timeout=0)
     session.worker.shutdown(wait=False)
+
+
+def test_session_partial_close_allows_new_queue_and_retries_old(tmp_path, monkeypatch):
+    from anki_toolkit.anki.lifetime import Lifetime
+    from anki_toolkit.audio import generation
+
+    life = Lifetime()
+    monkeypatch.setattr(card_audio, "lifetime", life)
+    old = Mock(config=default_config())
+    old.close.side_effect = AudioError("busy", "Очередь ещё завершает работу")
+    new = Mock(config=default_config())
+    new_op = Mock()
+    new.submit.return_value = new_op
+    construct = Mock(return_value=new)
+    monkeypatch.setattr(generation, "GenerationQueue", construct)
+    session = card_audio.Session(tmp_path)
+    session.queues = [old]
+    assert session.stack.enter_context(life.use())
+    try:
+        with pytest.raises(AudioError) as captured:
+            session.close(timeout=0.5)
+        assert captured.value.kind == "busy"
+        assert session.queues == []
+        assert session.closing == [old]
+        button = card_audio.Button(("雨", "word"), False, 0)
+        session.submit(button, default_config())
+        assert construct.call_count == 1
+        assert session.queues == [new]
+        assert session.closing == [old]
+        new.submit.assert_called_once()
+        assert button.operation is new_op
+        old.close.side_effect = None
+        session.close(timeout=1)
+        assert session.queues == []
+        assert session.closing == []
+        old.close.assert_called()
+        new.close.assert_called_once()
+        assert life.stop(timeout=0)
+    finally:
+        session.worker.shutdown(wait=False)
+
+
+def test_fingerprint_cancel_interrupts_enumeration_and_file_read(tmp_path, monkeypatch):
+    folder = tmp_path / "model"
+    folder.mkdir()
+    (folder / "a.bin").write_bytes(b"x" * (transport.CHUNK * 2 + 1))
+    (folder / "b.bin").write_bytes(b"y")
+
+    class CancelAfter(Event):
+        def __init__(self, limit: int) -> None:
+            super().__init__()
+            self.limit = limit
+            self.checks = 0
+
+        def is_set(self) -> bool:
+            self.checks += 1
+            return self.checks > self.limit
+
+    enumeration = CancelAfter(1)
+    with pytest.raises(AudioError) as captured:
+        runtime.fingerprint(folder, enumeration)
+    assert captured.value.kind == "closed"
+    assert enumeration.checks >= 2
+
+    for name in ("a.bin", "b.bin"):
+        (folder / name).unlink()
+    (folder / "a.bin").write_bytes(b"x" * (transport.CHUNK * 2 + 1))
+    cancel = Event()
+    original_open = Path.open
+    reads = 0
+
+    class CancellingStream:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        def __enter__(self) -> "CancellingStream":
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            self.inner.close()
+            return False
+
+        def read(self, size: int = -1) -> bytes:
+            nonlocal reads
+            reads += 1
+            chunk = self.inner.read(size)
+            cancel.set()
+            return chunk
+
+    def cancelling_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        stream = original_open(self, mode, *args, **kwargs)
+        if self == folder / "a.bin" and mode == "rb":
+            return CancellingStream(stream)
+        return stream
+
+    monkeypatch.setattr(Path, "open", cancelling_open)
+    with pytest.raises(AudioError) as captured:
+        runtime.fingerprint(folder, cancel)
+    assert captured.value.kind == "closed"
+    assert reads == 1
+
+
+def test_model_file_confirmation_cancels_between_chunks(tmp_path, monkeypatch):
+    snapshot = b"x" * (transport.CHUNK * 2 + 1)
+    model_file = tmp_path / "model.aivmx"
+    model_file.write_bytes(b"old")
+    baseline = service._file_signature(model_file.stat())
+    model_file.write_bytes(snapshot)
+    run = service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    entry = service.ModelOperation(
+        "add",
+        UID,
+        "http://127.0.0.1:10101",
+        run,
+        baseline="1.0.0",
+        expected="1.0.0",
+        size=len(snapshot),
+        digest=hashlib.sha256(snapshot).hexdigest(),
+        baseline_stat=baseline,
+    )
+    monkeypatch.setattr(service, "_installed_file_path", lambda _entry, _cancel=None: model_file)
+    cancel = Event()
+    original_open = Path.open
+    reads = 0
+
+    class CancellingStream:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        def __enter__(self) -> "CancellingStream":
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            self.inner.close()
+            return False
+
+        def read(self, size: int = -1) -> bytes:
+            nonlocal reads
+            reads += 1
+            chunk = self.inner.read(size)
+            cancel.set()
+            return chunk
+
+    def cancelling_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        stream = original_open(self, mode, *args, **kwargs)
+        if self == model_file and mode == "rb":
+            return CancellingStream(stream)
+        return stream
+
+    monkeypatch.setattr(Path, "open", cancelling_open)
+    with pytest.raises(AudioError) as captured:
+        service._same_version_confirmed(entry, cancel)
+    assert captured.value.kind == "closed"
+    assert reads == 1
 
 
 def test_invalid_known_accent_is_error_not_engine_fallback(tmp_path):
@@ -2215,7 +2383,7 @@ def test_personal_entry_change_invalidates_cached_pronunciation(generation, tmp_
     assert second.identity["pronunciation"] != first.identity["pronunciation"]
 
 
-def test_old_cache_schema_without_automatic_keeps_hit(generation, monkeypatch):
+def test_old_cache_schema_without_automatic_revalidates_once(generation, monkeypatch):
     config, requests, processor = generation
     request = Request("あめ{雨}")
     with GenerationQueue(config, processor=processor) as queue:
@@ -2227,18 +2395,78 @@ def test_old_cache_schema_without_automatic_keeps_hit(generation, monkeypatch):
         columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
         assert "automatic" not in columns
     requests.clear()
-    monkeypatch.setattr(speech, "analyze", lambda *a, **kw: pytest.fail("Лишний разбор"))
+    original_analyze = speech.analyze
+    analyzed = []
+
+    def counting_analyze(*args, **kwargs):
+        analyzed.append(args[1])
+        return original_analyze(*args, **kwargs)
+
+    monkeypatch.setattr(speech, "analyze", counting_analyze)
     with GenerationQueue(config, processor=processor) as queue:
         hit = queue.submit(request).result(5)
         assert hit.origin == "hit"
         assert hit.path == original.path
         assert hit.path.exists()
-        assert hit.identity["automatic"] is None
+        assert hit.identity["automatic"] == "accent"
+        assert analyzed == ["あめ{雨}"]
         assert processor.calls == calls
         with cache.transaction() as db:
             columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
             assert "automatic" in columns
-            assert db.execute("SELECT automatic FROM bindings").fetchone()[0] is None
+            assert db.execute("SELECT automatic FROM bindings").fetchone()[0] == "accent"
+    monkeypatch.setattr(speech, "analyze", lambda *a, **kw: pytest.fail("Лишний разбор"))
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "hit"
+    assert not requests
+
+
+def test_old_cache_invalid_accent_is_revalidated(generation, tmp_path, monkeypatch):
+    config, requests, processor = generation
+    dictionary = DictionaryService(tmp_path / "dict")
+    dictionary.import_archive(
+        archive(tmp_path / "bad.zip", index("r1"), [pitch(90)]), source_id="reference"
+    )
+    monkeypatch.setattr(
+        speech,
+        "prepare",
+        lambda config, pronunciation, profile, *, cancel=None: speech.Prepared(
+            config.audio.endpoint or "http://127.0.0.1:10101",
+            "1.3.1",
+            {"model": "model", "version": "1", "speaker": "speaker", "style": {"id": 13}},
+            pronunciation,
+            {"notation": pronunciation.notation},
+            profile,
+            10,
+        ),
+    )
+    monkeypatch.setattr(speech, "synthesize", lambda plan, *, cancel=None: tone())
+    request = Request("もんく{文句}")
+    profile = config.audio.profile("word")
+    old_rule = Request("もんく{文句}", engine_accent=True)
+    with GenerationQueue(config, processor=processor) as queue:
+        old = queue.submit(old_rule).result(5)
+    key, _ = generation_module._keys(config, request, profile)
+    stamp = generation_module._stamp(config, "word")
+    identity = dict(old.identity)
+    identity.update(request=key, automatic=None, stamp=stamp)
+    with cache.transaction() as db:
+        db.execute(
+            """INSERT OR REPLACE INTO bindings(
+            request,endpoint,configured,engine,model,version,speaker,style,stamp,
+            pronunciation,source,query,automatic) VALUES
+            (:request,:endpoint,:configured,:engine,:model,:version,:speaker,:style,
+             :stamp,:pronunciation,:source,:query,:automatic)""",
+            identity,
+        )
+    assert old.path.exists()
+    requests.clear()
+    with (
+        GenerationQueue(config, processor=processor) as queue,
+        pytest.raises(AudioError) as captured,
+    ):
+        queue.submit(request).result(5)
+    assert captured.value.kind == "accent"
     assert not requests
 
 
@@ -2256,4 +2484,3 @@ def test_ffmpeg_timeout_belongs_to_dsp_contract(monkeypatch):
     Processor._run("ffmpeg", [])
     assert captured == [dsp.FFMPEG_TIMEOUT]
     assert dsp.FFMPEG_TIMEOUT == 90
-    assert card_audio._IDLE_MS == 90_000

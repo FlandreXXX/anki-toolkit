@@ -165,14 +165,27 @@ class Running:
             self.threads,
         ) or (selected is None or Path(selected).resolve() != Path(self.executable))
 
-    def stop(self) -> None:
+    def stop(self, timeout: float | None = None) -> None:
         if p := self.process():
             p.terminate()
+            deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+
+            def wait(limit: float) -> None:
+                left = (
+                    limit if deadline is None else min(limit, max(0.0, deadline - time.monotonic()))
+                )
+                p.wait(left)
+
             try:
-                p.wait(STOP_GRACE)
+                wait(STOP_GRACE)
             except psutil.TimeoutExpired:
                 p.kill()
-                p.wait(KILL_GRACE)
+                try:
+                    wait(KILL_GRACE)
+                except psutil.TimeoutExpired:
+                    if timeout is not None:
+                        raise AudioError("busy", "Движок ещё завершает работу") from None
+                    raise
         state().unlink(missing_ok=True)
 
 
@@ -575,7 +588,7 @@ def _same_version_confirmed(entry: ModelOperation, cancel: Event | None = None) 
         return False
     file_path = _installed_file_path(entry, cancel)
     return file_path is not None and _file_matches(
-        file_path, entry.size, entry.digest, entry.baseline_stat
+        file_path, entry.size, entry.digest, entry.baseline_stat, cancel=cancel
     )
 
 
@@ -670,10 +683,14 @@ def _required_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int
     return stat
 
 
-def _snapshot_stream_digest(stream: Any, size: int, deadline: float) -> str | None:
+def _snapshot_stream_digest(
+    stream: Any, size: int, deadline: float, cancel: Event | None = None
+) -> str | None:
     actual = hashlib.sha256()
     count = 0
     while count < size:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         if time.monotonic() >= deadline:
             return None
         chunk = stream.read(min(CHUNK, size - count))
@@ -681,6 +698,8 @@ def _snapshot_stream_digest(stream: Any, size: int, deadline: float) -> str | No
             return None
         actual.update(chunk)
         count += len(chunk)
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if time.monotonic() >= deadline:
         return None
     return actual.hexdigest()
@@ -701,6 +720,7 @@ def _file_matches(
     baseline_stat: tuple[int, ...],
     *,
     timeout: float | None = None,
+    cancel: Event | None = None,
 ) -> bool:
     try:
         budget = FILE_CONFIRM_TIMEOUT if timeout is None else timeout
@@ -713,7 +733,7 @@ def _file_matches(
         if before.st_size != size or _file_signature(before) == baseline_stat:
             return False
         with path.open("rb") as stream:
-            actual = _snapshot_stream_digest(stream, size, deadline)
+            actual = _snapshot_stream_digest(stream, size, deadline, cancel)
         if actual is None:
             return False
         after = path.stat()
@@ -1751,12 +1771,16 @@ def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
 
 
 def _stop_or_restart(
-    config: AudioConfig, action: str, notify: Notify, run: Running | None
+    config: AudioConfig,
+    action: str,
+    notify: Notify,
+    run: Running | None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     if action == "restart" and _port_reserved(config.port):
         raise AudioError("busy", RESERVED_MESSAGE)
     if run:
-        run.stop()
+        run.stop(timeout)
     if action == "stop":
         return {"state": "stopped"}
     return start(config, notify)
@@ -1789,6 +1813,7 @@ def _managed_action(
     notify: Notify,
     engines: set[str] | None,
     cancel: Event | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     run = _owned_state()
     if action == "stop" and engines is not None and (not run or run.token not in engines):
@@ -1796,7 +1821,7 @@ def _managed_action(
     _ensure_no_pending(cancel)
     process = run.process() if run and run.pid else None
     if action in ("stop", "restart"):
-        return _stop_or_restart(config, action, notify, run)
+        return _stop_or_restart(config, action, notify, run, timeout)
     if action in ("install", "update-engine", "remove"):
         if process:
             raise AudioError("running", "Сначала выполните audio stop")
@@ -1897,6 +1922,7 @@ def execute(
     notify: Notify = lambda _: None,
     engines: set[str] | None = None,
     cancel: Event | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     try:
         folder = runtime.root()
@@ -1925,7 +1951,7 @@ def execute(
         if cancel is not None and cancel.is_set():
             raise AudioError("closed", CANCELLED_MESSAGE)
         with _lock(CONTROL_DB, cancel):
-            return _managed_action(config, action, notify, engines, cancel)
+            return _managed_action(config, action, notify, engines, cancel, timeout)
     except sqlite3.Error as exc:
         raise AudioError("busy", BUSY_MESSAGE) from exc
     except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:
