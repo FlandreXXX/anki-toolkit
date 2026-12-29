@@ -177,8 +177,9 @@ class _Deadline(TimeoutError):
     """Истёк единый срок сетевой операции."""
 
 
-class _Cancelled(Exception):
-    """Операция отменена владельцем очереди."""
+def _check_cancelled(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
 
 
 class _DeadlineState:
@@ -189,8 +190,7 @@ class _DeadlineState:
         self.cancel = cancel
 
     def remaining(self) -> float:
-        if self.cancel is not None and self.cancel.is_set():
-            raise _Cancelled
+        _check_cancelled(self.cancel)
         left = self.value - time.monotonic()
         if left <= 0:
             raise _Deadline("Истёк срок операции")
@@ -615,8 +615,6 @@ def _open(
             raise AudioError("http", _http_message(exc.code, operation, public, detail)) from exc
     except AudioError:
         raise
-    except _Cancelled as exc:
-        raise AudioError("closed", CANCELLED_MESSAGE) from exc
     except _Deadline as exc:
         raise AudioError("unavailable", UNREACHABLE) from exc
     except (OSError, HTTPException) as exc:
@@ -635,8 +633,7 @@ def request(
     operation: str = "api",
     cancel: Event | None = None,
 ) -> Any:
-    if cancel is not None and cancel.is_set():
-        raise AudioError("closed", CANCELLED_MESSAGE)
+    _check_cancelled(cancel)
     deadline = time.monotonic() + timeout
     req_any = cast(Any, Request(url, data=body, headers=headers or {}, method=method))
     req_any.operation = operation
@@ -644,8 +641,7 @@ def request(
     try:
         with _open(req, timeout, public, deadline, cancel) as response:
             if response.status == 204:
-                if cancel is not None and cancel.is_set():
-                    raise AudioError("closed", CANCELLED_MESSAGE)
+                _check_cancelled(cancel)
                 if time.monotonic() >= deadline:
                     raise AudioError("unavailable", UNREACHABLE)
                 return None
@@ -654,8 +650,7 @@ def request(
         close = getattr(body, "close", None)
         if callable(close):
             close()
-    if cancel is not None and cancel.is_set():
-        raise AudioError("closed", CANCELLED_MESSAGE)
+    _check_cancelled(cancel)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if binary:
@@ -826,8 +821,7 @@ def _api_chunk_size(declared: int | None, received: int) -> int:
 def _read_api_chunk(
     response: Any, size: int, deadline: float, cancel: Event | None = None
 ) -> bytes:
-    if cancel is not None and cancel.is_set():
-        raise AudioError("closed", CANCELLED_MESSAGE)
+    _check_cancelled(cancel)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise AudioError("unavailable", UNREACHABLE)
@@ -848,8 +842,7 @@ def _check_api_eof(
     deadline: float,
     cancel: Event | None = None,
 ) -> None:
-    if cancel is not None and cancel.is_set():
-        raise AudioError("closed", CANCELLED_MESSAGE)
+    _check_cancelled(cancel)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if declared is not None and received < declared:
