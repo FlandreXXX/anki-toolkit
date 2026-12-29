@@ -21,8 +21,9 @@ from anki_toolkit.cli.arguments import local_path
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
 
+from .desktop.live import THEMES
 from .visual_images import compare, contact_sheet, open_frame
-from .visual_scenarios import BROWSER_SCENARIOS, NATIVE_SCENARIOS, SCENARIOS
+from .visual_scenarios import BROWSER_SCENARIOS, NATIVE_SCENARIOS, REPORT_SCENARIOS, SCENARIOS
 
 _HARNESS = Path(__file__).parent
 _INPUT_FILES = ("anki", "wheel", "requirements", "kanjium", "jmdict", "package", "words")
@@ -701,6 +702,12 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
         data = _read(record)
     except (OSError, ValueError):
         return {}, {}, False
+    return frame_conditions(data, path, image)
+
+
+def frame_conditions(
+    data: dict, path: Path, image: bytes, *, removed: bool = False
+) -> tuple[dict, dict, bool]:
     bundle = data.get("bundle", data.get("bundle_sha256"))
     build = {
         "git_head": data.get("git_head"),
@@ -744,9 +751,10 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     conditions = {key: data[key] for key in required if data.get(key) is not None}
     scenario = frame.get("scenario")
     valid_scenario = isinstance(scenario, str) and (
-        scenario in SCENARIOS
+        (removed and bool(re.fullmatch(r"[\w-]+", scenario)))
+        or scenario in SCENARIOS
         or (mode == "native" and scenario in NATIVE_SCENARIOS)
-        or (mode == "chromium" and scenario in BROWSER_SCENARIOS)
+        or (mode == "chromium" and scenario in (BROWSER_SCENARIOS | REPORT_SCENARIOS))
     )
     if valid_scenario:
         conditions["scenario"] = scenario
@@ -804,7 +812,9 @@ def _frame_conditions(path: Path, image: bytes) -> tuple[dict[str, Any], dict[st
     if valid_inputs:
         conditions.update(input_sha256=hashes, input_origins=origins)
     keys = {"configuration.css", "configuration.js"}
-    if mode == "chromium":
+    if mode == "chromium" and valid_scenario and scenario in REPORT_SCENARIOS:
+        keys = {"visual_report.html"}
+    elif mode == "chromium":
         keys.add("index.html")
     source = build["source"]
     valid_build = (
@@ -1073,7 +1083,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         capture_parser.add_argument("--mode", choices=("chromium", "native"), required=True)
         capture_parser.add_argument("--scenarios", nargs=count, required=True)
         capture_parser.add_argument("--language", default="ru_RU", help="язык Anki")
-        capture_parser.add_argument("--theme", choices=("inherit", "light", "dark"), required=True)
+        capture_parser.add_argument("--theme", choices=("inherit", *THEMES), required=True)
         capture_parser.add_argument("--viewport", nargs=2, type=int, required=True)
         capture_parser.add_argument("--dpi", type=int, required=True)
         capture_parser.add_argument("--output", type=Path, required=True)
@@ -1106,6 +1116,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     batch.add_argument("--inputs", type=Path, required=True)
     batch.add_argument("--reference", type=Path, required=True)
     batch.add_argument("--output", type=Path, required=True)
+    from . import visual_report
+
+    visual_report.commands(commands)
     args = parser.parse_args(argv)
     try:
         if args.command in {
@@ -1122,6 +1135,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 if value := getattr(args, key, None):
                     setattr(args, key, local_path(value, directory=key == "data_dir"))
         match args.command:
+            case "report-capture" | "report" | "report-check" | "report-plan":
+                visual_report.run(args)
             case "doctor":
                 _doctor(args)
             case "render" | "render-batch":
@@ -1134,6 +1149,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         {
                             "chromium": SCENARIOS | BROWSER_SCENARIOS,
                             "native": SCENARIOS | NATIVE_SCENARIOS,
+                            "report-capture": REPORT_SCENARIOS,
                         },
                         ensure_ascii=False,
                         indent=2,

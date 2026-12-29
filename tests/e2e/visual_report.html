@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:">
+<title>Визуальная приёмка · Anki Toolkit</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#343843;--mint:#71dfc1;--muted:#b3baca}
+body{margin:0 auto;background:#111318;color:#f5f6fa;font:14px/1.45 system-ui;max-width:2100px}
+header,main{padding:18px 2vw}
+header{background:#191c23;border-bottom:1px solid var(--line)}
+.bar,nav,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1,h2,p{margin:0}
+h1{font-size:21px;letter-spacing:-.4px}
+h2{font-size:18px}
+small,.muted,summary{color:var(--muted)}
+strong,a,summary:hover{color:var(--mint)}
+a{text-underline-offset:3px}
+#versions{font:13px monospace;overflow-wrap:anywhere}
+#summary{margin-top:10px}
+#analysis{margin:9px 0;max-width:105ch;white-space:pre-wrap;overflow-wrap:anywhere}
+#issue,.warn{color:#ffca81}
+button,input,select{font:inherit;color:inherit;background:#212530;border:1px solid #3c4351;border-radius:8px;padding:7px 10px;max-width:100%;min-width:0}
+button,select,summary{cursor:pointer}
+button:hover:enabled,select:hover{border-color:var(--mint)}
+button:disabled{opacity:.42;cursor:default}
+button[aria-pressed=true]{background:#193f39;color:#a1ffe2;border-color:#50c9ad}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.grow{flex:1}
+main{display:grid;grid-template-columns:clamp(235px,21vw,330px) minmax(0,1fr);gap:22px}
+aside,article{min-width:0}
+#filters{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:9px 0}
+#search{grid-column:span 2;width:100%}
+#list{max-height:58vh;overflow:auto;scrollbar-width:thin}
+#list button{display:block;width:100%;text-align:left;background:transparent;border-color:transparent;margin:3px 0;padding:10px;overflow-wrap:anywhere}
+#list button[aria-pressed=true]{background:#203532;border-color:#388671}
+#list button:hover{background:#282e39}
+#list small{display:block;margin-top:3px}
+nav{margin:12px 0}
+#stage{display:flex;gap:8px;height:clamp(300px,54vh,950px);touch-action:none;cursor:grab}
+figure{margin:0;flex:1;min-width:0;display:flex;flex-direction:column}
+figcaption{padding:6px 10px;background:#282c36;border-radius:8px 8px 0 0}
+.pane{position:relative;overflow:hidden;flex:1;background:#090a0d;border:1px solid var(--line);border-radius:0 0 8px 8px}
+img{position:absolute;width:100%;height:100%;object-fit:contain;user-select:none;pointer-events:none}
+#mask{position:absolute;inset:0}
+#divider{position:absolute;inset:0 auto 0 50%;background:var(--mint);width:2px;box-shadow:0 0 4px #000;cursor:ew-resize}
+#divider:after{content:"↔";position:absolute;top:48%;left:-14px;background:var(--mint);color:#152824;padding:5px 8px;border-radius:20px}
+footer{padding:10px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#191c23;padding:14px}
+article:fullscreen{background:#111318;padding:14px;overflow:auto}
+article:fullscreen #stage{height:74vh}
+#amount{accent-color:var(--mint);vertical-align:middle}
+[hidden]{display:none!important}
+#toggle{display:none}
+@media(max-width:900px){
+main{grid-template-columns:minmax(0,1fr);gap:12px}
+#filters{grid-template-columns:repeat(4,1fr)}
+#list{display:flex;gap:6px;max-height:125px}
+#list button{flex:0 0 224px}
+header,main{padding:10px}
+header:has(+ main #list:not(:empty)) #analysis{max-height:3em;overflow:auto}
+aside:not(.expanded) #filters,aside:not(.expanded) #list{display:none}
+#toggle{display:inline-block}
+#stage{height:48vh}
+}
+@media(max-width:550px){#filters{grid-template-columns:1fr 1fr}#stage{flex-direction:column;height:72vh}figure{min-height:0}}
+</style>
+<header>
+<div class="bar"><strong>ANKI TOOLKIT</strong><h1>Визуальная приёмка</h1><span class="grow"></span><span id="versions"></span></div>
+<div class="bar" id="summary"></div>
+<p id="analysis" tabindex="0"></p><div id="issue"></div>
+<details><summary>Ревизии, окружение и охват</summary><pre id="scope"></pre></details>
+</header>
+<main>
+<aside id="side">
+<div class="bar"><button id="toggle" aria-expanded="false">Сценарии и фильтры</button><b id="count"></b><span class="grow"></span><button id="reset">Сбросить</button></div>
+<div id="filters"><input id="search" type="search" placeholder="Поиск по состояниям" aria-label="Поиск"></div>
+<div id="list"></div>
+</aside>
+<article id="review">
+<div class="bar"><h2 class="grow" id="title" aria-live="polite"></h2>
+<button id="prev" aria-label="Предыдущий кадр">←</button><button id="next" aria-label="Следующий кадр">→</button></div>
+<p class="muted" id="meta"></p><p class="warn" id="reason"></p>
+<nav id="modes" aria-label="Режим сравнения"></nav>
+<div id="stage" tabindex="0" aria-label="Перемещение мышью или Shift и стрелки"></div>
+<footer><button id="out" aria-label="Уменьшить">−</button><button id="fit">Вписать</button><button id="in" aria-label="Увеличить">+</button>
+<span id="zoom"></span><label id="adjust"><span></span> <input id="amount" type="range" value="50"></label>
+<span class="grow"></span><button id="full">На весь экран</button></footer>
+<div class="bar" id="links"></div>
+<p class="muted">← → переход · пробел до/после · + − масштаб · Shift и стрелки сдвиг</p>
+<details><summary>Условия и сборки</summary><pre id="info"></pre></details>
+</article>
+</main>
+<script type="application/json" id="data">@@REPORT@@</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const report=JSON.parse($("data").textContent);
+const names={changed:"Изменено",unchanged:"Без изменений",added:"Новое",removed:"Удалено",missing:"Нет данных",incompatible:"Несопоставимо"};
+const sections={about:"О дополнении",analysis:"Проверка слов",appearance:"Оформление",card:"Карточка",close:"Закрытие",dictionaries:"Словари",dictionary:"Словари",editor:"Редактор",file:"Диалог импорта",frequency:"Частотность",progress:"Загрузка",recover:"Восстановление",report:"Обозреватель отчёта",search:"Поиск",style:"Общий стиль",tools:"Инструменты",word:"Мои слова",words:"Мои слова"};
+const modes=["Рядом","Граница","Наложение","До","После","Различия"];
+const rows=report.rows.map(r=>({...r,section:r.scenario.split("-")[0]})), filters={}, buttons=[];
+let matches=[],current,mode=0,scale=1,x=0,y=0,drag;
+function add(parent,tag,text){
+ const node=document.createElement(tag);
+ node.textContent=text;
+ parent.append(node);
+ return node;
+}
+function label(value){
+ return ({dark:"Тёмная",light:"Светлая",native:"Anki",chromium:"Chromium",compact:"Компактный",custom:"Выборочный",full:"Полный"})[value]??value;
+}
+function revision(side){return side.version+" · "+side.head.slice(0,10)}
+$("versions").textContent=revision(report.before)+" → "+revision(report.after);
+$("analysis").textContent=report.analysis;
+$("issue").textContent=report.gaps.join(" · ");
+const frames=report.runs.flatMap(run=>run.frames);
+$("scope").textContent=["До "+report.before.head,"После "+report.after.head,
+ "Профиль "+JSON.stringify(report.matrix),"Вне профиля "+frames.filter(f=>!f.included).length,
+ ...new Set(frames.map(f=>[f.mode,f.conditions?.os,f.conditions?.anki,f.conditions?.chromium,f.reason].filter(Boolean).join(" · ")))].join("\n");
+add($("summary"),"b",report.complete?"Комплект собран":"Неполный отчёт").className=report.complete?"":"warn";
+add($("summary"),"span",label(report.profile)+" · сценариев "+new Set(rows.map(r=>r.scenario)).size+" · пар "+rows.filter(r=>r.diff).length);
+for(const [field,title] of Object.entries({language:"Все языки",theme:"Все темы",viewport:"Все окна",mode:"Все среды",section:"Все разделы",status:"Все статусы"})){
+ const select=add($("filters"),"select","");
+ select.setAttribute("aria-label",title);
+ select.add(new Option(title,""));
+ for(const value of new Set(rows.map(r=>r[field])))select.add(new Option(field==="section"?(sections[value]??rows.find(r=>r.scenario===value)?.title??value):names[value]??label(value),value));
+ filters[field]=select;
+ select.onchange=filter;
+}
+for(const [key,name] of Object.entries(names)){
+ const n=rows.filter(r=>r.status===key).length;
+ if(n)add($("summary"),"button",name+" "+n).onclick=()=>{filters.status.value=key;filter()};
+}
+$("reset").onclick=()=>{
+ for(const element of [$("search"),...Object.values(filters)]){
+  element.value="";
+ }
+ filter();
+};
+$("search").oninput=filter;
+function caption(r){return [r.title,r.state].filter(Boolean).join(" · ")}
+function subtitle(r){return [label(r.mode),r.language,label(r.theme)+(r.inherit?" (Anki)":""),r.viewport,r.dpi+" DPI"].join(" · ")}
+$("toggle").onclick=()=>$("toggle").setAttribute("aria-expanded",$("side").classList.toggle("expanded"));
+function filter(){
+ const q=$("search").value.toLowerCase();
+ matches=rows.filter(r=>(caption(r)+" "+r.scenario).toLowerCase().includes(q)&&
+ Object.entries(filters).every(([field,el])=>!el.value||el.value===r[field]));
+ $("list").replaceChildren();
+ $("count").textContent="Кадры "+matches.length+" / "+rows.length;
+ for(const r of matches){
+  const button=add($("list"),"button",caption(r));
+  add(button,"small",subtitle(r));
+  add(button,"small",names[r.status]);
+  button.onclick=()=>{
+   select(r);
+   if($("side").classList.contains("expanded"))$("toggle").click();
+  };
+ }
+ $("review").hidden=!matches.length;
+ if(matches.length)select(matches.includes(current)?current:matches[0]);
+}
+function step(n){
+ const row=matches[matches.indexOf(current)+n];
+ if(row)select(row);
+}
+$("prev").onclick=()=>step(-1);
+$("next").onclick=()=>step(1);
+function png(row,side){
+ if(!/^[a-f0-9]{64}$/.test(row.id))throw new Error("Неверный идентификатор кадра");
+ const key=encodeURIComponent(row.id);
+ if(side==="diff")return "./comparisons/"+key+"/diff.png";
+ return (side==="before"?"./before/":"./after/")+key+".png";
+}
+function select(r){
+ current=r;
+ const i=matches.indexOf(r);
+ Array.from($("list").children).forEach((el,j)=>el.setAttribute("aria-pressed",i===j));
+ const list=$("list"),item=list.children[i];
+ const rect=item.getBoundingClientRect(),box=list.getBoundingClientRect();
+ if(rect.bottom>box.bottom||rect.top<box.top)list.scrollTop+=rect.top-box.top;
+ if(rect.right>box.right||rect.left<box.left)list.scrollLeft+=rect.left-box.left;
+ $("prev").disabled=i===0;
+ $("next").disabled=i===matches.length-1;
+ $("title").textContent=caption(r);
+ $("meta").textContent=subtitle(r)+" · "+names[r.status]+(r.metrics?" · пикселей изменено "+r.metrics.changed_pixels:"");
+ $("reason").textContent=r.reason;
+ for(const id of ["fit","in","out","full"])$(id).disabled=!r.before?.path&&!r.after?.path;
+ $("info").textContent=JSON.stringify(r,null,2);
+ $("links").replaceChildren();
+ for(const [side,name] of [["before","До"],["after","После"]]){
+  if(!r[side]?.path)continue;
+  const link=add($("links"),"a",name+" · PNG "+r[side].size.join("×"));
+  link.href=png(r,side);
+  link.target="_blank";
+  link.rel="noopener";
+ }
+ const both=r.before?.path&&r.after?.path;
+ const allowed=[both,r.diff,r.diff,r.before?.path,r.after?.path,r.diff];
+ buttons.forEach((b,j)=>b.disabled=!allowed[j]);
+ reset();
+ show(allowed[mode]?mode:allowed.findIndex(Boolean));
+}
+function transform(){
+ $("stage").querySelectorAll("img").forEach(img=>img.style.transform="translate("+x+"px,"+y+"px) scale("+scale+")");
+ $("zoom").textContent=Math.round(scale*100)+"%";
+}
+function reset(){x=y=0;scale=1;transform()}
+function zoom(f){scale=Math.max(1,Math.min(16,scale*f));if(scale===1)reset();else transform()}
+$("fit").onclick=reset;
+$("in").onclick=()=>zoom(1.25);
+$("out").onclick=()=>zoom(.8);
+$("full").onclick=()=>document.fullscreenElement?document.exitFullscreen():$("review").requestFullscreen();
+document.onfullscreenchange=()=>$("full").textContent=document.fullscreenElement?"Выйти":"На весь экран";
+function adjust(){
+ const value=$("amount").value;
+ if(mode===1){
+  $("mask").style.clipPath="inset(0 0 0 "+value+"%)";
+  $("divider").style.left=value+"%";
+ }else if(mode===2)$("mask").style.opacity=value/100;
+}
+$("amount").oninput=adjust;
+function image(parent,path,title){
+ const img=add(parent,"img","");
+ img.alt=title;img.src=path;
+}
+function pane(path,title){
+ const figure=add($("stage"),"figure","");
+ add(figure,"figcaption",title);
+ const el=add(figure,"div","");
+ el.className="pane";image(el,path,title);
+ return el;
+}
+function show(index){
+ mode=index;
+ buttons.forEach((button,j)=>button.setAttribute("aria-pressed",j===mode));
+ $("stage").replaceChildren();
+ $("adjust").hidden=mode!==1&&mode!==2;
+ $("adjust").firstElementChild.textContent=mode===1?"Граница":"Видимость после";
+ if(mode<0){add($("stage"),"p","Снимки отсутствуют");return}
+ if(mode===0||mode===3)pane(png(current,"before"),"До");
+ if(mode===0||mode===4)pane(png(current,"after"),"После");
+ if(mode===5)pane(png(current,"diff"),"Различия");
+ if(mode===1||mode===2){
+  const el=pane(png(current,"before"),mode===1?"До   ←   →   После":"До + После");
+  const mask=add(el,"div","");mask.id="mask";
+  image(mask,png(current,"after"),"После");
+  if(mode===1)add(el,"div","").id="divider";
+  adjust();
+ }
+ transform();
+}
+modes.forEach((name,i)=>{
+ const b=add($("modes"),"button",name);
+ b.onclick=()=>show(i);
+ buttons.push(b);
+});
+const stage=$("stage");
+stage.onpointerdown=e=>{
+ drag={slide:e.target.id==="divider",x:e.clientX-x,y:e.clientY-y};
+ stage.setPointerCapture(e.pointerId);
+};
+stage.onlostpointercapture=()=>drag=null;
+stage.onpointermove=e=>{
+ if(!drag)return;
+ if(drag.slide){
+  const rect=$("mask").getBoundingClientRect();
+  $("amount").value=100*(e.clientX-rect.left)/rect.width;
+  adjust();
+ }else{x=e.clientX-drag.x;y=e.clientY-drag.y;transform()}
+};
+document.onkeydown=e=>{
+ if(!matches.length||e.ctrlKey||e.altKey||e.metaKey||e.target.matches("input,select"))return;
+ if(e.shiftKey&&e.key.startsWith("Arrow")){
+  x+=({ArrowRight:25,ArrowLeft:-25}[e.key]||0);
+  y+=({ArrowDown:25,ArrowUp:-25}[e.key]||0);transform();
+ }else if(e.key==="ArrowRight")step(1);
+ else if(e.key==="ArrowLeft")step(-1);
+ else if(e.key==="+")zoom(1.25);
+ else if(e.key==="-")zoom(.8);
+ else if(e.key===" "&&!e.target.matches("button,summary,a")&&current.before?.path&&current.after?.path)show(mode===4?3:4);
+ else return;
+ e.preventDefault();
+};
+filter();
+</script>
+</html>

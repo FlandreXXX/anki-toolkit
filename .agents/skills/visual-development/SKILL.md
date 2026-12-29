@@ -60,6 +60,8 @@ Do not start it for internal logic, data, storage or CLI work with no visible
 effect. Do not extend a task with visual polishing nobody asked for after its
 requirements are met.
 
+Before the first visible edit, activate [visual-reporting](../visual-reporting/SKILL.md) for baseline selection and mandatory final delivery.
+
 ## The mandatory loop
 
 This is the whole contract in short form. The detail lives in the references,
@@ -200,6 +202,5 @@ Read the reference that the current step needs; keep this file as the contract:
 Keep the baseline, the meaningful intermediate and the final captures, the
 stand's own metadata, the needed comparisons and short analysis notes in the
 task's local materials area, following `AGENTS.md`, section "Local workspace",
-and the existing directory structure — no new mandatory manifests, logs or
-generators. Candidates for new visual baselines are not approved automatically.
+and the existing directory structure. Only the final export under visual-reporting requires a generator and manifest. Do not add intermediate logs or formats. Candidates for new visual baselines are not approved automatically.
 Reports to the owner follow the project language contract.

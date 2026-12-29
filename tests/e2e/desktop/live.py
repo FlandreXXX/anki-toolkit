@@ -27,6 +27,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 from zipfile import ZipFile
 
+LANGUAGES = ("ru_RU", "en_US", "zh_CN")
+THEMES = ("light", "dark")
 ROOT = Path(__file__).resolve().parents[3]
 DESKTOP = Path(__file__).resolve().parent
 PACKAGE = "anki_toolkit_local"
@@ -735,13 +737,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--locale",
-        choices=("ru_RU", "en_US", "zh_CN"),
+        choices=LANGUAGES,
         default="ru_RU",
         help="язык интерфейса для частотной приёмки",
     )
     parser.add_argument(
         "--theme",
-        choices=("light", "dark"),
+        choices=THEMES,
         default="dark",
         help="тема Anki для частотной приёмки",
     )
