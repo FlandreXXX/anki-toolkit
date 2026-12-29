@@ -479,6 +479,14 @@ class CardAudio:
         self.release()
         return True
 
+    def quit(self) -> None:
+        self._shutdown_pending = True
+        self.close()
+        self.player.playing = None
+        self.player.started = False
+        self._stop_requested = False
+        self.release()
+
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
         self.idle.stop()
         old = self.shows.get(host)
@@ -883,7 +891,7 @@ def register(gui: Any, packages: Path) -> CardAudio | None:
     gui.webview_did_receive_js_message.append(audio.message)
     gui.reviewer_will_end.append(lambda: audio.leave(audio.reviewer))
     gui.profile_will_close.append(audio.close)
-    qt.QApplication.instance().aboutToQuit.connect(audio.shutdown)
+    qt.QApplication.instance().aboutToQuit.connect(audio.quit)
     for name in ("aqt.reviewer", "aqt.browser.previewer"):
         module: Any = import_module(name)
         module.replay_audio = partial(audio.replay, module.replay_audio)

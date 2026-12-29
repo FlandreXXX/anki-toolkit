@@ -472,6 +472,9 @@ def test_registration_and_shutdown(tmp_path, monkeypatch):
     assert controller
     assert controller.session.packages == tmp_path / "user_files/audio"
     modules["aqt.sound"].av_player.players.append.assert_called_once_with(controller.player)
+    modules["aqt.qt"].QApplication.instance().aboutToQuit.connect.assert_called_once_with(
+        controller.quit
+    )
     gui.reviewer_will_end.append.call_args.args[0]()
     gui.profile_will_close.append.call_args.args[0]()
     controller.session.worker.shutdown()
@@ -746,6 +749,22 @@ def test_shutdown_waits_for_started_native_playback(host, tmp_path):
     assert player.player.playing is None
     assert not closed.is_set()
     assert player.shutdown() is True
+    assert closed.wait(2)
+
+
+def test_quit_closes_session_during_started_native_playback(host, tmp_path):
+    player, _, _ = host
+    _, show, _ = render(host, tmp_path)
+    button = show.buttons[0]
+    path = tmp_path / "playing.wav"
+    button.recording = _recording(path)
+    player.player.play(button, Mock())
+    player.started(None, SimpleNamespace(filename=str(path)))
+    closed = Event()
+    player.session.close = lambda *, timeout=None: closed.set()
+    player.quit()
+    player.player.av.stop_and_clear_queue.assert_called_once()
+    assert player.player.playing is None
     assert closed.wait(2)
 
 
