@@ -22,7 +22,7 @@ The public grammar, statuses and JSON are in [pitch-accent.md](../../docs/pitch-
 
 Exact-pair accent selection is a separate step: ordered source facts become interpreted variants, and `select_variant` selects the first valid contour. No fallback that invents a pronunciation or zero accent is implied by missing data. Preserve diagnostics if the best-ranked reading has no accent; do not silently select a different reading merely because it has an accent. Personal entries can cover a valid missing pair or override a pair without independent pronunciation evidence; distinguish technical coverage from linguistic truth.
 
-[speech.py](../../src/anki_toolkit/audio/speech.py) keeps that distinction at the audio boundary: `not_found` or `reading_mismatch` may still let the engine choose the missing accent, while `invalid_accent` is a diagnosed `accent` error unless the user explicitly selects `--accent` or `--engine-accent`. A valid personal contour for the exact spelling-reading pair is selected before external sources, and switching off the visual pitch accent does not disable personal entries for audio.
+[speech.py](../../src/anki_toolkit/audio/speech.py) keeps that distinction at the audio boundary: `not_found` or `reading_mismatch` may still let the engine choose the missing accent, while `invalid_accent` is a diagnosed `accent` error unless the user explicitly selects `--accent`, `--variant` or `--engine-accent`. With `--variant`, an unusable selected variant raises a `contour` error. A valid personal contour for the exact spelling-reading pair is selected before external sources, and switching off the visual pitch accent does not disable personal entries for audio.
 
 ## Tone contour contract
 

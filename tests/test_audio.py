@@ -440,7 +440,12 @@ def test_install_and_recovery(config, monkeypatch):
         def kill(self):
             pass
 
-    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *a, **kw: Probe())
+    def popen(*_args, **kwargs):
+        kwargs["stdout"].write(b"--cpu_num_threads")
+        kwargs["stdout"].flush()
+        return Probe()
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
     runtime.root().mkdir(parents=True)
     stale = runtime.root() / "staging-old"
     stale.mkdir()
@@ -1103,7 +1108,12 @@ def test_saved_previous_installation_is_owned_checked_and_rollback_safe(monkeypa
         def kill(self):
             pass
 
-    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *a, **kw: Probe())
+    def popen(*_args, **kwargs):
+        kwargs["stdout"].write(b"--cpu_num_threads")
+        kwargs["stdout"].flush()
+        return Probe()
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
     explicit = runtime.root() / old.name / ".." / old.name / runtime.RUN
     info = runtime.inspect(explicit, probe=True)
     assert info == {"executable": str(explicit), "version": "1.3.1", "installation": "managed"}

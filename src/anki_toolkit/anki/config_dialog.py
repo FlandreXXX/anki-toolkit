@@ -46,6 +46,7 @@ _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
+_INSTALL_STOP_TIMEOUT = 8.0
 _PLAN_JOBS = {"scan", "fill", "reviewPage"}
 _BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
@@ -133,7 +134,7 @@ def _guard_install(
             if current_thread() is main_thread():
                 stopped = stop_audio()
             else:
-                _aqt.mw.taskman.run_on_main(stop_audio)
+                stopped = _stop_audio_on_main(stop_audio)
         if stopped is False:
             hook.append(before_install)
             raise TimeoutError(
@@ -148,6 +149,27 @@ def _guard_install(
             raise TimeoutError("Anki Toolkit остановлен. Повторите установку и перезапустите Anki.")
 
     hook.append(before_install)
+
+
+def _stop_audio_on_main(stop_audio: Callable[[], bool | None]) -> bool | None:
+    done: Future[bool | None] = Future()
+
+    def run() -> None:
+        try:
+            result = stop_audio()
+        except Exception as exc:
+            done.set_exception(exc)
+        except BaseException as exc:
+            done.set_exception(exc)
+            raise
+        else:
+            done.set_result(result)
+
+    _aqt.mw.taskman.run_on_main(run)
+    wait([done], timeout=_INSTALL_STOP_TIMEOUT)
+    if not done.done():
+        return False
+    return done.result()
 
 
 def _answer(pending: Future[bool], operation: Operation) -> bool:

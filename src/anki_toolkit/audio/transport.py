@@ -12,9 +12,11 @@ import string
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from pathlib import Path
+from queue import SimpleQueue
 from threading import Event
 from typing import Any, cast
 from urllib.error import HTTPError
@@ -45,6 +47,8 @@ ERROR_BODY_LIMIT = 4096
 LOOPBACK_HOST = "127.0.0.1"
 HTTP_SCHEME = "http"
 CONNECT_PROBE_TIMEOUT = 0.5
+LOCALHOST_TIMEOUT = 5.0
+DNS_WORKERS = 4
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
 API_INCOMPLETE = "Ответ API получен не полностью: размер не совпадает с Content-Length"
@@ -53,6 +57,10 @@ TRUNCATED_MESSAGE = "Файл загружен не полностью"
 CANCELLED_MESSAGE = "Операция отменена"
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
 _ASCII_DIGITS_RE = re.compile(r"\d+", re.ASCII)
+_DNS_SLOTS = threading.BoundedSemaphore(DNS_WORKERS)
+_DNS_QUEUE: SimpleQueue[tuple[Future[Any], str, int]] = SimpleQueue()
+_DNS_LOCK = threading.Lock()
+_DNS_STARTED = False
 _CONNECT_PENDING = frozenset(
     {
         errno.EINPROGRESS,
@@ -95,10 +103,12 @@ class Progress:
 Notify = Callable[[Progress], None]
 
 
-def _connect_probe(family: int, socktype: int, proto: int, sockaddr: Any) -> bool:
+def _connect_probe(
+    family: int, socktype: int, proto: int, sockaddr: Any, timeout: float = CONNECT_PROBE_TIMEOUT
+) -> bool:
     try:
         with socket.socket(family, socktype, proto) as sock:
-            sock.settimeout(CONNECT_PROBE_TIMEOUT)
+            sock.settimeout(timeout)
             sock.connect(sockaddr)
     except OSError:
         return False
@@ -121,25 +131,40 @@ def _fallback_peer(addresses: list[tuple[int, int, int, str, Any]], port: int) -
     return (addresses[0][3], port) if addresses else (LOOPBACK_HOST, port)
 
 
-def _localhost_peer(port: int) -> tuple[str, int]:
+def _localhost_peer(
+    port: int, cancel: Event | None = None, deadline: float | None = None
+) -> tuple[str, int]:
     """Фактический адрес, к которому подключится localhost в порядке getaddrinfo."""
+    limit = time.monotonic() + LOCALHOST_TIMEOUT if deadline is None else deadline
+    state = _DeadlineState(limit, cancel)
     try:
-        infos = socket.getaddrinfo("localhost", port, 0, socket.SOCK_STREAM)
-    except OSError:
-        return LOOPBACK_HOST, port
-    addresses: list[tuple[int, int, int, str, Any]] = []
-    for family, socktype, proto, _, sockaddr in infos:
-        if family not in (socket.AF_INET, socket.AF_INET6) or not sockaddr:
-            continue
-        ip = _normalize_peer_ip(family, str(sockaddr[0]))
-        addresses.append((family, socktype, proto, ip, sockaddr))
-    for family, socktype, proto, ip, sockaddr in addresses:
-        if _connect_probe(family, socktype, proto, sockaddr):
-            return ip, port
-    return _fallback_peer(addresses, port)
+        try:
+            infos = _resolve_addresses("localhost", port, state)
+        except _Deadline:
+            raise
+        except OSError:
+            return LOOPBACK_HOST, port
+        addresses: list[tuple[int, int, int, str, Any]] = []
+        for family, socktype, proto, _, sockaddr in infos:
+            if family not in (socket.AF_INET, socket.AF_INET6) or not sockaddr:
+                continue
+            ip = _normalize_peer_ip(family, str(sockaddr[0]))
+            addresses.append((family, socktype, proto, ip, sockaddr))
+        for family, socktype, proto, ip, sockaddr in addresses:
+            remaining = state.remaining()
+            if _connect_probe(
+                family, socktype, proto, sockaddr, min(CONNECT_PROBE_TIMEOUT, remaining)
+            ):
+                return ip, port
+        state.remaining()
+        return _fallback_peer(addresses, port)
+    except _Deadline as exc:
+        raise AudioError("unavailable", UNREACHABLE) from exc
 
 
-def endpoint_peer(endpoint: str) -> tuple[str, int] | None:
+def endpoint_peer(
+    endpoint: str, *, cancel: Event | None = None, deadline: float | None = None
+) -> tuple[str, int] | None:
     """Адрес и порт локального HTTP API; None для внешних и HTTPS-адресов."""
     try:
         parsed = urlsplit(endpoint)
@@ -150,7 +175,7 @@ def endpoint_peer(endpoint: str) -> tuple[str, int] | None:
     except ValueError:
         return None
     if host.lower() == "localhost":
-        return _localhost_peer(port)
+        return _localhost_peer(port, cancel=cancel, deadline=deadline)
     try:
         address = canonical_ip_address(host)
     except ValueError:
@@ -169,9 +194,11 @@ def pinned_endpoint(endpoint: str, peer: tuple[str, int] | None) -> str:
     return f"{HTTP_SCHEME}://{host}:{port}"
 
 
-def canonical_endpoint(endpoint: str) -> str:
+def canonical_endpoint(
+    endpoint: str, *, cancel: Event | None = None, deadline: float | None = None
+) -> str:
     """Устойчивая идентичность локального экземпляра для кэша и сетевых запросов."""
-    return pinned_endpoint(endpoint, endpoint_peer(endpoint))
+    return pinned_endpoint(endpoint, endpoint_peer(endpoint, cancel=cancel, deadline=deadline))
 
 
 class _Deadline(TimeoutError):
@@ -196,6 +223,48 @@ class _DeadlineState:
         if left <= 0:
             raise _Deadline("Истёк срок операции")
         return left
+
+
+def _dns_worker() -> None:
+    while True:
+        future, host, port = _DNS_QUEUE.get()
+        try:
+            result = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except Exception as exc:
+            future.set_result((None, exc))
+        else:
+            future.set_result((result, None))
+        finally:
+            _DNS_SLOTS.release()
+
+
+def _start_dns_workers() -> None:
+    global _DNS_STARTED
+    with _DNS_LOCK:
+        if _DNS_STARTED:
+            return
+        for index in range(DNS_WORKERS):
+            threading.Thread(
+                target=_dns_worker, daemon=True, name=f"anki-toolkit-dns-{index}"
+            ).start()
+        _DNS_STARTED = True
+
+
+def _resolve_addresses(host: str, port: int, state: _DeadlineState) -> Any:
+    _start_dns_workers()
+    while not _DNS_SLOTS.acquire(timeout=min(SOCKET_POLL_INTERVAL, state.remaining())):
+        state.remaining()
+    future: Future[Any] = Future()
+    _DNS_QUEUE.put((future, host, port))
+    while True:
+        remaining = state.remaining()
+        try:
+            addresses, error = future.result(timeout=min(SOCKET_POLL_INTERVAL, remaining))
+        except TimeoutError:
+            continue
+        if error is not None:
+            raise error
+        return addresses
 
 
 class _TimedMixin:
@@ -293,24 +362,12 @@ def _connect_one(
 
 
 def _connect_socket(host: str, port: int, state: _DeadlineState) -> _TimedSocket:
-    resolved: dict[str, Any] = {}
-
-    def resolve() -> None:
-        try:
-            resolved["value"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-        except OSError as exc:
-            resolved["error"] = exc
-
     # Системное разрешение имени не прерывается, поэтому ждём его с тем же
     # сроком и сигналом отмены, что и остальную сетевую операцию.
-    thread = threading.Thread(target=resolve, daemon=True)
-    thread.start()
-    while thread.is_alive():
-        state.remaining()
-        thread.join(min(SOCKET_POLL_INTERVAL, state.remaining()))
-    if error := resolved.get("error"):
+    try:
+        addresses = _resolve_addresses(host, port, state)
+    except OSError as error:
         raise AudioError("unavailable", UNREACHABLE) from error
-    addresses = resolved["value"]
     last_error: OSError | None = None
     for family, socktype, proto, _, address in addresses:
         state.remaining()

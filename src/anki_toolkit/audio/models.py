@@ -238,7 +238,7 @@ def model(data: dict[str, Any], uid: str) -> Model:
 
 
 def installed(endpoint: str, *, cancel: Event | None = None) -> dict[str, Model]:
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
     data = request(
         endpoint + "/aivm_models",
         timeout=MODEL_INFO_TIMEOUT,

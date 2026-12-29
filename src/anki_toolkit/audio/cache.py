@@ -313,7 +313,7 @@ def observe_engine(
     cancel: Event | None = None,
 ) -> None:
     alias = configured if configured is not None else endpoint
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
     try:
         with transaction(timeout, cancel=cancel) as db:
             _apply_engine(db, endpoint, version, alias)
@@ -405,7 +405,7 @@ def observe_models(
     complete: bool,
     cancel: Event | None = None,
 ) -> None:
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
     voices = _voices(catalog)
     marks = _model_marks(catalog)
 

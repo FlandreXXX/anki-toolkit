@@ -771,7 +771,10 @@ def _audio_fixture(
         reviewer.card.start_timer()
         reviewer._showQuestion()
         surface.wait("!!document.querySelector('#qa button.atk-audio[data-state=error]')")
-        expected = f"{label('audio.voice', host_locale())}. {label('audio.error', host_locale())}"
+        locale = host_locale()
+        expected = label("audio.errorTitle", locale).format(
+            reason=label("audio.voice", locale), text=label("audio.error", locale)
+        )
         assert surface.evaluate(
             f"""Array.from(document.querySelectorAll('#qa button.atk-audio')).every(b => {{
                 const box = b.getBoundingClientRect();

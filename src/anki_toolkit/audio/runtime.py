@@ -12,9 +12,10 @@ import sys
 import tempfile
 import time
 from pathlib import Path, PureWindowsPath
-from threading import Event, Thread
+from threading import Event
 from uuid import uuid4
 
+from .processes import kill_tree
 from .transport import CANCELLED_MESSAGE, CHUNK, AudioError, Notify, Progress, download, request
 
 ENGINE_ID = "1b4a5014-d9fd-11ee-b97d-83c170a68ed3"
@@ -187,46 +188,35 @@ def _verify_fingerprint(resolved: Path, cancel: Event | None = None) -> None:
 
 
 def _probe(resolved: Path, cancel: Event | None) -> tuple[bytes, int]:
-    process = subprocess.Popen(
-        ["run", "--help"],
-        executable=resolved / RUN,
-        cwd=resolved,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        creationflags=FLAGS,
-    )
     deadline = time.monotonic() + ENGINE_HELP_TIMEOUT
-    output: list[bytes] = []
-
-    def drain() -> None:
-        if process.stdout is not None:
-            output.append(process.stdout.read())
-
-    reader = Thread(target=drain, daemon=True)
-    reader.start()
-    try:
-        while process.poll() is None:
-            if cancel is not None and cancel.is_set():
-                raise AudioError("closed", CANCELLED_MESSAGE)
-            if time.monotonic() >= deadline:
-                raise AudioError("runtime", "Ошибка доступа к ресурсу (TimeoutExpired)")
-            wait = 0.05
-            if cancel is not None:
-                cancel.wait(wait)
-            else:
-                time.sleep(wait)
-        reader.join(timeout=max(0.0, deadline - time.monotonic()))
-        if reader.is_alive():
-            raise AudioError("runtime", "Ошибка доступа к ресурсу (TimeoutExpired)")
-        return b"".join(output), process.returncode
-    finally:
-        if process.poll() is None:
-            process.kill()
-        process.wait()
-        reader.join(timeout=0.5)
-        if process.stdout is not None:
-            process.stdout.close()
+    # Файл не требует потока чтения и не блокирует очистку, если потомок
+    # унаследовал stdout и остался жив после завершения процесса.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            ["run", "--help"],
+            executable=resolved / RUN,
+            cwd=resolved,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=FLAGS,
+        )
+        try:
+            while process.poll() is None:
+                if cancel is not None and cancel.is_set():
+                    raise AudioError("closed", CANCELLED_MESSAGE)
+                if time.monotonic() >= deadline:
+                    raise AudioError("runtime", "Ошибка доступа к ресурсу (TimeoutExpired)")
+                wait = min(0.05, max(0.0, deadline - time.monotonic()))
+                if cancel is not None:
+                    cancel.wait(wait)
+                else:
+                    time.sleep(wait)
+        finally:
+            if process.poll() is None:
+                kill_tree(process)
+        output.seek(0)
+        return output.read(), process.returncode
 
 
 def inspect(

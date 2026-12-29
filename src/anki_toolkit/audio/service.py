@@ -1042,7 +1042,7 @@ def probe(
     overall = deadline if deadline is not None else time.monotonic() + timeout
     attempt = min(overall, time.monotonic() + timeout)
     configured = configured or endpoint
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel, deadline=attempt)
 
     def remaining() -> float:
         _check_deadline(attempt, cancel)

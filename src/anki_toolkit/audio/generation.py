@@ -187,7 +187,7 @@ class _Job:
         voice = plan.voice
         identity: dict[str, Any] = {
             "request": self.key,
-            "endpoint": canonical_endpoint(plan.endpoint),
+            "endpoint": canonical_endpoint(plan.endpoint, cancel=self.cancel),
             "configured": config.audio.endpoint,
             "engine": plan.version,
             "model": voice["model"],

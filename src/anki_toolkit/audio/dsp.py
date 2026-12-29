@@ -10,6 +10,7 @@ import sys
 import tempfile
 import wave
 from array import array
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Thread
@@ -17,6 +18,7 @@ from typing import Any
 
 from anki_toolkit.core.speech import Profile
 
+from .processes import kill_tree
 from .transport import CANCELLED_MESSAGE, AudioError
 
 # WAV PCM16 120 с при 96 кГц и двух каналах занимает меньше 47 МиБ.
@@ -211,8 +213,9 @@ class Processor:
             try:
                 outcome["value"] = proc.communicate(data, timeout=FFMPEG_TIMEOUT)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
+                kill_tree(proc)
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    proc.communicate(timeout=1)
                 outcome["error"] = AudioError("tool", f"Ошибка запуска или тайм-аут {tool}")
             except OSError:
                 outcome["error"] = AudioError("tool", f"Ошибка запуска или тайм-аут {tool}")
@@ -221,7 +224,7 @@ class Processor:
         reader.start()
         while reader.is_alive():
             if cancel is not None and cancel.is_set():
-                proc.kill()
+                kill_tree(proc)
                 reader.join(2)
                 raise AudioError("closed", CANCELLED_MESSAGE)
             reader.join(0.05)

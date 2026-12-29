@@ -24,10 +24,11 @@ from typing import Any
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
+import psutil
 import pytest
 
 from anki_toolkit.anki import card_audio
-from anki_toolkit.audio import cache, runtime, service, speech, transport
+from anki_toolkit.audio import cache, dsp, runtime, service, speech, transport
 from anki_toolkit.audio import generation as generation_module
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
 from anki_toolkit.audio.generation import GenerationQueue, Operation, Request
@@ -1511,6 +1512,13 @@ def test_request_and_engine_wait_stop_on_cancel():
 
 def test_processor_run_cancels_subprocess(monkeypatch):
     cancel = Event()
+    real_popen = dsp.subprocess.Popen
+    processes = []
+
+    def record_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        processes.append(process)
+        return process
 
     def trigger():
         time.sleep(0.2)
@@ -1519,16 +1527,59 @@ def test_processor_run_cancels_subprocess(monkeypatch):
     timer = Thread(target=trigger)
     timer.start()
     monkeypatch.setattr("anki_toolkit.audio.dsp.shutil.which", lambda _: sys.executable)
+    monkeypatch.setattr(dsp.subprocess, "Popen", record_popen)
     started = time.monotonic()
-    with pytest.raises(AudioError) as captured:
-        Processor._run(
-            sys.executable,
-            ["-c", "import time; time.sleep(10)"],
-            cancel=cancel,
-        )
-    timer.join(5)
-    assert captured.value.kind == "closed"
-    assert time.monotonic() - started < 5
+    try:
+        with pytest.raises(AudioError) as captured:
+            Processor._run(
+                sys.executable,
+                ["-c", "import time; time.sleep(10)"],
+                cancel=cancel,
+            )
+        timer.join(5)
+        assert captured.value.kind == "closed"
+        assert time.monotonic() - started < 5
+        assert processes and processes[0].poll() is not None
+    finally:
+        cancel.set()
+        timer.join(5)
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(5)
+
+
+def test_processor_timeout_stops_inherited_output_children(monkeypatch, tmp_path):
+    pidfile = tmp_path / "child.pid"
+    script = _stdout_holding_child(pidfile)
+    real_popen = dsp.subprocess.Popen
+    processes = []
+
+    def record_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr("anki_toolkit.audio.dsp.shutil.which", lambda _: sys.executable)
+    monkeypatch.setattr(dsp.subprocess, "Popen", record_popen)
+    monkeypatch.setattr(dsp, "FFMPEG_TIMEOUT", 1)
+    child_pid: int | None = None
+    started = time.monotonic()
+    try:
+        with pytest.raises(AudioError) as captured:
+            Processor._run(
+                sys.executable,
+                ["-c", script],
+                cancel=Event(),
+            )
+        elapsed = time.monotonic() - started
+        assert captured.value.kind == "tool"
+        assert elapsed < 5
+        assert pidfile.exists()
+        child_pid = int(pidfile.read_text())
+        assert _wait_dead(child_pid)
+    finally:
+        _cleanup_test_processes(processes, pidfile)
 
 
 def test_closed_queue_failed_pin_cleanup_is_pruned(generation, monkeypatch):
@@ -1739,6 +1790,114 @@ def test_transport_cancel_interrupts_name_resolution(monkeypatch):
     assert errors[0].kind == "closed"
 
 
+def test_probe_cancel_interrupts_localhost_resolution(monkeypatch):
+    entered, release = Event(), Event()
+
+    def resolve(host, port, *_args, **_kwargs):
+        if host == "localhost":
+            entered.set()
+            assert release.wait(5)
+        return []
+
+    monkeypatch.setattr(transport.socket, "getaddrinfo", resolve)
+    cancel = Event()
+    errors = []
+
+    def call():
+        try:
+            service.probe("http://localhost:10101", 60, cancel=cancel)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=call)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        started = time.monotonic()
+        cancel.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+        worker.join(2)
+    assert len(errors) == 1
+    assert isinstance(errors[0], AudioError)
+    assert errors[0].kind == "closed"
+
+
+def test_probe_deadline_interrupts_localhost_resolution(monkeypatch):
+    entered, release = Event(), Event()
+
+    def resolve(host, port, *_args, **_kwargs):
+        if host == "localhost":
+            entered.set()
+            assert release.wait(5)
+        return []
+
+    monkeypatch.setattr(transport.socket, "getaddrinfo", resolve)
+    started = time.monotonic()
+    try:
+        with pytest.raises(AudioError) as captured:
+            service.probe("http://localhost:10101", 0.15)
+        assert captured.value.kind == "unavailable"
+        assert entered.is_set()
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+
+
+def test_dns_resolution_uses_bounded_workers(monkeypatch):
+    calls = []
+    entered = [Event() for _ in range(transport.DNS_WORKERS)]
+    release = Event()
+
+    def resolve(host, port, *_args, **_kwargs):
+        index = len(calls)
+        calls.append((host, port))
+        if index < len(entered):
+            entered[index].set()
+        assert release.wait(5)
+        return []
+
+    monkeypatch.setattr(transport.socket, "getaddrinfo", resolve)
+    try:
+        for slot in range(transport.DNS_WORKERS):
+            cancel = Event()
+            errors = []
+
+            def call(cancel=cancel, errors=errors):
+                try:
+                    transport.request("http://example.invalid:80/", timeout=5, cancel=cancel)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            worker = Thread(target=call, daemon=True)
+            worker.start()
+            assert entered[slot].wait(5)
+            cancel.set()
+            worker.join(5)
+            assert not worker.is_alive()
+            assert len(errors) == 1
+            assert isinstance(errors[0], AudioError)
+            assert errors[0].kind == "closed"
+
+        started = time.monotonic()
+        with pytest.raises(AudioError) as captured:
+            transport.request("http://example.invalid:80/", timeout=0.2)
+        assert captured.value.kind == "unavailable"
+        assert time.monotonic() - started < 1.5
+        assert len(calls) == transport.DNS_WORKERS
+        names = [
+            thread.name
+            for thread in threading.enumerate()
+            if thread.name.startswith("anki-toolkit-dns-")
+        ]
+        assert len(names) == transport.DNS_WORKERS
+    finally:
+        release.set()
+
+
 def test_engine_probe_cancellation_kills_owned_subprocess(tmp_path, monkeypatch):
     root = tmp_path / "audio"
     monkeypatch.setattr(runtime, "root", lambda: root)
@@ -1817,6 +1976,126 @@ def test_engine_probe_drains_large_help_output(tmp_path, monkeypatch):
     info = runtime.inspect(engine / runtime.RUN, probe=True)
     assert info["executable"] == str(engine / runtime.RUN)
     assert time.monotonic() - started < 4
+
+
+def _engine_with_stub(tmp_path):
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    (engine / runtime.RUN).write_text("stub", encoding="utf8")
+    (engine / "engine_manifest.json").write_text(
+        json.dumps({"uuid": runtime.ENGINE_ID, "version": "1.3.1"}), encoding="utf8"
+    )
+    return engine
+
+
+def _stdout_holding_child(pidfile):
+    return (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(30)\n"
+    )
+
+
+def _wait_dead(pid):
+    deadline = time.monotonic() + 2
+    while psutil.pid_exists(pid) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return not psutil.pid_exists(pid)
+
+
+def _cleanup_test_processes(processes, pidfile):
+    for process in processes:
+        if process.poll() is None:
+            process.kill()
+            process.wait(5)
+    if pidfile.exists():
+        pid = int(pidfile.read_text())
+        with suppress(psutil.Error):
+            psutil.Process(pid).kill()
+
+
+def test_engine_probe_timeout_with_inherited_stdout_child(tmp_path, monkeypatch):
+    engine = _engine_with_stub(tmp_path)
+    pidfile = tmp_path / "child.pid"
+    script = _stdout_holding_child(pidfile)
+    real_popen = subprocess.Popen
+    processes = []
+
+    def popen(_args, **kwargs):
+        process = real_popen(
+            [sys.executable, "-c", script],
+            stdout=kwargs.get("stdout"),
+            stderr=kwargs.get("stderr"),
+            stdin=kwargs.get("stdin"),
+            creationflags=kwargs.get("creationflags", 0),
+        )
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
+    monkeypatch.setattr(runtime, "ENGINE_HELP_TIMEOUT", 0.5)
+    started = time.monotonic()
+    try:
+        with pytest.raises(AudioError) as captured:
+            runtime.inspect(engine / runtime.RUN, probe=True)
+        assert captured.value.kind == "runtime"
+        assert time.monotonic() - started < 3
+        assert pidfile.exists()
+        assert _wait_dead(int(pidfile.read_text()))
+    finally:
+        _cleanup_test_processes(processes, pidfile)
+
+
+def test_engine_probe_cancel_with_inherited_stdout_child(tmp_path, monkeypatch):
+    engine = _engine_with_stub(tmp_path)
+    pidfile = tmp_path / "child.pid"
+    script = _stdout_holding_child(pidfile)
+    real_popen = subprocess.Popen
+    processes = []
+
+    def popen(_args, **kwargs):
+        process = real_popen(
+            [sys.executable, "-c", script],
+            stdout=kwargs.get("stdout"),
+            stderr=kwargs.get("stderr"),
+            stdin=kwargs.get("stdin"),
+            creationflags=kwargs.get("creationflags", 0),
+        )
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
+    monkeypatch.setattr(runtime, "ENGINE_HELP_TIMEOUT", 10)
+    cancel = Event()
+    errors = []
+
+    def call():
+        try:
+            runtime.inspect(engine / runtime.RUN, probe=True, cancel=cancel)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=call)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pidfile.exists()
+        started = time.monotonic()
+        cancel.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert time.monotonic() - started < 2
+        assert _wait_dead(int(pidfile.read_text()))
+    finally:
+        cancel.set()
+        worker.join(2)
+        _cleanup_test_processes(processes, pidfile)
+    assert len(errors) == 1
+    assert isinstance(errors[0], AudioError)
+    assert errors[0].kind == "closed"
 
 
 def test_queue_close_cancels_cold_engine_probe(tmp_path, monkeypatch):
