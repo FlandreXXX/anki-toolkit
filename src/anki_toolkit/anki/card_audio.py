@@ -164,6 +164,7 @@ class Session:
         self.packages = packages
         self.worker = ThreadPoolExecutor(1)
         self.queues: list[GenerationQueue] = []
+        self.retired: list[GenerationQueue] = []
         self.engines: set[str] = set()
         self.stack = ExitStack()
         self.cancel_event = Event()
@@ -207,7 +208,12 @@ class Session:
         self.engines.clear()
         return None
 
-    def close(self, *, timeout: float | None = _SESSION_CLOSE_TIMEOUT) -> None:
+    def close(
+        self,
+        *,
+        timeout: float | None = _SESSION_CLOSE_TIMEOUT,
+        keep_pins: bool = False,
+    ) -> None:
         queues = list(self.queues)
         self.cancel_event.set()
         errors: list[Exception] = []
@@ -221,10 +227,13 @@ class Session:
         for queue in queues:
             left = None if deadline is None else max(0.0, deadline - time.monotonic())
             try:
-                queue.close(cancel=True, timeout=left)
+                queue.close(cancel=True, timeout=left, keep_pins=keep_pins)
             except Exception as exc:
                 errors.append(exc)
                 remaining.append(queue)
+            else:
+                if keep_pins:
+                    self.retired.append(queue)
         self.queues = remaining
         if remaining:
             raise AudioError("busy", "Очередь ещё завершает работу") from errors[0]
@@ -445,13 +454,21 @@ class CardAudio:
         if self._closing or self._shutdown_pending or (not self.shows and not self.idle.isActive()):
             self.release()
 
-    def _close_session(self) -> bool:
+    def _close_session(
+        self, *, keep_pins: bool = False, timeout: float | None = _SESSION_CLOSE_TIMEOUT
+    ) -> bool:
         try:
-            self.session.close()
+            self.session.close(timeout=timeout, keep_pins=keep_pins)
             return True
         except Exception:
             _LOG.exception("Не удалось освободить ресурсы озвучивания.")
             return False
+
+    def _stop_worker(self) -> None:
+        if self._worker_closed:
+            return
+        self._worker_closed = True
+        self.session.worker.shutdown(wait=False)
 
     def _session_closed(self, future: Future) -> None:
         if future.cancelled() or future.exception() is not None:
@@ -459,16 +476,24 @@ class CardAudio:
         if not future.result():
             return
         if self._shutdown_pending:
-            self._worker_closed = True
-            self.session.worker.shutdown(wait=False)
+            self._stop_worker()
+
+    def _submit_close(
+        self, *, keep_pins: bool = False, timeout: float | None = _SESSION_CLOSE_TIMEOUT
+    ) -> Future:
+        future = self.session.worker.submit(
+            self._close_session, keep_pins=keep_pins, timeout=timeout
+        )
+        future.add_done_callback(self._session_closed)
+        self._close_future = future
+        return future
 
     def release(self) -> None:
         if self.player.playing or self._worker_closed:
             return
         if self._close_future is not None and not self._close_future.done():
             return
-        self._close_future = self.session.worker.submit(self._close_session)
-        self._close_future.add_done_callback(self._session_closed)
+        self._submit_close()
 
     def shutdown(self) -> bool:
         if self.player.playing and self.player.started:
@@ -482,10 +507,22 @@ class CardAudio:
     def quit(self) -> None:
         self._shutdown_pending = True
         self.close()
-        self.player.playing = None
-        self.player.started = False
-        self._stop_requested = False
-        self.release()
+        keep_pins = self.player.playing is not None
+        try:
+            future = self._close_future
+            if (future is None or future.done()) and not self._worker_closed:
+                future = self._submit_close(keep_pins=keep_pins, timeout=None)
+            if (
+                future is not None
+                and not self._worker_closed
+                and not future.result()
+                and self.session.queues
+            ):
+                self._submit_close(keep_pins=keep_pins, timeout=None).result()
+        except Exception:
+            _LOG.exception("Не удалось завершить закрытие озвучивания.")
+        finally:
+            self._stop_worker()
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
         self.idle.stop()

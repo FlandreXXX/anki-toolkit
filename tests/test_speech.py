@@ -1992,6 +1992,21 @@ def test_queue_close_pin_cleanup_uses_remaining_deadline(generation):
         assert check.execute("SELECT count(*) FROM pins").fetchone()[0] == 0
 
 
+def test_queue_close_can_keep_pins_and_claim_for_started_playback(generation):
+    config, _, processor = generation
+    queue = GenerationQueue(config, processor=processor)
+    queue.submit(Request("雨")).result(5)
+    try:
+        queue.close(keep_pins=True)
+        with cache.transaction() as db:
+            assert db.execute("SELECT count(*) FROM pins").fetchone()[0] > 0
+        assert queue._claim is not None
+    finally:
+        claim, queue._claim = queue._claim, None
+        if claim is not None:
+            cache.release(queue.owner, claim)
+
+
 class ObservedLock:
     def __init__(self):
         self._lock = threading.Lock()

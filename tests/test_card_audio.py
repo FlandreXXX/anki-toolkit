@@ -430,7 +430,7 @@ def test_shutdown_stops_playback_and_closes_worker(tmp_path):
     av = Mock()
     player = audio.CardAudio(tmp_path, av, Timer())
     closed = Event()
-    player.session.close = lambda *, timeout=None: closed.set()
+    player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
     player.player.playing = audio.Button(("雨", "word"), False, 0)
     player.shutdown()
     av.stop_and_clear_queue.assert_called_once()
@@ -460,6 +460,18 @@ def test_session_holds_lifetime_token_until_close(tmp_path, monkeypatch):
     finally:
         session.close()
         session.worker.shutdown()
+
+
+def test_session_close_keeps_retired_queue_claims(tmp_path):
+    session = audio.Session(tmp_path)
+    queue = Mock(config=default_config())
+    session.queues = [queue]
+    try:
+        session.close(keep_pins=True)
+        assert queue.close.call_args.kwargs["keep_pins"] is True
+        assert session.retired == [queue]
+    finally:
+        session.worker.shutdown(wait=False)
 
 
 def test_registration_and_shutdown(tmp_path, monkeypatch):
@@ -705,7 +717,7 @@ def test_native_playback_holds_protection_until_ended(host, tmp_path):
     player.started(None, SimpleNamespace(filename=str(path)))
     assert button.state == "playing"
     closed = Event()
-    player.session.close = lambda *, timeout=None: closed.set()
+    player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
     player.close()
     player.player.av.stop_and_clear_queue.assert_called_once()
     assert player.player.playing is button
@@ -722,7 +734,7 @@ def test_queued_unstarted_file_releases_after_queue_clear(host, tmp_path):
     player.player.playing = button
     player.player.started = False
     closed = Event()
-    player.session.close = lambda *, timeout=None: closed.set()
+    player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
     player.close()
     player.player.av.stop_and_clear_queue.assert_called_once()
     assert player.player.playing is None
@@ -738,7 +750,7 @@ def test_shutdown_waits_for_started_native_playback(host, tmp_path):
     player.player.play(button, Mock())
     player.started(None, SimpleNamespace(filename=str(path)))
     closed = Event()
-    player.session.close = lambda *, timeout=None: closed.set()
+    player.session.close = lambda *, keep_pins=False, timeout=None: closed.set()
     assert player.shutdown() is False
     assert player.player.playing is button
     assert not player._closing
@@ -760,12 +772,63 @@ def test_quit_closes_session_during_started_native_playback(host, tmp_path):
     button.recording = _recording(path)
     player.player.play(button, Mock())
     player.started(None, SimpleNamespace(filename=str(path)))
+    calls = []
     closed = Event()
-    player.session.close = lambda *, timeout=None: closed.set()
+
+    def close(*, keep_pins=False, timeout=None):
+        calls.append((keep_pins, timeout))
+        closed.set()
+
+    player.session.close = close
     player.quit()
     player.player.av.stop_and_clear_queue.assert_called_once()
-    assert player.player.playing is None
+    assert calls == [(True, None)]
+    assert player.player.playing is button
     assert closed.wait(2)
+    with pytest.raises(RuntimeError):
+        player.session.worker.submit(lambda: None)
+    player.ended(Mock())
+    assert player.player.playing is None
+
+
+def test_quit_stops_worker_when_close_fails(host, tmp_path):
+    player, _, _ = host
+    _, show, _ = render(host, tmp_path)
+    button = show.buttons[0]
+    path = tmp_path / "playing.wav"
+    button.recording = _recording(path)
+    player.player.play(button, Mock())
+    player.started(None, SimpleNamespace(filename=str(path)))
+    calls = []
+
+    def close(*, keep_pins=False, timeout=None):
+        calls.append((keep_pins, timeout))
+        raise RuntimeError("сбой закрытия")
+
+    player.session.close = close
+    player.quit()
+    assert calls == [(True, None)]
+    assert player.player.playing is button
+    with pytest.raises(RuntimeError):
+        player.session.worker.submit(lambda: None)
+
+
+def test_quit_without_started_playback_closes_normally(tmp_path):
+    av = Mock()
+    player = audio.CardAudio(tmp_path, av, Timer())
+    button = audio.Button(("雨", "word"), False, 0)
+    player.player.playing = button
+    calls = []
+
+    def close(*, keep_pins=False, timeout=None):
+        calls.append((keep_pins, timeout))
+
+    player.session.close = close
+    player.quit()
+    av.stop_and_clear_queue.assert_called_once()
+    assert len(calls) == 1
+    assert calls[0][0] is False
+    assert player.player.playing is None
 
 
 def test_partial_buttons_expire_only_missing(host, tmp_path):

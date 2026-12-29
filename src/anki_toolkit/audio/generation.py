@@ -448,8 +448,10 @@ class GenerationQueue(AbstractContextManager):
         with transaction as db:
             db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
 
-    def _finish_close(self, deadline: float | None) -> None:
+    def _finish_close(self, deadline: float | None, *, keep_pins: bool) -> None:
         self._worker.join(0 if deadline is None else max(0.0, deadline - perf_counter()))
+        if keep_pins:
+            return
         remaining = None if deadline is None else max(0.0, deadline - perf_counter())
         try:
             self._delete_pins(remaining)
@@ -457,7 +459,13 @@ class GenerationQueue(AbstractContextManager):
             if exc.kind != "cache":
                 raise
 
-    def close(self, *, cancel: bool = False, timeout: float | None = None) -> None:
+    def close(
+        self,
+        *,
+        cancel: bool = False,
+        timeout: float | None = None,
+        keep_pins: bool = False,
+    ) -> None:
         if cancel:
             self._cancel.set()
         self._cancel_pending()
@@ -465,11 +473,12 @@ class GenerationQueue(AbstractContextManager):
         self._reader.shutdown(wait=False, cancel_futures=True)
         self._wait_finished(deadline)
         try:
-            self._finish_close(deadline)
+            self._finish_close(deadline, keep_pins=keep_pins)
         finally:
-            claim, self._claim = self._claim, None
-            if claim is not None:
-                cache.release(self.owner, claim)
+            if not keep_pins:
+                claim, self._claim = self._claim, None
+                if claim is not None:
+                    cache.release(self.owner, claim)
 
     def __exit__(self, *args: object) -> None:
         self.close()
