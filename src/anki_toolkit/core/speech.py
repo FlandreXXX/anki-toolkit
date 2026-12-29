@@ -4,6 +4,23 @@ from dataclasses import asdict, dataclass
 from typing import Any
 from uuid import UUID
 
+# Предел текста одного запроса озвучивания: общий для разбора карточки,
+# валидации подготовки речи и сообщения об ошибке.
+AUDIO_TEXT_LIMIT = 300
+
+SYNTHESIS_FIELDS = (
+    "style_id",
+    "speed",
+    "tempo",
+    "expression",
+    "pitch",
+    "volume",
+    "before",
+    "after",
+    "source_rate",
+    "source_channels",
+)
+
 
 def _range(name: str, value: float, low: float, high: float) -> None:
     if type(value) not in (int, float) or not low <= value <= high:
@@ -111,6 +128,20 @@ class Profile:
             raise ValueError("Недопустимый битрейт MPEG-1 Layer III")
         if any(b.hz >= min(self.source_rate, self.rate) / 2 for b in self.eq):
             raise ValueError("Полоса EQ достигает частоты Найквиста")
+
+    def synthesis_settings(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in SYNTHESIS_FIELDS}
+
+    def processing_settings(self) -> dict[str, Any]:
+        settings = asdict(self)
+        for name in (*SYNTHESIS_FIELDS, "model"):
+            settings.pop(name)
+        if not self.normalize:
+            settings.pop("lufs")
+            settings.pop("peak_dbtp")
+        if self.format == "wav":
+            settings.pop("kbps")
+        return settings
 
     def updated(self, values: dict[str, Any]) -> "Profile":
         if not isinstance(values, dict):

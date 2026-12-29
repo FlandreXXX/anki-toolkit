@@ -10,10 +10,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PureWindowsPath
+from threading import Event
 from uuid import uuid4
 
-from .transport import AudioError, Notify, Progress, download, request
+from .processes import kill_tree
+from .transport import CANCELLED_MESSAGE, CHUNK, AudioError, Notify, Progress, download, request
 
 ENGINE_ID = "1b4a5014-d9fd-11ee-b97d-83c170a68ed3"
 REPO = "Aivis-Project/AivisSpeech-Engine"
@@ -109,10 +112,30 @@ def discover(explicit: str | None) -> Path | None:
     return None
 
 
-def fingerprint(folder: Path) -> str:
+def _check_cancel(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
+
+
+def _file_digest(path: Path, cancel: Event | None) -> bytes:
+    file_hash = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(CHUNK):
+            _check_cancel(cancel)
+            file_hash.update(chunk)
+    _check_cancel(cancel)
+    return file_hash.digest()
+
+
+def fingerprint(folder: Path, cancel: Event | None = None) -> str:
     digest = hashlib.sha256()
     base = folder.resolve()
-    for path in sorted(folder.rglob("*")):
+    entries = []
+    for path in folder.rglob("*"):
+        _check_cancel(cancel)
+        entries.append(path)
+    for path in sorted(entries):
+        _check_cancel(cancel)
         if path.is_junction():
             raise AudioError("integrity", "Ссылка за пределы установки")
         target = path.resolve(strict=True)
@@ -128,8 +151,7 @@ def fingerprint(folder: Path) -> str:
             )
         elif path.is_file():
             digest.update(relative.encode() + b"\0")
-            with path.open("rb") as stream:
-                digest.update(hashlib.file_digest(stream, "sha256").digest())
+            digest.update(_file_digest(path, cancel))
     return digest.hexdigest()
 
 
@@ -153,7 +175,7 @@ def _is_managed(resolved: Path) -> bool:
     )
 
 
-def _verify_fingerprint(resolved: Path) -> None:
+def _verify_fingerprint(resolved: Path, cancel: Event | None = None) -> None:
     try:
         expected = resolved.with_suffix(CHECKSUM_SUFFIX).read_text("ascii")
     except (OSError, UnicodeError) as exc:
@@ -161,11 +183,45 @@ def _verify_fingerprint(resolved: Path) -> None:
             "integrity",
             "Файлы движка изменены или отпечаток отсутствует. Повторите audio install",
         ) from exc
-    if fingerprint(resolved) != expected:
+    if fingerprint(resolved, cancel) != expected:
         raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
 
 
-def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
+def _probe(resolved: Path, cancel: Event | None) -> tuple[bytes, int]:
+    deadline = time.monotonic() + ENGINE_HELP_TIMEOUT
+    # Файл не требует потока чтения и не блокирует очистку, если потомок
+    # унаследовал stdout и остался жив после завершения процесса.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            ["run", "--help"],
+            executable=resolved / RUN,
+            cwd=resolved,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=FLAGS,
+        )
+        try:
+            while process.poll() is None:
+                if cancel is not None and cancel.is_set():
+                    raise AudioError("closed", CANCELLED_MESSAGE)
+                if time.monotonic() >= deadline:
+                    raise AudioError("runtime", "Ошибка доступа к ресурсу (TimeoutExpired)")
+                wait = min(0.05, max(0.0, deadline - time.monotonic()))
+                if cancel is not None:
+                    cancel.wait(wait)
+                else:
+                    time.sleep(wait)
+        finally:
+            if process.poll() is None:
+                kill_tree(process)
+        output.seek(0)
+        return output.read(), process.returncode
+
+
+def inspect(
+    path: Path | None, *, probe: bool = False, cancel: Event | None = None
+) -> dict[str, str]:
     if path is None or not path.is_file() or path.name != RUN or path.is_symlink():
         raise AudioError("missing", f"Укажите {RUN} или выполните audio install")
     resolved = path.parent.resolve()
@@ -173,17 +229,13 @@ def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
     managed = _is_managed(resolved)
     if probe:
         if managed:
-            _verify_fingerprint(resolved)
-        result = subprocess.run(
-            ["run", "--help"],
-            executable=resolved / RUN,
-            cwd=resolved,
-            capture_output=True,
-            timeout=ENGINE_HELP_TIMEOUT,
-            creationflags=FLAGS,
-            stdin=subprocess.DEVNULL,
-        )
-        if result.returncode or b"--cpu_num_threads" not in result.stdout:
+            _verify_fingerprint(resolved, cancel)
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        output, code = _probe(resolved, cancel)
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        if code or b"--cpu_num_threads" not in output:
             raise AudioError("dependency", "Проверьте системные библиотеки и архитектуру движка")
     return {
         "executable": str(path),

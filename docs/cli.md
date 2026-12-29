@@ -8,7 +8,7 @@
 
 ## Движок, голосовые модели и озвучивание
 
-Команды `anki-toolkit audio` управляют AivisSpeech Engine и моделями AIVMX. Для [озвучивания](audio.md#синтез-и-обработка) доступны `analyze`, `prepare`, `synthesize`, `generate`, `process` и `measure`. Начните с `anki-toolkit audio discover` или `anki-toolkit audio status --json`. [Установка, запуск, подключение и все операции с голосами](audio.md).
+Команды `anki-toolkit audio` управляют AivisSpeech Engine и моделями AIVMX. Для [озвучивания](audio.md#синтез-и-обработка) доступны `analyze`, `prepare`, `synthesize`, `generate`, `process` и `measure`. Для [очереди и постоянного кэша](audio.md#кэш-и-очередь) доступны `get` и `cache`. Начните с `anki-toolkit audio discover` или `anki-toolkit audio status --json`. [Установка, запуск, подключение и все операции с голосами](audio.md).
 
 ## Оценка частотности
 

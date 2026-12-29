@@ -423,11 +423,29 @@ def test_install_and_recovery(config, monkeypatch):
         return folder
 
     monkeypatch.setattr(runtime, "unpack", extract)
-    monkeypatch.setattr(
-        runtime.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"--cpu_num_threads"),
-    )
+
+    class Probe:
+        pid = 123
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = io.BytesIO(b"--cpu_num_threads")
+
+        def poll(self):
+            return 0
+
+        def wait(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    def popen(*_args, **kwargs):
+        kwargs["stdout"].write(b"--cpu_num_threads")
+        kwargs["stdout"].flush()
+        return Probe()
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
     runtime.root().mkdir(parents=True)
     stale = runtime.root() / "staging-old"
     stale.mkdir()
@@ -1073,11 +1091,29 @@ def test_saved_previous_installation_is_owned_checked_and_rollback_safe(monkeypa
     new = _managed_runtime("runtime-" + "4" * 32, checksum="real")
     runtime.save(runtime.root() / "current", new.name)
     runtime.save(runtime.root() / "previous", old.name)
-    monkeypatch.setattr(
-        runtime.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"--cpu_num_threads"),
-    )
+
+    class Probe:
+        pid = 123
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = io.BytesIO(b"--cpu_num_threads")
+
+        def poll(self):
+            return 0
+
+        def wait(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    def popen(*_args, **kwargs):
+        kwargs["stdout"].write(b"--cpu_num_threads")
+        kwargs["stdout"].flush()
+        return Probe()
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
     explicit = runtime.root() / old.name / ".." / old.name / runtime.RUN
     info = runtime.inspect(explicit, probe=True)
     assert info == {"executable": str(explicit), "version": "1.3.1", "installation": "managed"}
@@ -1122,6 +1158,78 @@ def test_fingerprint_tracks_internal_directory_link():
     (folder / "link").unlink()
     (folder / "link").symlink_to("two", target_is_directory=True)
     assert runtime.fingerprint(folder) != first
+
+
+def test_running_stop_honors_deadline(monkeypatch, tmp_path):
+    state = tmp_path / "process.json"
+    state.write_text("{}", encoding="utf8")
+    process = Mock()
+    process.wait.side_effect = [psutil.TimeoutExpired(0.01), psutil.TimeoutExpired(0.01)]
+    run = service.Running(
+        123,
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+    monkeypatch.setattr(service.Running, "process", lambda _self: process)
+    monkeypatch.setattr(service, "state", lambda: state)
+    with pytest.raises(AudioError) as captured:
+        run.stop(0.01)
+    assert captured.value.kind == "busy"
+    process.terminate.assert_called_once()
+    process.kill.assert_called_once()
+    assert state.exists()
+
+
+def test_execute_timeout_bounds_control_lock(config):
+    runtime.root().mkdir(parents=True)
+    with closing(sqlite3.connect(runtime.root() / service.CONTROL_DB, timeout=0)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        with pytest.raises(AudioError) as captured:
+            execute(config, "stop", timeout=0.15)
+        assert captured.value.kind == "busy"
+        assert time.monotonic() - started < 1.0
+        db.rollback()
+
+
+def test_execute_timeout_cancels_pending_preflight(config, monkeypatch):
+    entry = SimpleNamespace(
+        operation_id="pending",
+        action="update",
+        baseline="old",
+        expected="new",
+        uuid=UID,
+        endpoint="http://127.0.0.1:10101",
+    )
+    entered = Event()
+
+    def slow_request(url, *, cancel=None, **_kwargs):
+        entered.set()
+        assert cancel is not None
+        cancel.wait(10)
+        assert cancel.is_set()
+        raise AudioError("closed", service.CANCELLED_MESSAGE)
+
+    monkeypatch.setattr(service, "_journal_read", lambda: [entry])
+    monkeypatch.setattr(service, "_entry_alive", lambda _entry: True)
+    monkeypatch.setattr(service, "request", slow_request)
+    started = time.monotonic()
+    with pytest.raises(AudioError) as captured:
+        execute(config, "stop", timeout=0.15)
+    assert entered.is_set()
+    assert captured.value.kind == "busy"
+    assert time.monotonic() - started < 1.0
+
+
+def test_deadline_event_wait_reports_deadline():
+    expired = service._DeadlineEvent(time.monotonic() + 0.01, None)
+    assert expired.wait(1)
+    assert expired.is_set()
+    assert not service._DeadlineEvent(time.monotonic() + 10, None).wait(0.01)
 
 
 def test_install_requires_confirmed_model_version(external, monkeypatch, tmp_path):
@@ -3012,10 +3120,10 @@ def test_external_mutation_reserves_loopback_port_against_start(tmp_path, monkey
     release = Event()
     original_probe = service.probe
 
-    def slow_probe(endpoint, timeout, *, deadline=None):
+    def slow_probe(endpoint, timeout, *, deadline=None, cancel=None):
         paused.set()
         assert release.wait(10)
-        return original_probe(endpoint, timeout, deadline=deadline)
+        return original_probe(endpoint, timeout, deadline=deadline, cancel=cancel)
 
     monkeypatch.setattr(service, "probe", slow_probe)
     result: dict[str, object] = {}
@@ -3775,3 +3883,31 @@ def test_wait_retries_after_hung_attempt_within_overall_timeout(monkeypatch, con
             service.probe(run.endpoint, 0.2, deadline=deadline)
         assert error.value.kind == "unavailable"
         assert time.monotonic() - before < 0.8
+
+
+def test_card_session_only_stops_its_own_launch(config, monkeypatch):
+    process = Mock()
+    run = Mock(token="owned")
+    run.process.return_value = process
+    current: list[Mock | None] = [None]
+    monkeypatch.setattr(service, "_owned_state", lambda: current[0])
+
+    def launch(*args):
+        current[0] = run
+        return {"state": "ready"}
+
+    monkeypatch.setattr(service, "start", launch)
+    monkeypatch.setattr(service, "_live", lambda *a: {"state": "ready"})
+    first = set()
+    other = set()
+    execute(config, "start", engines=first)
+    execute(config, "start", engines=other)
+    assert first == {"owned"}
+    assert not other
+    assert execute(config, "stop", engines=other)["state"] == "unowned"
+    run.stop.assert_not_called()
+    execute(config, "stop", engines=first)
+    run.stop.assert_called_once()
+    run.token = "restarted"
+    assert execute(config, "stop", engines=first)["state"] == "unowned"
+    run.stop.assert_called_once()

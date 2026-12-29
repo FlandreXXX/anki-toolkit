@@ -4,11 +4,12 @@ import json
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from typing import Any
 from urllib.parse import urlencode
 
 from anki_toolkit.core.config import Config
-from anki_toolkit.core.speech import Profile
+from anki_toolkit.core.speech import AUDIO_TEXT_LIMIT, Profile
 from anki_toolkit.dictionaries import DictionaryService, ErrorKind
 from anki_toolkit.modules.pitch_accent import (
     Analysis,
@@ -115,6 +116,34 @@ def _variant(item: Analysis, selected: int | None) -> tuple[int | str, Contour]:
     return position, contour
 
 
+def _reject_invalid_accent(
+    item: Analysis,
+    accent: int | None,
+    variant: int | None,
+    engine_accent: bool,
+) -> None:
+    if item.status == "invalid_accent" and accent is None and variant is None and not engine_accent:
+        raise AudioError(
+            "accent",
+            "Словарный акцент непригоден для озвучивания. Исправьте словарную запись "
+            "или явно выберите акцент движка",
+        )
+
+
+def _argument_contour(
+    item: Analysis,
+    count: int,
+    accent: int | None,
+    selected: int | None,
+) -> tuple[int | str, Contour]:
+    if accent is None:
+        return _variant(item, selected)
+    try:
+        return accent, interpret(accent, count)
+    except ValueError as exc:
+        raise AudioError("input", str(exc)) from exc
+
+
 def _word(
     result: Analysis | RequestAnalysis,
     term: str,
@@ -130,17 +159,12 @@ def _word(
     parts = _kana(item.morae)
     reading = "".join(parts)
     selected = item.selected if variant is None else variant
+    _reject_invalid_accent(item, accent, variant, engine_accent)
     if engine_accent or (accent is None and selected is None):
         return Pronunciation(reading, result, reading, limitation="Акцент определяет движок")
     if accent is not None:
-        position = accent
-        try:
-            contour = interpret(accent, len(parts))
-        except ValueError as exc:
-            raise AudioError("input", str(exc)) from exc
         selected = None
-    else:
-        position, contour = _variant(item, selected)
+    position, contour = _argument_contour(item, len(parts), accent, selected)
     pos = _position(contour, len(parts))
     parts[pos - 1] += "'"
     note = None
@@ -191,8 +215,11 @@ def analyze(
     variant: int | None = None,
     engine_accent: bool = False,
 ) -> Pronunciation:
-    if not text.strip() or len(text) > 300 or "\x00" in text:
-        raise AudioError("input", "Нужно 1–300 символов. Разделите длинный текст по смыслу")
+    if not text.strip() or len(text) > AUDIO_TEXT_LIMIT or "\x00" in text:
+        raise AudioError(
+            "input",
+            f"Нужно 1–{AUDIO_TEXT_LIMIT} символов. Разделите длинный текст по смыслу",
+        )
     choices = sum((accent is not None, variant is not None, engine_accent))
     if choices > 1 or (mode == "sentence" and choices):
         raise AudioError("input", "Выберите один способ задания акцента только для слова")
@@ -215,7 +242,7 @@ def analyze(
     return _word(result, parsed.term, accent, variant, engine_accent)
 
 
-def _voice(endpoint: str, p: Profile) -> dict[str, Any]:
+def _voice(endpoint: str, p: Profile, cancel: Event | None = None) -> dict[str, Any]:
     if p.style_id is None:
         raise AudioError("voice", "Укажите style_id из audio list")
     matches = [
@@ -227,7 +254,7 @@ def _voice(endpoint: str, p: Profile) -> dict[str, Any]:
             "speaker_name": speaker["name"],
             "style": style,
         }
-        for m in models.installed(endpoint).values()
+        for m in models.installed(endpoint, cancel=cancel).values()
         for speaker in m.speakers
         for style in speaker["styles"]
         if isinstance(style, dict) and style.get("id") == p.style_id and style.get("type") == "talk"
@@ -259,19 +286,31 @@ def _phrases(data: Any) -> list[dict[str, Any]]:
     return data
 
 
-def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> Prepared:
-    state = service.status(config.audio)
+def prepare(
+    config: Config,
+    pronunciation: Pronunciation,
+    profile: Profile,
+    *,
+    cancel: Event | None = None,
+) -> Prepared:
+    state = service.status(config.audio, cancel=cancel)
     if state["state"] != "ready" and state["state"] != "external":
         raise AudioError(
             "unavailable", "Запустите движок командой audio start или задайте --endpoint"
         )
     endpoint = state["endpoint"]
-    voice = _voice(endpoint, profile)
+    voice = _voice(endpoint, profile, cancel)
     timeout = config.audio.timeout
 
     def post(route: str, text: str, **extra: str) -> Any:
         params = urlencode({"speaker": profile.style_id, "text": text, **extra})
-        return request(f"{endpoint}/{route}?{params}", "POST", timeout=timeout, operation=route)
+        return request(
+            f"{endpoint}/{route}?{params}",
+            "POST",
+            timeout=timeout,
+            operation=route,
+            cancel=cancel,
+        )
 
     query = post("audio_query", pronunciation.text)
     if not isinstance(query, dict):
@@ -286,23 +325,24 @@ def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> P
     actual = "".join(m["text"] for phrase in phrases for m in phrase["moras"])
     if pronunciation.reading and _canonical(actual) != _canonical(pronunciation.reading):
         raise AudioError("reading", f"Движок вернул {actual}. Проверьте чтение и задайте --accent")
+    synthesis = profile.synthesis_settings()
     query.update(
         accent_phrases=phrases,
         kana=pronunciation.text,
-        speedScale=profile.speed,
-        tempoDynamicsScale=profile.tempo,
-        intonationScale=profile.expression,
-        pitchScale=profile.pitch,
-        volumeScale=profile.volume,
-        prePhonemeLength=profile.before,
-        postPhonemeLength=profile.after,
-        outputSamplingRate=profile.source_rate,
-        outputStereo=profile.source_channels == 2,
+        speedScale=synthesis["speed"],
+        tempoDynamicsScale=synthesis["tempo"],
+        intonationScale=synthesis["expression"],
+        pitchScale=synthesis["pitch"],
+        volumeScale=synthesis["volume"],
+        prePhonemeLength=synthesis["before"],
+        postPhonemeLength=synthesis["after"],
+        outputSamplingRate=synthesis["source_rate"],
+        outputStereo=synthesis["source_channels"] == 2,
     )
     return Prepared(endpoint, state["version"], voice, pronunciation, query, profile, timeout)
 
 
-def synthesize(plan: Prepared) -> bytes:
+def synthesize(plan: Prepared, *, cancel: Event | None = None) -> bytes:
     data = request(
         f"{plan.endpoint}/synthesis?speaker={plan.profile.style_id}",
         "POST",
@@ -311,6 +351,7 @@ def synthesize(plan: Prepared) -> bytes:
         binary=True,
         timeout=plan.timeout,
         operation="synthesis",
+        cancel=cancel,
     )
     if not isinstance(data, bytes):
         raise AudioError("wav", "Нет WAV в ответе движка")

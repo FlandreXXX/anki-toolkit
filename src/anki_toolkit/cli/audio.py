@@ -78,4 +78,4 @@ def run(args: argparse.Namespace, config: Config) -> int:
         )
         return 4
     print(json.dumps(result, ensure_ascii=args.json, indent=2))
-    return 0
+    return 4 if result.get("failed") else 0
