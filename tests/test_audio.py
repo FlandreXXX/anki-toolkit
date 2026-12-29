@@ -1174,6 +1174,47 @@ def test_running_stop_honors_deadline(monkeypatch, tmp_path):
     assert state.exists()
 
 
+def test_execute_timeout_bounds_control_lock(config):
+    runtime.root().mkdir(parents=True)
+    with closing(sqlite3.connect(runtime.root() / service.CONTROL_DB, timeout=0)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        with pytest.raises(AudioError) as captured:
+            execute(config, "stop", timeout=0.15)
+        assert captured.value.kind == "busy"
+        assert time.monotonic() - started < 1.0
+        db.rollback()
+
+
+def test_execute_timeout_cancels_pending_preflight(config, monkeypatch):
+    entry = SimpleNamespace(
+        operation_id="pending",
+        action="update",
+        baseline="old",
+        expected="new",
+        uuid=UID,
+        endpoint="http://127.0.0.1:10101",
+    )
+    entered = Event()
+
+    def slow_request(url, *, cancel=None, **_kwargs):
+        entered.set()
+        assert cancel is not None
+        cancel.wait(10)
+        assert cancel.is_set()
+        raise AudioError("closed", service.CANCELLED_MESSAGE)
+
+    monkeypatch.setattr(service, "_journal_read", lambda: [entry])
+    monkeypatch.setattr(service, "_entry_alive", lambda _entry: True)
+    monkeypatch.setattr(service, "request", slow_request)
+    started = time.monotonic()
+    with pytest.raises(AudioError) as captured:
+        execute(config, "stop", timeout=0.15)
+    assert entered.is_set()
+    assert captured.value.kind == "busy"
+    assert time.monotonic() - started < 1.0
+
+
 def test_install_requires_confirmed_model_version(external, monkeypatch, tmp_path):
     first = tmp_path / "voice.aivmx"
     first.write_bytes(aivmx())

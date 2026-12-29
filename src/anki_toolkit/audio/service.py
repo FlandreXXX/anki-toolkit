@@ -328,6 +328,25 @@ def _wait_retry(cancel: Event | None) -> None:
         time.sleep(0.05)
 
 
+class _DeadlineEvent(Event):
+    """Отмена по сроку вместе с внешней отменой."""
+
+    def __init__(self, deadline: float, cancel: Event | None) -> None:
+        super().__init__()
+        self.deadline = deadline
+        self.cancel = cancel
+
+    def is_set(self) -> bool:
+        return time.monotonic() >= self.deadline or (
+            self.cancel is not None and self.cancel.is_set()
+        )
+
+    def wait(self, timeout: float | None = None) -> bool:
+        limit = 0.05 if timeout is None else timeout
+        left = max(0.0, self.deadline - time.monotonic())
+        return super().wait(min(limit, left))
+
+
 def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
     text = str(exc).lower()
     return ("locked" in text or "busy" in text) and time.monotonic() < deadline
@@ -1813,7 +1832,7 @@ def _managed_action(
     notify: Notify,
     engines: set[str] | None,
     cancel: Event | None = None,
-    timeout: float | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     run = _owned_state()
     if action == "stop" and engines is not None and (not run or run.token not in engines):
@@ -1821,6 +1840,7 @@ def _managed_action(
     _ensure_no_pending(cancel)
     process = run.process() if run and run.pid else None
     if action in ("stop", "restart"):
+        timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
         return _stop_or_restart(config, action, notify, run, timeout)
     if action in ("install", "update-engine", "remove"):
         if process:
@@ -1924,6 +1944,8 @@ def execute(
     cancel: Event | None = None,
     timeout: float | None = None,
 ) -> dict[str, Any]:
+    deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+    effective_cancel = _DeadlineEvent(deadline, cancel) if deadline is not None else cancel
     try:
         folder = runtime.root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1939,19 +1961,27 @@ def execute(
         ):
             raise AudioError("operation", "Неизвестная операция")
         if action in ("status", "discover", "verify", "hub", "pending"):
-            return _execute_unlocked(config, action, value, cancel)
+            return _execute_unlocked(config, action, value, effective_cancel)
         if action == "recover":
             return _recover_pending()
         if config.endpoint and action in CONTROLS:
             raise AudioError("external", "Внешним экземпляром управляет владелец")
         if action in CONTROLS:
-            _preflight_pending(cancel)
+            _preflight_pending(effective_cancel)
         if action in VOICES:
             return _voices(config, action, value, notify)
-        if cancel is not None and cancel.is_set():
+        if effective_cancel is not None and effective_cancel.is_set():
             raise AudioError("closed", CANCELLED_MESSAGE)
-        with _lock(CONTROL_DB, cancel):
-            return _managed_action(config, action, notify, engines, cancel, timeout)
+        with _lock(CONTROL_DB, effective_cancel):
+            return _managed_action(config, action, notify, engines, effective_cancel, deadline)
+    except AudioError as exc:
+        if (
+            deadline is not None
+            and exc.kind == "closed"
+            and (cancel is None or not cancel.is_set())
+        ):
+            raise AudioError("busy", "Операция не уложилась в отведённый срок") from exc
+        raise
     except sqlite3.Error as exc:
         raise AudioError("busy", BUSY_MESSAGE) from exc
     except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:
