@@ -40,7 +40,7 @@ The following rules apply before Python semantic navigation, including read-only
 
 - For semantic navigation over Python (definitions, references, implementations, calls, symbol and type information, symbol overview) prefer Serena via its directly configured MCP server (`mcp__serena__*`). `rg`/`grep`/`glob` and targeted reading are for text, strings, configuration, non-Python files and a fallback when Serena is unavailable.
 - Call `mcp__serena__initial_instructions` if its instructions and session ID are not already in the conversation, `mcp__serena__activate_project` with the absolute repository path, and `mcp__serena__serena_repl` for semantic operations and symbol-level edits.
-- Serena is a REPL with the object `s`: request `s.info("<facade>")` before using an unfamiliar facade and `s.info("<facade>.<method>")` before a rare operation. Do not invent methods, arguments or results.
+- Serena is a REPL with the object `s`: request `s.info("<facade>")` before using an unfamiliar facade and `s.info("<facade>.<method>")` before using a rare method or processing its return value. Never assume method names, parameters or return types.
 - When Serena is unavailable, fails or its LSP is still indexing, use text search and state the limitation explicitly. An empty LSP response does not prove that symbols or errors are absent.
 
 ## Python: LSP and checks
