@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from typing import Any
 from uuid import UUID
 
@@ -236,13 +237,18 @@ def model(data: dict[str, Any], uid: str) -> Model:
         raise AudioError("model", "Несовместимые данные модели") from exc
 
 
-def installed(endpoint: str) -> dict[str, Model]:
+def installed(endpoint: str, *, cancel: Event | None = None) -> dict[str, Model]:
     endpoint = canonical_endpoint(endpoint)
-    data = request(endpoint + "/aivm_models", timeout=MODEL_INFO_TIMEOUT, operation="list")
+    data = request(
+        endpoint + "/aivm_models",
+        timeout=MODEL_INFO_TIMEOUT,
+        operation="list",
+        cancel=cancel,
+    )
     if not isinstance(data, dict):
         raise AudioError("incompatible", "Ожидался каталог AIVMX")
     catalog = {identifier(uid): model(item, uid) for uid, item in data.items()}
-    cache.observe_models(endpoint, catalog, complete=True)
+    cache.observe_models(endpoint, catalog, complete=True, cancel=cancel)
     return catalog
 
 

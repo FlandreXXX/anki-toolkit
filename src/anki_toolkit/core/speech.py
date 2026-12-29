@@ -4,6 +4,10 @@ from dataclasses import asdict, dataclass
 from typing import Any
 from uuid import UUID
 
+# Предел текста одного запроса озвучивания: общий для разбора карточки,
+# валидации подготовки речи и сообщения об ошибке.
+AUDIO_TEXT_LIMIT = 300
+
 SYNTHESIS_FIELDS = (
     "style_id",
     "speed",

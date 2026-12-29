@@ -4,14 +4,18 @@ import re
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
 from anki_toolkit.anki import card_audio as audio
 from anki_toolkit.anki import card_pitch as pitch
+from anki_toolkit.audio import speech
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.core.config import default_config
+from anki_toolkit.core.speech import AUDIO_TEXT_LIMIT
+from anki_toolkit.dictionaries import DictionaryService
 
 
 def marked(value, origin="audio"):
@@ -195,6 +199,11 @@ class Timer:
         self.pending.remove(event)
         event[1]()
 
+    def run_all(self, delay):
+        for event in [e for e in self.pending if e[0] == delay]:
+            self.pending.remove(event)
+            event[1]()
+
 
 @pytest.fixture
 def host(monkeypatch, tmp_path):
@@ -263,9 +272,11 @@ def test_native_playback_and_stale_results(host, tmp_path):
     callback = reviewer.web.evalWithCallback.call_args.args[1]
     callback(None)
     timer.run(50)
-    reviewer.web.evalWithCallback.call_args.args[1]([first.key])
+    reviewer.web.evalWithCallback.call_args.args[1](
+        {"present": [first.key, hidden.key], "visible": [first.key]}
+    )
     first.task.result(2)
-    timer.run(25)
+    timer.run(50)
     assert first.state == "generating"
     assert not hidden.active
     op.state = "success"
@@ -308,10 +319,12 @@ def test_manual_only_error_retry_and_replay(host, tmp_path):
     assert not tags
     first, second = show.buttons
     player.session.submit = Mock(side_effect=AudioError("dictionary", "ошибка"))
-    reviewer.web.evalWithCallback.call_args.args[1]([first.key, second.key])
+    reviewer.web.evalWithCallback.call_args.args[1](
+        {"present": [first.key, second.key], "visible": [first.key, second.key]}
+    )
     for button in show.buttons:
         assert button.task.exception(2)
-        timer.run(25)
+        timer.run(50)
         assert button.state == "error"
         assert "Dictionary" in button.title()
     av = player.player.av
@@ -326,7 +339,7 @@ def test_manual_only_error_retry_and_replay(host, tmp_path):
     player.replay(Mock(), card, False)
     av.play_tags.assert_called_with([second, "a"])
     player.leave(reviewer)
-    timer.run(25)
+    timer.run(50)
     original = Mock()
     player.replay(original, card, False)
     original.assert_called_once_with(card, False)
@@ -395,12 +408,18 @@ def test_slow_render_keeps_buttons_alive(host, tmp_path):
     _, show, _ = render(host, tmp_path)
     script = reviewer.web.evalWithCallback.call_args.args[0]
     assert all(button.key in script for button in show.buttons)
-    timer.run(2000)
-    assert all(button.active for button in show.buttons)
-    callback = reviewer.web.evalWithCallback.call_args.args[1]
+    request = reviewer.web.evalWithCallback.call_args
+    callback = request.args[1]
     player.session.submit = Mock()
-    callback([button.key for button in show.buttons])
+    first, second = show.buttons
+    callback({"present": [first.key], "visible": [first.key]})
+    assert show.visible == [first]
+    assert first.active and second.active
+    timer.run_all(50)
+    callback = reviewer.web.evalWithCallback.call_args.args[1]
+    callback({"present": [first.key, second.key], "visible": [first.key, second.key]})
     assert show.visible == show.buttons
+    assert all(button.active for button in show.buttons)
     for button in show.buttons:
         button.task.result(2)
     assert player.session.submit.call_count == 2
@@ -410,7 +429,7 @@ def test_shutdown_stops_playback_and_closes_worker(tmp_path):
     av = Mock()
     player = audio.CardAudio(tmp_path, av, Timer())
     closed = Event()
-    player.session.close = closed.set
+    player.session.close = lambda *, timeout=None: closed.set()
     player.player.playing = audio.Button(("雨", "word"), False, 0)
     player.shutdown()
     av.stop_and_clear_queue.assert_called_once()
@@ -434,7 +453,8 @@ def test_session_holds_lifetime_token_until_close(tmp_path, monkeypatch):
         session.submit(audio.Button(("雨", "word"), False, 0), queue.config)
         assert not life.stop(timeout=0)
         session.close()
-        assert queue.close.call_args.kwargs == {"cancel": True}
+        assert queue.close.call_args.kwargs["cancel"] is True
+        assert 0 < queue.close.call_args.kwargs["timeout"] <= 8
         assert life.stop(timeout=0)
     finally:
         session.close()
@@ -462,7 +482,11 @@ def test_session_ownership_and_cancellation(tmp_path, monkeypatch):
     queue = Mock(config=default_config())
     construct = Mock(return_value=queue)
     monkeypatch.setattr(generation, "GenerationQueue", construct)
-    stop = Mock()
+    stopped: list[tuple] = []
+
+    def stop(config, action, *, engines):
+        stopped.append((config, action, set(engines)))
+
     monkeypatch.setattr(service, "execute", stop)
     session = audio.Session(tmp_path)
     button = audio.Button(("まゆげ{眉毛}", "word"), False, 0)
@@ -486,4 +510,378 @@ def test_session_ownership_and_cancellation(tmp_path, monkeypatch):
         session.close()
         session.worker.shutdown()
     queue.close.assert_called_once()
-    stop.assert_called_once_with(queue.config.audio, "stop", engines=session.engines)
+    assert stopped == [(queue.config.audio, "stop", {"token"})]
+
+
+def _single_card():
+    card = Mock()
+    card.col.get_config_bool.return_value = False
+    card.autoplay.return_value = True
+    card.replay_question_audio_on_answer_side.return_value = True
+    card._atk_fields = {False: ("", marked("{雨}_audio")), True: ("", marked("{雨}_audio"))}
+    output = SimpleNamespace(question_av_tags=["q"], answer_av_tags=["a"])
+    card.render_output.return_value = output
+    card.question_av_tags.side_effect = lambda: output.question_av_tags
+    card.answer_av_tags.side_effect = lambda: output.answer_av_tags
+    return card
+
+
+def _recording(path, automatic: str | None = "") -> Any:
+    return SimpleNamespace(path=path, identity={"automatic": automatic})
+
+
+class PreviewHost:
+    def __init__(self, card):
+        self._card: Any = card
+        self._web = Mock()
+        self.finished = Mock()
+
+    def card(self):
+        return self._card
+
+
+def test_preview_lost_card_cancels_waiting_result(host, tmp_path):
+    player, _, timer = host
+    card = _single_card()
+    preview = PreviewHost(card)
+    tags = card.question_av_tags()
+    player.autoplay(tags, "question", preview)
+    show = player.shows[preview]
+    config = replace(
+        default_config(),
+        pitch_accent=replace(default_config().pitch_accent, enabled=False),
+    )
+    player.buttons(card, "previewQuestion", card._atk_fields[False][1], config, tmp_path)
+    timer.run(0)
+    button = show.buttons[0]
+    op = Mock(state="running")
+    op.result.return_value = _recording(tmp_path / "ready.wav")
+
+    def submit(target, _config):
+        target.operation = op
+
+    player.session.submit = Mock(side_effect=submit)
+    preview._web.evalWithCallback.call_args.args[1](
+        {"present": [button.key], "visible": [button.key]}
+    )
+    assert button.task.result(2) is None
+    preview._card = None
+    timer.run(50)
+    assert preview not in player.shows
+    assert not button.active
+    player.player.av.insert_file.assert_not_called()
+    player.player.av.play_tags.assert_not_called()
+
+
+def test_preview_loss_does_not_cancel_other_host(host, tmp_path):
+    player, _, timer = host
+    stale_card = _single_card()
+    live_card = _single_card()
+    stale = PreviewHost(stale_card)
+    live = PreviewHost(live_card)
+    for host_obj, card in ((stale, stale_card), (live, live_card)):
+        tags = card.question_av_tags()
+        player.autoplay(tags, "question", host_obj)
+        show = player.shows[host_obj]
+        config = replace(
+            default_config(),
+            pitch_accent=replace(default_config().pitch_accent, enabled=False),
+        )
+        player.buttons(card, "previewQuestion", card._atk_fields[False][1], config, tmp_path)
+        timer.run(0)
+        assert show.buttons[0].active
+    live_button = player.shows[live].buttons[0]
+    stale._card = None
+    assert player.current(stale, False) is None
+    assert stale not in player.shows
+    assert live in player.shows
+    assert live_button.active
+
+
+def test_preview_ready_file_is_not_played_after_card_loss(host, tmp_path):
+    player, _, _ = host
+    card = _single_card()
+    preview = PreviewHost(card)
+    player.autoplay(card.question_av_tags(), "question", preview)
+    show = player.shows[preview]
+    button = show.buttons[0]
+    button.confirmed = True
+    button.recording = _recording(tmp_path / "ready.wav")
+    done = Mock()
+    player.player.waiting = button
+    player.player.done = done
+    preview._card = None
+    player.player.advance()
+    done.assert_called_once()
+    assert not button.active
+    assert preview not in player.shows
+    player.player.av.insert_file.assert_not_called()
+
+
+def test_lost_discovery_callback_releases_placeholder_once(host, tmp_path):
+    player, reviewer, timer = host
+    tags, show, _ = render(host, tmp_path)
+    done = Mock()
+    player.player.play(tags[0], done)
+    player.session.submit = Mock()
+    timer.run(2000)
+    assert not any(button.active for button in show.buttons)
+    done.assert_called_once()
+    assert player.player.waiting is None
+    player.player.av.insert_file.assert_not_called()
+    stale = reviewer.web.evalWithCallback.call_args.args[1]
+    stale(
+        {
+            "present": [button.key for button in show.buttons],
+            "visible": [button.key for button in show.buttons],
+        }
+    )
+    assert player.session.submit.call_count == 0
+    done.assert_called_once()
+
+
+def test_lost_confirmation_callback_releases_placeholder_once(host, tmp_path):
+    player, reviewer, timer = host
+    card = _single_card()
+    card.question_av_tags.side_effect = lambda: ["q"]
+    reviewer.card = card
+    output = card.render_output.return_value
+    tags = output.question_av_tags
+    player.autoplay(tags, "question", reviewer)
+    show = player.shows[reviewer]
+    config = replace(
+        default_config(),
+        pitch_accent=replace(default_config().pitch_accent, enabled=False),
+    )
+    player.buttons(card, "reviewQuestion", card._atk_fields[False][1], config, tmp_path)
+    timer.run(0)
+    button = show.buttons[0]
+    op = Mock(state="running")
+    op.result.return_value = _recording(tmp_path / "ready.wav")
+
+    def submit(target, _config):
+        target.operation = op
+
+    player.session.submit = Mock(side_effect=submit)
+    reviewer.web.evalWithCallback.call_args.args[1](
+        {"present": [button.key], "visible": [button.key]}
+    )
+    done = Mock()
+    player.player.play(button, done)
+    assert button.task.result(2) is None
+    op.state = "success"
+    timer.run(50)
+    assert button.task.result(2)
+    timer.run(50)
+    assert button.active and not button.recording
+    visibility = reviewer.web.evalWithCallback.call_args.args[1]
+    timer.run_all(2000)
+    assert not button.active
+    done.assert_called_once()
+    player.player.av.insert_file.assert_not_called()
+    visibility(True)
+    done.assert_called_once()
+    assert player.player.av.insert_file.call_count == 0
+
+
+def test_native_playback_holds_protection_until_ended(host, tmp_path):
+    player, _, _ = host
+    _, show, _ = render(host, tmp_path)
+    button = show.buttons[0]
+    path = tmp_path / "ready.wav"
+    button.confirmed = True
+    show.visible.append(button)
+    button.recording = _recording(path)
+    done = Mock()
+    player.player.play(button, done)
+    done.assert_called_once()
+    assert player.player.playing is button
+    player.player.av.insert_file.assert_called_once_with(str(path))
+    player.started(None, SimpleNamespace(filename=str(path)))
+    assert button.state == "playing"
+    closed = Event()
+    player.session.close = lambda *, timeout=None: closed.set()
+    player.close()
+    player.player.av.stop_and_clear_queue.assert_called_once()
+    assert player.player.playing is button
+    assert not closed.wait(0.2)
+    player.ended(Mock())
+    assert player.player.playing is None
+    assert closed.wait(2)
+
+
+def test_queued_unstarted_file_releases_after_queue_clear(host, tmp_path):
+    player, _, _ = host
+    button = audio.Button(("雨", "word"), False, 0)
+    button.recording = _recording(tmp_path / "queued.wav")
+    player.player.playing = button
+    player.player.started = False
+    closed = Event()
+    player.session.close = lambda *, timeout=None: closed.set()
+    player.close()
+    player.player.av.stop_and_clear_queue.assert_called_once()
+    assert player.player.playing is None
+    assert closed.wait(2)
+
+
+def test_shutdown_waits_for_started_native_playback(host, tmp_path):
+    player, _, _ = host
+    _, show, _ = render(host, tmp_path)
+    button = show.buttons[0]
+    path = tmp_path / "playing.wav"
+    button.recording = _recording(path)
+    player.player.play(button, Mock())
+    player.started(None, SimpleNamespace(filename=str(path)))
+    closed = Event()
+    player.session.close = lambda *, timeout=None: closed.set()
+    assert player.shutdown() is False
+    assert player.player.playing is button
+    assert not closed.wait(0.2)
+    player.ended(Mock())
+    assert closed.wait(2)
+    assert player.player.playing is None
+
+
+def test_partial_buttons_expire_only_missing(host, tmp_path):
+    player, reviewer, timer = host
+    _, show, _ = render(host, tmp_path)
+    first, second = show.buttons
+    player.session.submit = Mock()
+    reviewer.web.evalWithCallback.call_args.args[1](
+        {"present": [first.key], "visible": [first.key]}
+    )
+    assert first.confirmed and not second.confirmed
+    timer.run(2000)
+    assert first.active and not second.active
+    assert show.visible == [first]
+    late = reviewer.web.evalWithCallback.call_args.args[1]
+    late({"present": [first.key, second.key], "visible": [first.key, second.key]})
+    assert not second.active
+    first.task.result(2)
+    assert player.session.submit.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        ("ru", "Проверьте голос и профиль. Не удалось озвучить. Повторить"),
+        ("en", "Check the voice and profile. Audio generation failed. Retry"),
+        ("zh-Hans", "请检查声音和配置. 音频生成失败，重试"),
+    ],
+)
+def test_button_error_titles_are_localized(monkeypatch, locale, expected):
+    monkeypatch.setattr(audio, "host_locale", lambda: locale)
+    button = audio.Button(("雨", "word"), False, 0, state="error", error="voice")
+    assert button.title() == expected
+    html = button.html()
+    assert expected in html and 'aria-label="' + expected + '"' in html
+
+
+def test_button_unknown_error_never_exposes_technical_code(monkeypatch):
+    for locale in ("ru", "en", "zh-Hans"):
+        monkeypatch.setattr(audio, "host_locale", lambda locale=locale: locale)
+        button = audio.Button(("雨", "word"), False, 0, state="error", error="internal_xyz")
+        title = button.title()
+        assert "internal_xyz" not in title
+        assert audio.label("audio.failure", locale) in title
+        assert audio.label("audio.error", locale) in title
+
+
+@pytest.mark.parametrize(
+    ("error", "key"),
+    [
+        ("voice", "audio.voice"),
+        ("psutil", "audio.psutil"),
+        ("dictionary", "audio.dictionary"),
+        ("accent", "audio.pronunciation"),
+        ("reading", "audio.pronunciation"),
+        ("contour", "audio.pronunciation"),
+        ("engine", "audio.engine"),
+        ("unavailable", "audio.engine"),
+        ("tool", "audio.processing"),
+        ("cache", "audio.cache"),
+        ("full", "audio.queue"),
+    ],
+)
+def test_button_error_reasons_are_localized(monkeypatch, error, key):
+    for locale in ("ru", "en", "zh-Hans"):
+        monkeypatch.setattr(audio, "host_locale", lambda locale=locale: locale)
+        button = audio.Button(("雨", "word"), False, 0, state="error", error=error)
+        assert button.title() == (
+            audio.label(key, locale) + ". " + audio.label("audio.error", locale)
+        )
+
+
+def test_button_automatic_unknown_and_known_origin(monkeypatch):
+    monkeypatch.setattr(audio, "host_locale", lambda: "en")
+    known = audio.Button(
+        ("雨", "word"),
+        False,
+        0,
+        state="ready",
+        recording=_recording("", "accent"),
+    )
+    assert "Engine-selected pitch accent" in known.title()
+    unknown = audio.Button(
+        ("雨", "word"),
+        False,
+        0,
+        state="ready",
+        recording=_recording("", None),
+    )
+    assert "Unknown pitch accent source" in unknown.title()
+    explicit = audio.Button(
+        ("雨", "word"),
+        False,
+        0,
+        state="ready",
+        recording=_recording(""),
+    )
+    assert "pitch accent" not in explicit.title()
+
+
+def test_shared_audio_text_limit_boundaries():
+    assert AUDIO_TEXT_LIMIT == 300
+    accepted = "あ" * AUDIO_TEXT_LIMIT
+    rejected = "あ" * (AUDIO_TEXT_LIMIT + 1)
+    assert audio.parse(f"[{accepted}]_audio") == (accepted, "sentence")
+    assert audio.parse(f"[{rejected}]_audio") is None
+    assert audio.REQUEST.findall(f"[{accepted}]_audio")
+    assert audio.REQUEST.findall(f"[{rejected}]_audio")
+    assert not audio.REQUEST.findall(f"[{'あ' * 1801}]_audio")
+    assert marked(f"[{accepted}]_audio").startswith("<span data-atk-pitch-field")
+    assert marked(f"[{rejected}]_audio") == f"[{rejected}]_audio"
+    assert speech.analyze(default_config(), accepted, "sentence").text == accepted
+    with pytest.raises(AudioError) as captured:
+        speech.analyze(default_config(), rejected, "sentence")
+    assert captured.value.kind == "input"
+    assert str(AUDIO_TEXT_LIMIT) in str(captured.value)
+
+
+def test_inline_audio_field_limit_is_named_boundary():
+    base = "{雨}_audio"
+    allowed = base + "x" * (32768 - len(base))
+    too_long = base + "x" * (32769 - len(base))
+    assert pitch._is_audio_field("Поле", allowed, set())
+    assert not pitch._is_audio_field("Поле", too_long, set())
+    assert pitch._is_audio_field("Поле", too_long, {"Поле"})
+
+
+def test_card_uses_effective_personal_dictionary_when_visual_accent_disabled(host, tmp_path):
+    player, reviewer, _ = host
+    card = _single_card()
+    card._atk_fields = {False: ("", marked("あく{空く}_audio")), True: ("", "")}
+    reviewer.card = card
+    DictionaryService(tmp_path).save_user_entry("空く", "あく", (1,))
+    config = replace(
+        default_config(),
+        pitch_accent=replace(default_config().pitch_accent, enabled=False),
+        dictionaries=replace(default_config().dictionaries, data_dir=None),
+    )
+    tags = card.render_output.return_value.question_av_tags
+    player.autoplay(tags, "question", reviewer)
+    player.buttons(card, "reviewQuestion", card._atk_fields[False][1], config, tmp_path)
+    show = player.shows[reviewer]
+    assert show.config is not None
+    assert show.config.dictionaries.data_dir == str(tmp_path)
+    assert speech.analyze(show.config, "あく{空く}").notation == "ア'ク"

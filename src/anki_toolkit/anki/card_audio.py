@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sys
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
@@ -13,10 +14,13 @@ from dataclasses import dataclass, field, replace
 from html import escape, unescape
 from importlib import import_module
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.core.config import Config
+from anki_toolkit.core.speech import AUDIO_TEXT_LIMIT
 from anki_toolkit.modules.pitch_accent.reading import parse_request
 
 from .lifetime import lifetime
@@ -26,16 +30,26 @@ if TYPE_CHECKING:
     from anki_toolkit.audio.generation import GenerationQueue, Operation, Recording
 
 _LOG = logging.getLogger(__name__)
+# Ограничение длины сырого кандидата в квадратных скобках для линейного разбора;
+# допустимый текст записи по-прежнему ограничен AUDIO_TEXT_LIMIT.
+_MAX_BRACKET_SOURCE = 1800
 REQUEST = re.compile(
     r"(?<![\w*{,\[])"
-    r"(?:[ぁ-ゖァ-ヺーゝゞヽヾｦ-ﾟ]{0,300}\{[^{}<>\[\]]{1,300}\}"
-    r"|\[(?!sound:|anki:|type:)[^<>{}\[\]]{1,1800}\])_audio(?!\w)"
+    rf"(?:[ぁ-ゖァ-ヺーゝゞヽヾｦ-ﾟ]{{0,{AUDIO_TEXT_LIMIT}}}"
+    rf"\{{[^{{}}<>\[\]]{{1,{AUDIO_TEXT_LIMIT}}}\}}"
+    rf"|\[(?!sound:|anki:|type:)[^<>{{}}\[\]]{{1,{_MAX_BRACKET_SOURCE}}}\]"
+    r")_audio(?!\w)"
 )
 _MARK = re.compile(r'<span data-atk-pitch-field="@(audio|front)">([^<]*)</span>')
 _MEDIA = re.compile(r"\[anki:play:([qa]):(\d+)\]")
 _PREFIX = "atk-audio:"
 _LABEL = "audio."
 _IDLE_MS = 90_000
+# Общий бюджет подтверждения кнопок WebView: обнаружение и окончательная проверка.
+_RENDER_WAIT_MS = 2000
+_BUTTON_POLL_MS = 50
+_DISCOVERY_ATTEMPTS = _RENDER_WAIT_MS // _BUTTON_POLL_MS
+_SESSION_CLOSE_TIMEOUT = 8.0
 
 
 def parse(raw: str) -> tuple[str, str] | None:
@@ -48,9 +62,9 @@ def parse(raw: str) -> tuple[str, str] | None:
         text = value[1:-1]
         if "[" in text or "]" in text:
             return None
-        return (text, "sentence") if text.strip() and len(text) <= 300 else None
+        return (text, "sentence") if text.strip() and len(text) <= AUDIO_TEXT_LIMIT else None
     try:
-        if len(value) <= 300 and parse_request(value).mode in ("single", "auto"):
+        if len(value) <= AUDIO_TEXT_LIMIT and parse_request(value).mode in ("single", "auto"):
             return value, "word"
     except ValueError:
         pass
@@ -70,6 +84,9 @@ class Button:
     recording: Recording | None = None
     error: str = ""
     played: bool = False
+    confirmed: bool = False
+    dom: bool = True
+    show: Any = None
 
     def cancel(self) -> None:
         self.active = False
@@ -80,17 +97,30 @@ class Button:
         locale = host_locale()
         text = label(_LABEL + self.state, locale)
         if self.error:
-            reason = {
+            reasons = {
                 "voice": "voice",
                 "psutil": "psutil",
                 "dictionary": "dictionary",
                 "accent": "pronunciation",
                 "reading": "pronunciation",
                 "contour": "pronunciation",
-            }.get(self.error)
-            if reason:
-                return label(_LABEL + reason, locale) + ". " + text
-            return f"{text} ({self.error})"
+                "variant": "pronunciation",
+                "input": "pronunciation",
+                "engine": "engine",
+                "model": "engine",
+                "unavailable": "engine",
+                "inference": "engine",
+                "tool": "processing",
+                "processing": "processing",
+                "measurement": "processing",
+                "wav": "processing",
+                "signal": "processing",
+                "duration": "processing",
+                "cache": "cache",
+                "full": "queue",
+            }
+            reason = reasons.get(self.error, "failure")
+            return label(_LABEL + reason, locale) + ". " + text
         if self.recording and self.request[1] == "word":
             automatic = self.recording.identity.get("automatic")
             if automatic != "":
@@ -136,13 +166,16 @@ class Session:
         self.queues: list[GenerationQueue] = []
         self.engines: set[str] = set()
         self.stack = ExitStack()
+        self.cancel_event = Event()
+        self.engine_config: Any = None
 
     def submit(self, button: Button, config: Config) -> None:
         if not button.active or lifetime.stopped.is_set():
             return
-        if not self.queues and not self.stack.enter_context(lifetime.use()):
-            return
         if not self.queues:
+            self.cancel_event = Event()
+            if not self.stack.enter_context(lifetime.use(self.cancel_event)):
+                return
             vendor = Path(__file__).resolve().parents[2]
             sys.path[:0] = [str(self.packages), str(vendor)]
             try:
@@ -154,27 +187,48 @@ class Session:
 
         queue = next((q for q in self.queues if q.config == config), None)
         if queue is None:
-            queue = GenerationQueue(config, engines=self.engines)
+            queue = GenerationQueue(config, engines=self.engines, cancel=self.cancel_event)
             self.queues.append(queue)
+            if not config.audio.endpoint:
+                self.engine_config = config.audio
         button.operation = queue.submit(Request(*button.request))
         if not button.active:
             button.operation.cancel()
 
-    def close(self) -> None:
-        queues, self.queues = self.queues, []
-        try:
-            for queue in queues:
-                queue.close(cancel=True)
-            if self.engines:
-                from anki_toolkit.audio.service import execute
+    def close(self, *, timeout: float | None = _SESSION_CLOSE_TIMEOUT) -> None:
+        queues = list(self.queues)
+        self.cancel_event.set()
+        errors: list[Exception] = []
+        for queue in queues:
+            try:
+                queue.cancel()
+            except Exception as exc:
+                errors.append(exc)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        remaining = []
+        for queue in queues:
+            left = None if deadline is None else max(0.0, deadline - time.monotonic())
+            try:
+                queue.close(cancel=True, timeout=left)
+            except Exception as exc:
+                errors.append(exc)
+                remaining.append(queue)
+        self.queues = remaining
+        if remaining:
+            raise AudioError("busy", "Очередь ещё завершает работу") from errors[0]
+        if self.engines and self.engine_config is not None:
+            from anki_toolkit.audio.service import execute
 
-                config = next(q.config.audio for q in queues if not q.config.audio.endpoint)
-                execute(config, "stop", engines=self.engines)
-        except Exception:
-            _LOG.exception("Не удалось освободить ресурсы озвучивания.")
-        finally:
-            self.engines.clear()
-            self.stack.close()
+            try:
+                execute(self.engine_config, "stop", engines=self.engines)
+            except Exception as exc:
+                errors.append(exc)
+            else:
+                self.engines.clear()
+        if errors:
+            raise AudioError("busy", "Не удалось освободить ресурсы озвучивания") from errors[0]
+        self.engine_config = None
+        self.stack.close()
 
 
 @dataclass
@@ -183,11 +237,13 @@ class Show:
     answer: bool
     web: Any
     buttons: list[Button]
+    host: Any = None
     config: Config | None = None
     visible: list[Button] = field(default_factory=list)
     repeated: bool = False
     rendered: bool = False
     hidden: bool = False
+    expire_scheduled: bool = False
 
     def tags(self, native: list[Any], positions: list[int] | None = None) -> list[Any]:
         result = native.copy()
@@ -219,11 +275,13 @@ class Show:
 class Playback:
     """Место в штатной очереди до получения файла. Звук воспроизводит сам Anki."""
 
-    def __init__(self, av: Any) -> None:
+    def __init__(self, av: Any, valid: Callable[[Button], bool] | None = None) -> None:
         self.av = av
+        self.valid = valid or (lambda _button: True)
         self.waiting: Button | None = None
         self.done: Callable | None = None
         self.playing: Button | None = None
+        self.started = False
 
     def rank_for_tag(self, tag: Any) -> int | None:
         return 0 if isinstance(tag, Button) else None
@@ -237,13 +295,16 @@ class Playback:
         button = self.waiting
         if not button:
             return
-        if button.active:
+        if button.active and self.valid(button):
             if button.recording:
                 button.played = True
                 self.playing = button
+                self.started = False
                 self.av.insert_file(str(button.recording.path))
             elif not button.error:
                 return
+        elif button.active:
+            button.cancel()
         self.stop()
 
     def stop(self) -> None:
@@ -267,7 +328,7 @@ class Playback:
 class CardAudio:
     def __init__(self, packages: Path, av: Any, timer: Any) -> None:
         self.session = Session(packages)
-        self.player = Playback(av)
+        self.player = Playback(av, self._can_play)
         self.timer = timer
         self.idle = timer()
         self.idle.setSingleShot(True)
@@ -276,7 +337,45 @@ class CardAudio:
         self.layouts: set[Any] = set()
         self.reviewer: Any = None
         self.history: dict[Any, Show] = {}
-        self._shutdown = False
+        self._closing = False
+        self._shutdown_pending = False
+        self._stop_requested = False
+        self._close_future: Future | None = None
+        self._worker_closed = False
+
+    def _host_card(self, host: Any) -> Any:
+        if host in self.layouts:
+            return getattr(host, "rendered_card", None)
+        if hasattr(host, "_web"):
+            card = getattr(host, "card", None)
+            return card() if callable(card) else None
+        if hasattr(host, "web"):
+            return getattr(host, "card", None)
+        return None
+
+    def _show_current(self, show: Show) -> bool:
+        if show.host is None:
+            return True
+        if self.shows.get(show.host) is not show:
+            return False
+        return self._host_card(show.host) is show.card
+
+    def _invalidate(self, show: Show, *, advance: bool = True) -> None:
+        if show.host is not None and self.shows.get(show.host) is show:
+            self.shows.pop(show.host, None)
+        for button in show.buttons:
+            button.cancel()
+        if advance and self.player.waiting in show.buttons:
+            self.player.advance()
+
+    def _can_play(self, button: Button) -> bool:
+        show = button.show
+        if show is None:
+            return button.active
+        if not self._show_current(show):
+            self._invalidate(show, advance=False)
+            return False
+        return button.active
 
     def layout(self, host: Any) -> None:
         self.layouts.add(host)
@@ -294,30 +393,85 @@ class CardAudio:
         if old:
             for button in old.buttons:
                 button.cancel()
-            self.player.advance()
+            if self.player.waiting in old.buttons:
+                self.player.advance()
 
     def close(self) -> None:
         self.idle.stop()
+        self._closing = True
+        self._request_native_stop()
         while self.shows:
             host = next(iter(self.shows))
             self.clear(host)
         self.layouts.clear()
         self.history.clear()
-        if self.player.playing:
+        if not self.player.playing:
+            self.release()
+
+    def _request_native_stop(self) -> None:
+        button = self.player.playing
+        if not button or self._stop_requested:
+            return
+        self._stop_requested = True
+        try:
             self.player.av.stop_and_clear_queue()
-            self.player.playing = None
-        self.release()
+        except Exception:
+            self._stop_requested = False
+            _LOG.exception("Не удалось остановить нативное воспроизведение.")
+            return
+        if self.player.playing is button and not self.player.started:
+            # Файл ещё стоял в очереди и не открывался проигрывателем.
+            self._finish_playback(button, update_ui=False)
+
+    def _finish_playback(self, button: Button, *, update_ui: bool = True) -> None:
+        if self.player.playing is not button:
+            return
+        self.player.playing = None
+        self.player.started = False
+        self._stop_requested = False
+        if update_ui:
+            for show in list(self.shows.values()):
+                if button in show.visible:
+                    if self._show_current(show):
+                        show.update(button, "ready")
+                    else:
+                        self._invalidate(show)
+        if self._closing or self._shutdown_pending or (not self.shows and not self.idle.isActive()):
+            self.release()
+
+    def _close_session(self) -> bool:
+        try:
+            self.session.close()
+            return True
+        except Exception:
+            _LOG.exception("Не удалось освободить ресурсы озвучивания.")
+            return False
+
+    def _session_closed(self, future: Future) -> None:
+        if future.cancelled() or future.exception() is not None:
+            return
+        if not future.result():
+            return
+        if self._shutdown_pending:
+            self._worker_closed = True
+            self.session.worker.shutdown(wait=False)
 
     def release(self) -> None:
-        if not self.player.playing and not self._shutdown:
-            self.session.worker.submit(self.session.close)
-
-    def shutdown(self) -> None:
-        if self._shutdown:
+        if self.player.playing or self._worker_closed:
             return
-        self.close()
-        self._shutdown = True
-        self.session.worker.shutdown(wait=False)
+        if self._close_future is not None and not self._close_future.done():
+            return
+        self._close_future = self.session.worker.submit(self._close_session)
+        self._close_future.add_done_callback(self._session_closed)
+
+    def shutdown(self) -> bool:
+        self._shutdown_pending = True
+        if not self._closing:
+            self.close()
+        if self.player.playing:
+            return False
+        self.release()
+        return not self.player.playing
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
         self.idle.stop()
@@ -328,7 +482,9 @@ class CardAudio:
             self.history[host] = old
         self.clear(host)
         marked = getattr(card, "_atk_fields", {}).get(answer, ("", ""))[1]
-        show = Show(card, answer, web, positions(marked, answer))
+        show = Show(card, answer, web, positions(marked, answer), host=host)
+        for button in show.buttons:
+            button.show = show
         if old and old.card is card and old.answer == answer:
             show.repeated = (old.repeated or any(b.played for b in old.buttons)) and [
                 b.request for b in old.buttons
@@ -337,15 +493,33 @@ class CardAudio:
         return show
 
     def current(self, host: Any, answer: bool) -> Show | None:
+        if self._closing or self._shutdown_pending or lifetime.stopped.is_set():
+            return None
         if host in self.layouts:
-            return self.shows.get(host)
+            show = self.shows.get(host)
+            if show and not self._show_current(show):
+                self._invalidate(show)
+                return None
+            return show
         if hasattr(host, "_web"):
+            card = host.card()
+            old = self.shows.get(host)
+            if card is None:
+                if old:
+                    self._invalidate(old)
+                return None
             if host not in self.shows:
                 host.finished.connect(lambda _: self.leave(host))
-            return self.begin(host, host.card(), answer, host._web)
+            return self.begin(host, card, answer, host._web)
         if hasattr(host, "web"):
+            card = getattr(host, "card", None)
+            old = self.shows.get(host)
+            if card is None:
+                if old:
+                    self._invalidate(old)
+                return None
             self.reviewer = host
-            return self.begin(host, host.card, answer, host.web)
+            return self.begin(host, card, answer, host.web)
         return None
 
     def ordered(self, show: Show, tags: list[Any], host: Any, answer: bool) -> None:
@@ -368,21 +542,33 @@ class CardAudio:
         tags[:] = ordered
 
     def autoplay(self, tags: list[Any], side: str, host: Any) -> None:
-        if lifetime.stopped.is_set():
+        if lifetime.stopped.is_set() or self._closing or self._shutdown_pending:
             return
         answer = side == "answer"
         show = self.current(host, answer)
         if not show or not show.buttons:
             return
-        self.timer.singleShot(2000, lambda: self.expire(show))
+        self._schedule_expire(show)
         if show.repeated or not show.card.autoplay():
             return
         self.ordered(show, tags, host, answer)
 
+    def _schedule_expire(self, show: Show) -> None:
+        if show.expire_scheduled:
+            return
+        show.expire_scheduled = True
+        self.timer.singleShot(_RENDER_WAIT_MS, lambda: self.expire(show))
+
     def expire(self, show: Show) -> None:
-        if not show.visible and (show.hidden or not show.rendered):
-            for button in show.buttons:
-                button.cancel()
+        if not self._show_current(show):
+            self._invalidate(show)
+            return
+        pending = [button for button in show.buttons if button.active and not button.confirmed]
+        if not pending:
+            return
+        for button in pending:
+            button.cancel()
+        if self.player.waiting in pending:
             self.player.advance()
 
     def preview(self, card: Any, answer: bool) -> None:
@@ -404,6 +590,9 @@ class CardAudio:
         show = self.shows.get(host)
         if not show or not show.buttons:
             return _MARK.sub(lambda m: unescape(m[2]), marked)
+        if not self._show_current(show):
+            self._invalidate(show)
+            return _MARK.sub(lambda m: unescape(m[2]), marked)
         show.config = replace(config, dictionaries=replace(config.dictionaries, data_dir=str(path)))
         buttons = iter(show.buttons)
         flag = import_module("anki.collection").Config.Bool.HIDE_AUDIO_PLAY_BUTTONS
@@ -411,40 +600,66 @@ class CardAudio:
         show.rendered = True
         show.hidden = hidden
         result = _MARK.sub(lambda _: next(buttons).html(hidden), marked)
-        self.timer.singleShot(0, lambda: self.inspect(host, show, 40))
+        self._schedule_expire(show)
+        self.timer.singleShot(0, lambda: self.inspect(show, _DISCOVERY_ATTEMPTS))
         return result
 
-    def inspect(self, host: Any, show: Show, attempts: int) -> None:
-        if self.shows.get(host) is not show or not show.buttons[0].active:
+    def inspect(self, show: Show, attempts: int) -> None:
+        if self.shows.get(show.host) is not show or not show.buttons[0].active:
+            return
+        if not self._show_current(show):
+            self._invalidate(show)
             return
 
         def visible(keys: Any) -> None:
-            if self.shows.get(host) is not show or not show.buttons[0].active:
+            if self.shows.get(show.host) is not show or not show.buttons[0].active:
                 return
-            if not isinstance(keys, list) and attempts:
-                self.timer.singleShot(50, lambda: self.inspect(host, show, attempts - 1))
+            if not self._show_current(show):
+                self._invalidate(show)
                 return
+            if isinstance(keys, dict) and isinstance(keys.get("present"), list):
+                present = set(keys["present"])
+                visible_keys = set(keys.get("visible") or [])
+            elif isinstance(keys, list):
+                present = set(keys)
+                visible_keys = set(keys)
+            else:
+                present = set()
+                visible_keys = set()
             for button in show.buttons:
-                if isinstance(keys, list) and button.key in keys:
+                if not button.active or button.confirmed:
+                    continue
+                if button.key in visible_keys:
+                    button.confirmed = True
                     show.visible.append(button)
                     self.start(show, button)
-                else:
+                elif button.key in present:
                     button.cancel()
-            self.player.advance()
+            pending = [button for button in show.buttons if button.active and not button.confirmed]
+            if (pending and present and attempts) or (pending and not present and attempts):
+                self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.inspect(show, attempts - 1))
+            elif pending:
+                for button in pending:
+                    button.cancel()
+                if self.player.waiting in pending:
+                    self.player.advance()
 
         selector = ", ".join(f'[data-atk-audio="{button.key}"]' for button in show.buttons)
         show.web.evalWithCallback(
             f"""(() => {{
               if (!document.querySelector('{selector}')) return null;
+              const present = [];
               const visible = [];
               for (const b of document.querySelectorAll('[data-atk-audio]')) {{
+                if (!b.dataset.atkAudio) continue;
+                present.push(b.dataset.atkAudio);
                 if (!b.checkVisibility({{opacityProperty:true,visibilityProperty:true}})) continue;
                 if (b.matches('button.atk-audio')) {{
                   b.onclick = () => pycmd('{_PREFIX}' + b.dataset.atkAudio);
                 }}
                 visible.push(b.dataset.atkAudio);
               }}
-              return visible;
+              return {{present, visible}};
             }})()""",
             visible,
         )
@@ -455,10 +670,13 @@ class CardAudio:
         show.update(button, "waiting")
         assert show.config is not None
         button.task = self.session.worker.submit(self.session.submit, button, show.config)
-        self.timer.singleShot(25, lambda: self.poll(show, button))
+        self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.poll(show, button))
 
     def poll(self, show: Show, button: Button) -> None:
         if not button.active or lifetime.stopped.is_set():
+            return
+        if not self._show_current(show):
+            self._invalidate(show)
             return
         try:
             if result := self.finished(button):
@@ -472,25 +690,42 @@ class CardAudio:
             )
             _LOG.warning("Ошибка озвучивания карточки (%s): %s", button.error, exc, exc_info=True)
             show.update(button, "error")
-            self.player.advance()
+            if self.player.waiting is button:
+                self.player.advance()
             return
-        self.timer.singleShot(50, lambda: self.poll(show, button))
+        self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.poll(show, button))
 
     def confirm(self, show: Show, button: Button, result: Recording) -> None:
         def ready(visible: bool) -> None:
-            if not button.active:
+            if not button.active or not button.confirmed or button.recording:
+                return
+            if not self._show_current(show):
+                self._invalidate(show)
                 return
             if visible:
                 button.recording = result
                 show.update(button, "ready")
             else:
                 button.cancel()
-            self.player.advance()
+            if self.player.waiting is button:
+                self.player.advance()
 
-        if button not in show.visible:
+        if not button.dom:
             # Явный повтор вопроса на ответе без FrontSide.
             ready(True)
         else:
+
+            def expired() -> None:
+                if not button.active or not button.confirmed or button.recording:
+                    return
+                if not self._show_current(show):
+                    self._invalidate(show)
+                    return
+                button.cancel()
+                if self.player.waiting is button:
+                    self.player.advance()
+
+            self.timer.singleShot(_RENDER_WAIT_MS, expired)
             show.web.evalWithCallback(
                 f"""document.querySelector('[data-atk-audio="{button.key}"]')
                     ?.checkVisibility({{opacityProperty:true,visibilityProperty:true}})""",
@@ -515,12 +750,17 @@ class CardAudio:
         show = next((s for h, s in self.shows.items() if h is host), None)
         if not show or lifetime.stopped.is_set():
             return True, None
+        if not self._show_current(show):
+            self._invalidate(show)
+            return True, None
         for button in show.visible:
             if not button.active or message != _PREFIX + button.key:
                 continue
             if button.error:
                 self.start(show, button)
             elif button.recording:
+                if not self._show_current(show) or not self._can_play(button):
+                    break
                 self.player.av.play_tags([button])
             break
         return True, None
@@ -532,7 +772,14 @@ class CardAudio:
             # Ответ может не содержать FrontSide. Повтор явно запрашивает показанный вопрос.
             show.config = show.config or previous.config
             for old in previous.visible:
-                button = Button(old.request, True, old.before)
+                button = Button(
+                    old.request,
+                    True,
+                    old.before,
+                    confirmed=True,
+                    dom=False,
+                    show=show,
+                )
                 self.start(show, button)
                 show.buttons.append(button)
                 front.append(button)
@@ -542,14 +789,20 @@ class CardAudio:
         return tags
 
     def replay(self, original: Callable, card: Any, question: bool) -> None:
-        for host, show in self.shows.items():
+        for host, show in list(self.shows.items()):
             if show.card is not card or show.answer == question:
                 continue
+            if not self._show_current(show):
+                self._invalidate(show)
+                continue
             if not show.buttons and not (host in self.history and self.history[host].visible):
-                break
+                continue
             tags = show.tags(card.question_av_tags() if question else card.answer_av_tags())
             if not question and card.replay_question_audio_on_answer_side():
                 tags = self.question_tags(host, show) + tags
+            if not self._show_current(show):
+                self._invalidate(show)
+                continue
             self.player.av.play_tags(tags)
             return
         original(card, question)
@@ -561,19 +814,20 @@ class CardAudio:
             and button.recording
             and getattr(tag, "filename", None) == str(button.recording.path)
         ):
+            self.player.started = True
             for show in self.shows.values():
-                if button in show.visible:
+                if button in show.visible and self._show_current(show):
                     show.update(button, "playing")
+        elif button and not self.player.started:
+            # Начался другой нативный тег: наш файл был вытеснен из очереди.
+            self._finish_playback(button, update_ui=False)
 
     def ended(self, player: Any) -> None:
         if player is self.player or not self.player.playing:
             return
-        button, self.player.playing = self.player.playing, None
-        for show in self.shows.values():
-            if button in show.visible:
-                show.update(button, "ready")
-        if not self.shows and not self.idle.isActive():
-            self.release()
+        if not self.player.started:
+            return
+        self._finish_playback(self.player.playing)
 
 
 def register(gui: Any, packages: Path) -> CardAudio | None:

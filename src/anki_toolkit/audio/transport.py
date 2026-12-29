@@ -9,6 +9,7 @@ import select
 import socket
 import ssl
 import string
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -292,10 +293,24 @@ def _connect_one(
 
 
 def _connect_socket(host: str, port: int, state: _DeadlineState) -> _TimedSocket:
-    try:
-        addresses = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-    except OSError as exc:
-        raise AudioError("unavailable", UNREACHABLE) from exc
+    resolved: dict[str, Any] = {}
+
+    def resolve() -> None:
+        try:
+            resolved["value"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except OSError as exc:
+            resolved["error"] = exc
+
+    # Системное разрешение имени не прерывается, поэтому ждём его с тем же
+    # сроком и сигналом отмены, что и остальную сетевую операцию.
+    thread = threading.Thread(target=resolve, daemon=True)
+    thread.start()
+    while thread.is_alive():
+        state.remaining()
+        thread.join(min(SOCKET_POLL_INTERVAL, state.remaining()))
+    if error := resolved.get("error"):
+        raise AudioError("unavailable", UNREACHABLE) from error
+    addresses = resolved["value"]
     last_error: OSError | None = None
     for family, socktype, proto, _, address in addresses:
         state.remaining()

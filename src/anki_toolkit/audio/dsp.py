@@ -25,6 +25,8 @@ DECODE_SECONDS = MAX_SECONDS + 1
 DEFAULT_BINS = 128
 MAX_BINS = 4096
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
+# Предел времени одной команды FFmpeg/FFprobe, независимый от бездействия движка.
+FFMPEG_TIMEOUT = 90
 
 
 def check_source_size(size: int) -> None:
@@ -178,7 +180,7 @@ class Processor:
         if cancel is None:
             try:
                 run = subprocess.run(
-                    command, input=data, capture_output=True, timeout=90, check=False
+                    command, input=data, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
@@ -207,7 +209,7 @@ class Processor:
 
         def collect() -> None:
             try:
-                outcome["value"] = proc.communicate(data, timeout=90)
+                outcome["value"] = proc.communicate(data, timeout=FFMPEG_TIMEOUT)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate()

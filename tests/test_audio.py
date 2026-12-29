@@ -423,11 +423,21 @@ def test_install_and_recovery(config, monkeypatch):
         return folder
 
     monkeypatch.setattr(runtime, "unpack", extract)
-    monkeypatch.setattr(
-        runtime.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"--cpu_num_threads"),
-    )
+
+    class Probe:
+        pid = 123
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def communicate(self):
+            return b"--cpu_num_threads", b""
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *a, **kw: Probe())
     runtime.root().mkdir(parents=True)
     stale = runtime.root() / "staging-old"
     stale.mkdir()
@@ -1073,11 +1083,21 @@ def test_saved_previous_installation_is_owned_checked_and_rollback_safe(monkeypa
     new = _managed_runtime("runtime-" + "4" * 32, checksum="real")
     runtime.save(runtime.root() / "current", new.name)
     runtime.save(runtime.root() / "previous", old.name)
-    monkeypatch.setattr(
-        runtime.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"--cpu_num_threads"),
-    )
+
+    class Probe:
+        pid = 123
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def communicate(self):
+            return b"--cpu_num_threads", b""
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *a, **kw: Probe())
     explicit = runtime.root() / old.name / ".." / old.name / runtime.RUN
     info = runtime.inspect(explicit, probe=True)
     assert info == {"executable": str(explicit), "version": "1.3.1", "installation": "managed"}
@@ -3012,10 +3032,10 @@ def test_external_mutation_reserves_loopback_port_against_start(tmp_path, monkey
     release = Event()
     original_probe = service.probe
 
-    def slow_probe(endpoint, timeout, *, deadline=None):
+    def slow_probe(endpoint, timeout, *, deadline=None, cancel=None):
         paused.set()
         assert release.wait(10)
-        return original_probe(endpoint, timeout, deadline=deadline)
+        return original_probe(endpoint, timeout, deadline=deadline, cancel=cancel)
 
     monkeypatch.setattr(service, "probe", slow_probe)
     result: dict[str, object] = {}

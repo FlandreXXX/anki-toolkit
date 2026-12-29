@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -39,13 +40,34 @@ def directory() -> Path:
 
 
 @contextmanager
-def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
+def transaction(
+    timeout: float = 5.0, *, cancel: Event | None = None
+) -> Iterator[sqlite3.Connection]:
+    deadline = time.monotonic() + max(0.0, timeout)
     try:
         folder = directory()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with closing(sqlite3.connect(folder / _INDEX, timeout=max(0.0, timeout))) as db, db:
-            db.row_factory = sqlite3.Row
-            db.execute("BEGIN IMMEDIATE")
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", "Операция отменена")
+            db = sqlite3.connect(folder / _INDEX, timeout=0.05)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
+                break
+            except sqlite3.OperationalError as exc:
+                db.close()
+                busy = "locked" in str(exc).lower() or "busy" in str(exc).lower()
+                if not busy or time.monotonic() >= deadline:
+                    raise
+                if cancel is not None:
+                    cancel.wait(0.05)
+                else:
+                    time.sleep(0.05)
+            except BaseException:
+                db.close()
+                raise
+        with closing(db), db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, SCHEMA_VERSION):
                 raise AudioError("cache", f"Неподдерживаемая версия схемы аудиокэша: {version}")
@@ -67,6 +89,8 @@ def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
             if version != SCHEMA_VERSION:
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield db
+    except AudioError:
+        raise
     except (sqlite3.Error, OSError) as exc:
         raise AudioError("cache", f"Ошибка аудиокэша: {exc}") from exc
 
@@ -209,22 +233,26 @@ def _bump_generation(db: sqlite3.Connection) -> None:
     _meta_set(db, _GENERATION, str(_generation(db) + 1))
 
 
-def generation(db: sqlite3.Connection | None = None) -> int:
+def generation(
+    db: sqlite3.Connection | None = None,
+    *,
+    cancel: Event | None = None,
+) -> int:
     if db is not None:
         return _generation(db)
     if not (directory() / _INDEX).exists():
         return 0
-    with transaction() as db:
+    with transaction(cancel=cancel) as db:
         return _generation(db)
 
 
-def repair_stale() -> None:
+def repair_stale(cancel: Event | None = None) -> None:
     failures = _stale_failures()
     tokens = _stale_tokens()
     pending = _pending_observations()
     if not tokens and not failures and not pending:
         return
-    with transaction() as db:
+    with transaction(cancel=cancel) as db:
         if tokens or failures:
             db.execute("DELETE FROM bindings")
             _bump_generation(db)
@@ -266,11 +294,12 @@ def observe_engine(
     *,
     configured: str | None = None,
     timeout: float = 5.0,
+    cancel: Event | None = None,
 ) -> None:
     alias = configured if configured is not None else endpoint
     endpoint = canonical_endpoint(endpoint)
     try:
-        with transaction(timeout) as db:
+        with transaction(timeout, cancel=cancel) as db:
             _apply_engine(db, endpoint, version, alias)
     except AudioError as exc:
         if exc.kind != "cache":
@@ -353,13 +382,19 @@ def _delete_stale_bindings(
     return deleted
 
 
-def observe_models(endpoint: str, catalog: dict[str, "Model"], *, complete: bool) -> None:
+def observe_models(
+    endpoint: str,
+    catalog: dict[str, "Model"],
+    *,
+    complete: bool,
+    cancel: Event | None = None,
+) -> None:
     endpoint = canonical_endpoint(endpoint)
     voices = _voices(catalog)
     marks = _model_marks(catalog)
 
     def apply() -> None:
-        with transaction() as db:
+        with transaction(cancel=cancel) as db:
             key = f"models:{endpoint}"
             previous = _load_marks(_meta_get(db, key))
             was_complete = _meta_get(db, f"{key}:complete") == "1"

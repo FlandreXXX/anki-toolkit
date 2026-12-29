@@ -10,10 +10,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PureWindowsPath
+from threading import Event
 from uuid import uuid4
 
-from .transport import AudioError, Notify, Progress, download, request
+from .transport import CANCELLED_MESSAGE, AudioError, Notify, Progress, download, request
 
 ENGINE_ID = "1b4a5014-d9fd-11ee-b97d-83c170a68ed3"
 REPO = "Aivis-Project/AivisSpeech-Engine"
@@ -109,10 +111,12 @@ def discover(explicit: str | None) -> Path | None:
     return None
 
 
-def fingerprint(folder: Path) -> str:
+def fingerprint(folder: Path, cancel: Event | None = None) -> str:
     digest = hashlib.sha256()
     base = folder.resolve()
     for path in sorted(folder.rglob("*")):
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         if path.is_junction():
             raise AudioError("integrity", "Ссылка за пределы установки")
         target = path.resolve(strict=True)
@@ -153,7 +157,7 @@ def _is_managed(resolved: Path) -> bool:
     )
 
 
-def _verify_fingerprint(resolved: Path) -> None:
+def _verify_fingerprint(resolved: Path, cancel: Event | None = None) -> None:
     try:
         expected = resolved.with_suffix(CHECKSUM_SUFFIX).read_text("ascii")
     except (OSError, UnicodeError) as exc:
@@ -161,11 +165,43 @@ def _verify_fingerprint(resolved: Path) -> None:
             "integrity",
             "Файлы движка изменены или отпечаток отсутствует. Повторите audio install",
         ) from exc
-    if fingerprint(resolved) != expected:
+    if fingerprint(resolved, cancel) != expected:
         raise AudioError("integrity", "Файлы движка изменены. Повторите audio install")
 
 
-def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
+def _probe(resolved: Path, cancel: Event | None) -> tuple[bytes, int]:
+    process = subprocess.Popen(
+        ["run", "--help"],
+        executable=resolved / RUN,
+        cwd=resolved,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        creationflags=FLAGS,
+    )
+    deadline = time.monotonic() + ENGINE_HELP_TIMEOUT
+    try:
+        while process.poll() is None:
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
+            if time.monotonic() >= deadline:
+                raise AudioError("runtime", "Ошибка доступа к ресурсу (TimeoutExpired)")
+            wait = 0.05
+            if cancel is not None:
+                cancel.wait(wait)
+            else:
+                time.sleep(wait)
+        stdout, _ = process.communicate()
+        return stdout, process.returncode
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+
+def inspect(
+    path: Path | None, *, probe: bool = False, cancel: Event | None = None
+) -> dict[str, str]:
     if path is None or not path.is_file() or path.name != RUN or path.is_symlink():
         raise AudioError("missing", f"Укажите {RUN} или выполните audio install")
     resolved = path.parent.resolve()
@@ -173,17 +209,13 @@ def inspect(path: Path | None, *, probe: bool = False) -> dict[str, str]:
     managed = _is_managed(resolved)
     if probe:
         if managed:
-            _verify_fingerprint(resolved)
-        result = subprocess.run(
-            ["run", "--help"],
-            executable=resolved / RUN,
-            cwd=resolved,
-            capture_output=True,
-            timeout=ENGINE_HELP_TIMEOUT,
-            creationflags=FLAGS,
-            stdin=subprocess.DEVNULL,
-        )
-        if result.returncode or b"--cpu_num_threads" not in result.stdout:
+            _verify_fingerprint(resolved, cancel)
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        output, code = _probe(resolved, cancel)
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        if code or b"--cpu_num_threads" not in output:
             raise AudioError("dependency", "Проверьте системные библиотеки и архитектуру движка")
     return {
         "executable": str(path),

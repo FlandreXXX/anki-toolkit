@@ -23,7 +23,7 @@ from zipfile import ZipFile
 from anki_toolkit import Config, __version__
 from anki_toolkit.anki.card_pitch import ASSET_NAMES
 from anki_toolkit.anki.config_dialog import ConfigDialog
-from anki_toolkit.anki.localization import host_locale, locale_for
+from anki_toolkit.anki.localization import host_locale, label, locale_for
 from anki_toolkit.core.diagnostics import Trace, operation
 from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.paths import resources_dir
@@ -771,10 +771,27 @@ def _audio_fixture(
         reviewer.card.start_timer()
         reviewer._showQuestion()
         surface.wait("!!document.querySelector('#qa button.atk-audio[data-state=error]')")
+        expected = f"{label('audio.voice', host_locale())}. {label('audio.error', host_locale())}"
+        assert surface.evaluate(
+            f"""Array.from(document.querySelectorAll('#qa button.atk-audio')).every(b => {{
+                const box = b.getBoundingClientRect();
+                return b.dataset.state === 'error' && b.title === {json.dumps(expected)}
+                    && b.getAttribute('aria-label') === b.title
+                    && Math.round(box.width) === 36 && Math.round(box.height) === 36;
+            }})"""
+        ), "Ошибка карточной кнопки должна быть ровно про отсутствующий профиль/голос"
         assert surface.evaluate("document.querySelectorAll('#qa .replay-button').length") == 1
         reviewer._showAnswer()
         surface.wait(
             "document.querySelectorAll('#qa button.atk-audio[data-state=error]').length===2"
+        )
+        assert surface.evaluate(
+            f"""Array.from(document.querySelectorAll('#qa button.atk-audio')).every(b => {{
+                const box = b.getBoundingClientRect();
+                return b.dataset.state === 'error' && b.title === {json.dumps(expected)}
+                    && b.getAttribute('aria-label') === b.title
+                    && Math.round(box.width) === 36 && Math.round(box.height) === 36;
+            }})"""
         )
         assert note.fields == before
         _capture_card(mw, reports / "audio-unconfigured.png", surface)

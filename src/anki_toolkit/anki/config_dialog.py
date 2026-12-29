@@ -117,7 +117,7 @@ def _guard_install(
     manager: Any,
     addon: str,
     current: Callable[[], "ConfigDialog | None"],
-    stop_audio: Callable[[], None] | None = None,
+    stop_audio: Callable[[], bool | None] | None = None,
 ) -> None:
     hook = _aqt.gui_hooks.addon_manager_will_install_addon
 
@@ -128,11 +128,18 @@ def _guard_install(
     def before_install(owner: Any, package: str) -> None:
         if owner is not manager or package != addon:
             return
+        stopped: bool | None = True
         if stop_audio:
             if current_thread() is main_thread():
-                stop_audio()
+                stopped = stop_audio()
             else:
                 _aqt.mw.taskman.run_on_main(stop_audio)
+        if stopped is False:
+            hook.append(before_install)
+            raise TimeoutError(
+                "Не удалось подтвердить остановку воспроизведения. "
+                "Дождитесь окончания звука и повторите установку."
+            )
         idle = lifetime.stop()
         _aqt.mw.taskman.run_on_main(close)
         if not idle:

@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from anki_toolkit.core.config import Config
-from anki_toolkit.core.speech import Profile
+from anki_toolkit.core.speech import AUDIO_TEXT_LIMIT, Profile
 from anki_toolkit.dictionaries import DictionaryService, ErrorKind
 from anki_toolkit.modules.pitch_accent import (
     Analysis,
@@ -131,6 +131,12 @@ def _word(
     parts = _kana(item.morae)
     reading = "".join(parts)
     selected = item.selected if variant is None else variant
+    if item.status == "invalid_accent" and accent is None and variant is None and not engine_accent:
+        raise AudioError(
+            "accent",
+            "Словарный акцент непригоден для озвучивания. Исправьте словарную запись "
+            "или явно выберите акцент движка",
+        )
     if engine_accent or (accent is None and selected is None):
         return Pronunciation(reading, result, reading, limitation="Акцент определяет движок")
     if accent is not None:
@@ -192,8 +198,11 @@ def analyze(
     variant: int | None = None,
     engine_accent: bool = False,
 ) -> Pronunciation:
-    if not text.strip() or len(text) > 300 or "\x00" in text:
-        raise AudioError("input", "Нужно 1–300 символов. Разделите длинный текст по смыслу")
+    if not text.strip() or len(text) > AUDIO_TEXT_LIMIT or "\x00" in text:
+        raise AudioError(
+            "input",
+            f"Нужно 1–{AUDIO_TEXT_LIMIT} символов. Разделите длинный текст по смыслу",
+        )
     choices = sum((accent is not None, variant is not None, engine_accent))
     if choices > 1 or (mode == "sentence" and choices):
         raise AudioError("input", "Выберите один способ задания акцента только для слова")
@@ -216,7 +225,7 @@ def analyze(
     return _word(result, parsed.term, accent, variant, engine_accent)
 
 
-def _voice(endpoint: str, p: Profile) -> dict[str, Any]:
+def _voice(endpoint: str, p: Profile, cancel: Event | None = None) -> dict[str, Any]:
     if p.style_id is None:
         raise AudioError("voice", "Укажите style_id из audio list")
     matches = [
@@ -228,7 +237,7 @@ def _voice(endpoint: str, p: Profile) -> dict[str, Any]:
             "speaker_name": speaker["name"],
             "style": style,
         }
-        for m in models.installed(endpoint).values()
+        for m in models.installed(endpoint, cancel=cancel).values()
         for speaker in m.speakers
         for style in speaker["styles"]
         if isinstance(style, dict) and style.get("id") == p.style_id and style.get("type") == "talk"
@@ -267,13 +276,13 @@ def prepare(
     *,
     cancel: Event | None = None,
 ) -> Prepared:
-    state = service.status(config.audio)
+    state = service.status(config.audio, cancel=cancel)
     if state["state"] != "ready" and state["state"] != "external":
         raise AudioError(
             "unavailable", "Запустите движок командой audio start или задайте --endpoint"
         )
     endpoint = state["endpoint"]
-    voice = _voice(endpoint, profile)
+    voice = _voice(endpoint, profile, cancel)
     timeout = config.audio.timeout
 
     def post(route: str, text: str, **extra: str) -> Any:

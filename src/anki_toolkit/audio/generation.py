@@ -136,8 +136,8 @@ class _Job:
     ) -> Recording | tuple[dict[str, Any], bytes] | None:
         if self.request.force:
             return None
-        cache.repair_stale()
-        with cache.transaction() as db:
+        cache.repair_stale(self.cancel)
+        with cache.transaction(cancel=self.cancel) as db:
             row = db.execute("SELECT * FROM bindings WHERE request=?", (self.key,)).fetchone()
         if not row or (self.profile.model and self.profile.model != row["model"]):
             return None
@@ -148,7 +148,7 @@ class _Job:
         identity = dict(row)
         source = row["source"]
         key = digest(source, self.effects)
-        with cache.transaction() as db:
+        with cache.transaction(cancel=self.cancel) as db:
             if not db.execute(
                 "SELECT 1 FROM bindings WHERE request=? AND source=?", (self.key, source)
             ).fetchone():
@@ -173,7 +173,7 @@ class _Job:
         plan = speech.prepare(config, pronunciation, self.profile, cancel=self.cancel)
         self.times["prepare"] = perf_counter() - start
         start = perf_counter()
-        generation = cache.generation()
+        generation = cache.generation(cancel=self.cancel)
         data = speech.synthesize(plan, cancel=self.cancel)
         self.check()
         self.times["synthesis"] = perf_counter() - start
@@ -194,7 +194,7 @@ class _Job:
         source = digest(identity | {"stamp": ""}, hashlib.sha256(data).hexdigest())
         identity["source"] = source
         identity["automatic"] = _automatic(self.request, pronunciation)
-        with cache.transaction() as db:
+        with cache.transaction(cancel=self.cancel) as db:
             if cache.generation(db) == generation:
                 cache.publish(db, source, source, "wav", data, {}, owner)
                 db.execute(
@@ -208,7 +208,9 @@ class _Job:
         return identity, data
 
     def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
-        with _SYNTHESIS:
+        while not _SYNTHESIS.acquire(timeout=0.05):
+            self.check()
+        try:
             self.check()
             self.key, self.effects = _keys(config, self.request, self.profile)
             stamp = _stamp(config, self.request.mode)
@@ -229,15 +231,22 @@ class _Job:
             self.times["processing"] = perf_counter() - start
             details = asdict(report.output) | {"gain_db": report.gain_db}
             details.pop("envelope")
-            with cache.transaction() as db:
+            with cache.transaction(cancel=self.cancel) as db:
                 path = cache.publish(db, key, source, self.profile.format, output, details, owner)
             return Recording(
                 path, key, source, "source" if found else "generated", identity, details, self.times
             )
+        finally:
+            _SYNTHESIS.release()
 
 
 def _automatic(request: Request, pronunciation: speech.Pronunciation) -> str:
-    if request.mode == "sentence" or pronunciation.notation:
+    if (
+        request.mode == "sentence"
+        or pronunciation.notation
+        or request.engine_accent
+        or request.accent is not None
+    ):
         return ""
     return "accent" if pronunciation.reading else "reading"
 
@@ -276,6 +285,7 @@ class GenerationQueue(AbstractContextManager):
         capacity: int = 64,
         processor: dsp.Processor | None = None,
         engines: set[str] | None = None,
+        cancel: Event | None = None,
     ):
         self.config = config
         self.engines = engines
@@ -286,8 +296,9 @@ class GenerationQueue(AbstractContextManager):
         self._condition = threading.Condition()
         self._jobs: dict[Request, _Job] = {}
         self._closed = False
-        self._cancel = Event()
+        self._cancel = cancel or Event()
         self._reader = ThreadPoolExecutor(1)
+        self._reader_futures: set[Future] = set()
         self._worker = threading.Thread(target=self._run)
         self._worker.start()
 
@@ -309,9 +320,17 @@ class GenerationQueue(AbstractContextManager):
             operation = Operation(job, self)
             job.consumers.append(operation)
             if len(job.consumers) == 1:
-                self._reader.submit(self._perform, job, False)
+                future = self._reader.submit(self._perform, job, False)
+                with self._condition:
+                    self._reader_futures.add(future)
+                future.add_done_callback(self._reader_finished)
             job.background &= background
             return operation
+
+    def _reader_finished(self, future: Future) -> None:
+        with self._condition:
+            self._reader_futures.discard(future)
+            self._condition.notify_all()
 
     def _cancelled(self, operation: Operation) -> None:
         with self._condition:
@@ -400,9 +419,8 @@ class GenerationQueue(AbstractContextManager):
                         assert result
                         op._future.set_result(result)
 
-    def close(self, *, cancel: bool = False) -> None:
-        if cancel:
-            self._cancel.set()
+    def cancel(self) -> None:
+        self._cancel.set()
         with self._condition:
             self._closed = True
             operations = [
@@ -411,9 +429,31 @@ class GenerationQueue(AbstractContextManager):
             self._condition.notify()
         for op in operations:
             op.cancel()
+
+    def close(self, *, cancel: bool = False, timeout: float | None = None) -> None:
+        if cancel:
+            self.cancel()
+        with self._condition:
+            self._closed = True
+            operations = [
+                op for job in self._jobs.values() if job.state != "running" for op in job.consumers
+            ]
+            self._condition.notify()
+        for op in operations:
+            op.cancel()
+        deadline = None if timeout is None else perf_counter() + timeout
+        self._reader.shutdown(wait=False, cancel_futures=True)
+        while True:
+            with self._condition:
+                pending = bool(self._reader_futures)
+                if not pending and not self._worker.is_alive():
+                    break
+                left = None if deadline is None else deadline - perf_counter()
+                if left is not None and left <= 0:
+                    raise AudioError("busy", "Очередь ещё завершает работу")
+                self._condition.wait(0.05 if left is None else min(0.05, left))
         try:
-            self._reader.shutdown()
-            self._worker.join()
+            self._worker.join(0 if deadline is None else max(0.0, deadline - perf_counter()))
             try:
                 with cache.transaction() as db:
                     db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))

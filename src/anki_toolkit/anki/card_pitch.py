@@ -46,9 +46,14 @@ _DEFAULT_DISPLAY = default_config().display
 _CACHE_SIZE = 256
 _CACHE_TEXT_LIMIT = 4096
 _MAX_FIELDS = 16
+# Предел полей и подстановок в одном шаблоне или запросе карточки: общая
+# защита сложности подготовки тонального акцента и аудио.
 _MAX_FIELD = 512
 _MAX_PAIRS = 32
 _MAX_PART = 192
+# Поля длиннее этого предела без явного фильтра audio: не сканируются на
+# встроенные запросы _audio; фильтр audio:Field снимает ограничение.
+_MAX_INLINE_AUDIO_FIELD = 32768
 _AUDIO_FILTER = "audio:"
 
 
@@ -337,7 +342,7 @@ def _trace_prepare(outcome: str) -> None:
 
 
 def _is_audio_field(name: str, raw: str, audio_names: Collection[str]) -> bool:
-    return name in audio_names or ("_audio" in raw and len(raw) <= 32768)
+    return name in audio_names or ("_audio" in raw and len(raw) <= _MAX_INLINE_AUDIO_FIELD)
 
 
 def _is_pitch_request(raw: str) -> bool:
