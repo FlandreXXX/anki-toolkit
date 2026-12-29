@@ -428,11 +428,14 @@ def test_install_and_recovery(config, monkeypatch):
         pid = 123
         returncode = 0
 
+        def __init__(self):
+            self.stdout = io.BytesIO(b"--cpu_num_threads")
+
         def poll(self):
             return 0
 
-        def communicate(self):
-            return b"--cpu_num_threads", b""
+        def wait(self):
+            return 0
 
         def kill(self):
             pass
@@ -1088,11 +1091,14 @@ def test_saved_previous_installation_is_owned_checked_and_rollback_safe(monkeypa
         pid = 123
         returncode = 0
 
+        def __init__(self):
+            self.stdout = io.BytesIO(b"--cpu_num_threads")
+
         def poll(self):
             return 0
 
-        def communicate(self):
-            return b"--cpu_num_threads", b""
+        def wait(self):
+            return 0
 
         def kill(self):
             pass

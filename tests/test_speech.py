@@ -1787,6 +1787,35 @@ def test_engine_probe_cancellation_kills_owned_subprocess(tmp_path, monkeypatch)
     assert errors[0].kind == "closed"
 
 
+def test_engine_probe_drains_large_help_output(tmp_path, monkeypatch):
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    (engine / runtime.RUN).write_text("stub", encoding="utf8")
+    (engine / "engine_manifest.json").write_text(
+        json.dumps({"uuid": runtime.ENGINE_ID, "version": "1.3.1"}), encoding="utf8"
+    )
+    real_popen = subprocess.Popen
+
+    def popen(_args, **kwargs):
+        script = (
+            "import sys; sys.stdout.write('x' * 300000 + '--cpu_num_threads'); sys.stdout.flush()"
+        )
+        return real_popen(
+            [sys.executable, "-c", script],
+            stdout=kwargs.get("stdout"),
+            stderr=kwargs.get("stderr"),
+            stdin=kwargs.get("stdin"),
+            creationflags=kwargs.get("creationflags", 0),
+        )
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
+    monkeypatch.setattr(runtime, "ENGINE_HELP_TIMEOUT", 5)
+    started = time.monotonic()
+    info = runtime.inspect(engine / runtime.RUN, probe=True)
+    assert info["executable"] == str(engine / runtime.RUN)
+    assert time.monotonic() - started < 4
+
+
 def test_queue_close_cancels_cold_engine_probe(tmp_path, monkeypatch):
     root = tmp_path / "audio"
     monkeypatch.setattr(runtime, "root", lambda: root)
@@ -1940,6 +1969,27 @@ def test_prepare_cancel_interrupts_model_catalog_wait(tmp_path, monkeypatch):
             release.set()
     assert len(errors) == 1
     assert errors[0].kind == "closed"
+
+
+def test_queue_close_pin_cleanup_uses_remaining_deadline(generation):
+    config, _, processor = generation
+    queue = GenerationQueue(config, processor=processor)
+    queue.submit(Request("雨")).result(5)
+    db = sqlite3.connect(cache.directory() / "index.sqlite")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        queue.close(timeout=0.2)
+        assert time.monotonic() - started < 1.5
+        assert db.execute("SELECT count(*) FROM pins").fetchone()[0] > 0
+    finally:
+        db.rollback()
+        db.close()
+    with cache.transaction() as check:
+        assert check.execute("SELECT count(*) FROM pins").fetchone()[0] > 0
+    queue.close(timeout=2)
+    with cache.transaction() as check:
+        assert check.execute("SELECT count(*) FROM pins").fetchone()[0] == 0
 
 
 class ObservedLock:

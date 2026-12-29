@@ -727,7 +727,7 @@ def test_queued_unstarted_file_releases_after_queue_clear(host, tmp_path):
 
 
 def test_shutdown_waits_for_started_native_playback(host, tmp_path):
-    player, _, _ = host
+    player, reviewer, _ = host
     _, show, _ = render(host, tmp_path)
     button = show.buttons[0]
     path = tmp_path / "playing.wav"
@@ -738,10 +738,15 @@ def test_shutdown_waits_for_started_native_playback(host, tmp_path):
     player.session.close = lambda *, timeout=None: closed.set()
     assert player.shutdown() is False
     assert player.player.playing is button
+    assert not player._closing
+    assert not player._shutdown_pending
+    assert player.shows[reviewer] is show
     assert not closed.wait(0.2)
     player.ended(Mock())
-    assert closed.wait(2)
     assert player.player.playing is None
+    assert not closed.is_set()
+    assert player.shutdown() is True
+    assert closed.wait(2)
 
 
 def test_partial_buttons_expire_only_missing(host, tmp_path):
@@ -762,6 +767,22 @@ def test_partial_buttons_expire_only_missing(host, tmp_path):
     late({"present": [first.key, second.key], "visible": [first.key, second.key]})
     assert not second.active
     first.task.result(2)
+    assert player.session.submit.call_count == 1
+
+
+def test_hidden_first_button_does_not_stop_discovery_for_second(host, tmp_path):
+    player, reviewer, timer = host
+    _, show, _ = render(host, tmp_path)
+    first, second = show.buttons
+    player.session.submit = Mock()
+    reviewer.web.evalWithCallback.call_args.args[1]({"present": [first.key], "visible": []})
+    assert not first.active
+    assert second.active
+    timer.run(50)
+    late = reviewer.web.evalWithCallback.call_args.args[1]
+    late({"present": [first.key, second.key], "visible": [first.key, second.key]})
+    assert second.confirmed
+    assert show.visible == [second]
     assert player.session.submit.call_count == 1
 
 

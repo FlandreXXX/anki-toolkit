@@ -443,11 +443,16 @@ class GenerationQueue(AbstractContextManager):
                     raise AudioError("busy", "Очередь ещё завершает работу")
                 self._condition.wait(0.05 if left is None else min(0.05, left))
 
+    def _delete_pins(self, timeout: float | None) -> None:
+        transaction = cache.transaction() if timeout is None else cache.transaction(timeout)
+        with transaction as db:
+            db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+
     def _finish_close(self, deadline: float | None) -> None:
         self._worker.join(0 if deadline is None else max(0.0, deadline - perf_counter()))
+        remaining = None if deadline is None else max(0.0, deadline - perf_counter())
         try:
-            with cache.transaction() as db:
-                db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+            self._delete_pins(remaining)
         except AudioError as exc:
             if exc.kind != "cache":
                 raise

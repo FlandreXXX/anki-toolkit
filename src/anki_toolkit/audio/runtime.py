@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path, PureWindowsPath
-from threading import Event
+from threading import Event, Thread
 from uuid import uuid4
 
 from .transport import CANCELLED_MESSAGE, AudioError, Notify, Progress, download, request
@@ -175,11 +175,19 @@ def _probe(resolved: Path, cancel: Event | None) -> tuple[bytes, int]:
         executable=resolved / RUN,
         cwd=resolved,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
         creationflags=FLAGS,
     )
     deadline = time.monotonic() + ENGINE_HELP_TIMEOUT
+    output: list[bytes] = []
+
+    def drain() -> None:
+        if process.stdout is not None:
+            output.append(process.stdout.read())
+
+    reader = Thread(target=drain, daemon=True)
+    reader.start()
     try:
         while process.poll() is None:
             if cancel is not None and cancel.is_set():
@@ -191,12 +199,17 @@ def _probe(resolved: Path, cancel: Event | None) -> tuple[bytes, int]:
                 cancel.wait(wait)
             else:
                 time.sleep(wait)
-        stdout, _ = process.communicate()
-        return stdout, process.returncode
+        reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        if reader.is_alive():
+            raise AudioError("runtime", "Ошибка доступа к ресурсу (TimeoutExpired)")
+        return b"".join(output), process.returncode
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate()
+        process.wait()
+        reader.join(timeout=0.5)
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 def inspect(

@@ -471,13 +471,13 @@ class CardAudio:
         self._close_future.add_done_callback(self._session_closed)
 
     def shutdown(self) -> bool:
+        if self.player.playing and self.player.started:
+            return False
         self._shutdown_pending = True
         if not self._closing:
             self.close()
-        if self.player.playing:
-            return False
         self.release()
-        return not self.player.playing
+        return True
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
         self.idle.stop()
@@ -621,7 +621,7 @@ class CardAudio:
         return result
 
     def _show_active(self, show: Show) -> bool:
-        if self.shows.get(show.host) is not show or not show.buttons[0].active:
+        if self.shows.get(show.host) is not show or not any(b.active for b in show.buttons):
             return False
         if not self._show_current(show):
             self._invalidate(show)
