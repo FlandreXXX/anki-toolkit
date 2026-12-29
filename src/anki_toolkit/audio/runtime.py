@@ -111,17 +111,30 @@ def discover(explicit: str | None) -> Path | None:
     return None
 
 
+def _check_cancel(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
+
+
+def _file_digest(path: Path, cancel: Event | None) -> bytes:
+    file_hash = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(CHUNK):
+            _check_cancel(cancel)
+            file_hash.update(chunk)
+    _check_cancel(cancel)
+    return file_hash.digest()
+
+
 def fingerprint(folder: Path, cancel: Event | None = None) -> str:
     digest = hashlib.sha256()
     base = folder.resolve()
     entries = []
     for path in folder.rglob("*"):
-        if cancel is not None and cancel.is_set():
-            raise AudioError("closed", CANCELLED_MESSAGE)
+        _check_cancel(cancel)
         entries.append(path)
     for path in sorted(entries):
-        if cancel is not None and cancel.is_set():
-            raise AudioError("closed", CANCELLED_MESSAGE)
+        _check_cancel(cancel)
         if path.is_junction():
             raise AudioError("integrity", "Ссылка за пределы установки")
         target = path.resolve(strict=True)
@@ -137,15 +150,7 @@ def fingerprint(folder: Path, cancel: Event | None = None) -> str:
             )
         elif path.is_file():
             digest.update(relative.encode() + b"\0")
-            with path.open("rb") as stream:
-                file_hash = hashlib.sha256()
-                while chunk := stream.read(CHUNK):
-                    if cancel is not None and cancel.is_set():
-                        raise AudioError("closed", CANCELLED_MESSAGE)
-                    file_hash.update(chunk)
-                if cancel is not None and cancel.is_set():
-                    raise AudioError("closed", CANCELLED_MESSAGE)
-            digest.update(file_hash.digest())
+            digest.update(_file_digest(path, cancel))
     return digest.hexdigest()
 
 

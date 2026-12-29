@@ -34,8 +34,11 @@ class DaemonExecutor:
                 continue
             try:
                 result = fn(*args, **kwargs)
+            except Exception as exc:
+                future.set_exception(exc)
             except BaseException as exc:
                 future.set_exception(exc)
+                raise
             else:
                 future.set_result(result)
 

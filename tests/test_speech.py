@@ -2461,11 +2461,10 @@ def test_old_cache_invalid_accent_is_revalidated(generation, tmp_path, monkeypat
         )
     assert old.path.exists()
     requests.clear()
-    with (
-        GenerationQueue(config, processor=processor) as queue,
-        pytest.raises(AudioError) as captured,
-    ):
-        queue.submit(request).result(5)
+    with GenerationQueue(config, processor=processor) as queue:
+        operation = queue.submit(request)
+        with pytest.raises(AudioError) as captured:
+            operation.result(5)
     assert captured.value.kind == "accent"
     assert not requests
 

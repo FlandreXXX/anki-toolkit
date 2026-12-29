@@ -206,9 +206,12 @@ class Session:
             return None
         from anki_toolkit.audio.service import execute
 
-        remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-        if remaining == 0.0:
-            return AudioError("busy", "Не удалось остановить движок вовремя")
+        if deadline is None:
+            remaining = None
+        else:
+            remaining = max(0.0, deadline - time.monotonic())
+            if remaining <= 0.0:
+                return AudioError("busy", "Не удалось остановить движок вовремя")
         try:
             execute(self.engine_config, "stop", engines=self.engines, timeout=remaining)
         except Exception as exc:
