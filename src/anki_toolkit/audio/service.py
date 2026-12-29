@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field, replace
 from http.client import HTTPException
 from pathlib import Path
 from threading import Event
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, NoReturn, TypedDict, cast
 from uuid import UUID, uuid4
 
 import psutil
@@ -345,6 +345,12 @@ class _DeadlineEvent(Event):
         limit = 0.05 if timeout is None else timeout
         left = max(0.0, self.deadline - time.monotonic())
         return super().wait(min(limit, left))
+
+
+def _raise_audio_error(exc: AudioError, deadline: float | None, cancel: Event | None) -> NoReturn:
+    if deadline is not None and exc.kind == "closed" and (cancel is None or not cancel.is_set()):
+        raise AudioError("busy", "Операция не уложилась в отведённый срок") from exc
+    raise exc
 
 
 def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
@@ -1975,13 +1981,7 @@ def execute(
         with _lock(CONTROL_DB, effective_cancel):
             return _managed_action(config, action, notify, engines, effective_cancel, deadline)
     except AudioError as exc:
-        if (
-            deadline is not None
-            and exc.kind == "closed"
-            and (cancel is None or not cancel.is_set())
-        ):
-            raise AudioError("busy", "Операция не уложилась в отведённый срок") from exc
-        raise
+        _raise_audio_error(exc, deadline, cancel)
     except sqlite3.Error as exc:
         raise AudioError("busy", BUSY_MESSAGE) from exc
     except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:
