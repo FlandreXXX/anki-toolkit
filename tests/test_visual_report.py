@@ -1,9 +1,14 @@
 """Переносимость, полнота и привязка визуального отчёта."""
 
+import argparse
+import io
 import json
+import stat
+import tracemalloc
 from hashlib import sha256
 from pathlib import Path
-from zipfile import ZipFile
+from typing import Any
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
 
@@ -59,6 +64,12 @@ def capture(
         requested={},
     )
     frame.update(changes)
+    bundle = (
+        {"visual_report.html": HASH}
+        if scenario == "report-viewer"
+        else dict.fromkeys(("index.html", "configuration.js", "configuration.css"), HASH)
+    )
+    inputs = {"report": HASH} if scenario == "report-viewer" else {}
     data = dict(
         mode="chromium",
         os="Linux",
@@ -75,9 +86,9 @@ def capture(
         git_head=head,
         complete=True,
         source=dict(head=head, dirty=False, tracked_diff_sha256=HASH),
-        bundle_sha256=dict.fromkeys(("index.html", "configuration.js", "configuration.css"), HASH),
-        input_sha256={},
-        input_origins={},
+        bundle_sha256=bundle,
+        input_sha256=inputs,
+        input_origins=dict.fromkeys(inputs, "real"),
         scenarios=[frame],
         secret="не передавать",
     )
@@ -239,6 +250,136 @@ def test_damage(workspace: Path, damage: str) -> None:
         (folder / damage).write_bytes(b"{}")
     with pytest.raises(SystemExit):
         visual.main(["report-check", str(folder)])
+
+
+def test_zip_rejects_symlink_entry(workspace: Path) -> None:
+    folder = report(
+        workspace, "--before", capture(workspace, OLD), "--after", capture(workspace, NEW, pixel=3)
+    )
+    path = visual_report.archive(folder)
+    with ZipFile(path) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    target = next(name for name in entries if name.endswith(".png"))
+    with ZipFile(path, "w") as archive:
+        for name, data in entries.items():
+            info = ZipInfo(name)
+            mode = stat.S_IFLNK | 0o777 if name == target else stat.S_IFREG | 0o644
+            info.external_attr = mode << 16
+            archive.writestr(info, data)
+    with pytest.raises(ValueError, match="Архив не совпадает с папкой"):
+        visual_report.verify(folder)
+
+
+def test_zip_rejects_oversized_entry_without_full_decompression(workspace: Path) -> None:
+    folder = report(
+        workspace, "--before", capture(workspace, OLD), "--after", capture(workspace, NEW, pixel=3)
+    )
+    path = visual_report.archive(folder)
+    with ZipFile(path) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    target = next(name for name in entries if name.endswith(".png"))
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            info = ZipInfo(name)
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            if name == target:
+                info.compress_type = ZIP_DEFLATED
+                with archive.open(info, "w") as stream:
+                    block = b"\0" * (1024 * 1024)
+                    for _ in range(16):
+                        stream.write(block)
+            else:
+                archive.writestr(info, data)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="Архив не совпадает с папкой"):
+            visual_report.verify(folder)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 1024 * 1024
+
+
+def test_viewer_input_is_example_manifest(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    folder = report(
+        workspace, "--before", capture(workspace, OLD), "--after", capture(workspace, NEW, pixel=3)
+    )
+    manifest = visual_report.verify(folder)
+    image = io.BytesIO()
+    Image.new("RGB", (8, 6)).save(image, "PNG")
+
+    class Control:
+        def evaluate(self, script: str) -> Any:
+            return None
+
+        def get_by_text(self, text: str, **kwargs: bool) -> Any:
+            return self
+
+        def click(self) -> None:
+            return None
+
+        def get_attribute(self, name: str) -> str:
+            return "ru"
+
+        def nth(self, index: int) -> Any:
+            return self
+
+    class Page:
+        def goto(self, url: str) -> None:
+            return None
+
+        def locator(self, selector: str) -> Control:
+            return Control()
+
+        def evaluate(self, script: str) -> Any:
+            if script == "devicePixelRatio":
+                return 1
+            if script.startswith("getComputedStyle"):
+                return "Inter"
+            return None
+
+        def screenshot(self) -> bytes:
+            return image.getvalue()
+
+    class Browser:
+        version = "test"
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def new_page(self, **kwargs: object) -> Page:
+            return Page()
+
+    class Chromium:
+        def launch(self) -> Browser:
+            return Browser()
+
+    class Playwright:
+        chromium = Chromium()
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    monkeypatch.setattr(playwright, "sync_playwright", Playwright)
+    args = argparse.Namespace(
+        folder=folder, output=workspace / "viewer", viewport=[780, 760], view="Рядом"
+    )
+    visual_report.viewer(args)
+    record = json.loads((workspace / "viewer" / "capture.json").read_text("utf8"))
+    assert record["input_sha256"] == {"report": visual_report.fingerprint(manifest)}
+    assert record["bundle_sha256"] == {
+        "visual_report.html": visual_report._sha(Path(visual_report.__file__).with_suffix(".html"))
+    }
+    assert (
+        record["input_sha256"]["report"] != sha256((folder / "index.html").read_bytes()).hexdigest()
+    )
 
 
 def test_gap_without_captures(workspace: Path) -> None:

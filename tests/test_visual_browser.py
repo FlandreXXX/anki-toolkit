@@ -2858,6 +2858,76 @@ def test_frequency_only_entry_create_edit_and_list(
     expect(reading.locator(".text-meta")).to_have_text("Акцент не задан")
 
 
+def test_visual_report_section_labels(
+    browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.e2e import visual_report
+    from tests.test_visual_report import NEW, OLD, capture, report
+
+    monkeypatch.setattr(visual_report, "LOCAL", tmp_path)
+    monkeypatch.setattr(visual_report, "revision", lambda ref: dict(head=ref, version="1.0"))
+    scenarios = [
+        "about",
+        "analysis-invalid",
+        "appearance",
+        "card-front",
+        "close",
+        "dictionaries",
+        "dictionary-remove-long",
+        "editor-variants",
+        "file-dialog",
+        "frequency-rule",
+        "progress",
+        "recover-user",
+        "report-viewer",
+        "search-empty",
+        "style-words",
+        "tools",
+        "word-remove-long",
+        "words-error",
+    ]
+    args = []
+    for scenario in scenarios:
+        args.extend(
+            [
+                "--before",
+                capture(tmp_path, OLD, scenario),
+                "--after",
+                capture(tmp_path, NEW, scenario),
+            ]
+        )
+    folder = report(tmp_path, *args)
+    with browser.new_context(offline=True) as context:
+        page = context.new_page()
+        page.goto((folder / "index.html").as_uri())
+        options = (
+            page.get_by_label("Все разделы")
+            .locator("option")
+            .evaluate_all("els => els.map(e => [e.value, e.textContent])")
+        )
+    assert dict(options) == {
+        "": "Все разделы",
+        "about": "О дополнении",
+        "analysis": "Проверка слов",
+        "appearance": "Оформление",
+        "card": "Карточка",
+        "close": "Закрытие",
+        "dictionaries": "Словари",
+        "dictionary": "Словари",
+        "editor": "Редактор",
+        "file": "Диалог импорта",
+        "frequency": "Частотность",
+        "progress": "Загрузка",
+        "recover": "Восстановление",
+        "report": "Обозреватель отчёта",
+        "search": "Поиск",
+        "style": "Общий стиль",
+        "tools": "Инструменты",
+        "word": "Мои слова",
+        "words": "Мои слова",
+    }
+
+
 def test_offline_visual_report(
     browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

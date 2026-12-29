@@ -4,6 +4,7 @@ import argparse
 import json
 import platform
 import re
+import stat
 import subprocess
 from collections import Counter
 from hashlib import sha256
@@ -23,6 +24,7 @@ from .visual_scenarios import BROWSER_SCENARIOS, NATIVE_SCENARIOS, REPORT_SCENAR
 LOCAL = Path(__file__).resolve().parents[2] / ".codex/local"
 TITLES = SCENARIOS | BROWSER_SCENARIOS | NATIVE_SCENARIOS | REPORT_SCENARIOS
 SIDES = ("before", "after")
+CHUNK = 1024**2
 Record = dict[str, Any]
 
 
@@ -387,10 +389,23 @@ def verify(root: Path) -> Record:
     if any(frames.values()) or expected != hashes.keys():
         raise ValueError("Неверный комплект файлов.")
     with ZipFile(local_path(archive(root))) as z:
-        if sorted(z.namelist()) != sorted(paths) or any(
-            z.read(name) != path.read_bytes() for name, path in paths.items()
-        ):
+        members = z.infolist()
+        if sorted(info.filename for info in members) != sorted(paths):
             raise ValueError("Архив не совпадает с папкой.")
+        for info in members:
+            path = paths[info.filename]
+            if (
+                stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)
+                or info.file_size != path.stat().st_size
+            ):
+                raise ValueError("Архив не совпадает с папкой.")
+            with z.open(info) as packed, path.open("rb") as source:
+                while True:
+                    left = packed.read(CHUNK)
+                    if left != source.read(CHUNK):
+                        raise ValueError("Архив не совпадает с папкой.")
+                    if not left:
+                        break
     return manifest
 
 
@@ -410,7 +425,9 @@ def viewer(args: argparse.Namespace) -> None:
     if not root.is_relative_to(LOCAL):
         raise ValueError("Укажите новый каталог в .codex/local.")
     root.mkdir(parents=True)
-    digest = _sha(folder / "index.html")
+    # Вход обозревателя — реестр примера; шаблон входит в сборку и сравнивается отдельно.
+    digest = fingerprint(example)
+    html_digest = _sha(folder / "index.html")
     width, height = args.viewport
     with sync_playwright() as pw, pw.chromium.launch() as browser:
         tab = browser.new_page(offline=True, viewport={"width": width, "height": height})
@@ -456,7 +473,7 @@ def viewer(args: argparse.Namespace) -> None:
             complete=True,
             scenarios=[frame],
         )
-    if source != _source_state() or digest != _sha(folder / "index.html"):
+    if source != _source_state() or html_digest != _sha(folder / "index.html"):
         raise ValueError("Во время съёмки изменились исходники или пример.")
     (root / "viewer.png").write_bytes(image)
     (root / "capture.json").write_text(encoded(record), "utf8")

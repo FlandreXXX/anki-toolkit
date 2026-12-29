@@ -98,6 +98,7 @@ aside:not(.expanded) #filters,aside:not(.expanded) #list{display:none}
 const $=id=>document.getElementById(id);
 const report=JSON.parse($("data").textContent);
 const names={changed:"Изменено",unchanged:"Без изменений",added:"Новое",removed:"Удалено",missing:"Нет данных",incompatible:"Несопоставимо"};
+const sections={about:"О дополнении",analysis:"Проверка слов",appearance:"Оформление",card:"Карточка",close:"Закрытие",dictionaries:"Словари",dictionary:"Словари",editor:"Редактор",file:"Диалог импорта",frequency:"Частотность",progress:"Загрузка",recover:"Восстановление",report:"Обозреватель отчёта",search:"Поиск",style:"Общий стиль",tools:"Инструменты",word:"Мои слова",words:"Мои слова"};
 const modes=["Рядом","Граница","Наложение","До","После","Различия"];
 const rows=report.rows.map(r=>({...r,section:r.scenario.split("-")[0]})), filters={}, buttons=[];
 let matches=[],current,mode=0,scale=1,x=0,y=0,drag;
@@ -124,7 +125,7 @@ for(const [field,title] of Object.entries({language:"Все языки",theme:"�
  const select=add($("filters"),"select","");
  select.setAttribute("aria-label",title);
  select.add(new Option(title,""));
- for(const value of new Set(rows.map(r=>r[field])))select.add(new Option(field==="section"?(rows.find(r=>r.scenario===value)?.title??value):names[value]??label(value),value));
+ for(const value of new Set(rows.map(r=>r[field])))select.add(new Option(field==="section"?(sections[value]??rows.find(r=>r.scenario===value)?.title??value):names[value]??label(value),value));
  filters[field]=select;
  select.onchange=filter;
 }
