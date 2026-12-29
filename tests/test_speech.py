@@ -1539,7 +1539,8 @@ def test_processor_run_cancels_subprocess(monkeypatch):
         timer.join(5)
         assert captured.value.kind == "closed"
         assert time.monotonic() - started < 5
-        assert processes and processes[0].poll() is not None
+        assert processes
+        assert processes[0].poll() is not None
     finally:
         cancel.set()
         timer.join(5)
@@ -1547,6 +1548,18 @@ def test_processor_run_cancels_subprocess(monkeypatch):
             if process.poll() is None:
                 process.kill()
                 process.wait(5)
+
+
+def test_kill_tree_falls_back_without_psutil(monkeypatch):
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    try:
+        dsp.kill_tree(process, timeout=5)
+        assert process.poll() is not None
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(5)
 
 
 def test_processor_timeout_stops_inherited_output_children(monkeypatch, tmp_path):
