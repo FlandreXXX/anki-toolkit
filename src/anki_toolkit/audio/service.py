@@ -343,8 +343,14 @@ class _DeadlineEvent(Event):
 
     def wait(self, timeout: float | None = None) -> bool:
         limit = 0.05 if timeout is None else timeout
-        left = max(0.0, self.deadline - time.monotonic())
-        return super().wait(min(limit, left))
+        started = time.monotonic()
+        end = started + max(0.0, min(limit, self.deadline - started))
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return self.is_set()
+            if super().wait(remaining):
+                return True
 
 
 def _raise_audio_error(exc: AudioError, deadline: float | None, cancel: Event | None) -> NoReturn:

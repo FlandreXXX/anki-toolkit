@@ -1225,6 +1225,13 @@ def test_execute_timeout_cancels_pending_preflight(config, monkeypatch):
     assert time.monotonic() - started < 1.0
 
 
+def test_deadline_event_wait_reports_deadline():
+    expired = service._DeadlineEvent(time.monotonic() + 0.01, None)
+    assert expired.wait(1)
+    assert expired.is_set()
+    assert not service._DeadlineEvent(time.monotonic() + 10, None).wait(0.01)
+
+
 def test_install_requires_confirmed_model_version(external, monkeypatch, tmp_path):
     first = tmp_path / "voice.aivmx"
     first.write_bytes(aivmx())
