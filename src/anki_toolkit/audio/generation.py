@@ -224,7 +224,8 @@ class _Job:
             source = identity["source"]
             key = digest(source, self.effects)
             start = perf_counter()
-            output, report = processor.process(data, self.profile, 0)
+            output, report = processor.process(data, self.profile, 0, cancel=self.cancel)
+            self.check()
             self.times["processing"] = perf_counter() - start
             details = asdict(report.output) | {"gain_db": report.gain_db}
             details.pop("envelope")

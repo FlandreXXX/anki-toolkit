@@ -7,6 +7,7 @@ import math
 import shutil
 import sqlite3
 import struct
+import sys
 import time
 import wave
 from concurrent.futures import CancelledError
@@ -831,9 +832,9 @@ def test_measure_uses_single_snapshot(tmp_path, monkeypatch):
     original = Processor._run
     calls = 0
 
-    def swapping_run(tool, args, data=b""):
+    def swapping_run(tool, args, data=b"", cancel=None):
         nonlocal calls
-        result = original(tool, args, data)
+        result = original(tool, args, data, cancel)
         calls += 1
         if calls == 1:
             first.write_bytes(tone_at(48000, 2, 9600))
@@ -867,7 +868,7 @@ class CountingProcessor(Processor):
         super().__init__()
         self.calls = 0
 
-    def process(self, data, p, bins=0):
+    def process(self, data, p, bins=0, *, cancel=None):
         self.calls += 1
         track = Track("wav", 44100, 1, 0.2, -19, -2, [])
         return data, Processing(track, track, p, 0, None, 1)
@@ -1490,6 +1491,28 @@ def test_request_and_engine_wait_stop_on_cancel():
     assert wait_error.value.kind == "closed"
 
 
+def test_processor_run_cancels_subprocess(monkeypatch):
+    cancel = Event()
+
+    def trigger():
+        time.sleep(0.2)
+        cancel.set()
+
+    timer = Thread(target=trigger)
+    timer.start()
+    monkeypatch.setattr("anki_toolkit.audio.dsp.shutil.which", lambda _: sys.executable)
+    started = time.monotonic()
+    with pytest.raises(AudioError) as captured:
+        Processor._run(
+            sys.executable,
+            ["-c", "import time; time.sleep(10)"],
+            cancel=cancel,
+        )
+    timer.join(5)
+    assert captured.value.kind == "closed"
+    assert time.monotonic() - started < 5
+
+
 def test_closed_queue_failed_pin_cleanup_is_pruned(generation, monkeypatch):
     config, _, processor = generation
     request = Request("雨")
@@ -1575,7 +1598,7 @@ def test_dictionary_change_and_processing_retry(generation, tmp_path, monkeypatc
         dictionary.save_user_entry("雨", "あめ", (1,))
         with monkeypatch.context() as patch:
 
-            def failed(*args):
+            def failed(*args, **kwargs):
                 raise AudioError("dsp", "Ошибка обработки")
 
             patch.setattr(processor, "process", failed)

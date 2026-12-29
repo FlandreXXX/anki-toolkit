@@ -12,10 +12,12 @@ import wave
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event, Thread
+from typing import Any
 
 from anki_toolkit.core.speech import Profile
 
-from .transport import AudioError
+from .transport import CANCELLED_MESSAGE, AudioError
 
 # WAV PCM16 120 с при 96 кГц и двух каналах занимает меньше 47 МиБ.
 MAX_SECONDS = 120
@@ -161,22 +163,78 @@ class Processor:
         self.ffprobe = ffprobe
 
     @staticmethod
-    def _run(tool: str, args: list[str], data: bytes = b"") -> tuple[bytes, str]:
+    def _run(
+        tool: str,
+        args: list[str],
+        data: bytes = b"",
+        cancel: Event | None = None,
+    ) -> tuple[bytes, str]:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         exe = shutil.which(tool)
         if not exe:
             raise AudioError("tool", f"Не найден инструмент {tool}")
-        try:
-            run = subprocess.run(
-                [exe, *args], input=data, capture_output=True, timeout=90, check=False
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
-        log = run.stderr.decode("utf8", "replace")
-        if run.returncode:
+        command = [exe, *args]
+        if cancel is None:
+            try:
+                run = subprocess.run(
+                    command, input=data, capture_output=True, timeout=90, check=False
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
+            stdout, stderr, code = run.stdout, run.stderr, run.returncode
+        else:
+            stdout, stderr, code = Processor._communicate(command, data, cancel, tool)
+        log = stderr.decode("utf8", "replace")
+        if code:
             raise AudioError("processing", f"{tool}: проверьте фильтры, кодек и файл. {log[-750:]}")
-        return run.stdout, log
+        return stdout, log
 
-    def _decode(self, args: list[str], graph: str, data: bytes = b"") -> tuple[bytes, str]:
+    @staticmethod
+    def _communicate(
+        command: list[str], data: bytes, cancel: Event, tool: str
+    ) -> tuple[bytes, bytes, int]:
+        try:
+            proc = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except OSError as exc:
+            raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
+        outcome: dict[str, Any] = {}
+
+        def collect() -> None:
+            try:
+                outcome["value"] = proc.communicate(data, timeout=90)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                outcome["error"] = AudioError("tool", f"Ошибка запуска или тайм-аут {tool}")
+            except OSError:
+                outcome["error"] = AudioError("tool", f"Ошибка запуска или тайм-аут {tool}")
+
+        reader = Thread(target=collect, daemon=True)
+        reader.start()
+        while reader.is_alive():
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                reader.join(2)
+                raise AudioError("closed", CANCELLED_MESSAGE)
+            reader.join(0.05)
+        if error := outcome.get("error"):
+            raise error
+        stdout, stderr = outcome["value"]
+        return stdout, stderr, proc.returncode
+
+    def _decode(
+        self,
+        args: list[str],
+        graph: str,
+        data: bytes = b"",
+        cancel: Event | None = None,
+    ) -> tuple[bytes, str]:
         return self._run(
             self.ffmpeg,
             [
@@ -193,9 +251,12 @@ class Processor:
                 "pipe:1",
             ],
             data,
+            cancel,
         )
 
-    def measure(self, path: Path, bins: int = DEFAULT_BINS) -> Track:
+    def measure(
+        self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
+    ) -> Track:
         with tempfile.TemporaryDirectory() as folder:
             snapshot = Path(folder) / "track"
             total = 0
@@ -226,6 +287,7 @@ class Processor:
                     "json",
                     str(snapshot),
                 ],
+                cancel=cancel,
             )
             streams = json.loads(info)["streams"]
             if not streams or streams[0]["codec_name"] not in ("mp3", "pcm_s16le"):
@@ -238,13 +300,19 @@ class Processor:
             raw, log = self._decode(
                 ["-f", fmt, "-t", str(DECODE_SECONDS), "-i", str(snapshot)],
                 "[0:a]asplit[out][final];" + _meter("final"),
+                cancel=cancel,
             )
             if len(raw) > MAX_SECONDS * rate * channels * 4:
                 raise AudioError("duration", f"Дорожка длиннее {MAX_SECONDS} с")
             return _track(fmt, rate, channels, raw, _levels(log, "final"), bins)
 
     def process(
-        self, data: bytes, p: Profile, bins: int = DEFAULT_BINS
+        self,
+        data: bytes,
+        p: Profile,
+        bins: int = DEFAULT_BINS,
+        *,
+        cancel: Event | None = None,
     ) -> tuple[bytes, Processing]:
         check_source_size(len(data))
         rate, channels, samples = pcm(data)
@@ -258,7 +326,7 @@ class Processor:
             + ",asplit[out][mix];"
             + _meter("mix")
         )
-        audio, log = self._decode(["-f", "wav", "-i", "pipe:0"], graph, data)
+        audio, log = self._decode(["-f", "wav", "-i", "pipe:0"], graph, data, cancel)
         source = _track("wav-source", rate, channels, samples, _levels(log, "src"), bins)
         loudness, peak = _levels(log, "mix")
         gain = min(p.lufs - loudness, p.peak_dbtp - peak) if p.normalize else 0
@@ -290,8 +358,9 @@ class Processor:
                         str(path),
                     ],
                     audio,
+                    cancel,
                 )
-                output = self.measure(path, bins)
+                output = self.measure(path, bins, cancel=cancel)
                 if abs(output.seconds - source.seconds) > 0.01:
                     raise AudioError("duration", "Изменилась длительность записи")
                 if (output.format, output.rate, output.channels) != (p.format, p.rate, p.channels):
