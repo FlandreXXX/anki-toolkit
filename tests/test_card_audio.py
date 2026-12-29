@@ -421,7 +421,7 @@ def test_shutdown_stops_playback_and_closes_worker(tmp_path):
         player.session.worker.submit(lambda: None)
 
 
-def test_session_releases_lifetime_token_between_operations(tmp_path, monkeypatch):
+def test_session_holds_lifetime_token_until_close(tmp_path, monkeypatch):
     from anki_toolkit.anki.lifetime import Lifetime
 
     life = Lifetime()
@@ -432,6 +432,9 @@ def test_session_releases_lifetime_token_between_operations(tmp_path, monkeypatc
     session = audio.Session(tmp_path)
     try:
         session.submit(audio.Button(("雨", "word"), False, 0), queue.config)
+        assert not life.stop(timeout=0)
+        session.close()
+        assert queue.close.call_args.kwargs == {"cancel": True}
         assert life.stop(timeout=0)
     finally:
         session.close()

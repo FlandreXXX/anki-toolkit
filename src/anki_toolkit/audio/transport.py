@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from pathlib import Path
+from threading import Event
 from typing import Any, cast
 from urllib.error import HTTPError
 from urllib.parse import quote, urljoin, urlsplit, urlunparse
@@ -48,6 +49,7 @@ API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
 API_INCOMPLETE = "Ответ API получен не полностью: размер не совпадает с Content-Length"
 UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
 TRUNCATED_MESSAGE = "Файл загружен не полностью"
+CANCELLED_MESSAGE = "Операция отменена"
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
 _ASCII_DIGITS_RE = re.compile(r"\d+", re.ASCII)
 _CONNECT_PENDING = frozenset(
@@ -175,13 +177,20 @@ class _Deadline(TimeoutError):
     """Истёк единый срок сетевой операции."""
 
 
-class _DeadlineState:
-    __slots__ = ("value",)
+class _Cancelled(Exception):
+    """Операция отменена владельцем очереди."""
 
-    def __init__(self, value: float):
+
+class _DeadlineState:
+    __slots__ = ("cancel", "value")
+
+    def __init__(self, value: float, cancel: Event | None = None):
         self.value = value
+        self.cancel = cancel
 
     def remaining(self) -> float:
+        if self.cancel is not None and self.cancel.is_set():
+            raise _Cancelled
         left = self.value - time.monotonic()
         if left <= 0:
             raise _Deadline("Истёк срок операции")
@@ -574,8 +583,14 @@ def _http_message(code: int, operation: str, public: bool, detail: str) -> str:
     return primary
 
 
-def _open(request: Request, timeout: float, public: bool, deadline: float | None = None):
-    state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout)
+def _open(
+    request: Request,
+    timeout: float,
+    public: bool,
+    deadline: float | None = None,
+    cancel: Event | None = None,
+):
+    state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout, cancel)
     operation = str(getattr(request, "operation", "api"))
     handlers = [
         _Proxy(None if public else {}),
@@ -600,6 +615,8 @@ def _open(request: Request, timeout: float, public: bool, deadline: float | None
             raise AudioError("http", _http_message(exc.code, operation, public, detail)) from exc
     except AudioError:
         raise
+    except _Cancelled as exc:
+        raise AudioError("closed", CANCELLED_MESSAGE) from exc
     except _Deadline as exc:
         raise AudioError("unavailable", UNREACHABLE) from exc
     except (OSError, HTTPException) as exc:
@@ -616,22 +633,29 @@ def request(
     binary: bool = False,
     headers: dict[str, str] | None = None,
     operation: str = "api",
+    cancel: Event | None = None,
 ) -> Any:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     deadline = time.monotonic() + timeout
     req_any = cast(Any, Request(url, data=body, headers=headers or {}, method=method))
     req_any.operation = operation
     req = cast(Request, req_any)
     try:
-        with _open(req, timeout, public, deadline) as response:
+        with _open(req, timeout, public, deadline, cancel) as response:
             if response.status == 204:
+                if cancel is not None and cancel.is_set():
+                    raise AudioError("closed", CANCELLED_MESSAGE)
                 if time.monotonic() >= deadline:
                     raise AudioError("unavailable", UNREACHABLE)
                 return None
-            raw = _read_api(response, deadline)
+            raw = _read_api(response, deadline, cancel)
     finally:
         close = getattr(body, "close", None)
         if callable(close):
             close()
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if binary:
@@ -799,7 +823,11 @@ def _api_chunk_size(declared: int | None, received: int) -> int:
     return min(CHUNK, declared - received)
 
 
-def _read_api_chunk(response: Any, size: int, deadline: float) -> bytes:
+def _read_api_chunk(
+    response: Any, size: int, deadline: float, cancel: Event | None = None
+) -> bytes:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise AudioError("unavailable", UNREACHABLE)
@@ -814,7 +842,14 @@ def _read_api_chunk(response: Any, size: int, deadline: float) -> bytes:
         raise AudioError("unavailable", UNREACHABLE) from exc
 
 
-def _check_api_eof(declared: int | None, received: int, deadline: float) -> None:
+def _check_api_eof(
+    declared: int | None,
+    received: int,
+    deadline: float,
+    cancel: Event | None = None,
+) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if declared is not None and received < declared:
@@ -828,21 +863,26 @@ def _check_api_received(declared: int | None, received: int) -> None:
         raise AudioError("incompatible", API_ERROR)
 
 
-def _read_api_body(response: Any, declared: int | None, deadline: float) -> bytearray:
+def _read_api_body(
+    response: Any,
+    declared: int | None,
+    deadline: float,
+    cancel: Event | None = None,
+) -> bytearray:
     data = bytearray()
     while declared is None or len(data) < declared:
-        chunk = _read_api_chunk(response, _api_chunk_size(declared, len(data)), deadline)
+        chunk = _read_api_chunk(response, _api_chunk_size(declared, len(data)), deadline, cancel)
         if not chunk:
-            _check_api_eof(declared, len(data), deadline)
+            _check_api_eof(declared, len(data), deadline, cancel)
             break
         data.extend(chunk)
         _check_api_received(declared, len(data))
     return data
 
 
-def _read_api(response: Any, deadline: float) -> bytes:
+def _read_api(response: Any, deadline: float, cancel: Event | None = None) -> bytes:
     declared = _api_content_length(response)
-    data = _read_api_body(response, declared, deadline)
+    data = _read_api_body(response, declared, deadline, cancel)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if declared is not None and len(data) != declared:

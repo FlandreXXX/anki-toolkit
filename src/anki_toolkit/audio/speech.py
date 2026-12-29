@@ -4,6 +4,7 @@ import json
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from typing import Any
 from urllib.parse import urlencode
 
@@ -259,7 +260,13 @@ def _phrases(data: Any) -> list[dict[str, Any]]:
     return data
 
 
-def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> Prepared:
+def prepare(
+    config: Config,
+    pronunciation: Pronunciation,
+    profile: Profile,
+    *,
+    cancel: Event | None = None,
+) -> Prepared:
     state = service.status(config.audio)
     if state["state"] != "ready" and state["state"] != "external":
         raise AudioError(
@@ -271,7 +278,13 @@ def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> P
 
     def post(route: str, text: str, **extra: str) -> Any:
         params = urlencode({"speaker": profile.style_id, "text": text, **extra})
-        return request(f"{endpoint}/{route}?{params}", "POST", timeout=timeout, operation=route)
+        return request(
+            f"{endpoint}/{route}?{params}",
+            "POST",
+            timeout=timeout,
+            operation=route,
+            cancel=cancel,
+        )
 
     query = post("audio_query", pronunciation.text)
     if not isinstance(query, dict):
@@ -303,7 +316,7 @@ def prepare(config: Config, pronunciation: Pronunciation, profile: Profile) -> P
     return Prepared(endpoint, state["version"], voice, pronunciation, query, profile, timeout)
 
 
-def synthesize(plan: Prepared) -> bytes:
+def synthesize(plan: Prepared, *, cancel: Event | None = None) -> bytes:
     data = request(
         f"{plan.endpoint}/synthesis?speaker={plan.profile.style_id}",
         "POST",
@@ -312,6 +325,7 @@ def synthesize(plan: Prepared) -> bytes:
         binary=True,
         timeout=plan.timeout,
         operation="synthesis",
+        cancel=cancel,
     )
     if not isinstance(data, bytes):
         raise AudioError("wav", "Нет WAV в ответе движка")

@@ -2,11 +2,11 @@
 
 import hashlib
 import threading
-from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from threading import Event
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -23,7 +23,6 @@ _SYNTHESIS = threading.Lock()
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
-_Guard = Callable[[], AbstractContextManager[bool]]
 _CLOSED = "Очередь закрыта"
 
 
@@ -109,39 +108,27 @@ class _Job:
     effects: str = ""
     pronunciation: speech.Pronunciation | None = None
     engines: set[str] | None = None
-    guard: _Guard | None = None
-
-    def enter(self) -> AbstractContextManager[bool]:
-        return nullcontext(True) if self.guard is None else self.guard()
-
-    @contextmanager
-    def protected(self) -> Iterator[None]:
-        with self.enter() as allowed:
-            if not allowed:
-                raise AudioError("closed", _CLOSED)
-            yield
+    cancel: Event | None = None
 
     def check(self) -> None:
-        with self.enter() as allowed:
-            if not allowed:
-                raise AudioError("closed", _CLOSED)
+        if self.cancel is not None and self.cancel.is_set():
+            raise AudioError("closed", _CLOSED)
 
     def analyze(self, config: Config) -> speech.Pronunciation:
         if self.pronunciation is None:
-            with self.protected():
-                r = self.request
-                self.pronunciation = replace(
-                    speech.analyze(
-                        config,
-                        r.text,
-                        r.mode,
-                        accent=r.accent,
-                        variant=r.variant,
-                        engine_accent=r.engine_accent,
-                    ),
-                    analysis=None,
-                    limitation=None,
-                )
+            r = self.request
+            self.pronunciation = replace(
+                speech.analyze(
+                    config,
+                    r.text,
+                    r.mode,
+                    accent=r.accent,
+                    variant=r.variant,
+                    engine_accent=r.engine_accent,
+                ),
+                analysis=None,
+                limitation=None,
+            )
         return self.pronunciation
 
     def find(
@@ -175,18 +162,20 @@ class _Job:
 
     def synthesize(self, config: Config, owner: str) -> tuple[dict[str, Any], bytes]:
         start = perf_counter()
+        self.check()
         pronunciation = self.analyze(config)
         self.check()
         if not config.audio.endpoint:
-            state = service.execute(config.audio, "start", engines=self.engines)
+            state = service.execute(config.audio, "start", engines=self.engines, cancel=self.cancel)
             if state.get("restart_required") or state["state"] != "ready":
                 raise AudioError("engine", "Проверьте состояние и настройки локального движка")
         self.check()
-        plan = speech.prepare(config, pronunciation, self.profile)
+        plan = speech.prepare(config, pronunciation, self.profile, cancel=self.cancel)
         self.times["prepare"] = perf_counter() - start
         start = perf_counter()
         generation = cache.generation()
-        data = speech.synthesize(plan)
+        data = speech.synthesize(plan, cancel=self.cancel)
+        self.check()
         self.times["synthesis"] = perf_counter() - start
         voice = plan.voice
         identity: dict[str, Any] = {
@@ -220,16 +209,18 @@ class _Job:
 
     def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
         with _SYNTHESIS:
+            self.check()
             self.key, self.effects = _keys(config, self.request, self.profile)
-            with self.protected():
-                stamp = _stamp(config, self.request.mode)
+            stamp = _stamp(config, self.request.mode)
             if self.stamp != stamp:
                 self.pronunciation = None
                 self.stamp = stamp
             found = self.find(config, owner, raw=True)
             if isinstance(found, Recording):
                 return found
+            self.check()
             identity, data = found or self.synthesize(config, owner)
+            self.check()
             source = identity["source"]
             key = digest(source, self.effects)
             start = perf_counter()
@@ -284,11 +275,9 @@ class GenerationQueue(AbstractContextManager):
         capacity: int = 64,
         processor: dsp.Processor | None = None,
         engines: set[str] | None = None,
-        guard: _Guard | None = None,
     ):
         self.config = config
         self.engines = engines
-        self.guard = guard
         self.processor = processor or dsp.Processor()
         self.capacity = capacity
         self.owner = uuid4().hex
@@ -296,6 +285,7 @@ class GenerationQueue(AbstractContextManager):
         self._condition = threading.Condition()
         self._jobs: dict[Request, _Job] = {}
         self._closed = False
+        self._cancel = Event()
         self._reader = ThreadPoolExecutor(1)
         self._worker = threading.Thread(target=self._run)
         self._worker.start()
@@ -312,7 +302,7 @@ class GenerationQueue(AbstractContextManager):
             if job is None:
                 if len(self._jobs) >= self.capacity:
                     raise AudioError("full", "Очередь заполнена")
-                job = _Job(request, profile, background, engines=self.engines, guard=self.guard)
+                job = _Job(request, profile, background, engines=self.engines, cancel=self._cancel)
                 self._jobs[request] = job
 
             operation = Operation(job, self)
@@ -359,10 +349,12 @@ class GenerationQueue(AbstractContextManager):
             self._perform(job, True)
 
     def _check(self, job: _Job) -> Recording | None:
+        job.check()
         if job.profile.style_id is None:
             raise AudioError("voice", "Укажите style_id из audio list")
         job.key, job.effects = _keys(self.config, job.request, job.profile)
         job.stamp = _stamp(self.config, job.request.mode)
+        job.check()
         result = job.find(self.config, self.owner)
         if isinstance(result, Recording):
             return result
@@ -407,7 +399,9 @@ class GenerationQueue(AbstractContextManager):
                         assert result
                         op._future.set_result(result)
 
-    def close(self) -> None:
+    def close(self, *, cancel: bool = False) -> None:
+        if cancel:
+            self._cancel.set()
         with self._condition:
             self._closed = True
             operations = [

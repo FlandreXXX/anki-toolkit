@@ -15,6 +15,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from http.client import HTTPException
 from pathlib import Path
+from threading import Event
 from typing import Any, Literal, TypedDict, cast
 from uuid import UUID, uuid4
 
@@ -24,6 +25,7 @@ from anki_toolkit.core.config import AudioConfig
 
 from . import cache, models, runtime
 from .transport import (
+    CANCELLED_MESSAGE,
     CHUNK,
     HTTP_SCHEME,
     LOOPBACK_HOST,
@@ -1154,21 +1156,26 @@ def ready(
     }
 
 
-def wait(run: Running, timeout: int | float) -> dict[str, Any]:
+def wait(run: Running, timeout: int | float, cancel: Event | None = None) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         p = run.process()
         if not p:
             raise AudioError("crashed", "Движок завершился. Проверьте engine.log и доступ к сети")
         remaining = deadline - time.monotonic()
         try:
-            return ready(
+            result = ready(
                 run,
                 p,
                 min(ATTEMPT_TIMEOUT, remaining),
                 deadline=deadline,
                 persist_gpu=True,
             )
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
+            return result
         except AudioError as exc:
             if exc.kind not in ("starting", "unavailable"):
                 raise
@@ -1176,7 +1183,9 @@ def wait(run: Running, timeout: int | float) -> dict[str, Any]:
     raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE)
 
 
-def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
+def start(config: AudioConfig, notify: Notify, cancel: Event | None = None) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if _port_reserved(config.port):
         raise AudioError("busy", RESERVED_MESSAGE)
     check_port(config.port)
@@ -1187,7 +1196,9 @@ def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
     )
     try:
         info = runtime.inspect(path, probe=True)
-        result = launch(config, notify, info)
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        result = launch(config, notify, info, cancel)
     except BaseException:
         if managed:
             runtime.finish_update(rollback=True)
@@ -1197,7 +1208,14 @@ def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
     return result
 
 
-def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[str, Any]:
+def launch(
+    config: AudioConfig,
+    notify: Notify,
+    info: dict[str, str],
+    cancel: Event | None = None,
+) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     exe = Path(info["executable"]).resolve()
     token = uuid4().hex
     notify(Progress("Ожидание API. При первом запуске движок скачивает BERT и модели"))
@@ -1238,7 +1256,7 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
             log_ino=log_stat.st_ino,
         )
         runtime.save(state(), asdict(run))
-        result = wait(run, config.timeout)
+        result = wait(run, config.timeout, cancel)
         if result["version"] != info["version"]:
             raise AudioError("incompatible", "Версия API отличается от манифеста")
         return result
@@ -1629,13 +1647,14 @@ def _live_or_start(
     run: Running | None,
     process: psutil.Process | None,
     engines: set[str] | None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     if run and not run.pid:
         return {"state": "starting"}
     if run and process:
         return _live(config, run, process, action)
     if action == "start":
-        result = start(config, notify)
+        result = start(config, notify, cancel)
         if engines is not None and (launched := _owned_state()):
             engines.add(launched.token)
         return result
@@ -1643,7 +1662,11 @@ def _live_or_start(
 
 
 def _managed_action(
-    config: AudioConfig, action: str, notify: Notify, engines: set[str] | None
+    config: AudioConfig,
+    action: str,
+    notify: Notify,
+    engines: set[str] | None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     run = _owned_state()
     if action == "stop" and engines is not None and (not run or run.token not in engines):
@@ -1656,7 +1679,7 @@ def _managed_action(
         if process:
             raise AudioError("running", "Сначала выполните audio stop")
         return installation(action, notify)
-    return _live_or_start(config, action, notify, run, process, engines)
+    return _live_or_start(config, action, notify, run, process, engines, cancel)
 
 
 def _execute_unlocked(config: AudioConfig, action: str, value: str) -> dict[str, Any]:
@@ -1742,6 +1765,7 @@ def execute(
     *,
     notify: Notify = lambda _: None,
     engines: set[str] | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     try:
         folder = runtime.root()
@@ -1767,8 +1791,10 @@ def execute(
             _preflight_pending()
         if action in VOICES:
             return _voices(config, action, value, notify)
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         with _lock(CONTROL_DB):
-            return _managed_action(config, action, notify, engines)
+            return _managed_action(config, action, notify, engines, cancel)
     except sqlite3.Error as exc:
         raise AudioError("busy", BUSY_MESSAGE) from exc
     except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:

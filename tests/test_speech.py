@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from anki_toolkit.audio import cache, speech, transport
+from anki_toolkit.audio import cache, service, speech, transport
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
 from anki_toolkit.audio.generation import GenerationQueue, Operation, Request
 from anki_toolkit.audio.transport import AudioError
@@ -988,7 +988,7 @@ def test_queue_order_failure_and_cancellation(generation, monkeypatch):
     order = []
     original = speech.synthesize
 
-    def synthesize(plan):
+    def synthesize(plan, *, cancel=None):
         text = plan.pronunciation.text
         order.append(text)
         if text == "一":
@@ -996,7 +996,7 @@ def test_queue_order_failure_and_cancellation(generation, monkeypatch):
             assert release.wait(5)
         if text == "二":
             raise AudioError("timeout", "Истекло время")
-        return original(plan)
+        return original(plan, cancel=cancel)
 
     monkeypatch.setattr(speech, "synthesize", synthesize)
     with GenerationQueue(config, capacity=4, processor=processor) as queue:
@@ -1031,11 +1031,11 @@ def test_cancel_waiting_frees_queue_capacity(generation, monkeypatch):
     entered, release = Event(), Event()
     original = speech.synthesize
 
-    def synthesize(plan):
+    def synthesize(plan, *, cancel=None):
         if plan.pronunciation.text == "一":
             entered.set()
             assert release.wait(5)
-        return original(plan)
+        return original(plan, cancel=cancel)
 
     monkeypatch.setattr(speech, "synthesize", synthesize)
     queue = GenerationQueue(config, capacity=2, processor=processor)
@@ -1124,7 +1124,7 @@ def test_late_synthesis_does_not_publish_invalidated_binding(generation, monkeyp
     entered, release = Event(), Event()
     original = speech.synthesize
 
-    def blocked(plan):
+    def blocked(plan, *, cancel=None):
         entered.set()
         assert release.wait(5)
         return original(plan)
@@ -1427,10 +1427,10 @@ def test_cache_hit_during_generation_and_shutdown(generation, monkeypatch):
     entered, release = Event(), Event()
     original = speech.synthesize
 
-    def blocked(plan):
+    def blocked(plan, *, cancel=None):
         entered.set()
         assert release.wait(5)
-        return original(plan)
+        return original(plan, cancel=cancel)
 
     queue = GenerationQueue(config, processor=processor)
     try:
@@ -1453,22 +1453,41 @@ def test_cache_hit_during_generation_and_shutdown(generation, monkeypatch):
         queue.close()
 
 
-def test_generation_guard_rejects_closed_operation(generation):
+def test_closing_queue_cancels_running_generation(generation, monkeypatch):
     config, requests, processor = generation
+    entered = Event()
 
-    @contextmanager
-    def guard():
-        yield False
+    def blocked(plan, *, cancel=None):
+        entered.set()
+        assert cancel is not None
+        while not cancel.is_set():
+            time.sleep(0.01)
+        raise AudioError("closed", "Операция отменена")
 
-    queue = GenerationQueue(config, processor=processor, guard=guard)
+    monkeypatch.setattr(speech, "synthesize", blocked)
+    queue = GenerationQueue(config, processor=processor)
     try:
         operation = queue.submit(Request("雨"))
+        assert entered.wait(5)
+        queue.close(cancel=True)
         with pytest.raises(AudioError) as captured:
             operation.result(5)
         assert captured.value.kind == "closed"
-        assert not requests
+        assert not any(route == "/synthesis" for route, *_ in requests)
     finally:
         queue.close()
+
+
+def test_request_and_engine_wait_stop_on_cancel():
+    cancel = Event()
+    cancel.set()
+    with pytest.raises(AudioError) as request_error:
+        transport.request("http://127.0.0.1:1/api", cancel=cancel)
+    assert request_error.value.kind == "closed"
+    run = service.Running(0, 0.0, "", "", 0, "cpu", 1)
+    with pytest.raises(AudioError) as wait_error:
+        service.wait(run, 5, cancel=cancel)
+    assert wait_error.value.kind == "closed"
 
 
 def test_closed_queue_failed_pin_cleanup_is_pruned(generation, monkeypatch):
@@ -1578,7 +1597,7 @@ def test_missing_style_and_local_start(generation, monkeypatch):
     local = replace(config, audio=replace(config.audio, endpoint=None))
     calls = []
 
-    def start(audio, action, *, engines):
+    def start(audio, action, *, engines, cancel=None):
         assert engines is None
         calls.append(action)
         return {"state": "ready", "restart_required": True}

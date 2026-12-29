@@ -8,6 +8,7 @@ import re
 import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from html import escape, unescape
 from importlib import import_module
@@ -134,36 +135,36 @@ class Session:
         self.worker = ThreadPoolExecutor(1)
         self.queues: list[GenerationQueue] = []
         self.engines: set[str] = set()
+        self.stack = ExitStack()
 
     def submit(self, button: Button, config: Config) -> None:
         if not button.active or lifetime.stopped.is_set():
             return
-        with lifetime.use() as allowed:
-            if not allowed:
-                return
-            if not self.queues:
-                vendor = Path(__file__).resolve().parents[2]
-                sys.path[:0] = [str(self.packages), str(vendor)]
-                try:
-                    import_module("psutil")
-                finally:
-                    sys.path.remove(str(self.packages))
-                    sys.path.remove(str(vendor))
-            from anki_toolkit.audio.generation import GenerationQueue, Request
+        if not self.queues and not self.stack.enter_context(lifetime.use()):
+            return
+        if not self.queues:
+            vendor = Path(__file__).resolve().parents[2]
+            sys.path[:0] = [str(self.packages), str(vendor)]
+            try:
+                import_module("psutil")
+            finally:
+                sys.path.remove(str(self.packages))
+                sys.path.remove(str(vendor))
+        from anki_toolkit.audio.generation import GenerationQueue, Request
 
-            queue = next((q for q in self.queues if q.config == config), None)
-            if queue is None:
-                queue = GenerationQueue(config, engines=self.engines, guard=lifetime.use)
-                self.queues.append(queue)
-            button.operation = queue.submit(Request(*button.request))
-            if not button.active:
-                button.operation.cancel()
+        queue = next((q for q in self.queues if q.config == config), None)
+        if queue is None:
+            queue = GenerationQueue(config, engines=self.engines)
+            self.queues.append(queue)
+        button.operation = queue.submit(Request(*button.request))
+        if not button.active:
+            button.operation.cancel()
 
     def close(self) -> None:
         queues, self.queues = self.queues, []
         try:
             for queue in queues:
-                queue.close()
+                queue.close(cancel=True)
             if self.engines:
                 from anki_toolkit.audio.service import execute
 
@@ -173,6 +174,7 @@ class Session:
             _LOG.exception("Не удалось освободить ресурсы озвучивания.")
         finally:
             self.engines.clear()
+            self.stack.close()
 
 
 @dataclass
