@@ -865,6 +865,8 @@ def test_hidden_first_button_does_not_stop_discovery_for_second(host, tmp_path):
     late({"present": [first.key, second.key], "visible": [first.key, second.key]})
     assert second.confirmed
     assert show.visible == [second]
+    assert second.task is not None
+    second.task.result(2)
     assert player.session.submit.call_count == 1
 
 

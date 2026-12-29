@@ -216,12 +216,7 @@ class Session:
     ) -> None:
         queues = list(self.queues)
         self.cancel_event.set()
-        errors: list[Exception] = []
-        for queue in queues:
-            try:
-                queue.cancel()
-            except Exception as exc:
-                errors.append(exc)
+        errors = self._cancel_queues(queues)
         deadline = None if timeout is None else time.monotonic() + timeout
         remaining = []
         for queue in queues:
@@ -244,6 +239,16 @@ class Session:
             raise AudioError("busy", "Не удалось освободить ресурсы озвучивания") from errors[0]
         self.engine_config = None
         self.stack.close()
+
+    @staticmethod
+    def _cancel_queues(queues: list[GenerationQueue]) -> list[Exception]:
+        errors: list[Exception] = []
+        for queue in queues:
+            try:
+                queue.cancel()
+            except Exception as exc:
+                errors.append(exc)
+        return errors
 
 
 @dataclass

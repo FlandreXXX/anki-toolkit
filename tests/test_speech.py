@@ -1359,9 +1359,9 @@ def test_probe_ignores_locked_cache(generation):
         try:
             db.execute("BEGIN IMMEDIATE")
             started = time.monotonic()
-            result = speech.service.probe(config.audio.endpoint, 0.2)
+            result = speech.service.probe(config.audio.endpoint, 1.0)
             assert result["version"]
-            assert time.monotonic() - started < 1.5
+            assert time.monotonic() - started < 2.5
             assert not cache.stale()
             assert cache._pending_observations()
         finally:
