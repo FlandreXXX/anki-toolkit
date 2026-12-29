@@ -65,7 +65,7 @@ Apply Ponytail, Ponytail-review and environment-specific language instructions w
 
 ## Code navigation
 
-Before semantic navigation over Python, follow the mandatory [code navigation rules](.codex/context/08-DEVELOPMENT-ENVIRONMENT.md#code-navigation): prefer Serena through MCP Manager, use the defined fallback and report its limitations. The absence of Serena is not proof of missing symbols or errors.
+Before semantic navigation over Python, follow the mandatory [code navigation rules](.codex/context/08-DEVELOPMENT-ENVIRONMENT.md#code-navigation): prefer Serena via the directly configured Serena MCP server, use the defined fallback and report its limitations. The absence of Serena is not proof of missing symbols or errors.
 
 ## Python: LSP and checks
 
