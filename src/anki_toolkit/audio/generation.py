@@ -419,8 +419,7 @@ class GenerationQueue(AbstractContextManager):
                         assert result
                         op._future.set_result(result)
 
-    def cancel(self) -> None:
-        self._cancel.set()
+    def _cancel_pending(self) -> None:
         with self._condition:
             self._closed = True
             operations = [
@@ -430,36 +429,38 @@ class GenerationQueue(AbstractContextManager):
         for op in operations:
             op.cancel()
 
-    def close(self, *, cancel: bool = False, timeout: float | None = None) -> None:
-        if cancel:
-            self.cancel()
-        with self._condition:
-            self._closed = True
-            operations = [
-                op for job in self._jobs.values() if job.state != "running" for op in job.consumers
-            ]
-            self._condition.notify()
-        for op in operations:
-            op.cancel()
-        deadline = None if timeout is None else perf_counter() + timeout
-        self._reader.shutdown(wait=False, cancel_futures=True)
+    def cancel(self) -> None:
+        self._cancel.set()
+        self._cancel_pending()
+
+    def _wait_finished(self, deadline: float | None) -> None:
         while True:
             with self._condition:
-                pending = bool(self._reader_futures)
-                if not pending and not self._worker.is_alive():
-                    break
+                if not self._reader_futures and not self._worker.is_alive():
+                    return
                 left = None if deadline is None else deadline - perf_counter()
                 if left is not None and left <= 0:
                     raise AudioError("busy", "Очередь ещё завершает работу")
                 self._condition.wait(0.05 if left is None else min(0.05, left))
+
+    def _finish_close(self, deadline: float | None) -> None:
+        self._worker.join(0 if deadline is None else max(0.0, deadline - perf_counter()))
         try:
-            self._worker.join(0 if deadline is None else max(0.0, deadline - perf_counter()))
-            try:
-                with cache.transaction() as db:
-                    db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
-            except AudioError as exc:
-                if exc.kind != "cache":
-                    raise
+            with cache.transaction() as db:
+                db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+        except AudioError as exc:
+            if exc.kind != "cache":
+                raise
+
+    def close(self, *, cancel: bool = False, timeout: float | None = None) -> None:
+        if cancel:
+            self._cancel.set()
+        self._cancel_pending()
+        deadline = None if timeout is None else perf_counter() + timeout
+        self._reader.shutdown(wait=False, cancel_futures=True)
+        self._wait_finished(deadline)
+        try:
+            self._finish_close(deadline)
         finally:
             claim, self._claim = self._claim, None
             if claim is not None:

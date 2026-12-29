@@ -414,7 +414,8 @@ def test_slow_render_keeps_buttons_alive(host, tmp_path):
     first, second = show.buttons
     callback({"present": [first.key], "visible": [first.key]})
     assert show.visible == [first]
-    assert first.active and second.active
+    assert first.active
+    assert second.active
     timer.run_all(50)
     callback = reviewer.web.evalWithCallback.call_args.args[1]
     callback({"present": [first.key, second.key], "visible": [first.key, second.key]})
@@ -673,7 +674,8 @@ def test_lost_confirmation_callback_releases_placeholder_once(host, tmp_path):
     timer.run(50)
     assert button.task.result(2)
     timer.run(50)
-    assert button.active and not button.recording
+    assert button.active
+    assert not button.recording
     visibility = reviewer.web.evalWithCallback.call_args.args[1]
     timer.run_all(2000)
     assert not button.active
@@ -750,9 +752,11 @@ def test_partial_buttons_expire_only_missing(host, tmp_path):
     reviewer.web.evalWithCallback.call_args.args[1](
         {"present": [first.key], "visible": [first.key]}
     )
-    assert first.confirmed and not second.confirmed
+    assert first.confirmed
+    assert not second.confirmed
     timer.run(2000)
-    assert first.active and not second.active
+    assert first.active
+    assert not second.active
     assert show.visible == [first]
     late = reviewer.web.evalWithCallback.call_args.args[1]
     late({"present": [first.key, second.key], "visible": [first.key, second.key]})
@@ -774,7 +778,8 @@ def test_button_error_titles_are_localized(monkeypatch, locale, expected):
     button = audio.Button(("雨", "word"), False, 0, state="error", error="voice")
     assert button.title() == expected
     html = button.html()
-    assert expected in html and 'aria-label="' + expected + '"' in html
+    assert expected in html
+    assert 'aria-label="' + expected + '"' in html
 
 
 def test_button_unknown_error_never_exposes_technical_code(monkeypatch):

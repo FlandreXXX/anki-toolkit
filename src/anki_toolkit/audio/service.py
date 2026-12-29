@@ -308,30 +308,44 @@ def read(*, persist: bool = True) -> Running | None:
         return _owned_state()
 
 
-@contextmanager
-def _lock(database: str, cancel: Event | None = None) -> Iterator[sqlite3.Connection]:
-    folder = runtime.root()
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    deadline = time.monotonic() + LOCK_TIMEOUT
+def _wait_retry(cancel: Event | None) -> None:
+    if cancel is not None:
+        cancel.wait(0.05)
+    else:
+        time.sleep(0.05)
+
+
+def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
+    text = str(exc).lower()
+    return ("locked" in text or "busy" in text) and time.monotonic() < deadline
+
+
+def _begin_lock(
+    folder: Path, database: str, deadline: float, cancel: Event | None
+) -> sqlite3.Connection:
     while True:
         if cancel is not None and cancel.is_set():
             raise AudioError("closed", CANCELLED_MESSAGE)
         db = sqlite3.connect(folder / database, timeout=0.05)
         try:
             db.execute(BEGIN_IMMEDIATE)
-            break
+            return db
         except sqlite3.OperationalError as exc:
             db.close()
-            busy = "locked" in str(exc).lower() or "busy" in str(exc).lower()
-            if not busy or time.monotonic() >= deadline:
+            if not _should_retry(exc, deadline):
                 raise
-            if cancel is not None:
-                cancel.wait(0.05)
-            else:
-                time.sleep(0.05)
+            _wait_retry(cancel)
         except BaseException:
             db.close()
             raise
+
+
+@contextmanager
+def _lock(database: str, cancel: Event | None = None) -> Iterator[sqlite3.Connection]:
+    folder = runtime.root()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    db = _begin_lock(folder, database, deadline, cancel)
     try:
         yield db
     finally:
@@ -1238,6 +1252,39 @@ def ready(
     }
 
 
+def _ready_once(
+    run: Running,
+    process: psutil.Process,
+    deadline: float,
+    cancel: Event | None,
+) -> dict[str, Any] | None:
+    remaining = deadline - time.monotonic()
+    try:
+        result = ready(
+            run,
+            process,
+            min(ATTEMPT_TIMEOUT, remaining),
+            deadline=deadline,
+            persist_gpu=True,
+            cancel=cancel,
+        )
+    except AudioError as exc:
+        if exc.kind not in ("starting", "unavailable"):
+            raise
+        return None
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
+    return result
+
+
+def _wait_poll(cancel: Event | None, pause: float) -> None:
+    if cancel is None:
+        time.sleep(pause)
+        return
+    if cancel.wait(pause):
+        raise AudioError("closed", CANCELLED_MESSAGE)
+
+
 def wait(run: Running, timeout: int | float, cancel: Event | None = None) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -1246,28 +1293,10 @@ def wait(run: Running, timeout: int | float, cancel: Event | None = None) -> dic
         p = run.process()
         if not p:
             raise AudioError("crashed", "Движок завершился. Проверьте engine.log и доступ к сети")
-        remaining = deadline - time.monotonic()
-        try:
-            result = ready(
-                run,
-                p,
-                min(ATTEMPT_TIMEOUT, remaining),
-                deadline=deadline,
-                persist_gpu=True,
-                cancel=cancel,
-            )
-            if cancel is not None and cancel.is_set():
-                raise AudioError("closed", CANCELLED_MESSAGE)
+        result = _ready_once(run, p, deadline, cancel)
+        if result is not None:
             return result
-        except AudioError as exc:
-            if exc.kind not in ("starting", "unavailable"):
-                raise
-        pause = max(0.0, min(POLL_INTERVAL, deadline - time.monotonic()))
-        if cancel is not None:
-            if cancel.wait(pause):
-                raise AudioError("closed", CANCELLED_MESSAGE)
-        else:
-            time.sleep(pause)
+        _wait_poll(cancel, max(0.0, min(POLL_INTERVAL, deadline - time.monotonic())))
     raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE)
 
 

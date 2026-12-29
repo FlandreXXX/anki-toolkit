@@ -195,6 +195,18 @@ class Session:
         if not button.active:
             button.operation.cancel()
 
+    def _stop_engines(self) -> Exception | None:
+        if not self.engines or self.engine_config is None:
+            return None
+        from anki_toolkit.audio.service import execute
+
+        try:
+            execute(self.engine_config, "stop", engines=self.engines)
+        except Exception as exc:
+            return exc
+        self.engines.clear()
+        return None
+
     def close(self, *, timeout: float | None = _SESSION_CLOSE_TIMEOUT) -> None:
         queues = list(self.queues)
         self.cancel_event.set()
@@ -216,15 +228,9 @@ class Session:
         self.queues = remaining
         if remaining:
             raise AudioError("busy", "Очередь ещё завершает работу") from errors[0]
-        if self.engines and self.engine_config is not None:
-            from anki_toolkit.audio.service import execute
-
-            try:
-                execute(self.engine_config, "stop", engines=self.engines)
-            except Exception as exc:
-                errors.append(exc)
-            else:
-                self.engines.clear()
+        engine_error = self._stop_engines()
+        if engine_error is not None:
+            errors.append(engine_error)
         if errors:
             raise AudioError("busy", "Не удалось освободить ресурсы озвучивания") from errors[0]
         self.engine_config = None
@@ -430,7 +436,7 @@ class CardAudio:
         self.player.started = False
         self._stop_requested = False
         if update_ui:
-            for show in list(self.shows.values()):
+            for show in self.shows.copy().values():
                 if button in show.visible:
                     if self._show_current(show):
                         show.update(button, "ready")
@@ -492,34 +498,44 @@ class CardAudio:
         self.shows[host] = show
         return show
 
+    def _invalidate_host(self, host: Any) -> None:
+        old = self.shows.get(host)
+        if old is not None:
+            self._invalidate(old)
+
+    def _layout_current(self, host: Any) -> Show | None:
+        show = self.shows.get(host)
+        if show and not self._show_current(show):
+            self._invalidate(show)
+            return None
+        return show
+
+    def _preview_current(self, host: Any, answer: bool) -> Show | None:
+        card = host.card()
+        if card is None:
+            self._invalidate_host(host)
+            return None
+        if host not in self.shows:
+            host.finished.connect(lambda _: self.leave(host))
+        return self.begin(host, card, answer, host._web)
+
+    def _reviewer_current(self, host: Any, answer: bool) -> Show | None:
+        card = getattr(host, "card", None)
+        if card is None:
+            self._invalidate_host(host)
+            return None
+        self.reviewer = host
+        return self.begin(host, card, answer, host.web)
+
     def current(self, host: Any, answer: bool) -> Show | None:
         if self._closing or self._shutdown_pending or lifetime.stopped.is_set():
             return None
         if host in self.layouts:
-            show = self.shows.get(host)
-            if show and not self._show_current(show):
-                self._invalidate(show)
-                return None
-            return show
+            return self._layout_current(host)
         if hasattr(host, "_web"):
-            card = host.card()
-            old = self.shows.get(host)
-            if card is None:
-                if old:
-                    self._invalidate(old)
-                return None
-            if host not in self.shows:
-                host.finished.connect(lambda _: self.leave(host))
-            return self.begin(host, card, answer, host._web)
+            return self._preview_current(host, answer)
         if hasattr(host, "web"):
-            card = getattr(host, "card", None)
-            old = self.shows.get(host)
-            if card is None:
-                if old:
-                    self._invalidate(old)
-                return None
-            self.reviewer = host
-            return self.begin(host, card, answer, host.web)
+            return self._reviewer_current(host, answer)
         return None
 
     def ordered(self, show: Show, tags: list[Any], host: Any, answer: bool) -> None:
@@ -604,45 +620,56 @@ class CardAudio:
         self.timer.singleShot(0, lambda: self.inspect(show, _DISCOVERY_ATTEMPTS))
         return result
 
-    def inspect(self, show: Show, attempts: int) -> None:
+    def _show_active(self, show: Show) -> bool:
         if self.shows.get(show.host) is not show or not show.buttons[0].active:
-            return
+            return False
         if not self._show_current(show):
             self._invalidate(show)
-            return
+            return False
+        return True
 
-        def visible(keys: Any) -> None:
-            if self.shows.get(show.host) is not show or not show.buttons[0].active:
-                return
-            if not self._show_current(show):
-                self._invalidate(show)
-                return
-            if isinstance(keys, dict) and isinstance(keys.get("present"), list):
-                present = set(keys["present"])
-                visible_keys = set(keys.get("visible") or [])
-            elif isinstance(keys, list):
-                present = set(keys)
-                visible_keys = set(keys)
-            else:
-                present = set()
-                visible_keys = set()
-            for button in show.buttons:
-                if not button.active or button.confirmed:
-                    continue
-                if button.key in visible_keys:
-                    button.confirmed = True
-                    show.visible.append(button)
-                    self.start(show, button)
-                elif button.key in present:
-                    button.cancel()
-            pending = [button for button in show.buttons if button.active and not button.confirmed]
-            if (pending and present and attempts) or (pending and not present and attempts):
-                self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.inspect(show, attempts - 1))
-            elif pending:
-                for button in pending:
-                    button.cancel()
-                if self.player.waiting in pending:
-                    self.player.advance()
+    @staticmethod
+    def _key_sets(keys: Any) -> tuple[set[str], set[str]]:
+        if isinstance(keys, dict) and isinstance(keys.get("present"), list):
+            return set(keys["present"]), set(keys.get("visible") or [])
+        if isinstance(keys, list):
+            return set(keys), set(keys)
+        return set(), set()
+
+    def _discover(
+        self,
+        show: Show,
+        button: Button,
+        present: set[str],
+        visible_keys: set[str],
+    ) -> None:
+        if not button.active or button.confirmed:
+            return
+        if button.key in visible_keys:
+            button.confirmed = True
+            show.visible.append(button)
+            self.start(show, button)
+        elif button.key in present:
+            button.cancel()
+
+    def _visible(self, show: Show, attempts: int, keys: Any) -> None:
+        if not self._show_active(show):
+            return
+        present, visible_keys = self._key_sets(keys)
+        for button in show.buttons:
+            self._discover(show, button, present, visible_keys)
+        pending = [button for button in show.buttons if button.active and not button.confirmed]
+        if pending and attempts:
+            self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.inspect(show, attempts - 1))
+            return
+        for button in pending:
+            button.cancel()
+        if self.player.waiting in pending:
+            self.player.advance()
+
+    def inspect(self, show: Show, attempts: int) -> None:
+        if not self._show_active(show):
+            return
 
         selector = ", ".join(f'[data-atk-audio="{button.key}"]' for button in show.buttons)
         show.web.evalWithCallback(
@@ -661,7 +688,7 @@ class CardAudio:
               }}
               return {{present, visible}};
             }})()""",
-            visible,
+            lambda keys: self._visible(show, attempts, keys),
         )
 
     def start(self, show: Show, button: Button) -> None:
@@ -695,42 +722,49 @@ class CardAudio:
             return
         self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.poll(show, button))
 
-    def confirm(self, show: Show, button: Button, result: Recording) -> None:
-        def ready(visible: bool) -> None:
-            if not button.active or not button.confirmed or button.recording:
-                return
-            if not self._show_current(show):
-                self._invalidate(show)
-                return
-            if visible:
-                button.recording = result
-                show.update(button, "ready")
-            else:
-                button.cancel()
-            if self.player.waiting is button:
-                self.player.advance()
+    def _confirm_active(self, show: Show, button: Button) -> bool:
+        if not button.active or not button.confirmed or button.recording:
+            return False
+        if not self._show_current(show):
+            self._invalidate(show)
+            return False
+        return True
 
+    def _confirm_ready(
+        self,
+        show: Show,
+        button: Button,
+        result: Recording,
+        visible: bool,
+    ) -> None:
+        if not self._confirm_active(show, button):
+            return
+        if visible:
+            button.recording = result
+            show.update(button, "ready")
+        else:
+            button.cancel()
+        if self.player.waiting is button:
+            self.player.advance()
+
+    def _confirm_expired(self, show: Show, button: Button) -> None:
+        if not self._confirm_active(show, button):
+            return
+        button.cancel()
+        if self.player.waiting is button:
+            self.player.advance()
+
+    def confirm(self, show: Show, button: Button, result: Recording) -> None:
         if not button.dom:
             # Явный повтор вопроса на ответе без FrontSide.
-            ready(True)
-        else:
-
-            def expired() -> None:
-                if not button.active or not button.confirmed or button.recording:
-                    return
-                if not self._show_current(show):
-                    self._invalidate(show)
-                    return
-                button.cancel()
-                if self.player.waiting is button:
-                    self.player.advance()
-
-            self.timer.singleShot(_RENDER_WAIT_MS, expired)
-            show.web.evalWithCallback(
-                f"""document.querySelector('[data-atk-audio="{button.key}"]')
-                    ?.checkVisibility({{opacityProperty:true,visibilityProperty:true}})""",
-                ready,
-            )
+            self._confirm_ready(show, button, result, True)
+            return
+        self.timer.singleShot(_RENDER_WAIT_MS, lambda: self._confirm_expired(show, button))
+        show.web.evalWithCallback(
+            f"""document.querySelector('[data-atk-audio="{button.key}"]')
+                ?.checkVisibility({{opacityProperty:true,visibilityProperty:true}})""",
+            lambda visible: self._confirm_ready(show, button, result, visible),
+        )
 
     def finished(self, button: Button) -> Recording | None:
         task = button.task
@@ -788,14 +822,18 @@ class CardAudio:
             tags.insert(button.before, button)
         return tags
 
+    def _replay_current(self, host: Any, show: Show) -> bool:
+        if not self._show_current(show):
+            self._invalidate(show)
+            return False
+        visible = host in self.history and bool(self.history[host].visible)
+        return bool(show.buttons) or visible
+
     def replay(self, original: Callable, card: Any, question: bool) -> None:
-        for host, show in list(self.shows.items()):
+        for host, show in self.shows.copy().items():
             if show.card is not card or show.answer == question:
                 continue
-            if not self._show_current(show):
-                self._invalidate(show)
-                continue
-            if not show.buttons and not (host in self.history and self.history[host].visible):
+            if not self._replay_current(host, show):
                 continue
             tags = show.tags(card.question_av_tags() if question else card.answer_av_tags())
             if not question and card.replay_question_audio_on_answer_side():

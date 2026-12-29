@@ -39,6 +39,41 @@ def directory() -> Path:
     return runtime.root() / "cache"
 
 
+def _wait_retry(cancel: Event | None) -> None:
+    if cancel is not None:
+        cancel.wait(0.05)
+    else:
+        time.sleep(0.05)
+
+
+def _busy_error(exc: sqlite3.OperationalError) -> bool:
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
+def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
+    return _busy_error(exc) and time.monotonic() < deadline
+
+
+def _begin_immediate(folder: Path, deadline: float, cancel: Event | None) -> sqlite3.Connection:
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", "Операция отменена")
+        db = sqlite3.connect(folder / _INDEX, timeout=0.05)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            return db
+        except sqlite3.OperationalError as exc:
+            db.close()
+            if not _should_retry(exc, deadline):
+                raise
+            _wait_retry(cancel)
+        except BaseException:
+            db.close()
+            raise
+
+
 @contextmanager
 def transaction(
     timeout: float = 5.0, *, cancel: Event | None = None
@@ -47,26 +82,7 @@ def transaction(
     try:
         folder = directory()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        while True:
-            if cancel is not None and cancel.is_set():
-                raise AudioError("closed", "Операция отменена")
-            db = sqlite3.connect(folder / _INDEX, timeout=0.05)
-            try:
-                db.row_factory = sqlite3.Row
-                db.execute("BEGIN IMMEDIATE")
-                break
-            except sqlite3.OperationalError as exc:
-                db.close()
-                busy = "locked" in str(exc).lower() or "busy" in str(exc).lower()
-                if not busy or time.monotonic() >= deadline:
-                    raise
-                if cancel is not None:
-                    cancel.wait(0.05)
-                else:
-                    time.sleep(0.05)
-            except BaseException:
-                db.close()
-                raise
+        db = _begin_immediate(folder, deadline, cancel)
         with closing(db), db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, SCHEMA_VERSION):

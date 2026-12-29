@@ -116,6 +116,34 @@ def _variant(item: Analysis, selected: int | None) -> tuple[int | str, Contour]:
     return position, contour
 
 
+def _reject_invalid_accent(
+    item: Analysis,
+    accent: int | None,
+    variant: int | None,
+    engine_accent: bool,
+) -> None:
+    if item.status == "invalid_accent" and accent is None and variant is None and not engine_accent:
+        raise AudioError(
+            "accent",
+            "Словарный акцент непригоден для озвучивания. Исправьте словарную запись "
+            "или явно выберите акцент движка",
+        )
+
+
+def _argument_contour(
+    item: Analysis,
+    count: int,
+    accent: int | None,
+    selected: int | None,
+) -> tuple[int | str, Contour]:
+    if accent is None:
+        return _variant(item, selected)
+    try:
+        return accent, interpret(accent, count)
+    except ValueError as exc:
+        raise AudioError("input", str(exc)) from exc
+
+
 def _word(
     result: Analysis | RequestAnalysis,
     term: str,
@@ -131,23 +159,12 @@ def _word(
     parts = _kana(item.morae)
     reading = "".join(parts)
     selected = item.selected if variant is None else variant
-    if item.status == "invalid_accent" and accent is None and variant is None and not engine_accent:
-        raise AudioError(
-            "accent",
-            "Словарный акцент непригоден для озвучивания. Исправьте словарную запись "
-            "или явно выберите акцент движка",
-        )
+    _reject_invalid_accent(item, accent, variant, engine_accent)
     if engine_accent or (accent is None and selected is None):
         return Pronunciation(reading, result, reading, limitation="Акцент определяет движок")
     if accent is not None:
-        position = accent
-        try:
-            contour = interpret(accent, len(parts))
-        except ValueError as exc:
-            raise AudioError("input", str(exc)) from exc
         selected = None
-    else:
-        position, contour = _variant(item, selected)
+    position, contour = _argument_contour(item, len(parts), accent, selected)
     pos = _position(contour, len(parts))
     parts[pos - 1] += "'"
     note = None

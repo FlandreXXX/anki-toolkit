@@ -1959,8 +1959,10 @@ class ObservedLock:
 def test_session_close_cancels_all_queues_before_waiting(
     generation, monkeypatch, tmp_path, reverse
 ):
-    config, _requests, _processor = generation
+    config, _requests, processor = generation
     config_b = replace(config, audio=replace(config.audio, word_profile="b"))
+    with GenerationQueue(config, processor=processor) as seeded:
+        seeded.submit(Request("雨")).result(5)
     observed = ObservedLock()
     monkeypatch.setattr("anki_toolkit.audio.generation._SYNTHESIS", observed)
     entered = Event()
@@ -2052,7 +2054,8 @@ def test_session_close_reports_partial_failure_and_keeps_protection(tmp_path, mo
         session.close(timeout=0.5)
     assert captured.value.kind == "busy"
     assert events[:2] == ["cancel1", "cancel2"]
-    assert "close2" in events and "close1" in events
+    assert "close2" in events
+    assert "close1" in events
     assert session.queues == [first]
     assert session.engines == {"owned"}
     assert stopped == []
@@ -2163,7 +2166,8 @@ def test_old_cache_schema_without_automatic_keeps_hit(generation, monkeypatch):
     with GenerationQueue(config, processor=processor) as queue:
         hit = queue.submit(request).result(5)
         assert hit.origin == "hit"
-        assert hit.path == original.path and hit.path.exists()
+        assert hit.path == original.path
+        assert hit.path.exists()
         assert hit.identity["automatic"] is None
         assert processor.calls == calls
         with cache.transaction() as db:
