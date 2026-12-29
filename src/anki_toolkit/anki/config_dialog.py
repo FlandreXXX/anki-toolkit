@@ -15,7 +15,7 @@ from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Event
+from threading import Event, Lock, current_thread, main_thread
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
@@ -46,6 +46,7 @@ _ASSETS = resources_dir() / "configuration"
 _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
+_INSTALL_STOP_TIMEOUT = 8.0
 _PLAN_JOBS = {"scan", "fill", "reviewPage"}
 _BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
@@ -113,7 +114,12 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
-def _guard_install(manager: Any, addon: str, current: Callable[[], "ConfigDialog | None"]) -> None:
+def _guard_install(
+    manager: Any,
+    addon: str,
+    current: Callable[[], "ConfigDialog | None"],
+    stop_audio: Callable[[], bool | None] | None = None,
+) -> None:
     hook = _aqt.gui_hooks.addon_manager_will_install_addon
 
     def close() -> None:
@@ -123,6 +129,18 @@ def _guard_install(manager: Any, addon: str, current: Callable[[], "ConfigDialog
     def before_install(owner: Any, package: str) -> None:
         if owner is not manager or package != addon:
             return
+        stopped: bool | None = True
+        if stop_audio:
+            if current_thread() is main_thread():
+                stopped = stop_audio()
+            else:
+                stopped = _stop_audio_on_main(stop_audio)
+        if stopped is False:
+            hook.append(before_install)
+            raise TimeoutError(
+                "Не удалось подтвердить остановку воспроизведения. "
+                "Дождитесь окончания звука и повторите установку."
+            )
         idle = lifetime.stop()
         _aqt.mw.taskman.run_on_main(close)
         if not idle:
@@ -131,6 +149,37 @@ def _guard_install(manager: Any, addon: str, current: Callable[[], "ConfigDialog
             raise TimeoutError("Anki Toolkit остановлен. Повторите установку и перезапустите Anki.")
 
     hook.append(before_install)
+
+
+def _stop_audio_on_main(stop_audio: Callable[[], bool | None]) -> bool | None:
+    done: Future[bool | None] = Future()
+    started = False
+    cancelled = False
+    lock = Lock()
+
+    def run() -> None:
+        nonlocal started
+        with lock:
+            if cancelled:
+                return
+            started = True
+        try:
+            result = stop_audio()
+        except Exception as exc:
+            done.set_exception(exc)
+        except BaseException as exc:
+            done.set_exception(exc)
+            raise
+        else:
+            done.set_result(result)
+
+    _aqt.mw.taskman.run_on_main(run)
+    wait([done], timeout=_INSTALL_STOP_TIMEOUT)
+    with lock:
+        if not started:
+            cancelled = True
+            return False
+    return done.result()
 
 
 def _answer(pending: Future[bool], operation: Operation) -> bool:
@@ -161,14 +210,8 @@ def _request(command: str, last_id: int) -> tuple[int, str, dict[str, Any]]:
     return rid, action, args
 
 
-def register(module: str) -> None:
-    manager = _aqt.mw.addonManager
-    addon = manager.addonFromModule(module)
-    folder = Path(manager.addonsFolder(addon))
-    root = resources_dir().resolve().relative_to(folder.resolve()).as_posix()
-    asset_dir = f"{root}/configuration"
-    card_dir = f"{root}/card-pitch"
-    exports = "|".join(
+def _web_exports(asset_dir: str, card_dir: str) -> str:
+    return "|".join(
         re.escape(f"{directory}/{file}")
         for directory, files in (
             (asset_dir, _ASSET_NAMES),
@@ -176,59 +219,99 @@ def register(module: str) -> None:
         )
         for file in files
     )
+
+
+def _stored_config(manager: Any, addon: str) -> Config:
+    stored = manager.getConfig(addon)
+    if stored is None:
+        raise ValueError("Anki не удалось прочитать конфигурацию дополнения.")
+    return Config.from_mapping(stored)
+
+
+def _dictionary_path(folder: Path, config: Config) -> Path:
+    directory = config.dictionaries.data_dir
+    return Path(directory) if directory else dictionary_directory(folder)
+
+
+def _claim_automatic_check(state: list[float | None]) -> bool:
+    now = monotonic()
+    last = state[0]
+    if last is not None and now - last < 3600:
+        return False
+    state[0] = now
+    return True
+
+
+def _restart_warning() -> None:
+    _utils.showWarning(
+        translate("Для продолжения работы перезапустите Anki.", host_locale()),
+        parent=_aqt.mw,
+    )
+
+
+def _create_config_dialog(
+    addon: str,
+    asset_dir: str,
+    get_config: Callable[[], Config],
+    get_path: Callable[[Config], Path],
+    claim_check: Callable[[], bool],
+) -> "ConfigDialog | None":
+    with lifetime.use() as allowed:
+        if not allowed:
+            return None
+        config = _config_for_window(get_config)
+        if config is None:
+            return None
+        dialog = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
+        dialog.setWindowModality(_qt.Qt.WindowModality.WindowModal)
+        return dialog
+
+
+def register(module: str) -> None:
+    manager = _aqt.mw.addonManager
+    addon = manager.addonFromModule(module)
+    folder = Path(manager.addonsFolder(addon))
+    root = resources_dir().resolve().relative_to(folder.resolve()).as_posix()
+    asset_dir = f"{root}/configuration"
+    card_dir = f"{root}/card-pitch"
+    exports = _web_exports(asset_dir, card_dir)
     manager.setWebExports(addon, rf"^(?:{exports})$")
     _initialize_defaults(folder / "config.json")
 
     def get_config() -> Config:
-        stored = manager.getConfig(addon)
-        if stored is None:
-            raise ValueError("Anki не удалось прочитать конфигурацию дополнения.")
-        return Config.from_mapping(stored)
+        return _stored_config(manager, addon)
 
     def get_path(config: Config) -> Path:
-        directory = config.dictionaries.data_dir
-        return Path(directory) if directory else dictionary_directory(folder)
+        return _dictionary_path(folder, config)
 
-    card_pitch.register(
+    audio = card_pitch.register(
         get_config,
         get_path,
         f"/_addons/{quote(addon)}/{quote(card_dir)}",
         resources_dir() / "card-pitch",
+        audio_packages=folder / "user_files" / "audio",
     )
 
     active: ConfigDialog | None = None
-    last_automatic_check: float | None = None
+    check_state: list[float | None] = [None]
 
-    _guard_install(manager, addon, lambda: active)
+    _guard_install(manager, addon, lambda: active, audio.shutdown if audio else None)
 
     def claim_check() -> bool:
-        nonlocal last_automatic_check
-        now = monotonic()
-        if last_automatic_check is not None and now - last_automatic_check < 3600:
-            return False
-        last_automatic_check = now
-        return True
+        return _claim_automatic_check(check_state)
 
     def open_config() -> None:
         nonlocal active
         if lifetime.stopped.is_set():
-            _utils.showWarning(
-                translate("Для продолжения работы перезапустите Anki.", host_locale()),
-                parent=_aqt.mw,
-            )
+            _restart_warning()
             return
         if active is not None:
             active.raise_()
             active.activateWindow()
             return
-        with lifetime.use() as allowed:
-            if not allowed:
-                return
-            config = _config_for_window(get_config)
-            if config is None:
-                return
-            active = ConfigDialog(addon, asset_dir, get_path(config), config, claim_check)
-            active.setWindowModality(_qt.Qt.WindowModality.WindowModal)
+        active = _create_config_dialog(addon, asset_dir, get_config, get_path, claim_check)
+        if active is None:
+            return
         try:
             active.exec()
         finally:

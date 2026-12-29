@@ -9,11 +9,15 @@ import select
 import socket
 import ssl
 import string
+import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from pathlib import Path
+from queue import SimpleQueue
+from threading import Event
 from typing import Any, cast
 from urllib.error import HTTPError
 from urllib.parse import quote, urljoin, urlsplit, urlunparse
@@ -43,13 +47,20 @@ ERROR_BODY_LIMIT = 4096
 LOOPBACK_HOST = "127.0.0.1"
 HTTP_SCHEME = "http"
 CONNECT_PROBE_TIMEOUT = 0.5
+LOCALHOST_TIMEOUT = 5.0
+DNS_WORKERS = 4
 LIMIT_ERROR = "Превышено ограничение объёма или времени загрузки"
 API_ERROR = "Ожидался JSON AivisSpeech в пределах 128 МиБ"
 API_INCOMPLETE = "Ответ API получен не полностью: размер не совпадает с Content-Length"
 UNREACHABLE = "Нет соединения. Проверьте адрес, сеть и тайм-аут"
 TRUNCATED_MESSAGE = "Файл загружен не полностью"
+CANCELLED_MESSAGE = "Операция отменена"
 _DIGEST_RE = re.compile(r"[0-9a-fA-F]{64}")
 _ASCII_DIGITS_RE = re.compile(r"\d+", re.ASCII)
+_DNS_SLOTS = threading.BoundedSemaphore(DNS_WORKERS)
+_DNS_QUEUE: SimpleQueue[tuple[Future[Any], str, int]] = SimpleQueue()
+_DNS_LOCK = threading.Lock()
+_DNS_STARTED = False
 _CONNECT_PENDING = frozenset(
     {
         errno.EINPROGRESS,
@@ -92,10 +103,12 @@ class Progress:
 Notify = Callable[[Progress], None]
 
 
-def _connect_probe(family: int, socktype: int, proto: int, sockaddr: Any) -> bool:
+def _connect_probe(
+    family: int, socktype: int, proto: int, sockaddr: Any, timeout: float = CONNECT_PROBE_TIMEOUT
+) -> bool:
     try:
         with socket.socket(family, socktype, proto) as sock:
-            sock.settimeout(CONNECT_PROBE_TIMEOUT)
+            sock.settimeout(timeout)
             sock.connect(sockaddr)
     except OSError:
         return False
@@ -118,25 +131,40 @@ def _fallback_peer(addresses: list[tuple[int, int, int, str, Any]], port: int) -
     return (addresses[0][3], port) if addresses else (LOOPBACK_HOST, port)
 
 
-def _localhost_peer(port: int) -> tuple[str, int]:
+def _localhost_peer(
+    port: int, cancel: Event | None = None, deadline: float | None = None
+) -> tuple[str, int]:
     """Фактический адрес, к которому подключится localhost в порядке getaddrinfo."""
+    limit = time.monotonic() + LOCALHOST_TIMEOUT if deadline is None else deadline
+    state = _DeadlineState(limit, cancel)
     try:
-        infos = socket.getaddrinfo("localhost", port, 0, socket.SOCK_STREAM)
-    except OSError:
-        return LOOPBACK_HOST, port
-    addresses: list[tuple[int, int, int, str, Any]] = []
-    for family, socktype, proto, _, sockaddr in infos:
-        if family not in (socket.AF_INET, socket.AF_INET6) or not sockaddr:
-            continue
-        ip = _normalize_peer_ip(family, str(sockaddr[0]))
-        addresses.append((family, socktype, proto, ip, sockaddr))
-    for family, socktype, proto, ip, sockaddr in addresses:
-        if _connect_probe(family, socktype, proto, sockaddr):
-            return ip, port
-    return _fallback_peer(addresses, port)
+        try:
+            infos = _resolve_addresses("localhost", port, state)
+        except _Deadline:
+            raise
+        except OSError:
+            return LOOPBACK_HOST, port
+        addresses: list[tuple[int, int, int, str, Any]] = []
+        for family, socktype, proto, _, sockaddr in infos:
+            if family not in (socket.AF_INET, socket.AF_INET6) or not sockaddr:
+                continue
+            ip = _normalize_peer_ip(family, str(sockaddr[0]))
+            addresses.append((family, socktype, proto, ip, sockaddr))
+        for family, socktype, proto, ip, sockaddr in addresses:
+            remaining = state.remaining()
+            if _connect_probe(
+                family, socktype, proto, sockaddr, min(CONNECT_PROBE_TIMEOUT, remaining)
+            ):
+                return ip, port
+        state.remaining()
+        return _fallback_peer(addresses, port)
+    except _Deadline as exc:
+        raise AudioError("unavailable", UNREACHABLE) from exc
 
 
-def endpoint_peer(endpoint: str) -> tuple[str, int] | None:
+def endpoint_peer(
+    endpoint: str, *, cancel: Event | None = None, deadline: float | None = None
+) -> tuple[str, int] | None:
     """Адрес и порт локального HTTP API; None для внешних и HTTPS-адресов."""
     try:
         parsed = urlsplit(endpoint)
@@ -147,7 +175,7 @@ def endpoint_peer(endpoint: str) -> tuple[str, int] | None:
     except ValueError:
         return None
     if host.lower() == "localhost":
-        return _localhost_peer(port)
+        return _localhost_peer(port, cancel=cancel, deadline=deadline)
     try:
         address = canonical_ip_address(host)
     except ValueError:
@@ -166,26 +194,77 @@ def pinned_endpoint(endpoint: str, peer: tuple[str, int] | None) -> str:
     return f"{HTTP_SCHEME}://{host}:{port}"
 
 
-def canonical_endpoint(endpoint: str) -> str:
+def canonical_endpoint(
+    endpoint: str, *, cancel: Event | None = None, deadline: float | None = None
+) -> str:
     """Устойчивая идентичность локального экземпляра для кэша и сетевых запросов."""
-    return pinned_endpoint(endpoint, endpoint_peer(endpoint))
+    return pinned_endpoint(endpoint, endpoint_peer(endpoint, cancel=cancel, deadline=deadline))
 
 
 class _Deadline(TimeoutError):
     """Истёк единый срок сетевой операции."""
 
 
-class _DeadlineState:
-    __slots__ = ("value",)
+def _check_cancelled(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
 
-    def __init__(self, value: float):
+
+class _DeadlineState:
+    __slots__ = ("cancel", "value")
+
+    def __init__(self, value: float, cancel: Event | None = None):
         self.value = value
+        self.cancel = cancel
 
     def remaining(self) -> float:
+        _check_cancelled(self.cancel)
         left = self.value - time.monotonic()
         if left <= 0:
             raise _Deadline("Истёк срок операции")
         return left
+
+
+def _dns_worker() -> None:
+    while True:
+        future, host, port = _DNS_QUEUE.get()
+        try:
+            result = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except Exception as exc:
+            future.set_result((None, exc))
+        else:
+            future.set_result((result, None))
+        finally:
+            _DNS_SLOTS.release()
+
+
+def _start_dns_workers() -> None:
+    global _DNS_STARTED
+    with _DNS_LOCK:
+        if _DNS_STARTED:
+            return
+        for index in range(DNS_WORKERS):
+            threading.Thread(
+                target=_dns_worker, daemon=True, name=f"anki-toolkit-dns-{index}"
+            ).start()
+        _DNS_STARTED = True
+
+
+def _resolve_addresses(host: str, port: int, state: _DeadlineState) -> Any:
+    _start_dns_workers()
+    while not _DNS_SLOTS.acquire(timeout=min(SOCKET_POLL_INTERVAL, state.remaining())):
+        state.remaining()
+    future: Future[Any] = Future()
+    _DNS_QUEUE.put((future, host, port))
+    while True:
+        remaining = state.remaining()
+        try:
+            addresses, error = future.result(timeout=min(SOCKET_POLL_INTERVAL, remaining))
+        except TimeoutError:
+            continue
+        if error is not None:
+            raise error
+        return addresses
 
 
 class _TimedMixin:
@@ -283,10 +362,12 @@ def _connect_one(
 
 
 def _connect_socket(host: str, port: int, state: _DeadlineState) -> _TimedSocket:
+    # Системное разрешение имени не прерывается, поэтому ждём его с тем же
+    # сроком и сигналом отмены, что и остальную сетевую операцию.
     try:
-        addresses = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-    except OSError as exc:
-        raise AudioError("unavailable", UNREACHABLE) from exc
+        addresses = _resolve_addresses(host, port, state)
+    except OSError as error:
+        raise AudioError("unavailable", UNREACHABLE) from error
     last_error: OSError | None = None
     for family, socktype, proto, _, address in addresses:
         state.remaining()
@@ -574,8 +655,14 @@ def _http_message(code: int, operation: str, public: bool, detail: str) -> str:
     return primary
 
 
-def _open(request: Request, timeout: float, public: bool, deadline: float | None = None):
-    state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout)
+def _open(
+    request: Request,
+    timeout: float,
+    public: bool,
+    deadline: float | None = None,
+    cancel: Event | None = None,
+):
+    state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout, cancel)
     operation = str(getattr(request, "operation", "api"))
     handlers = [
         _Proxy(None if public else {}),
@@ -616,22 +703,26 @@ def request(
     binary: bool = False,
     headers: dict[str, str] | None = None,
     operation: str = "api",
+    cancel: Event | None = None,
 ) -> Any:
+    _check_cancelled(cancel)
     deadline = time.monotonic() + timeout
     req_any = cast(Any, Request(url, data=body, headers=headers or {}, method=method))
     req_any.operation = operation
     req = cast(Request, req_any)
     try:
-        with _open(req, timeout, public, deadline) as response:
+        with _open(req, timeout, public, deadline, cancel) as response:
             if response.status == 204:
+                _check_cancelled(cancel)
                 if time.monotonic() >= deadline:
                     raise AudioError("unavailable", UNREACHABLE)
                 return None
-            raw = _read_api(response, deadline)
+            raw = _read_api(response, deadline, cancel)
     finally:
         close = getattr(body, "close", None)
         if callable(close):
             close()
+    _check_cancelled(cancel)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if binary:
@@ -799,7 +890,10 @@ def _api_chunk_size(declared: int | None, received: int) -> int:
     return min(CHUNK, declared - received)
 
 
-def _read_api_chunk(response: Any, size: int, deadline: float) -> bytes:
+def _read_api_chunk(
+    response: Any, size: int, deadline: float, cancel: Event | None = None
+) -> bytes:
+    _check_cancelled(cancel)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise AudioError("unavailable", UNREACHABLE)
@@ -814,7 +908,13 @@ def _read_api_chunk(response: Any, size: int, deadline: float) -> bytes:
         raise AudioError("unavailable", UNREACHABLE) from exc
 
 
-def _check_api_eof(declared: int | None, received: int, deadline: float) -> None:
+def _check_api_eof(
+    declared: int | None,
+    received: int,
+    deadline: float,
+    cancel: Event | None = None,
+) -> None:
+    _check_cancelled(cancel)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if declared is not None and received < declared:
@@ -828,21 +928,26 @@ def _check_api_received(declared: int | None, received: int) -> None:
         raise AudioError("incompatible", API_ERROR)
 
 
-def _read_api_body(response: Any, declared: int | None, deadline: float) -> bytearray:
+def _read_api_body(
+    response: Any,
+    declared: int | None,
+    deadline: float,
+    cancel: Event | None = None,
+) -> bytearray:
     data = bytearray()
     while declared is None or len(data) < declared:
-        chunk = _read_api_chunk(response, _api_chunk_size(declared, len(data)), deadline)
+        chunk = _read_api_chunk(response, _api_chunk_size(declared, len(data)), deadline, cancel)
         if not chunk:
-            _check_api_eof(declared, len(data), deadline)
+            _check_api_eof(declared, len(data), deadline, cancel)
             break
         data.extend(chunk)
         _check_api_received(declared, len(data))
     return data
 
 
-def _read_api(response: Any, deadline: float) -> bytes:
+def _read_api(response: Any, deadline: float, cancel: Event | None = None) -> bytes:
     declared = _api_content_length(response)
-    data = _read_api_body(response, declared, deadline)
+    data = _read_api_body(response, declared, deadline, cancel)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
     if declared is not None and len(data) != declared:

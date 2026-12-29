@@ -15,7 +15,8 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from http.client import HTTPException
 from pathlib import Path
-from typing import Any, Literal, TypedDict, cast
+from threading import Event
+from typing import Any, Literal, NoReturn, TypedDict, cast
 from uuid import UUID, uuid4
 
 import psutil
@@ -24,6 +25,7 @@ from anki_toolkit.core.config import AudioConfig
 
 from . import cache, models, runtime
 from .transport import (
+    CANCELLED_MESSAGE,
     CHUNK,
     HTTP_SCHEME,
     LOOPBACK_HOST,
@@ -163,14 +165,27 @@ class Running:
             self.threads,
         ) or (selected is None or Path(selected).resolve() != Path(self.executable))
 
-    def stop(self) -> None:
+    def stop(self, timeout: float | None = None) -> None:
         if p := self.process():
             p.terminate()
+            deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+
+            def wait(limit: float) -> None:
+                left = (
+                    limit if deadline is None else min(limit, max(0.0, deadline - time.monotonic()))
+                )
+                p.wait(left)
+
             try:
-                p.wait(STOP_GRACE)
+                wait(STOP_GRACE)
             except psutil.TimeoutExpired:
                 p.kill()
-                p.wait(KILL_GRACE)
+                try:
+                    wait(KILL_GRACE)
+                except psutil.TimeoutExpired:
+                    if timeout is not None:
+                        raise AudioError("busy", "Движок ещё завершает работу") from None
+                    raise
         state().unlink(missing_ok=True)
 
 
@@ -306,13 +321,82 @@ def read(*, persist: bool = True) -> Running | None:
         return _owned_state()
 
 
+def _wait_retry(cancel: Event | None) -> None:
+    if cancel is not None:
+        cancel.wait(0.05)
+    else:
+        time.sleep(0.05)
+
+
+class _DeadlineEvent(Event):
+    """Отмена по сроку вместе с внешней отменой."""
+
+    def __init__(self, deadline: float, cancel: Event | None) -> None:
+        super().__init__()
+        self.deadline = deadline
+        self.cancel = cancel
+
+    def is_set(self) -> bool:
+        return time.monotonic() >= self.deadline or (
+            self.cancel is not None and self.cancel.is_set()
+        )
+
+    def wait(self, timeout: float | None = None) -> bool:
+        limit = 0.05 if timeout is None else timeout
+        started = time.monotonic()
+        end = started + max(0.0, min(limit, self.deadline - started))
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return self.is_set()
+            if super().wait(remaining):
+                return True
+
+
+def _raise_audio_error(exc: AudioError, deadline: float | None, cancel: Event | None) -> NoReturn:
+    if deadline is not None and exc.kind == "closed" and (cancel is None or not cancel.is_set()):
+        raise AudioError("busy", "Операция не уложилась в отведённый срок") from exc
+    raise exc
+
+
+def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
+    text = str(exc).lower()
+    return ("locked" in text or "busy" in text) and time.monotonic() < deadline
+
+
+def _begin_lock(
+    folder: Path, database: str, deadline: float, cancel: Event | None
+) -> sqlite3.Connection:
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        db = sqlite3.connect(folder / database, timeout=0.05)
+        try:
+            db.execute(BEGIN_IMMEDIATE)
+            return db
+        except sqlite3.OperationalError as exc:
+            db.close()
+            if not _should_retry(exc, deadline):
+                raise
+            _wait_retry(cancel)
+        except BaseException:
+            db.close()
+            raise
+
+
 @contextmanager
-def _lock(database: str) -> Iterator[sqlite3.Connection]:
+def _lock(database: str, cancel: Event | None = None) -> Iterator[sqlite3.Connection]:
     folder = runtime.root()
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with closing(sqlite3.connect(folder / database, timeout=LOCK_TIMEOUT)) as db:
-        db.execute(BEGIN_IMMEDIATE)
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    db = _begin_lock(folder, database, deadline, cancel)
+    try:
         yield db
+    finally:
+        with suppress(sqlite3.Error):
+            db.rollback()
+        with suppress(sqlite3.Error):
+            db.close()
 
 
 def _journal_path() -> Path:
@@ -502,8 +586,12 @@ def _entry_alive(entry: ModelOperation) -> bool:
     return _pending(entry.run) is not None
 
 
-def _model_state(endpoint: str, timeout: float = JOURNAL_TIMEOUT) -> dict[str, str]:
-    data = request(endpoint + "/aivm_models", timeout=timeout, operation="list")
+def _model_state(
+    endpoint: str,
+    timeout: float = JOURNAL_TIMEOUT,
+    cancel: Event | None = None,
+) -> dict[str, str]:
+    data = request(endpoint + "/aivm_models", timeout=timeout, operation="list", cancel=cancel)
     if not isinstance(data, dict):
         raise AudioError("incompatible", MODELS_CATALOG_ERROR)
     versions: dict[str, str] = {}
@@ -526,19 +614,24 @@ def _skip_file_confirmation(entry: ModelOperation, allow_file: bool) -> bool:
     return not allow_file and entry.action == "add" and entry.baseline == entry.expected
 
 
-def _same_version_confirmed(entry: ModelOperation) -> bool:
+def _same_version_confirmed(entry: ModelOperation, cancel: Event | None = None) -> bool:
     if entry.size is None or entry.digest is None or entry.baseline_stat is None:
         return False
-    file_path = _installed_file_path(entry)
+    file_path = _installed_file_path(entry, cancel)
     return file_path is not None and _file_matches(
-        file_path, entry.size, entry.digest, entry.baseline_stat
+        file_path, entry.size, entry.digest, entry.baseline_stat, cancel=cancel
     )
 
 
-def _model_confirmed(entry: ModelOperation, *, allow_file: bool = True) -> bool:
+def _model_confirmed(
+    entry: ModelOperation,
+    *,
+    allow_file: bool = True,
+    cancel: Event | None = None,
+) -> bool:
     if _skip_file_confirmation(entry, allow_file):
         return False
-    versions = _model_state(entry.endpoint)
+    versions = _model_state(entry.endpoint, cancel=cancel)
     current = versions.get(entry.uuid)
     if entry.action == "add":
         if entry.expected is None or current != entry.expected:
@@ -547,7 +640,7 @@ def _model_confirmed(entry: ModelOperation, *, allow_file: bool = True) -> bool:
             return True
         # Перезапись той же версии нельзя подтвердить по совпадению версии:
         # API может отдавать старую метаинформацию до завершения записи.
-        return _same_version_confirmed(entry)
+        return _same_version_confirmed(entry, cancel)
     if entry.action == "update":
         return entry.baseline is not None and current is not None and current != entry.baseline
     if entry.action == "delete":
@@ -565,11 +658,17 @@ def _path_from_api(raw: object) -> Path | None:
         return None
 
 
-def _installed_model_file_path(endpoint: str, uid: str, expected: str | None) -> Path | None:
+def _installed_model_file_path(
+    endpoint: str,
+    uid: str,
+    expected: str | None,
+    cancel: Event | None = None,
+) -> Path | None:
     data = request(
         endpoint + "/aivm_models/" + uid,
         timeout=JOURNAL_TIMEOUT,
         operation="info",
+        cancel=cancel,
     )
     if not isinstance(data, dict):
         return None
@@ -583,8 +682,8 @@ def _installed_model_file_path(endpoint: str, uid: str, expected: str | None) ->
     return _path_from_api(data.get("file_path"))
 
 
-def _installed_file_path(entry: ModelOperation) -> Path | None:
-    return _installed_model_file_path(entry.endpoint, entry.uuid, entry.expected)
+def _installed_file_path(entry: ModelOperation, cancel: Event | None = None) -> Path | None:
+    return _installed_model_file_path(entry.endpoint, entry.uuid, entry.expected, cancel)
 
 
 def _file_signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
@@ -615,10 +714,14 @@ def _required_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int
     return stat
 
 
-def _snapshot_stream_digest(stream: Any, size: int, deadline: float) -> str | None:
+def _snapshot_stream_digest(
+    stream: Any, size: int, deadline: float, cancel: Event | None = None
+) -> str | None:
     actual = hashlib.sha256()
     count = 0
     while count < size:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         if time.monotonic() >= deadline:
             return None
         chunk = stream.read(min(CHUNK, size - count))
@@ -626,6 +729,8 @@ def _snapshot_stream_digest(stream: Any, size: int, deadline: float) -> str | No
             return None
         actual.update(chunk)
         count += len(chunk)
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if time.monotonic() >= deadline:
         return None
     return actual.hexdigest()
@@ -646,6 +751,7 @@ def _file_matches(
     baseline_stat: tuple[int, ...],
     *,
     timeout: float | None = None,
+    cancel: Event | None = None,
 ) -> bool:
     try:
         budget = FILE_CONFIRM_TIMEOUT if timeout is None else timeout
@@ -658,7 +764,7 @@ def _file_matches(
         if before.st_size != size or _file_signature(before) == baseline_stat:
             return False
         with path.open("rb") as stream:
-            actual = _snapshot_stream_digest(stream, size, deadline)
+            actual = _snapshot_stream_digest(stream, size, deadline, cancel)
         if actual is None:
             return False
         after = path.stat()
@@ -679,10 +785,17 @@ def _snapshot_confirmation(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
-def _confirmed_pending(entry: ModelOperation, *, allow_file: bool = True) -> bool:
+def _confirmed_pending(
+    entry: ModelOperation,
+    *,
+    allow_file: bool = True,
+    cancel: Event | None = None,
+) -> bool:
     try:
-        return _model_confirmed(entry, allow_file=allow_file)
-    except AudioError:
+        return _model_confirmed(entry, allow_file=allow_file, cancel=cancel)
+    except AudioError as exc:
+        if exc.kind == "closed":
+            raise
         return False
 
 
@@ -704,25 +817,27 @@ def _request_not_sent(exc: Exception) -> bool:
     return False
 
 
-def _preflight_pending() -> None:
+def _preflight_pending(cancel: Event | None = None) -> None:
     entries = _journal_read()
     if not entries:
         return
     confirmed = {
         entry.operation_id: entry
         for entry in entries
-        if _entry_alive(entry) and _confirmed_pending(entry)
+        if _entry_alive(entry) and _confirmed_pending(entry, cancel=cancel)
     }
     if not confirmed:
         return
-    with _lock(CONTROL_DB):
+    with _lock(CONTROL_DB, cancel):
         remaining = _journal_read()
         kept = [entry for entry in remaining if confirmed.get(entry.operation_id) != entry]
         if len(kept) != len(remaining):
             _journal_save(kept)
 
 
-def _settle_pending(*, allow_file: bool = True) -> list[ModelOperation]:
+def _settle_pending(
+    *, allow_file: bool = True, cancel: Event | None = None
+) -> list[ModelOperation]:
     entries = _journal_read()
     if not entries:
         return []
@@ -732,7 +847,7 @@ def _settle_pending(*, allow_file: bool = True) -> list[ModelOperation]:
         if not _entry_alive(entry):
             changed = True
             continue
-        if _confirmed_pending(entry, allow_file=allow_file):
+        if _confirmed_pending(entry, allow_file=allow_file, cancel=cancel):
             changed = True
             continue
         kept.append(entry)
@@ -741,8 +856,8 @@ def _settle_pending(*, allow_file: bool = True) -> list[ModelOperation]:
     return kept
 
 
-def _ensure_no_pending() -> None:
-    if _settle_pending(allow_file=False):
+def _ensure_no_pending(cancel: Event | None = None) -> None:
+    if _settle_pending(allow_file=False, cancel=cancel):
         raise AudioError("busy", PENDING_MESSAGE)
 
 
@@ -915,7 +1030,9 @@ def _guarded_mutation(
     return result
 
 
-def _check_deadline(deadline: float) -> None:
+def _check_deadline(deadline: float, cancel: Event | None = None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE)
 
@@ -926,24 +1043,35 @@ def probe(
     *,
     deadline: float | None = None,
     configured: str | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     overall = deadline if deadline is not None else time.monotonic() + timeout
     attempt = min(overall, time.monotonic() + timeout)
     configured = configured or endpoint
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel, deadline=attempt)
 
     def remaining() -> float:
-        _check_deadline(attempt)
+        _check_deadline(attempt, cancel)
         return max(0.001, attempt - time.monotonic())
 
-    version = request(endpoint + "/version", timeout=remaining(), operation="probe")
-    _check_deadline(attempt)
+    version = request(endpoint + "/version", timeout=remaining(), operation="probe", cancel=cancel)
+    _check_deadline(attempt, cancel)
     if not isinstance(version, str) or not runtime.compatible(version):
         raise AudioError("incompatible", f"Ожидается {runtime.ENGINE_REQUIREMENT}")
-    manifest = request(endpoint + "/engine_manifest", timeout=remaining(), operation="probe")
-    _check_deadline(attempt)
-    devices = request(endpoint + "/supported_devices", timeout=remaining(), operation="probe")
-    _check_deadline(attempt)
+    manifest = request(
+        endpoint + "/engine_manifest",
+        timeout=remaining(),
+        operation="probe",
+        cancel=cancel,
+    )
+    _check_deadline(attempt, cancel)
+    devices = request(
+        endpoint + "/supported_devices",
+        timeout=remaining(),
+        operation="probe",
+        cancel=cancel,
+    )
+    _check_deadline(attempt, cancel)
     if (
         not isinstance(manifest, dict)
         or manifest.get("uuid") != runtime.ENGINE_ID
@@ -952,7 +1080,7 @@ def probe(
         or any(type(devices.get(k)) is not bool for k in ("cuda", "dml"))
     ):
         raise AudioError("incompatible", "API не соответствует AivisSpeech Engine")
-    cache.observe_engine(endpoint, version, configured=configured, timeout=0)
+    cache.observe_engine(endpoint, version, configured=configured, timeout=0, cancel=cancel)
     return {"version": version, "devices": devices, "endpoint": endpoint}
 
 
@@ -1024,12 +1152,13 @@ def _hash_prefix(
     expected_digest: str,
     full_hash: Any,
     deadline: float,
+    cancel: Event | None = None,
 ) -> bytes | None:
     prefix_hash = hashlib.sha256()
     remaining = base
     tail = b""
     while remaining > 0:
-        _check_deadline(deadline)
+        _check_deadline(deadline, cancel)
         chunk = stream.read(min(GPU_LOG_CHUNK, remaining))
         if not chunk:
             return None
@@ -1047,9 +1176,10 @@ def _scan_tail(
     gpu: bool,
     offset: int,
     full_hash: Any,
+    cancel: Event | None = None,
 ) -> tuple[Literal["gpu", "cpu", "unknown"], int, str]:
     while True:
-        _check_deadline(deadline)
+        _check_deadline(deadline, cancel)
         chunk = stream.read(GPU_LOG_CHUNK)
         if not chunk:
             break
@@ -1068,26 +1198,31 @@ def _scan_gpu_log(
     base: int,
     cached_digest: str | None,
     deadline: float,
+    cancel: Event | None = None,
 ) -> tuple[Literal["gpu", "cpu", "unknown", "mismatch"], int, str]:
     full_hash = hashlib.sha256()
     with path.open("rb") as stream:
         if not base:
-            return _scan_tail(stream, deadline, b"", False, 0, full_hash)
+            return _scan_tail(stream, deadline, b"", False, 0, full_hash, cancel)
         if cached_digest is None:
             return "mismatch", 0, ""
-        tail = _hash_prefix(stream, base, cached_digest, full_hash, deadline)
+        tail = _hash_prefix(stream, base, cached_digest, full_hash, deadline, cancel)
         if tail is None:
             return "mismatch", 0, ""
-        return _scan_tail(stream, deadline, tail, True, base, full_hash)
+        return _scan_tail(stream, deadline, tail, True, base, full_hash, cancel)
 
 
 def _scan_with_fallback(
-    path: Path, base: int, digest: str | None, deadline: float
+    path: Path,
+    base: int,
+    digest: str | None,
+    deadline: float,
+    cancel: Event | None = None,
 ) -> tuple[Literal["gpu", "cpu", "unknown"], int, str] | None:
     try:
-        state, offset, full_digest = _scan_gpu_log(path, base, digest, deadline)
+        state, offset, full_digest = _scan_gpu_log(path, base, digest, deadline, cancel)
         if state == "mismatch":
-            state, offset, full_digest = _scan_gpu_log(path, 0, None, deadline)
+            state, offset, full_digest = _scan_gpu_log(path, 0, None, deadline, cancel)
         if state == "mismatch":
             return None
     except OSError:
@@ -1095,7 +1230,14 @@ def _scan_with_fallback(
     return state, offset, full_digest
 
 
-def _gpu_log_ready(run: Running, path: Path, deadline: float, *, persist: bool) -> bool:
+def _gpu_log_ready(
+    run: Running,
+    path: Path,
+    deadline: float,
+    *,
+    persist: bool,
+    cancel: Event | None = None,
+) -> bool:
     try:
         info = path.stat()
     except OSError:
@@ -1106,15 +1248,15 @@ def _gpu_log_ready(run: Running, path: Path, deadline: float, *, persist: bool) 
     if cache is not None:
         base, digest, size, mtime_ns = cache
         if size == info.st_size and mtime_ns == info.st_mtime_ns:
-            _check_deadline(deadline)
+            _check_deadline(deadline, cancel)
             return True
     else:
         base, digest = 0, None
-    scanned = _scan_with_fallback(path, base, digest, deadline)
+    scanned = _scan_with_fallback(path, base, digest, deadline, cancel)
     if scanned is None:
         return False
     state, offset, full_digest = scanned
-    _check_deadline(deadline)
+    _check_deadline(deadline, cancel)
     if state != "gpu":
         return False
     if persist:
@@ -1130,20 +1272,27 @@ def ready(
     *,
     deadline: float | None = None,
     persist_gpu: bool = True,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     if deadline is None:
         deadline = time.monotonic() + timeout
     if not run.listening(p):
         raise AudioError("starting", "Процесс ещё не слушает порт")
-    info = probe(run.endpoint, timeout, deadline=deadline)
+    info = probe(run.endpoint, timeout, deadline=deadline, cancel=cancel)
     if not p.is_running() or not run.listening(p):
         raise AudioError("ownership", "Изменился владелец порта")
     if run.device == "gpu":
         if not (info["devices"]["cuda"] or info["devices"]["dml"]):
             raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
-        if not _gpu_log_ready(run, runtime.root() / LOG_FILE, deadline, persist=persist_gpu):
+        if not _gpu_log_ready(
+            run,
+            runtime.root() / LOG_FILE,
+            deadline,
+            persist=persist_gpu,
+            cancel=cancel,
+        ):
             raise AudioError("gpu_unavailable", GPU_UNAVAILABLE_MESSAGE)
-    _check_deadline(deadline)
+    _check_deadline(deadline, cancel)
     return info | {
         "state": "ready",
         "pid": run.pid,
@@ -1154,29 +1303,57 @@ def ready(
     }
 
 
-def wait(run: Running, timeout: int | float) -> dict[str, Any]:
+def _ready_once(
+    run: Running,
+    process: psutil.Process,
+    deadline: float,
+    cancel: Event | None,
+) -> dict[str, Any] | None:
+    remaining = deadline - time.monotonic()
+    try:
+        result = ready(
+            run,
+            process,
+            min(ATTEMPT_TIMEOUT, remaining),
+            deadline=deadline,
+            persist_gpu=True,
+            cancel=cancel,
+        )
+    except AudioError as exc:
+        if exc.kind not in ("starting", "unavailable"):
+            raise
+        return None
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
+    return result
+
+
+def _wait_poll(cancel: Event | None, pause: float) -> None:
+    if cancel is None:
+        time.sleep(pause)
+        return
+    if cancel.wait(pause):
+        raise AudioError("closed", CANCELLED_MESSAGE)
+
+
+def wait(run: Running, timeout: int | float, cancel: Event | None = None) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         p = run.process()
         if not p:
             raise AudioError("crashed", "Движок завершился. Проверьте engine.log и доступ к сети")
-        remaining = deadline - time.monotonic()
-        try:
-            return ready(
-                run,
-                p,
-                min(ATTEMPT_TIMEOUT, remaining),
-                deadline=deadline,
-                persist_gpu=True,
-            )
-        except AudioError as exc:
-            if exc.kind not in ("starting", "unavailable"):
-                raise
-        time.sleep(max(0.0, min(POLL_INTERVAL, deadline - time.monotonic())))
+        result = _ready_once(run, p, deadline, cancel)
+        if result is not None:
+            return result
+        _wait_poll(cancel, max(0.0, min(POLL_INTERVAL, deadline - time.monotonic())))
     raise AudioError("timeout", WAIT_TIMEOUT_MESSAGE)
 
 
-def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
+def start(config: AudioConfig, notify: Notify, cancel: Event | None = None) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if _port_reserved(config.port):
         raise AudioError("busy", RESERVED_MESSAGE)
     check_port(config.port)
@@ -1186,8 +1363,10 @@ def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
         path is not None and current is not None and path.parent.resolve() == current.resolve()
     )
     try:
-        info = runtime.inspect(path, probe=True)
-        result = launch(config, notify, info)
+        info = runtime.inspect(path, probe=True, cancel=cancel)
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        result = launch(config, notify, info, cancel)
     except BaseException:
         if managed:
             runtime.finish_update(rollback=True)
@@ -1197,7 +1376,14 @@ def start(config: AudioConfig, notify: Notify) -> dict[str, Any]:
     return result
 
 
-def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[str, Any]:
+def launch(
+    config: AudioConfig,
+    notify: Notify,
+    info: dict[str, str],
+    cancel: Event | None = None,
+) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     exe = Path(info["executable"]).resolve()
     token = uuid4().hex
     notify(Progress("Ожидание API. При первом запуске движок скачивает BERT и модели"))
@@ -1238,7 +1424,7 @@ def launch(config: AudioConfig, notify: Notify, info: dict[str, str]) -> dict[st
             log_ino=log_stat.st_ino,
         )
         runtime.save(state(), asdict(run))
-        result = wait(run, config.timeout)
+        result = wait(run, config.timeout, cancel)
         if result["version"] != info["version"]:
             raise AudioError("incompatible", "Версия API отличается от манифеста")
         return result
@@ -1262,13 +1448,13 @@ def local(config: AudioConfig) -> dict[str, Any]:
         return {"installed": False, "state": "invalid"}
 
 
-def _managed_status(config: AudioConfig) -> dict[str, Any]:
+def _managed_status(config: AudioConfig, cancel: Event | None = None) -> dict[str, Any]:
     run = _snapshot()
     process = run.process() if run and run.pid else None
     if run and not run.pid:
         return {"state": "starting"}
     if run and process:
-        return _live(config, run, process, "status")
+        return _live(config, run, process, "status", cancel)
     return _idle(config, run)
 
 
@@ -1587,12 +1773,17 @@ def finalize(run: Running, result: dict[str, Any]) -> None:
 
 
 def _live(
-    config: AudioConfig, run: Running, process: psutil.Process, action: str
+    config: AudioConfig,
+    run: Running,
+    process: psutil.Process,
+    action: str,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     result = ready(
         run,
         process,
         min(config.timeout, LIVE_TIMEOUT),
+        cancel=cancel,
     )
     if action == "start":
         finalize(run, result)
@@ -1611,12 +1802,16 @@ def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
 
 
 def _stop_or_restart(
-    config: AudioConfig, action: str, notify: Notify, run: Running | None
+    config: AudioConfig,
+    action: str,
+    notify: Notify,
+    run: Running | None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     if action == "restart" and _port_reserved(config.port):
         raise AudioError("busy", RESERVED_MESSAGE)
     if run:
-        run.stop()
+        run.stop(timeout)
     if action == "stop":
         return {"state": "stopped"}
     return start(config, notify)
@@ -1628,40 +1823,64 @@ def _live_or_start(
     notify: Notify,
     run: Running | None,
     process: psutil.Process | None,
+    engines: set[str] | None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     if run and not run.pid:
         return {"state": "starting"}
     if run and process:
-        return _live(config, run, process, action)
+        return _live(config, run, process, action, cancel)
     if action == "start":
-        return start(config, notify)
+        result = start(config, notify, cancel)
+        if engines is not None and (launched := _owned_state()):
+            engines.add(launched.token)
+        return result
     return _idle(config, run)
 
 
-def _managed_action(config: AudioConfig, action: str, notify: Notify) -> dict[str, Any]:
+def _managed_action(
+    config: AudioConfig,
+    action: str,
+    notify: Notify,
+    engines: set[str] | None,
+    cancel: Event | None = None,
+    deadline: float | None = None,
+) -> dict[str, Any]:
     run = _owned_state()
-    _ensure_no_pending()
+    if action == "stop" and engines is not None and (not run or run.token not in engines):
+        return {"state": "unowned"}
+    _ensure_no_pending(cancel)
     process = run.process() if run and run.pid else None
     if action in ("stop", "restart"):
-        return _stop_or_restart(config, action, notify, run)
+        timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+        return _stop_or_restart(config, action, notify, run, timeout)
     if action in ("install", "update-engine", "remove"):
         if process:
             raise AudioError("running", "Сначала выполните audio stop")
         return installation(action, notify)
-    return _live_or_start(config, action, notify, run, process)
+    return _live_or_start(config, action, notify, run, process, engines, cancel)
 
 
-def _execute_unlocked(config: AudioConfig, action: str, value: str) -> dict[str, Any]:
+def _execute_unlocked(
+    config: AudioConfig,
+    action: str,
+    value: str,
+    cancel: Event | None = None,
+) -> dict[str, Any]:
     if action == "hub":
         return models.catalog(value)
     if action in ("discover", "verify"):
-        return runtime.inspect(runtime.discover(config.executable), probe=action == "verify")
+        return runtime.inspect(
+            runtime.discover(config.executable),
+            probe=action == "verify",
+            cancel=cancel,
+        )
     if action == "pending":
         return _pending_report()
     if action == "status":
         if config.endpoint:
-            return probe(config.endpoint, config.timeout) | {"state": "external"}
-        return _managed_status(config)
+            return probe(config.endpoint, config.timeout, cancel=cancel) | {"state": "external"}
+        return _managed_status(config, cancel)
     raise AudioError("operation", "Неизвестная операция")
 
 
@@ -1723,13 +1942,22 @@ def _status_value(data: Any) -> Status:
     return cast(Status, data)
 
 
-def status(config: AudioConfig) -> Status:
-    return _status_value(execute(config, "status"))
+def status(config: AudioConfig, *, cancel: Event | None = None) -> Status:
+    return _status_value(execute(config, "status", cancel=cancel))
 
 
 def execute(
-    config: AudioConfig, action: str, value: str = "", *, notify: Notify = lambda _: None
+    config: AudioConfig,
+    action: str,
+    value: str = "",
+    *,
+    notify: Notify = lambda _: None,
+    engines: set[str] | None = None,
+    cancel: Event | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
+    deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+    effective_cancel = _DeadlineEvent(deadline, cancel) if deadline is not None else cancel
     try:
         folder = runtime.root()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1745,17 +1973,21 @@ def execute(
         ):
             raise AudioError("operation", "Неизвестная операция")
         if action in ("status", "discover", "verify", "hub", "pending"):
-            return _execute_unlocked(config, action, value)
+            return _execute_unlocked(config, action, value, effective_cancel)
         if action == "recover":
             return _recover_pending()
         if config.endpoint and action in CONTROLS:
             raise AudioError("external", "Внешним экземпляром управляет владелец")
         if action in CONTROLS:
-            _preflight_pending()
+            _preflight_pending(effective_cancel)
         if action in VOICES:
             return _voices(config, action, value, notify)
-        with _lock(CONTROL_DB):
-            return _managed_action(config, action, notify)
+        if effective_cancel is not None and effective_cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        with _lock(CONTROL_DB, effective_cancel):
+            return _managed_action(config, action, notify, engines, effective_cancel, deadline)
+    except AudioError as exc:
+        _raise_audio_error(exc, deadline, cancel)
     except sqlite3.Error as exc:
         raise AudioError("busy", BUSY_MESSAGE) from exc
     except (OSError, HTTPException, psutil.Error, subprocess.SubprocessError) as exc:

@@ -23,7 +23,7 @@ from zipfile import ZipFile
 from anki_toolkit import Config, __version__
 from anki_toolkit.anki.card_pitch import ASSET_NAMES
 from anki_toolkit.anki.config_dialog import ConfigDialog
-from anki_toolkit.anki.localization import host_locale, locale_for
+from anki_toolkit.anki.localization import host_locale, label, locale_for
 from anki_toolkit.core.diagnostics import Trace, operation
 from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.paths import resources_dir
@@ -753,6 +753,55 @@ def _typed_fixture(surface: QtSurface, reports: Path, query: str) -> dict:
         assert models.get(model["id"]) is None
 
 
+def _audio_fixture(
+    surface: QtSurface, reports: Path, model: dict, template: dict, field: str, another: str
+) -> None:
+    mw = _aqt.mw
+    reviewer = mw.reviewer
+    original = reviewer.card
+    note = mw.col.new_note(model)
+    note.fields[:2] = [
+        "眉毛 まゆげ{眉毛}_audio [sound:sample.wav]",
+        "[もう少し待ってください。]_audio",
+    ]
+    before = note.fields.copy()
+    sample = dict(template, qfmt=field, afmt="{{FrontSide}}<hr>" + another)
+    try:
+        reviewer.card = note.ephemeral_card(0, custom_template=sample)
+        reviewer.card.start_timer()
+        reviewer._showQuestion()
+        surface.wait("!!document.querySelector('#qa button.atk-audio[data-state=error]')")
+        locale = host_locale()
+        expected = label("audio.errorTitle", locale).format(
+            reason=label("audio.voice", locale), text=label("audio.error", locale)
+        )
+        assert surface.evaluate(
+            f"""Array.from(document.querySelectorAll('#qa button.atk-audio')).every(b => {{
+                const box = b.getBoundingClientRect();
+                return b.dataset.state === 'error' && b.title === {json.dumps(expected)}
+                    && b.getAttribute('aria-label') === b.title
+                    && Math.round(box.width) === 36 && Math.round(box.height) === 36;
+            }})"""
+        ), "Ошибка карточной кнопки должна быть ровно про отсутствующий профиль/голос"
+        assert surface.evaluate("document.querySelectorAll('#qa .replay-button').length") == 1
+        reviewer._showAnswer()
+        surface.wait(
+            "document.querySelectorAll('#qa button.atk-audio[data-state=error]').length===2"
+        )
+        assert surface.evaluate(
+            f"""Array.from(document.querySelectorAll('#qa button.atk-audio')).every(b => {{
+                const box = b.getBoundingClientRect();
+                return b.dataset.state === 'error' && b.title === {json.dumps(expected)}
+                    && b.getAttribute('aria-label') === b.title
+                    && Math.round(box.width) === 36 && Math.round(box.height) === 36;
+            }})"""
+        )
+        assert note.fields == before
+        _capture_card(mw, reports / "audio-unconfigured.png", surface)
+    finally:
+        reviewer.card = original
+
+
 def _field_fixture(surface: QtSurface, reports: Path) -> dict[str, Any]:
     """Отдельная несохранённая заметка для сочетаний, которых нет в исходной карточке."""
     query = "まゆげ{眉毛}"
@@ -819,6 +868,7 @@ def _field_fixture(surface: QtSurface, reports: Path) -> dict[str, Any]:
         surface.wait("!!document.querySelector('#qa .atk-contour-line path')")
         surface.wait("document.querySelector('#qa').innerText.includes('あいうえお')")
         _capture_card(_aqt.mw, reports / "pitch-multiple.png", surface)
+        _audio_fixture(surface, reports, model, template, field, another)
         return {
             "query": query,
             "fields": [first, second, empty],

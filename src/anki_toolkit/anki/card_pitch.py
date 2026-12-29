@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from copy import copy
 from dataclasses import dataclass
 from html import escape, unescape
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from anki_toolkit.anki import card_audio
 from anki_toolkit.anki.lifetime import lifetime
 from anki_toolkit.anki.localization import host_locale
 from anki_toolkit.core.config import Config, DisplayConfig, default_config
@@ -44,10 +45,20 @@ _LOG = logging.getLogger(__name__)
 _DEFAULT_DISPLAY = default_config().display
 _CACHE_SIZE = 256
 _CACHE_TEXT_LIMIT = 4096
-_MAX_FIELDS = 16
+# Независимые пределы подготовки карточки: поля-кандидаты заметки,
+# подстановки в одной стороне шаблона, запросы в одном поле и размеченные поля.
+_MAX_CANDIDATE_FIELDS = 16
+_MAX_TEMPLATE_SLOTS = 16
+_MAX_REQUESTS_PER_FIELD = 16
+_MAX_MARKED_FIELDS = 16
+# Предел длины запроса тонального акцента и числа вариантов в нём.
 _MAX_FIELD = 512
 _MAX_PAIRS = 32
 _MAX_PART = 192
+# Поля длиннее этого предела без явного фильтра audio: не сканируются на
+# встроенные запросы _audio; фильтр audio:Field снимает ограничение.
+_MAX_INLINE_AUDIO_FIELD = 32768
+_AUDIO_FILTER = "audio:"
 
 
 def _check_size(field: str) -> None:
@@ -205,40 +216,163 @@ class _Slots(HTMLParser):
         )
 
 
-def _project(html: str, expected: str, token: str) -> str:
-    if token not in html or "data-atk-pitch-field" in expected:
-        return expected
-    if html.replace(token, "") != expected:
-        return expected
-    if html.count(token) > 2 * _MAX_FIELDS:
-        return expected
-    slots = _Slots(html, token)
-
-    def expand(match: re.Match[str]) -> str:
-        value = match[1]
-        if match.start() in slots.positions:
-            return pending_field(value, value)
+def _audio_fields(value: str, origin: str) -> str:
+    matches = list(card_audio.REQUEST.finditer(value))
+    if not matches or len(matches) > _MAX_REQUESTS_PER_FIELD:
         return value
+    probe = uuid4().hex
+    slots = _Slots(card_audio.REQUEST.sub(probe, value), probe)
+    offset = 0
+    parts = []
+    end = 0
+    for match in matches:
+        raw = match[0]
+        if match.start() + offset in slots.positions and card_audio.parse(raw):
+            parts.extend(
+                (
+                    value[end : match.start()],
+                    f'<span data-atk-pitch-field="@{origin}">{escape(raw)}</span>',
+                )
+            )
+            end = match.end()
+        offset += len(probe) - len(raw)
+    return "".join(parts) + value[end:]
 
-    return re.sub(token + "(.*?)" + token, expand, html, flags=re.DOTALL)
+
+def _slot_request(match: re.Match[str]) -> tuple[str, bool] | None:
+    inner = (match[1] or match[2] or "").strip()
+    audio = inner.startswith(_AUDIO_FILTER)
+    name = inner.removeprefix(_AUDIO_FILTER if audio else "text:").strip()
+    return (name, audio) if name else None
 
 
-def _requests(note: Any) -> set[str]:
+def _template_audio_fields(*templates: str) -> set[str]:
+    return {
+        parsed[0]
+        for template in templates
+        for match in _SLOT.finditer(template)
+        if (parsed := _slot_request(match)) and parsed[1]
+    }
+
+
+def _audio_slot(value: str, origin: str) -> str:
+    if not card_audio.parse(value):
+        return value
+    return f'<span data-atk-pitch-field="@{origin}">{escape(value)}</span>'
+
+
+def _project(
+    html: str,
+    expected: str,
+    token: str,
+    front_token: str = "",
+    audio_token: str = "",
+    front_audio_token: str = "",
+) -> str:
+    html, front_positions = _replace_front_tokens(
+        html, token, audio_token, front_token, front_audio_token
+    )
+    tokens = [name for name in (token, audio_token) if name and name in html]
+    if not tokens or "data-atk-pitch-field" in expected:
+        return expected
+    if _strip_tokens(html, *tokens) != expected:
+        return expected
+    if sum(html.count(name) for name in tokens) > 2 * _MAX_TEMPLATE_SLOTS:
+        return expected
+    positions = _visible_positions(html, token, audio_token)
+    pattern = _projection_pattern(token, audio_token)
+    return pattern.sub(
+        lambda match: _expand_slot(match, audio_token, positions, front_positions), html
+    )
+
+
+def _replace_front_tokens(
+    html: str,
+    token: str,
+    audio_token: str,
+    front_token: str,
+    front_audio_token: str,
+) -> tuple[str, set[int]]:
+    positions: set[int] = set()
+    for source, target in ((front_token, token), (front_audio_token, audio_token)):
+        if source and target:
+            positions.update(m.start() for m in re.finditer(source, html))
+            html = html.replace(source, target)
+    return html, positions
+
+
+def _visible_positions(html: str, token: str, audio_token: str) -> set[int]:
+    positions = _Slots(html, token).positions
+    if audio_token:
+        positions |= _Slots(html, audio_token).positions
+    return positions
+
+
+def _expand_slot(
+    match: re.Match[str],
+    audio_token: str,
+    positions: set[int],
+    front_positions: set[int],
+) -> str:
+    audio = match.group("audio") if audio_token else None
+    value = audio if audio is not None else match.group("regular")
+    if match.start() not in positions:
+        return value
+    origin = "front" if match.start() in front_positions else "audio"
+    if audio is not None:
+        return _audio_slot(value, origin)
+    if "_audio" in value:
+        return _audio_fields(value, origin)
+    return pending_field(value, value)
+
+
+def _strip_tokens(html: str, *tokens: str) -> str:
+    for token in tokens:
+        html = html.replace(token, "")
+    return html
+
+
+def _projection_pattern(token: str, audio_token: str) -> re.Pattern[str]:
+    regular = f"{re.escape(token)}(?P<regular>.*?){re.escape(token)}"
+    if not audio_token:
+        return re.compile(regular, re.DOTALL)
+    audio = f"{re.escape(audio_token)}(?P<audio>.*?){re.escape(audio_token)}"
+    return re.compile(f"{audio}|{regular}", re.DOTALL)
+
+
+def _trace_prepare(outcome: str) -> None:
+    if trace := active_trace.get():
+        trace.event("card", "prepare", outcome, source="anki")
+
+
+def _is_audio_field(name: str, raw: str, audio_names: Collection[str]) -> bool:
+    return name in audio_names or ("_audio" in raw and len(raw) <= _MAX_INLINE_AUDIO_FIELD)
+
+
+def _is_pitch_request(raw: str) -> bool:
+    try:
+        _request(raw)
+    except ValueError:
+        return False
+    return True
+
+
+def _requests(note: Any, audio_names: Collection[str] = ()) -> set[str]:
     result = set()
     candidates = 0
     for name, raw in note.items():
-        if len(raw) > _MAX_FIELD or "{" not in raw:
+        audio = _is_audio_field(name, raw, audio_names)
+        if not audio and (len(raw) > _MAX_FIELD or "{" not in raw):
             continue
         candidates += 1
-        if candidates > _MAX_FIELDS:
-            if trace := active_trace.get():
-                trace.event("card", "prepare", "limit", source="anki")
+        if candidates > _MAX_CANDIDATE_FIELDS:
+            _trace_prepare("limit")
             return set()
-        try:
-            _request(raw)
-        except ValueError:
-            if trace := active_trace.get():
-                trace.event("card", "prepare", "unsupported", source="anki")
+        if audio:
+            result.add(name)
+            continue
+        if not _is_pitch_request(raw):
+            _trace_prepare("unsupported")
             continue
         result.add(name)
     return result
@@ -256,36 +390,52 @@ def _join_nodes(nodes: list[Any], front: str | None) -> str | None:
     return "".join(parts)
 
 
+def _mark_slot(match: re.Match[str], requests: set[str], token: str, audio_token: str) -> str:
+    parsed = _slot_request(match)
+    if not parsed or parsed[0] not in requests:
+        return match[0]
+    if parsed[1]:
+        plain = "{{" + parsed[0] + "}}" if match.group(1) is not None else "<%" + parsed[0] + "%>"
+        return audio_token + plain + audio_token
+    return token + match[0] + token
+
+
+def _slot_outcome(counts: list[int]) -> str:
+    if not any(counts):
+        return "missing"
+    if max(counts) > 2 * _MAX_TEMPLATE_SLOTS:
+        return "limit"
+    return "detected"
+
+
 def _prepare(output: Any, context: Any) -> None:
     card = context.card()
     card._atk_fields = {}
-    requests = _requests(context.note())
+    template = dict(context._template or card.template())
+    audio_names = _template_audio_fields(template.get("qfmt", ""), template.get("afmt", ""))
+    requests = _requests(context.note(), audio_names)
     if not requests:
         return
     token = uuid4().hex
-
-    def slot(match: re.Match[str]) -> str:
-        name = (match[1] or match[2] or "").strip().removeprefix("text:")
-        if name not in requests:
-            return match[0]
-        return token + match[0] + token
+    audio_token = uuid4().hex
 
     probe = copy(context)
-    probe._template = dict(context._template or context.card().template())
+    probe._template = template
     probe._template["ord"] = card.ord
     for key in ("qfmt", "afmt"):
-        probe._template[key] = _SLOT.sub(slot, probe._template[key])
-    counts = [probe._template[key].count(token) for key in ("qfmt", "afmt")]
-    if not any(counts):
-        outcome = "missing"
-    elif max(counts) > 2 * _MAX_FIELDS:
-        outcome = "limit"
-    else:
-        outcome = "detected"
+        probe._template[key] = _SLOT.sub(
+            lambda match: _mark_slot(match, requests, token, audio_token),
+            probe._template[key],
+        )
+    counts = [
+        probe._template[key].count(token) + probe._template[key].count(audio_token)
+        for key in ("qfmt", "afmt")
+    ]
+    outcome = _slot_outcome(counts)
     if trace := active_trace.get():
         trace.event("card", "slots", outcome, source="anki", counts=[n // 2 for n in counts])
     if outcome == "detected":
-        _project_sides(output, context, probe, card, token)
+        _project_sides(output, context, probe, card, token, audio_token)
 
 
 def _projection_event(side: str, outcome: str) -> None:
@@ -293,11 +443,15 @@ def _projection_event(side: str, outcome: str) -> None:
         trace.event("card", "projection", outcome, source="anki", side=side)
 
 
-def _project_sides(output: Any, context: Any, probe: Any, card: Any, token: str) -> None:
+def _project_sides(
+    output: Any, context: Any, probe: Any, card: Any, token: str, audio_token: str
+) -> None:
     # Повторный запуск чужих фильтров мог бы иметь побочные эффекты.
     partial = probe._partially_render()
     prepared = {}
     front = None
+    front_token = uuid4().hex
+    front_audio_token = uuid4().hex
     for key, nodes in (("question_text", partial.qnodes), ("answer_text", partial.anodes)):
         text = _join_nodes(nodes, front)
         if text is None:
@@ -310,14 +464,19 @@ def _project_sides(output: Any, context: Any, probe: Any, card: Any, token: str)
         )
         # FrontSide собирается до card_did_render, без вставок обработчиков вопроса.
         if key == "question_text":
-            front = text
-        raw = text.replace(token, "")
+            front = text.replace(token, front_token).replace(audio_token, front_audio_token)
+        raw = (
+            text.replace(token, "")
+            .replace(audio_token, "")
+            .replace(front_token, "")
+            .replace(front_audio_token, "")
+        )
         actual = getattr(output, key)
         start = _unique(actual, raw)
         if start is None:
             _projection_event(key, "mismatch")
             continue
-        marked = _project(text, raw, token)
+        marked = _project(text, raw, token, front_token, audio_token, front_audio_token)
         if marked != raw and _safe_slots(actual, start, raw, marked):
             _projection_event(key, "marked")
             prepared[key == "answer_text"] = (raw, marked)
@@ -429,7 +588,10 @@ class CardPitch:
         if not _FIELD.search(html):
             return html
 
-        if not config.pitch_accent.enabled or html.count('data-atk-pitch-field="') > _MAX_FIELDS:
+        if (
+            not config.pitch_accent.enabled
+            or html.count('data-atk-pitch-field="') > _MAX_MARKED_FIELDS
+        ):
             if trace := active_trace.get():
                 trace.event(
                     "card",
@@ -601,6 +763,7 @@ def _render_side(
     renderer: CardPitch,
     get_config: Callable[[], Config],
     get_path: Callable[[Config], Path],
+    audio: card_audio.CardAudio | None = None,
 ) -> str:
     side = getattr(card, "_atk_fields", {}).get(context.endswith("Answer"))
     if not side:
@@ -623,7 +786,67 @@ def _render_side(
     except (ConfigError, ValueError):
         _LOG.exception("Не удалось прочитать настройки рендера карточки.")
         return html
-    return html[:start] + renderer.show(marked, config, get_path(config)) + html[start + len(raw) :]
+    path = get_path(config)
+    if audio:
+        marked = audio.buttons(card, context, marked, config, path)
+    return html[:start] + renderer.show(marked, config, path) + html[start + len(raw) :]
+
+
+def _show_with_trace(
+    html: str,
+    card: Any,
+    context: str,
+    renderer: CardPitch,
+    get_config: Callable[[], Config],
+    get_path: Callable[[Config], Path],
+    audio: card_audio.CardAudio | None,
+) -> str:
+    trace = active_trace.get()
+    if not trace:
+        return _render_side(html, card, context, renderer, get_config, get_path, audio)
+    with operation("card", "show", source="anki") as show_id:
+        result = _render_side(html, card, context, renderer, get_config, get_path, audio)
+        trace.event(
+            "card",
+            "html",
+            "unchanged" if result == html else "changed",
+            source="anki",
+            context=context,
+            **({"before": html, "after": result} if trace.detailed else {}),
+        )
+        trace.show.set((context, show_id))
+        return result
+
+
+def _show_side(
+    html: str,
+    card: Any,
+    context: str,
+    *,
+    profile: object,
+    renderer: CardPitch,
+    get_config: Callable[[], Config],
+    get_path: Callable[[Config], Path],
+    audio: card_audio.CardAudio | None,
+) -> str:
+    with lifetime.use() as allowed:
+        if not allowed or getattr(card, "_atk_profile", None) is not profile:
+            return html
+        try:
+            if audio and context.startswith("clayout"):
+                audio.preview(card, context.endswith("Answer"))
+            return _show_with_trace(html, card, context, renderer, get_config, get_path, audio)
+        except Exception:
+            _LOG.exception("Не удалось отобразить подстановки карточки Anki.")
+            return html
+
+
+def _prepare_card(output: Any, context: Any, profile: object) -> None:
+    try:
+        context.card()._atk_profile = profile
+        _prepare(output, context)
+    except Exception:
+        _LOG.exception("Не удалось определить позиции полей Anki.")
 
 
 def register(
@@ -631,9 +854,12 @@ def register(
     get_path: Callable[[Config], Path],
     asset_url: str,
     assets: Path,
-) -> None:
+    *,
+    audio_packages: Path | None = None,
+) -> card_audio.CardAudio | None:
     hooks = import_module("anki.hooks")
     gui = import_module("aqt.gui_hooks")
+    audio = card_audio.register(gui, audio_packages) if audio_packages else None
     renderer = CardPitch()
     profile = object()
 
@@ -643,45 +869,30 @@ def register(
         renderer.clear()
 
     def prepare(output: Any, context: Any) -> None:
-        try:
-            context.card()._atk_profile = profile
-            _prepare(output, context)
-        except Exception:
-            _LOG.exception("Не удалось определить позиции полей Anki.")
+        _prepare_card(output, context, profile)
 
     def show(html: str, card: Any, context: str) -> str:
-        with lifetime.use() as allowed:
-            if not allowed or getattr(card, "_atk_profile", None) is not profile:
-                return html
-            try:
-                return render(html, card, context)
-            except Exception:
-                _LOG.exception("Не удалось отобразить ударение на карточке Anki.")
-                return html
+        return _show_side(
+            html,
+            card,
+            context,
+            profile=profile,
+            renderer=renderer,
+            get_config=get_config,
+            get_path=get_path,
+            audio=audio,
+        )
 
-    def render(html: str, card: Any, context: str) -> str:
-        if trace := active_trace.get():
-            with operation("card", "show", source="anki") as show_id:
-                result = _render_side(html, card, context, renderer, get_config, get_path)
-                trace.event(
-                    "card",
-                    "html",
-                    "unchanged" if result == html else "changed",
-                    source="anki",
-                    context=context,
-                    **({"before": html, "after": result} if trace.detailed else {}),
-                )
-                trace.show.set((context, show_id))
-                return result
-        return _render_side(html, card, context, renderer, get_config, get_path)
-
-    _register_assets(gui, asset_url, assets)
+    _register_assets(gui, asset_url, assets, audio)
     hooks.card_did_render.append(prepare)
     gui.card_will_show.append(show)
     gui.profile_will_close.append(close_profile)
+    return audio
 
 
-def _register_assets(gui: Any, asset_url: str, assets: Path) -> None:
+def _register_assets(
+    gui: Any, asset_url: str, assets: Path, audio: card_audio.CardAudio | None = None
+) -> None:
     contexts = (
         import_module("aqt.reviewer").Reviewer,
         import_module("aqt.browser.previewer").Previewer,
@@ -695,6 +906,8 @@ def _register_assets(gui: Any, asset_url: str, assets: Path) -> None:
                 and isinstance(context, contexts)
                 and all((assets / name).is_file() for name in ASSET_NAMES)
             ):
+                if audio and isinstance(context, contexts[2]):
+                    audio.layout(context)
                 css, js = ASSET_NAMES
                 content.css.append(f"{asset_url}/{css}")
                 content.js.append(f"{asset_url}/{js}")

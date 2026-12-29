@@ -6,7 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from queue import Queue
-from threading import Event
+from threading import Event, Thread
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -524,6 +524,224 @@ def test_install_guard_retries_only_own_addon(dialog_module, monkeypatch):
     (retry,) = hooks
     retry(manager, "123")
     assert life.stop.call_count == 2
+
+
+def test_install_guard_restores_hook_while_native_playback_stops(dialog_module, monkeypatch):
+    manager = Mock()
+    hooks = []
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "gui_hooks",
+        SimpleNamespace(addon_manager_will_install_addon=hooks),
+        raising=False,
+    )
+    life = Mock()
+    life.stop.return_value = True
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    current = Mock()
+    playing = [True]
+
+    def stop_audio():
+        return False if playing[0] else None
+
+    dialog_module._guard_install(manager, "123", current, stop_audio)
+    (hook,) = hooks
+    with pytest.raises(TimeoutError, match="остановку воспроизведения"):
+        hook(manager, "123")
+    hooks.remove(hook)
+    assert hooks == [hook]
+    life.stop.assert_not_called()
+    current.assert_not_called()
+    mw.taskman.run_on_main.assert_not_called()
+
+    playing[0] = False
+    hook(manager, "123")
+    life.stop.assert_called_once()
+    close = mw.taskman.run_on_main.call_args.args[0]
+    close()
+    current.return_value.done.assert_called_once_with(0)
+
+
+def test_install_guard_waits_for_background_stop_result(dialog_module, monkeypatch):
+    manager = Mock()
+    hooks = []
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "gui_hooks",
+        SimpleNamespace(addon_manager_will_install_addon=hooks),
+        raising=False,
+    )
+    life = Mock()
+    life.stop.return_value = True
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    monkeypatch.setattr(dialog_module, "current_thread", lambda: object())
+    monkeypatch.setattr(dialog_module, "main_thread", lambda: object())
+    mw = Mock()
+    mw.taskman.run_on_main.side_effect = lambda callback: callback()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    current = Mock()
+    playing = [True]
+
+    def stop_audio():
+        return False if playing[0] else None
+
+    dialog_module._guard_install(manager, "123", current, stop_audio)
+    (hook,) = hooks
+    with pytest.raises(TimeoutError, match="остановку воспроизведения"):
+        hook(manager, "123")
+    assert hooks == [hook, hook]
+    life.stop.assert_not_called()
+    mw.taskman.run_on_main.assert_called_once()
+    hooks.remove(hook)
+    assert hooks == [hook]
+
+    mw.taskman.run_on_main.reset_mock()
+    playing[0] = False
+    hook(manager, "123")
+    life.stop.assert_called_once()
+    assert mw.taskman.run_on_main.call_count == 2
+    current.return_value.done.assert_called_once_with(0)
+
+
+def test_install_guard_bounds_background_stop_wait(dialog_module, monkeypatch):
+    manager = Mock()
+    hooks = []
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "gui_hooks",
+        SimpleNamespace(addon_manager_will_install_addon=hooks),
+        raising=False,
+    )
+    life = Mock()
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    monkeypatch.setattr(dialog_module, "_INSTALL_STOP_TIMEOUT", 0.05)
+    monkeypatch.setattr(dialog_module, "current_thread", lambda: object())
+    monkeypatch.setattr(dialog_module, "main_thread", lambda: object())
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    stop_audio = Mock(return_value=None)
+    dialog_module._guard_install(manager, "123", Mock(), stop_audio)
+    (hook,) = hooks
+    with pytest.raises(TimeoutError, match="остановку воспроизведения"):
+        hook(manager, "123")
+    assert hook in hooks
+    stop_audio.assert_not_called()
+    life.stop.assert_not_called()
+    mw.taskman.run_on_main.assert_called_once()
+
+
+def test_install_guard_cancels_expired_stop_and_keeps_audio_usable(dialog_module, monkeypatch):
+    manager = Mock()
+    hooks = []
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "gui_hooks",
+        SimpleNamespace(addon_manager_will_install_addon=hooks),
+        raising=False,
+    )
+    life = Mock()
+    life.stop.return_value = True
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    monkeypatch.setattr(dialog_module, "_INSTALL_STOP_TIMEOUT", 0.05)
+    monkeypatch.setattr(dialog_module, "current_thread", lambda: object())
+    monkeypatch.setattr(dialog_module, "main_thread", lambda: object())
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    current = Mock()
+    current.return_value = None
+    audio = SimpleNamespace(enabled=True)
+
+    def shutdown():
+        if not audio.enabled:
+            return False
+        audio.enabled = False
+        return True
+
+    stop_audio = Mock(wraps=shutdown)
+    dialog_module._guard_install(manager, "123", current, stop_audio)
+    (hook,) = hooks
+    with pytest.raises(TimeoutError, match="остановку воспроизведения"):
+        hook(manager, "123")
+    assert hook in hooks
+    assert audio.enabled
+    stop_audio.assert_not_called()
+    life.stop.assert_not_called()
+
+    callback = mw.taskman.run_on_main.call_args.args[0]
+    callback()
+    assert audio.enabled
+    stop_audio.assert_not_called()
+    hooks.remove(hook)
+    mw.taskman.run_on_main.side_effect = lambda callback: callback()
+    hook(manager, "123")
+    assert not audio.enabled
+    stop_audio.assert_called_once()
+    life.stop.assert_called_once()
+
+
+def test_install_guard_waits_for_started_background_stop(dialog_module, monkeypatch):
+    manager = Mock()
+    hooks = []
+    monkeypatch.setattr(
+        dialog_module._aqt,
+        "gui_hooks",
+        SimpleNamespace(addon_manager_will_install_addon=hooks),
+        raising=False,
+    )
+    life = Mock()
+    life.stop.return_value = True
+    monkeypatch.setattr(dialog_module, "lifetime", life)
+    monkeypatch.setattr(dialog_module, "_INSTALL_STOP_TIMEOUT", 0.05)
+    monkeypatch.setattr(dialog_module, "current_thread", lambda: object())
+    monkeypatch.setattr(dialog_module, "main_thread", lambda: object())
+    mw = Mock()
+    monkeypatch.setattr(dialog_module._aqt, "mw", mw, raising=False)
+    threads = []
+
+    def schedule(callback):
+        thread = Thread(target=callback)
+        thread.start()
+        threads.append(thread)
+
+    mw.taskman.run_on_main.side_effect = schedule
+    current = Mock()
+    current.return_value = None
+    started = Event()
+    release = Event()
+
+    def shutdown():
+        started.set()
+        assert release.wait(5)
+        return True
+
+    stop_audio = Mock(wraps=shutdown)
+    dialog_module._guard_install(manager, "123", current, stop_audio)
+    (hook,) = hooks
+    errors = []
+
+    def invoke():
+        try:
+            hook(manager, "123")
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=invoke)
+    worker.start()
+    try:
+        assert started.wait(5)
+        worker.join(0.2)
+        assert worker.is_alive()
+    finally:
+        release.set()
+        worker.join(5)
+        for thread in threads:
+            thread.join(5)
+    assert not worker.is_alive()
+    assert errors == []
+    stop_audio.assert_called_once()
+    life.stop.assert_called_once()
 
 
 def test_import_interrupted_before_gui_reply(dialog_module):

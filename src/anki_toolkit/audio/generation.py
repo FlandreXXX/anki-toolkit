@@ -2,10 +2,11 @@
 
 import hashlib
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from threading import Event
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -16,12 +17,15 @@ from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 
 from . import cache, dsp, service, speech
 from .cache import digest
+from .executor import DaemonExecutor
 from .transport import AudioError, canonical_endpoint
 
 _SYNTHESIS = threading.Lock()
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
+_PRONUNCIATION_RULES_VERSION = 2
+_CLOSED = "Очередь закрыта"
 
 
 @dataclass(frozen=True)
@@ -105,10 +109,16 @@ class _Job:
     key: str = ""
     effects: str = ""
     pronunciation: speech.Pronunciation | None = None
+    engines: set[str] | None = None
+    cancel: Event | None = None
+
+    def check(self) -> None:
+        if self.cancel is not None and self.cancel.is_set():
+            raise AudioError("closed", _CLOSED)
 
     def analyze(self, config: Config) -> speech.Pronunciation:
-        r = self.request
         if self.pronunciation is None:
+            r = self.request
             self.pronunciation = replace(
                 speech.analyze(
                     config,
@@ -128,24 +138,37 @@ class _Job:
     ) -> Recording | tuple[dict[str, Any], bytes] | None:
         if self.request.force:
             return None
-        cache.repair_stale()
-        with cache.transaction() as db:
+        cache.repair_stale(self.cancel)
+        with cache.transaction(cancel=self.cancel) as db:
             row = db.execute("SELECT * FROM bindings WHERE request=?", (self.key,)).fetchone()
         if not row or (self.profile.model and self.profile.model != row["model"]):
             return None
-        if row["stamp"] != self.stamp and row["pronunciation"] != digest(
-            asdict(self.analyze(config))
-        ):
-            return None
+        recheck = (
+            row["stamp"] != self.stamp
+            or row["automatic"] is None
+            or (
+                row["automatic"] == "accent"
+                and row["rules_version"] != _PRONUNCIATION_RULES_VERSION
+            )
+        )
+        pronunciation = self.analyze(config) if recheck else None
         identity = dict(row)
+        if pronunciation is not None:
+            if row["pronunciation"] != digest(asdict(pronunciation)):
+                return None
+            identity["automatic"] = _automatic(self.request, pronunciation)
+        identity["rules_version"] = _PRONUNCIATION_RULES_VERSION
         source = row["source"]
         key = digest(source, self.effects)
-        with cache.transaction() as db:
+        with cache.transaction(cancel=self.cancel) as db:
             if not db.execute(
                 "SELECT 1 FROM bindings WHERE request=? AND source=?", (self.key, source)
             ).fetchone():
                 return None
-            db.execute("UPDATE bindings SET stamp=? WHERE request=?", (self.stamp, self.key))
+            db.execute(
+                "UPDATE bindings SET stamp=?, automatic=?, rules_version=? WHERE request=?",
+                (self.stamp, identity["automatic"], _PRONUNCIATION_RULES_VERSION, self.key),
+            )
             if hit := cache.lookup(db, key, owner):
                 return Recording(hit[0], key, source, "hit", identity, hit[1], self.times)
             if raw and (hit := cache.lookup(db, source, owner)):
@@ -154,21 +177,25 @@ class _Job:
 
     def synthesize(self, config: Config, owner: str) -> tuple[dict[str, Any], bytes]:
         start = perf_counter()
+        self.check()
         pronunciation = self.analyze(config)
+        self.check()
         if not config.audio.endpoint:
-            state = service.execute(config.audio, "start")
+            state = service.execute(config.audio, "start", engines=self.engines, cancel=self.cancel)
             if state.get("restart_required") or state["state"] != "ready":
                 raise AudioError("engine", "Проверьте состояние и настройки локального движка")
-        plan = speech.prepare(config, pronunciation, self.profile)
+        self.check()
+        plan = speech.prepare(config, pronunciation, self.profile, cancel=self.cancel)
         self.times["prepare"] = perf_counter() - start
         start = perf_counter()
-        generation = cache.generation()
-        data = speech.synthesize(plan)
+        generation = cache.generation(cancel=self.cancel)
+        data = speech.synthesize(plan, cancel=self.cancel)
+        self.check()
         self.times["synthesis"] = perf_counter() - start
         voice = plan.voice
         identity: dict[str, Any] = {
             "request": self.key,
-            "endpoint": canonical_endpoint(plan.endpoint),
+            "endpoint": canonical_endpoint(plan.endpoint, cancel=self.cancel),
             "configured": config.audio.endpoint,
             "engine": plan.version,
             "model": voice["model"],
@@ -181,21 +208,26 @@ class _Job:
         }
         source = digest(identity | {"stamp": ""}, hashlib.sha256(data).hexdigest())
         identity["source"] = source
-        with cache.transaction() as db:
+        identity["automatic"] = _automatic(self.request, pronunciation)
+        identity["rules_version"] = _PRONUNCIATION_RULES_VERSION
+        with cache.transaction(cancel=self.cancel) as db:
             if cache.generation(db) == generation:
                 cache.publish(db, source, source, "wav", data, {}, owner)
                 db.execute(
                     """INSERT OR REPLACE INTO bindings(
                     request,endpoint,configured,engine,model,version,speaker,style,stamp,
-                    pronunciation,source,query) VALUES
+                    pronunciation,source,query,automatic,rules_version) VALUES
                     (:request,:endpoint,:configured,:engine,:model,:version,:speaker,:style,
-                     :stamp,:pronunciation,:source,:query)""",
+                     :stamp,:pronunciation,:source,:query,:automatic,:rules_version)""",
                     identity,
                 )
         return identity, data
 
     def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
-        with _SYNTHESIS:
+        while not _SYNTHESIS.acquire(timeout=0.05):
+            self.check()
+        try:
+            self.check()
             self.key, self.effects = _keys(config, self.request, self.profile)
             stamp = _stamp(config, self.request.mode)
             if self.stamp != stamp:
@@ -204,19 +236,35 @@ class _Job:
             found = self.find(config, owner, raw=True)
             if isinstance(found, Recording):
                 return found
+            self.check()
             identity, data = found or self.synthesize(config, owner)
+            self.check()
             source = identity["source"]
             key = digest(source, self.effects)
             start = perf_counter()
-            output, report = processor.process(data, self.profile, 0)
+            output, report = processor.process(data, self.profile, 0, cancel=self.cancel)
+            self.check()
             self.times["processing"] = perf_counter() - start
             details = asdict(report.output) | {"gain_db": report.gain_db}
             details.pop("envelope")
-            with cache.transaction() as db:
+            with cache.transaction(cancel=self.cancel) as db:
                 path = cache.publish(db, key, source, self.profile.format, output, details, owner)
             return Recording(
                 path, key, source, "source" if found else "generated", identity, details, self.times
             )
+        finally:
+            _SYNTHESIS.release()
+
+
+def _automatic(request: Request, pronunciation: speech.Pronunciation) -> str:
+    if (
+        request.mode == "sentence"
+        or pronunciation.notation
+        or request.engine_accent
+        or request.accent is not None
+    ):
+        return ""
+    return "accent" if pronunciation.reading else "reading"
 
 
 class Operation:
@@ -247,9 +295,16 @@ class Operation:
 
 class GenerationQueue(AbstractContextManager):
     def __init__(
-        self, config: Config, *, capacity: int = 64, processor: dsp.Processor | None = None
+        self,
+        config: Config,
+        *,
+        capacity: int = 64,
+        processor: dsp.Processor | None = None,
+        engines: set[str] | None = None,
+        cancel: Event | None = None,
     ):
         self.config = config
+        self.engines = engines
         self.processor = processor or dsp.Processor()
         self.capacity = capacity
         self.owner = uuid4().hex
@@ -257,8 +312,12 @@ class GenerationQueue(AbstractContextManager):
         self._condition = threading.Condition()
         self._jobs: dict[Request, _Job] = {}
         self._closed = False
-        self._reader = ThreadPoolExecutor(1)
-        self._worker = threading.Thread(target=self._run)
+        self._cancel = cancel or Event()
+        self._reader = DaemonExecutor()
+        self._reader_futures: set[Future] = set()
+        self._worker = threading.Thread(
+            target=self._run, daemon=True, name="anki-toolkit-generation"
+        )
         self._worker.start()
 
     def submit(self, request: Request, *, background: bool = False) -> Operation:
@@ -268,20 +327,28 @@ class GenerationQueue(AbstractContextManager):
         request = replace(request, profile=profile)
         with self._condition:
             if self._closed:
-                raise AudioError("closed", "Очередь закрыта")
+                raise AudioError("closed", _CLOSED)
             job = self._jobs.get(request)
             if job is None:
                 if len(self._jobs) >= self.capacity:
                     raise AudioError("full", "Очередь заполнена")
-                job = _Job(request, profile, background)
+                job = _Job(request, profile, background, engines=self.engines, cancel=self._cancel)
                 self._jobs[request] = job
 
             operation = Operation(job, self)
             job.consumers.append(operation)
             if len(job.consumers) == 1:
-                self._reader.submit(self._perform, job, False)
+                future = self._reader.submit(self._perform, job, False)
+                with self._condition:
+                    self._reader_futures.add(future)
+                future.add_done_callback(self._reader_finished)
             job.background &= background
             return operation
+
+    def _reader_finished(self, future: Future) -> None:
+        with self._condition:
+            self._reader_futures.discard(future)
+            self._condition.notify_all()
 
     def _cancelled(self, operation: Operation) -> None:
         with self._condition:
@@ -320,10 +387,12 @@ class GenerationQueue(AbstractContextManager):
             self._perform(job, True)
 
     def _check(self, job: _Job) -> Recording | None:
+        job.check()
         if job.profile.style_id is None:
             raise AudioError("voice", "Укажите style_id из audio list")
         job.key, job.effects = _keys(self.config, job.request, job.profile)
         job.stamp = _stamp(self.config, job.request.mode)
+        job.check()
         result = job.find(self.config, self.owner)
         if isinstance(result, Recording):
             return result
@@ -368,7 +437,7 @@ class GenerationQueue(AbstractContextManager):
                         assert result
                         op._future.set_result(result)
 
-    def close(self) -> None:
+    def _cancel_pending(self) -> None:
         with self._condition:
             self._closed = True
             operations = [
@@ -377,19 +446,57 @@ class GenerationQueue(AbstractContextManager):
             self._condition.notify()
         for op in operations:
             op.cancel()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        self._cancel_pending()
+
+    def _wait_finished(self, deadline: float | None) -> None:
+        while True:
+            with self._condition:
+                if not self._reader_futures and not self._worker.is_alive():
+                    return
+                left = None if deadline is None else deadline - perf_counter()
+                if left is not None and left <= 0:
+                    raise AudioError("busy", "Очередь ещё завершает работу")
+                self._condition.wait(0.05 if left is None else min(0.05, left))
+
+    def _delete_pins(self, timeout: float | None) -> None:
+        transaction = cache.transaction() if timeout is None else cache.transaction(timeout)
+        with transaction as db:
+            db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
+
+    def _finish_close(self, deadline: float | None, *, keep_pins: bool) -> None:
+        self._worker.join(0 if deadline is None else max(0.0, deadline - perf_counter()))
+        if keep_pins:
+            return
+        remaining = None if deadline is None else max(0.0, deadline - perf_counter())
         try:
-            self._reader.shutdown()
-            self._worker.join()
-            try:
-                with cache.transaction() as db:
-                    db.execute("DELETE FROM pins WHERE owner=?", (self.owner,))
-            except AudioError as exc:
-                if exc.kind != "cache":
-                    raise
+            self._delete_pins(remaining)
+        except AudioError as exc:
+            if exc.kind != "cache":
+                raise
+
+    def close(
+        self,
+        *,
+        cancel: bool = False,
+        timeout: float | None = None,
+        keep_pins: bool = False,
+    ) -> None:
+        if cancel:
+            self._cancel.set()
+        self._cancel_pending()
+        deadline = None if timeout is None else perf_counter() + timeout
+        self._reader.shutdown(wait=False, cancel_futures=True)
+        self._wait_finished(deadline)
+        try:
+            self._finish_close(deadline, keep_pins=keep_pins)
         finally:
-            claim, self._claim = self._claim, None
-            if claim is not None:
-                cache.release(self.owner, claim)
+            if not keep_pins:
+                claim, self._claim = self._claim, None
+                if claim is not None:
+                    cache.release(self.owner, claim)
 
     def __exit__(self, *args: object) -> None:
         self.close()

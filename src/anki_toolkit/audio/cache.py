@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -38,21 +39,58 @@ def directory() -> Path:
     return runtime.root() / "cache"
 
 
+def _wait_retry(cancel: Event | None) -> None:
+    if cancel is not None:
+        cancel.wait(0.05)
+    else:
+        time.sleep(0.05)
+
+
+def _busy_error(exc: sqlite3.OperationalError) -> bool:
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
+def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
+    return _busy_error(exc) and time.monotonic() < deadline
+
+
+def _begin_immediate(folder: Path, deadline: float, cancel: Event | None) -> sqlite3.Connection:
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", "Операция отменена")
+        db = sqlite3.connect(folder / _INDEX, timeout=0.05)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            return db
+        except sqlite3.OperationalError as exc:
+            db.close()
+            if not _should_retry(exc, deadline):
+                raise
+            _wait_retry(cancel)
+        except BaseException:
+            db.close()
+            raise
+
+
 @contextmanager
-def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
+def transaction(
+    timeout: float = 5.0, *, cancel: Event | None = None
+) -> Iterator[sqlite3.Connection]:
+    deadline = time.monotonic() + max(0.0, timeout)
     try:
         folder = directory()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with closing(sqlite3.connect(folder / _INDEX, timeout=max(0.0, timeout))) as db, db:
-            db.row_factory = sqlite3.Row
-            db.execute("BEGIN IMMEDIATE")
+        db = _begin_immediate(folder, deadline, cancel)
+        with closing(db), db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, SCHEMA_VERSION):
                 raise AudioError("cache", f"Неподдерживаемая версия схемы аудиокэша: {version}")
             db.execute("""CREATE TABLE IF NOT EXISTS bindings(
                 request TEXT PRIMARY KEY, endpoint TEXT, configured TEXT, engine TEXT, model TEXT,
                 version TEXT, speaker TEXT, style INTEGER, stamp TEXT, pronunciation TEXT,
-                source TEXT, query TEXT)""")
+                source TEXT, query TEXT, automatic TEXT, rules_version INTEGER)""")
             db.execute("""CREATE TABLE IF NOT EXISTS clips(
                 key TEXT PRIMARY KEY, source TEXT, format TEXT, size INTEGER,
                 checksum TEXT, used INTEGER, report TEXT)""")
@@ -62,9 +100,15 @@ def transaction(timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
             columns = {row[1] for row in db.execute("PRAGMA table_info(bindings)")}
             if "configured" not in columns:
                 db.execute("ALTER TABLE bindings ADD COLUMN configured TEXT")
+            if "automatic" not in columns:
+                db.execute("ALTER TABLE bindings ADD COLUMN automatic TEXT")
+            if "rules_version" not in columns:
+                db.execute("ALTER TABLE bindings ADD COLUMN rules_version INTEGER")
             if version != SCHEMA_VERSION:
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield db
+    except AudioError:
+        raise
     except (sqlite3.Error, OSError) as exc:
         raise AudioError("cache", f"Ошибка аудиокэша: {exc}") from exc
 
@@ -207,22 +251,26 @@ def _bump_generation(db: sqlite3.Connection) -> None:
     _meta_set(db, _GENERATION, str(_generation(db) + 1))
 
 
-def generation(db: sqlite3.Connection | None = None) -> int:
+def generation(
+    db: sqlite3.Connection | None = None,
+    *,
+    cancel: Event | None = None,
+) -> int:
     if db is not None:
         return _generation(db)
     if not (directory() / _INDEX).exists():
         return 0
-    with transaction() as db:
+    with transaction(cancel=cancel) as db:
         return _generation(db)
 
 
-def repair_stale() -> None:
+def repair_stale(cancel: Event | None = None) -> None:
     failures = _stale_failures()
     tokens = _stale_tokens()
     pending = _pending_observations()
     if not tokens and not failures and not pending:
         return
-    with transaction() as db:
+    with transaction(cancel=cancel) as db:
         if tokens or failures:
             db.execute("DELETE FROM bindings")
             _bump_generation(db)
@@ -264,11 +312,12 @@ def observe_engine(
     *,
     configured: str | None = None,
     timeout: float = 5.0,
+    cancel: Event | None = None,
 ) -> None:
     alias = configured if configured is not None else endpoint
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
     try:
-        with transaction(timeout) as db:
+        with transaction(timeout, cancel=cancel) as db:
             _apply_engine(db, endpoint, version, alias)
     except AudioError as exc:
         if exc.kind != "cache":
@@ -351,13 +400,19 @@ def _delete_stale_bindings(
     return deleted
 
 
-def observe_models(endpoint: str, catalog: dict[str, "Model"], *, complete: bool) -> None:
-    endpoint = canonical_endpoint(endpoint)
+def observe_models(
+    endpoint: str,
+    catalog: dict[str, "Model"],
+    *,
+    complete: bool,
+    cancel: Event | None = None,
+) -> None:
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
     voices = _voices(catalog)
     marks = _model_marks(catalog)
 
     def apply() -> None:
-        with transaction() as db:
+        with transaction(cancel=cancel) as db:
             key = f"models:{endpoint}"
             previous = _load_marks(_meta_get(db, key))
             was_complete = _meta_get(db, f"{key}:complete") == "1"
