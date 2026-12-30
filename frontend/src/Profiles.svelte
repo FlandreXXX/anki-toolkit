@@ -55,15 +55,18 @@
       {#each names as item (item)}<option value={item}>{item}</option>{/each}
     </select>
   {/if}
-  <Button size="sm" variant="outline" data-profile="spNew" onclick={()=>{action='spNew'; draft=''}}>{t('spNew')}</Button>
-  {#if profile}
-    {#each actions as item (item.key)}
-      <Button size="sm" variant="ghost" data-profile={item.key} aria-label={t(item.key)} title={t(item.key)}
-        onclick={()=>{action=item.key; draft=item.key === 'spRename'?name:''}}>
-        <item.icon size={16}/>
-      </Button>
-    {/each}
-  {/if}
+  <div class="flex items-center gap-1">
+    <Button size="sm" variant="outline" data-profile="spNew" onclick={()=>{action='spNew'; draft=''}}>{t('spNew')}</Button>
+    {#if profile}
+      {#each actions as item (item.key)}
+        {#if item.key === 'spRestore'}<span class="bg-border mx-1 h-5 w-px"></span>{/if}
+        <Button size="icon-sm" variant="ghost" data-profile={item.key} aria-label={t(item.key)} title={t(item.key)}
+          onclick={()=>{action=item.key; draft=item.key === 'spRename'?name:''}}>
+          <item.icon size={16}/>
+        </Button>
+      {/each}
+    {/if}
+  </div>
 </div>
 {#if action === 'delete' || action === 'spRestore'}
   <Confirm title={name} description={action === 'delete'?t('spRemove'):t('spRestore')+'?'} label={t(action)}

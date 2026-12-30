@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { AudioLines, Cpu, Database, RefreshCw, SlidersHorizontal } from '@lucide/svelte';
+  import { AudioLines, Cpu, Trash2, Database, RefreshCw, SlidersHorizontal } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Switch } from '$lib/components/ui/switch';
-  import { t, locale } from '$lib/i18n';
+  import { t, locale, unit } from '$lib/i18n';
   import { BridgeError, call, message, start, type AudioAction, type AudioResult, type Config, type Profile, type Voice } from './bridge';
   import Confirm from './Confirm.svelte';
   import Profiles from './Profiles.svelte';
@@ -12,7 +12,7 @@
   type Audio = Config['audio'];
   let { audio = $bindable(), saved, defaults }: {audio: Audio; saved: Audio; defaults: Profile} = $props();
   const tabs = ['spSettings','spProfiles','spModels','spCache'] as const;
-  const states = { missing:'spMissing', stopped:'spStopped', ready:'spReady', starting:'spStarting', external:'spExternal' } as const;
+  const states = { missing:'spMissing', stopped:'spStopped', ready:'spReady', starting:'spStarting', external:'spConnected' } as const;
   const assignments = ['word_profile','sentence_profile'] as const;
   let tab = $state(0);
   let engine = $state<AudioResult['engine']>();
@@ -28,10 +28,20 @@
   let configure = $state(false);
   let adding = $state(false);
   let source = $state('');
-  let direct = $state(false);
+  let origin = $state('hub');
+  function closeInstall() {
+    adding = false;
+    source = '';
+    hub = undefined;
+    origin = 'hub';
+  }
   let sample = $state<Voice>();
   let confirm = $state<{action: 'add'|'update'|'delete'|'clear'; value:string; title:string}>();
   let ready = $derived(engine?.state === 'ready' || engine?.state === 'external');
+  let starting = $derived(busy === 'start' || busy === 'restart' || engine?.state === 'starting');
+  let transitioning = $derived(starting || busy === 'stop' || busy === 'install' || busy === 'update-engine');
+  let statusText = $derived(starting ? t('spStarting')
+    : transitioning ? t('spWait') : engine ? t(states[engine.state]) : busy ? t('spWait') : t('spError'));
   const connection = (a: Audio) => JSON.stringify([a.endpoint,a.executable,a.port,a.device,a.threads,a.timeout]);
   let pending = $derived(connection(audio) !== connection(saved));
   let savedKey = $derived(connection(saved) + saved.cache_mib);
@@ -65,7 +75,7 @@
   }
   function used(id: string) {
     return Object.keys({...saved.profiles,...audio.profiles}).filter(name =>
-      [audio,saved].some(a => a.profiles?.[name]?.model === id)).join(', ');
+      [audio,saved].some(a => a.profiles?.[name]?.model === id));
   }
   async function request(operation: AudioAction, value = '') {
     busy = operation;
@@ -98,11 +108,13 @@
       else if (result.model) {
         const item = result.model;
         models = models?.map(m => m.uuid === item.uuid ? item : m);
-        note = item.name + ' · ' + item.version + (item.latest_version ? ' → ' + item.latest_version : '');
+        note = item.name + ' · ' + t(item.update_available ? 'spAvailable' : 'spChecked');
       } else if (action === 'discover') audio.executable = result.details?.executable ?? null;
       else if (action === 'verify') note = [result.details?.version,result.details?.executable].join(' · ');
       else if (!disposed) {
-        adding = false;
+        closeInstall();
+        if (action === 'add' || action === 'update' || action === 'delete')
+          note = t(action === 'add' ? 'spAdded' : action === 'update' ? 'spUpdated' : 'spDeleted');
         sample = undefined;
         await status();
       }
@@ -123,27 +135,44 @@
       else audio.executable = file;
     } catch (reason) { error = message(reason); }
   }
+  function reveal(element: HTMLElement) {
+    element.scrollIntoView({block:'nearest'});
+  }
+  function count(total: number) {
+    return total.toLocaleString(locale)+' '+unit('records',total);
+  }
   function size(bytes: number) {
     return (bytes / 1048576).toLocaleString(locale,{maximumFractionDigits:2}) + ' ' + t('spMiB');
   }
+  function consequences(id: string) {
+    return used(id).map(name => {
+      const roles = assignments.filter(key => [audio,saved].some(a =>
+        a[key] === name && a.profiles?.[name]?.model === id));
+      return '• ' + [name,...roles.map(key => t(key === 'word_profile' ? 'spWord' : 'spSentence'))].join(' · ');
+    });
+  }
 </script>
+
+{#snippet detail(label: string, value?: string | null)}
+  {#if value}<div class="min-w-0"><dt class="text-meta">{label}</dt><dd class="select-text">{value}</dd></div>{/if}
+{/snippet}
 
 <div class="speech grid min-w-0 gap-3">
   <h1 class="text-[23px] leading-tight font-semibold tracking-[-0.025em]">{t('speech')}</h1>
   <div class="row border-border border-b pb-2">
     {#each tabs as key,i (key)}
       <Button size="sm" variant="ghost" data-audio-tab={i} aria-pressed={tab === i}
-        class={tab === i ? 'bg-selected text-primary' : 'text-muted-foreground'} onclick={() => change(i)}>{t(key)}</Button>
+        class="text-muted-foreground" onclick={() => change(i)}>{t(key)}</Button>
     {/each}
   </div>
   {#if busy}
-    <div role="status" class="row text-meta">{busy === 'start' || busy === 'restart' ? t('spStarting') : t('spWait')}
+    <div role="status" class="row text-meta" {@attach busy === 'add' ? reveal : undefined}>{busy === 'start' || busy === 'restart' ? t('spStarting') : t('spWait')}
       {#if busy === 'status' || busy === 'verify' || busy === 'support'}<Button size="sm" variant="ghost" onclick={cancel}>{t('stop')}</Button>{/if}
     </div>
   {/if}
-  {#if error}<div class="notice error wrap-anywhere" role="alert">{error}</div>{/if}
+  {#if error}<div class="notice error wrap-anywhere" role="alert" {@attach reveal}>{error}</div>{/if}
   {#if support && tab !== 3}<div><Button size="sm" disabled={!!busy} onclick={() => run('support')}>{t('install')} psutil</Button></div>{/if}
-  {#if note}<div class="notice wrap-anywhere" role="status">{note}</div>{/if}
+  {#if note}<div class="notice wrap-anywhere" role="status" {@attach reveal}>{note}</div>{/if}
   {#if tab !== 3 && pending}<p class="notice">{t('spPending')}</p>{/if}
   {#if tab < 2 && missing.length}<p class="notice error">{t('spTools')} · {missing.join(', ')}</p>{/if}
   {#if tab === 0}
@@ -156,8 +185,11 @@
     </div>
     <section>
       <div class="row"><Cpu size={17}/><h2>AivisSpeech Engine</h2>
-        <span class="text-primary">{engine ? t(states[engine.state]) : busy ? t('spWait') : t('spError')}</span>
-        <Button size="sm" variant="ghost" class="ml-auto" aria-label={t('refresh')} disabled={!!busy} onclick={refresh}><RefreshCw size={15}/></Button>
+        <span class="ml-auto inline-flex items-center gap-1.5" data-engine>
+          <span class={['size-2 rounded-full', transitioning ? 'bg-primary' : ready ? 'bg-success' : !engine && !busy ? 'bg-destructive' : 'bg-muted-foreground']}></span>
+          {statusText}
+        </span>
+        <Button size="icon-sm" variant="ghost" title={t('spRefresh')} aria-label={t('spRefresh')} disabled={!!busy} onclick={refresh}><RefreshCw size={15}/></Button>
       </div>
       {#if saved.endpoint}<p class="text-meta">{t('spPrivacy')}</p>{/if}
       <p class="text-meta wrap-anywhere">{[saved.endpoint ? t('spExternal') : t('spLocal'),engine?.version,engine?.device?.toUpperCase(),engine?.endpoint ?? saved.endpoint ?? engine?.executable].filter(Boolean).join(' · ')}</p>
@@ -184,24 +216,31 @@
         <Button size="sm" variant="outline" aria-expanded={configure} data-configure onclick={() => configure = !configure}><SlidersHorizontal size={14}/>{t('spConfigure')}</Button>
       </div>
       {#if configure}
-        <div class="fields connection">
+        <div class={['fields border-border border-t pt-3', {connection:audio.endpoint === null}]}>
           <label>{t('spMode')}<select value={audio.endpoint !== null ? 'api':'local'} onchange={e => audio.endpoint = e.currentTarget.value === 'api' ? saved.endpoint ?? '' : null}>
             <option value="local">{t('spLocal')}</option><option value="api">{t('spExternal')}</option>
           </select></label>
-          <label>{t('spTimeout')}<input type="number" min="1" max="3600" bind:value={audio.timeout}/></label>
           {#if audio.endpoint !== null}
-            <label class="col-span-full">{t('spAddress')}<input bind:value={audio.endpoint} placeholder="https://…"/></label>
+            <label>{t('spAddress')}<input bind:value={audio.endpoint} placeholder="https://…"/></label>
             {#if !saved.endpoint}<p class="text-meta col-span-full">{t('spPrivacy')}</p>{/if}
           {:else}
             <label>{t('spDevice')}<select bind:value={audio.device}><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>
-            <label>{t('spPort')}<input type="number" min="1" max="65535" bind:value={audio.port}/></label>
-            <label>{t('spThreads')}<input type="number" min="0" max="1024" bind:value={audio.threads}/></label>
-            <div class="row col-span-full">
-              <input aria-label={t('spPath')} class="flex-1" placeholder={engine?.executable ?? t('spPath')} value={audio.executable ?? ''} oninput={e => audio.executable = e.currentTarget.value || null}/>
-              <Button variant="outline" size="sm" onclick={() => pick(false)}>{t('spFile')}</Button>
-              <Button variant="ghost" size="sm" disabled={!!busy} onclick={() => run('discover')}>{t('spFind')}</Button>
+            <div class="grid col-span-full gap-1.5">
+              <label for="engine-path">{t('spPath')}</label>
+              <div class="row">
+                <input id="engine-path" class="flex-1" placeholder={t('spAuto')} title={audio.executable ?? engine?.executable ?? t('spAuto')} value={audio.executable ?? ''} oninput={e => audio.executable = e.currentTarget.value || null}/>
+                <Button variant="outline" size="sm" onclick={() => pick(false)}>{t('spFile')}</Button>
+                <Button variant="ghost" size="sm" disabled={!!busy} onclick={() => run('discover')}>{t('spFind')}</Button>
+              </div>
             </div>
           {/if}
+          <div class="fields col-span-full">
+            {#if audio.endpoint === null}
+              <label>{t('spPort')}<input type="number" min="1" max="65535" bind:value={audio.port}/></label>
+              <label>{t('spThreads')}<input type="number" min="0" max="1024" bind:value={audio.threads}/></label>
+            {/if}
+            <label>{t('spTimeout')}<input type="number" min="1" max="3600" bind:value={audio.timeout}/></label>
+          </div>
         </div>
       {/if}
     </section>
@@ -210,7 +249,7 @@
       <div class="fields">
         {#each assignments as key (key)}
           <label>{t(key === 'word_profile' ? 'spWord':'spSentence')}
-            <select bind:value={audio[key]}><option value={null}>{t('spNone')}</option>
+            <select title={audio[key] ?? undefined} bind:value={audio[key]}><option value={null}>{t('spNone')}</option>
               {#each Object.keys(audio.profiles ?? {}) as name (name)}<option value={name}>{name}</option>{/each}
             </select>
           </label>
@@ -223,50 +262,93 @@
       <Profiles bind:audio {models} {defaults} onModels={() => change(2)}/>
     {/key}
   {:else if tab === 2}
-    <div class="row"><h2 class="mr-auto">{t('spModels')}</h2>
-      <Button size="sm" variant="outline" disabled={!!busy} onclick={refresh}>{t('refresh')}</Button>
-      <Button size="sm" disabled={!models || !!busy} data-add onclick={() => adding = !adding}>{t('spAdd')}</Button>
+    <div class="row">
+      <h2 class="mr-auto">{t('spCatalog')}</h2>
+      <div class="row">
+        <Button size="sm" variant="outline" disabled={!!busy} onclick={refresh}>{t('refresh')}</Button>
+        {#if !adding || !models}<Button size="sm" disabled={!models || !!busy} data-add onclick={() => adding=true}>{t('spAdd')}</Button>{/if}
+      </div>
     </div>
     {#if adding && models}
-      <section>
-        <div class="row">
-          <select aria-label={t('spAdd')} disabled={!!busy} bind:value={direct} onchange={() => {source='';hub=undefined}}>
-            <option value={false}>AivisHub</option><option value={true}>HTTPS · AIVMX</option>
-          </select>
-          <input class="flex-1" placeholder={direct ? 'https://…/model.aivmx' : t('spSource')} aria-label={t('spSource')} bind:value={source} oninput={() => hub=undefined} disabled={!!busy}/>
-          {#if !direct}<Button size="sm" disabled={!!busy || !source} onclick={() => run('hub',source.trim())}>{t('check')}</Button>{/if}
-          <Button size="sm" variant="outline" disabled={!!busy} onclick={() => pick(true)}>{t('spFile')}</Button>
+      <section data-install>
+        <div class="row justify-between">
+          <h2>{t('spAddTitle')}</h2>
+          <Button size="sm" variant="ghost" disabled={!!busy} onclick={closeInstall}>{t('cancel')}</Button>
         </div>
-        {#if hub}<strong>{hub.name} · {hub.version} · {hub.license_type}</strong><p class="max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere">{hub.license_text ?? ''}</p>{/if}
-        {#if hub || (direct && /^https:\/\//i.test(source) && !source.toLowerCase().startsWith('https://hub.aivis-project.com/'))}
-          <Button size="sm" disabled={!!busy} onclick={() => confirm={action:'add',value:hub?.uuid ?? source,title:hub?.name ?? source}}>{t('install')}</Button>
+        <div class="fields">
+          <label>{t('spSelectSource')}
+            <select disabled={!!busy} bind:value={origin} onchange={() => {source='';hub=undefined}}>
+              <option value="hub">AivisHub</option><option value="https">HTTPS · AIVMX</option>
+              <option value="file">{t('spLocalFile')}</option>
+            </select>
+          </label>
+          {#if origin !== 'file'}
+            <label>{origin === 'hub' ? t('spSource') : t('spLink')}
+              <input placeholder={origin === 'https' ? 'https://…/model.aivmx' : ''} bind:value={source} oninput={() => hub=undefined} disabled={!!busy}/>
+            </label>
+          {/if}
+        </div>
+        {#if hub}
+          <div class="grid gap-1 wrap-anywhere" data-license>
+            <strong>{hub.name} · {hub.version}</strong>
+            <p>{t('license')} · {hub.license_type}</p>
+            {#if hub.license_text}<p class="max-h-40 overflow-auto whitespace-pre-wrap">{hub.license_text}</p>{/if}
+          </div>
         {/if}
+        <div>
+          {#if origin === 'file'}
+            <Button size="sm" disabled={!!busy} onclick={() => pick(true)}>{t('spFile')}</Button>
+          {:else if origin === 'hub' && !hub}
+            <Button size="sm" disabled={!!busy || !source.trim()} onclick={() => run('hub',source.trim())}>{t('check')}</Button>
+          {:else}
+            <Button size="sm" disabled={!!busy || (!hub && (!/^https:\/\//i.test(source) || source.toLowerCase().startsWith('https://hub.aivis-project.com/')))}
+              onclick={() => confirm={action:'add',value:hub?.uuid ?? source,title:hub?.name ?? source}}>{t('install')}</Button>
+          {/if}
+        </div>
       </section>
     {/if}
     {#if !models && !busy}<p class="notice">{t('spNoCatalog')}</p>
     {:else if models?.length === 0}<p class="text-meta">{t('spEmpty')}</p>{/if}
     {#each models ?? [] as model (model.uuid)}
-      <section>
-        <div class="row"><AudioLines size={17}/><h2 class="min-w-0 flex-[1_1_230px] wrap-anywhere">{model.name}</h2>
-          <span class="text-meta">{model.loaded ? t('spMemory'):t('spDisk')}</span>
-          <Button size="sm" variant="outline" disabled={!!busy} onclick={() => sample = sample?.uuid === model.uuid ? undefined : model}>{t('spListen')}</Button>
+      {const linked = $derived(used(model.uuid))}
+      <section data-model>
+        <div class="row">
+          <AudioLines class="text-muted-foreground mt-1 self-start" size={17}/>
+          <div class="grid min-w-0 flex-[1_1_230px] gap-1 wrap-anywhere">
+            <h2>{model.name}</h2>
+            {#if linked.length}<p class="text-meta">{t('spUsed')} · {linked.join(', ')}</p>{/if}
+            <p class="text-[13px]"><span class="bg-success mr-1 inline-block size-2 rounded-full"></span>
+              {t('spInstalled')} · {model.loaded ? t('spMemory'):t('spDisk')}</p>
+          </div>
+          <Button size="sm" variant="outline" aria-expanded={sample?.uuid === model.uuid} disabled={!!busy}
+            onclick={() => sample = sample?.uuid === model.uuid ? undefined : model}>{t('spListen')}</Button>
         </div>
-        {#if used(model.uuid)}<p class="text-meta wrap-anywhere">{t('spUsed')} · {used(model.uuid)}</p>{/if}
         {#if sample?.uuid === model.uuid}
           {#each model.speakers.flatMap(s=>s.styles).filter(s=>s.type === 'talk').slice(0,1) as style (style.id)}
             <Sample profile={{...defaults,model:model.uuid,style_id:style.id}}/>
           {:else}<p>{t('spUnavailable')}</p>{/each}
         {/if}
-        <details><summary>{t('details')}</summary>
-          <div class="grid gap-2 pt-2 wrap-anywhere">
-            <p>{[model.version,model.architecture,model.license,model.uuid].filter(Boolean).join(' · ')}</p>
-            {#each model.speakers as s (s.uuid)}<p>{s.name} · {s.styles.map(v=>v.name).join(', ')} {s.languages?.join(', ')}</p>{/each}
-            {#if model.latest_version}<p>{t('version',{version:model.latest_version})}</p>{/if}
+        <details class="border-border border-t pt-2"><summary>{t('details')}</summary>
+          <div class="grid gap-3 pt-2 wrap-anywhere">
+            <dl class="fields">
+              {@render detail(t('spVersion'),model.version)}
+              {@render detail(t('spArchitecture'),model.architecture)}
+              {@render detail(t('license'),model.license)}
+              {@render detail('UUID',model.uuid)}
+              {#if model.update_available}{@render detail(t('spAvailable'),model.latest_version)}{/if}
+            </dl>
+            {#each model.speakers as speaker (speaker.uuid)}
+              <dl class="fields">
+                {@render detail(t('spSpeaker'),speaker.name)}
+                {@render detail(t('spStyles'),speaker.styles.map(v=>v.name).join(', '))}
+                {@render detail(t('spLanguages'),speaker.languages?.join(', '))}
+              </dl>
+            {/each}
             <div class="row">
               <Button size="sm" variant="outline" disabled={!!busy} onclick={() => run(model.loaded?'unload':'load',model.uuid)}>{model.loaded?t('spUnload'):t('spLoad')}</Button>
-              <Button size="sm" variant="outline" disabled={!!busy} onclick={() => run('check',model.uuid)}>{t('check')}</Button>
+              <Button size="sm" variant="outline" disabled={!!busy} onclick={() => run('check',model.uuid)}>{t('spCheck')}</Button>
               {#if model.update_available}<Button size="sm" disabled={!!busy} onclick={() => confirm={action:'update',value:model.uuid,title:model.name}}>{t('update')}</Button>{/if}
-              <Button size="sm" variant="ghost" data-delete disabled={!!busy} onclick={() => confirm={action:'delete',value:model.uuid,title:model.name}}>{t('remove')}</Button>
+              <Button size="sm" variant="ghost" class="text-destructive" data-delete disabled={!!busy} onclick={() => confirm={action:'delete',value:model.uuid,title:model.name}}><Trash2 size={14}/>{t('remove')}</Button>
             </div>
           </div>
         </details>
@@ -274,23 +356,25 @@
     {/each}
   {:else}
     <section>
-      <div class="row"><Database size={16}/><h2 class="mr-auto">{t('spCache')}</h2>
-        <Button size="sm" variant="ghost" disabled={!!busy} onclick={refresh}>{t('refresh')}</Button>
+      <div class="row"><Database size={16}/><h2 class="mr-auto">{t('spCacheTitle')}</h2>
+        <Button size="sm" variant="ghost" disabled={!!busy} onclick={refresh}>{t('spRefreshStats')}</Button>
       </div>
       {#if cache}
-        <strong>{size(cache.bytes)} / {size(cache.limit)}</strong>
+        <strong>{t('spUsage',{used:size(cache.bytes), limit:size(cache.limit)})}</strong>
+        {#if cache.bytes > cache.limit}<span class="text-destructive">{t('spExceeded')}</span>{/if}
         <div class="bg-background border-border flex h-3 overflow-hidden rounded-full border">
-          <div class="bg-primary" style:width={100*cache.source_bytes/Math.max(cache.limit,cache.bytes)+'%'}></div>
-          <div class="bg-muted-foreground" style:width={100*(cache.bytes-cache.source_bytes)/Math.max(cache.limit,cache.bytes)+'%'}></div>
+          <div class="bg-primary" style:width={100*cache.source_bytes/Math.max(1,cache.limit,cache.bytes)+'%'}></div>
+          <div class="bg-muted-foreground" style:width={100*(cache.bytes-cache.source_bytes)/Math.max(1,cache.limit,cache.bytes)+'%'}></div>
         </div>
         <div class="row justify-between text-meta">
-          <span><span class="text-primary">●</span> {t('spRaw')} · {cache.sources} · {size(cache.source_bytes)}</span>
-          <span>● {t('spDone')} · {cache.entries-cache.sources} · {size(cache.bytes-cache.source_bytes)}</span>
+          <span><span class="text-primary">●</span> {t('spRaw')} · {count(cache.sources)} · {size(cache.source_bytes)}</span>
+          <span>● {t('spDone')} · {count(cache.entries-cache.sources)} · {size(cache.bytes-cache.source_bytes)}</span>
         </div>
       {/if}
-      <div class="row"><label>{t('spBudget')} <input type="number" min="1" max="1048576" bind:value={audio.cache_mib}/></label>
-        <Button size="sm" variant="outline" disabled={!!busy || audio.cache_mib !== saved.cache_mib} onclick={() => run('prune')}>{t('spPrune')}</Button>
-        <Button size="sm" variant="outline" disabled={!!busy} data-clear onclick={() => confirm={action:'clear',value:'',title:t('clear')}}>{t('clear')}</Button>
+      <div class="fields"><label>{t('spBudget')}<input type="number" min="1" max="1048576" bind:value={audio.cache_mib}/></label></div>
+      <div class="row">
+        <Button size="sm" variant="outline" disabled={!!busy || audio.cache_mib !== saved.cache_mib} data-prune onclick={() => run('prune')}>{t('spPrune')}</Button>
+        <Button size="sm" variant="outline" disabled={!!busy} data-clear onclick={() => confirm={action:'clear',value:'',title:t('spClearTitle')}}><Trash2 size={14}/>{t('spClear')}</Button>
         <Button size="sm" variant="ghost" onclick={() => call('openCache',{}).catch(e=>error=message(e))}>{t('spOpen')}</Button>
       </div>
       {#if saved.cache_mib !== audio.cache_mib}<p class="text-meta">{t('spSaveLimit')}</p>{/if}
@@ -298,18 +382,28 @@
   {/if}
 </div>
 {#if confirm}
-  <Confirm title={confirm.title} label={t(confirm.action === 'clear' ? 'clear' : confirm.action === 'add' ? 'install':confirm.action)}
-    description={confirm.action === 'clear' ? t('spAll') : t('spRisk') + ' ' + used(confirm.value)}
+  {const affected = $derived(consequences(confirm.value))}
+  <Confirm title={confirm.action === 'clear' ? confirm.title : t(confirm.action === 'delete' ? 'spDeleteTitle' : confirm.action === 'update' ? 'spUpdateTitle' : 'spAddTitle')} label={t(confirm.action === 'clear' ? 'clear' : confirm.action === 'add' ? 'install':confirm.action)}
+    description={confirm.action === 'clear' ? t('spAll') : [confirm.title,
+      confirm.action === 'add' ? t('spReplace') : t('spRisk'),
+      affected.length ? [t('spUsed'),...affected].join('\n') : ''].filter(Boolean).join('\n\n')}
     onAnswer={yes => {if (yes && confirm) void run(confirm.action,confirm.value);confirm=undefined}}/>
 {/if}
 
 <style>
+  .speech :global(button[aria-pressed="true"]) {
+    color:var(--primary); background:var(--selected); box-shadow:inset 0 0 0 1px currentColor;
+  }
+  .speech :global(button[aria-pressed]:hover) { text-decoration:underline; text-underline-offset:3px }
+  .speech :global(button[aria-pressed]:active) { transform:translateY(1px) }
+  .speech :global(button:focus-visible) { outline:2px solid var(--primary); outline-offset:2px }
   .speech :global(section) { display:grid; gap:12px; min-width:0; padding:15px 16px; border:1px solid var(--border); background:var(--card); border-radius:14px }
   .speech :global(h2) { font-weight:600; font-size:15px }
   .speech :global(.row) { display:flex; flex-wrap:wrap; gap:8px; align-items:center; min-width:0 }
   .speech :global(.fields) { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)) }
-  .speech :global(.fields.connection) {grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))}
+  .speech :global(.fields.connection) {grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
   .speech :global(.row > input.flex-1), .speech :global(.row > select.flex-1) {flex-basis:160px}
+  .speech :global(input::placeholder) { color:var(--muted-foreground) }
   .speech :global(.fields label) { display:grid; gap:5px; min-width:0 }
   .speech :global(select), .speech :global(input:not([aria-invalid])) { min-width:0; max-width:100%; height:35px; border:1px solid var(--input); border-radius:8px; padding:0 9px; background:var(--background); text-overflow:ellipsis }
   .speech :global(summary) { cursor:pointer; font-weight:500; color:var(--muted-foreground) }

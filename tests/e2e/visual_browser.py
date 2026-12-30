@@ -129,7 +129,12 @@ class Transport:
                 case "canPreview":
                     value = True
                 case "audio":
-                    value = _audio_reply(self.inputs.get("scenario", ""), args["operation"])
+                    scenario = self.inputs.get("scenario", "")
+                    value = _audio_reply(scenario, args["operation"])
+                    if args["operation"] == "add":
+                        self.inputs["installed"] = True
+                    elif args["operation"] == "list" and self.inputs.get("installed"):
+                        value["models"][0]["version"] = "1.1"
                 case "initialize":
                     value = {
                         "config": self.config.to_mapping(),
@@ -210,6 +215,8 @@ def _speech_transport(work: Path, inputs: dict, language: str, scenario: str) ->
     active.config = Config.from_mapping(
         {
             "audio": {
+                "endpoint": "https://voice.example.org" if scenario == "speech-external" else None,
+                "cache_mib": 100 if scenario in ("speech-pinned", "speech-pruned") else 512,
                 "profiles": {name: {"model": _VOICE, "style_id": 7}},
                 "word_profile": name,
                 "sentence_profile": name,
@@ -236,12 +243,37 @@ def _signal(gain: float) -> dict:
 
 
 def _audio_reply(scenario: str, action: str) -> dict:
+    if (scenario, action) in {
+        ("speech-error", "status"),
+        ("speech-failed", "preview"),
+        ("speech-rejected", "add"),
+        ("speech-denied", "clear"),
+    }:
+        raise ValueError("Операция недоступна на тестовом стенде.")
+    if action == "hub":
+        return {
+            "hub": {
+                "name": "テスト音声",
+                "version": "1.1",
+                "uuid": _VOICE,
+                "license_type": "CC0",
+                "license_text": "CC0 1.0 Universal",
+            }
+        }
+    if action == "add":
+        return {"details": {}}
     if action == "status":
+        if scenario in ("speech-stopped", "speech-starting"):
+            return {"engine": {"state": scenario.removeprefix("speech-")}}
+        if scenario == "speech-external":
+            return {"engine": {"state": "external", "endpoint": "https://voice.example.org"}}
         if not scenario or scenario == "speech":
             return {"engine": {"state": "missing"}}
         return {
             "engine": {
                 "state": "ready",
+                "restart_required": scenario == "speech-diagnostics",
+                "devices": {"cpu": True, "cuda": True},
                 "version": "1.0.0",
                 "device": "cpu",
                 "endpoint": "http://127.0.0.1:10101",
@@ -263,9 +295,33 @@ def _audio_reply(scenario: str, action: str) -> dict:
                 }
             ],
         }
+        if scenario in ("speech-catalog", "speech-unused"):
+            other = dict(
+                voice,
+                uuid=_VOICE[:-1] + "2",
+                name="あかり",
+                loaded=False,
+                license="CC0",
+                update_available=True,
+                latest_version="1.1",
+            )
+            return {"models": [voice, other]}
         return {"models": [] if scenario == "speech-empty" else [voice]}
     if action == "preview":
         return {"source": _signal(0.4), "output": _signal(0.8)}
+    if action in ("clear", "prune"):
+        pinned = scenario == "speech-pinned"
+        remaining = 80 if pinned else 56 if action == "prune" else 0
+        return {
+            "cache": {
+                "entries": remaining,
+                "sources": 0,
+                "bytes": (120 if pinned else remaining) * 1048576,
+                "source_bytes": 0,
+                "limit": 100 * 1048576 if action == "prune" else 512 * 1048576,
+                "removed": 156 - remaining,
+            }
+        }
     if action == "stats":
         return {
             "cache": {
@@ -273,51 +329,187 @@ def _audio_reply(scenario: str, action: str) -> dict:
                 "sources": 72,
                 "bytes": 350 * 1048576,
                 "source_bytes": 212 * 1048576,
-                "limit": 512 * 1048576,
+                "limit": (100 if scenario in ("speech-pinned", "speech-pruned") else 512) * 1048576,
                 "removed": 0,
             }
         }
     raise ValueError(action)
 
 
+def _profile_page(page: Page, state: str) -> None:
+    page.locator('[data-audio-tab="1"]').click()
+    if state in ("rename", "restore"):
+        page.locator(f'[data-profile="sp{state.title()}"]').click()
+        if state == "restore":
+            page.get_by_role("alertdialog").wait_for()
+        return
+    if state in ("signal", "limits", "bypass", "wav"):
+        _effects_page(page, state)
+        return
+    if state == "sentence":
+        page.locator(".speech section").first.locator("select").last.select_option("sentence")
+    listen = page.locator("[data-listen]")
+    listen.click()
+    if state == "failed":
+        page.locator(".speech [role=alert]").wait_for()
+        return
+    if state == "waiting":
+        listen.locator(".lucide-square").wait_for()
+        return
+    page.locator("[data-wave] svg").wait_for()
+    if state == "playing":
+        page.wait_for_function("""() => parseFloat(
+          document.querySelector('[data-wave] span').style.left) > 10""")
+        return
+    listen.locator(".lucide-play").wait_for()
+    if state == "original":
+        page.locator('[data-track="source"]').click()
+    elif state == "metrics":
+        page.locator(".speech dl").evaluate("e=>e.scrollIntoView({block:'end'})")
+    elif state == "stale":
+        page.locator('.speech input[lang="ja"]').fill("おはよう")
+    elif state == "processing":
+        page.locator(".band input").nth(1).fill("3")
+        listen.scroll_into_view_if_needed()
+    elif state in ("output", "dsp"):
+        _effects_page(page, state)
+
+
+def _effects_page(page: Page, state: str) -> None:
+    summaries = page.locator(".speech summary")
+    if state == "signal":
+        summaries.first.click()
+        target = summaries.first
+    elif state in ("output", "wav"):
+        if state == "output":
+            summaries.last.click()
+        else:
+            page.locator(".speech section").last.locator("select").first.select_option("wav")
+        target = page.locator(".speech section").last
+    elif state == "bypass":
+        target = page.locator(".speech section [role=switch]").nth(1)
+        target.click()
+    else:
+        if state == "limits":
+            for field, value in zip(
+                page.locator(".band input").all(),
+                ["20", "24", "30", "20000", "-24", "0.1"],
+                strict=True,
+            ):
+                field.fill(value)
+        target = page.locator(".speech polyline")
+    target.evaluate("e=>e.scrollIntoView({block:'center'})")
+
+
+def _confirm(page: Page) -> None:
+    dialog = page.get_by_role("alertdialog")
+    dialog.get_by_role("button").last.click()
+    dialog.wait_for(state="hidden")
+
+
+def _model_page(page: Page, state: str) -> None:
+    page.locator('[data-audio-tab="2"]').click()
+    if state in ("models", "delete", "unused", "catalog"):
+        card = page.locator("[data-model]").nth(int(state in ("unused", "catalog")))
+        card.locator("summary").click()
+        if state in ("delete", "unused"):
+            card.locator("[data-delete]").click()
+            page.get_by_role("alertdialog").wait_for()
+        return
+    if state == "empty":
+        return
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    if state in ("file", "https"):
+        form.locator("select").select_option(state)
+        if state == "https":
+            form.locator("input").fill("https://example.org/voice.aivmx")
+    elif state != "add":
+        form.locator("input").fill(_VOICE)
+        form.locator("button").last.click()
+        form.locator("[data-license]").wait_for()
+        if state != "hub":
+            form.locator("button").last.click()
+            if state == "replace":
+                page.get_by_role("alertdialog").wait_for()
+                return
+            _confirm(page)
+            if state != "install":
+                page.locator(".speech .notice").wait_for()
+    if state in ("file", "https", "hub"):
+        form.evaluate("e=>e.scrollIntoView({block:'center'})")
+
+
+def _cache_page(page: Page, state: str) -> None:
+    page.locator('[data-audio-tab="3"]').click()
+    page.locator("[data-clear]:enabled").wait_for()
+    if state == "budget":
+        page.locator(".speech input").fill("128")
+        page.locator(".speech section").evaluate("e=>e.scrollIntoView({block:'end'})")
+        return
+    if state in ("pinned", "pruned"):
+        page.locator("[data-prune]").click()
+    elif state != "cache":
+        page.locator("[data-clear]").click()
+        if state == "clear":
+            page.get_by_role("alertdialog").wait_for()
+            return
+        _confirm(page)
+    if state != "cache":
+        page.locator(".speech .notice").wait_for()
+
+
 def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
+    state = scenario.removeprefix("speech-")
+    if state in ("waiting", "install"):
+        page.evaluate(
+            """operation => {
+            const send = window.ankiToolkitTransport;
+            window.ankiToolkitTransport = (request, receive) => {
+                if (request.args.operation !== operation) send(request, receive);
+            };
+        }""",
+            "preview" if state == "waiting" else "add",
+        )
     section(surface, "speech")
     page.locator("[data-configure]").wait_for()
     page.locator(".speech [role=status]").wait_for(state="hidden")
-    state = scenario.removeprefix("speech-")
-    if state == "settings":
+    if state in ("settings", "external", "path"):
         page.locator("[data-configure]").click()
+        if state == "path":
+            page.locator("#engine-path").fill(
+                "C:/Program Files/AivisSpeech/AivisSpeech-Engine/run.exe"
+            )
+    elif state == "diagnostics":
+        page.locator(".speech summary").click()
+    elif state == "focus":
+        page.locator('[data-audio-tab="1"]').focus()
+        page.keyboard.press("Shift+Tab")
+        page.locator('[data-audio-tab="2"]').hover()
     elif state == "draft":
         page.locator(".speech [role=switch]").click()
         section(surface, "appearance")
         page.locator(".footer-actions button").first.wait_for()
-    elif state in ("profile", "original", "dsp", "output"):
-        page.locator('[data-audio-tab="1"]').click()
-        page.locator("[data-listen]").click()
-        page.locator(".speech svg[role=img]").first.wait_for()
-        page.locator("[data-listen] .lucide-play").wait_for()
-        if state == "original":
-            page.locator(".speech button[aria-pressed]").nth(4).click()
-        if state == "output":
-            page.locator(".speech summary").last.click()
-            page.locator(".speech section").last.evaluate("e=>e.scrollIntoView({block:'end'})")
-        if state == "dsp":
-            page.locator(".speech polyline").evaluate("e=>e.scrollIntoView({block:'center'})")
-    elif state in ("cache", "clear"):
-        page.locator('[data-audio-tab="3"]').click()
-        page.locator("[data-clear]:enabled").wait_for()
-        if state == "clear":
-            page.locator("[data-clear]").click()
-    elif state in ("models", "empty", "add", "delete"):
-        page.locator('[data-audio-tab="2"]').click()
-        if state == "add":
-            page.locator("[data-add]").click()
-        if state in ("models", "delete"):
-            page.locator(".speech summary").click()
-        if state == "delete":
-            page.locator("[data-delete]").click()
-    if state in ("clear", "delete"):
-        page.get_by_role("alertdialog").wait_for()
+    elif state in ("cache", "clear", "cleared", "pinned", "pruned", "denied", "budget"):
+        _cache_page(page, state)
+    elif state in (
+        "models",
+        "empty",
+        "add",
+        "delete",
+        "unused",
+        "catalog",
+        "file",
+        "https",
+        "hub",
+        "install",
+        "installed",
+        "rejected",
+        "replace",
+    ):
+        _model_page(page, state)
+    elif state not in ("ready", "stopped", "starting", "error"):
+        _profile_page(page, state)
     return {"state": state}
 
 

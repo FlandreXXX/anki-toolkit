@@ -1,6 +1,7 @@
 """Действия в настоящем собранном интерфейсе, без локальных данных владельца."""
 
 import json
+import math
 import os
 import re
 import shutil
@@ -337,14 +338,109 @@ def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
     page.locator("[data-listen]").click()
     expect(page.locator(".speech svg line").first).to_be_attached()
     page.get_by_role("button", name="Исходное", exact=True).click()
-    expect(page.locator(".speech")).to_contain_text("-24.0 LUFS")
-    page.get_by_role("spinbutton", name="Скорость, точное значение").fill("1.2")
+    expect(page.locator(".speech")).to_contain_text("-24,0 LUFS")
+    expect(page.locator('[data-track="source"]')).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-19")
+    expect(page.locator(".speech")).to_contain_text("Нужна повторная обработка")
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-20")
+    expect(page.locator(".speech")).to_contain_text("Пример актуален")
+    page.get_by_role("spinbutton", name="Скорость речи, точное значение").fill("1.2")
     expect(page.locator(".speech")).to_contain_text("Пример устарел")
+    expect(page.locator(".speech")).to_contain_text("Нужен новый синтез")
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.args.operation !== 'preview') return send(request, receive);
+            send(request, reply => { window.finishPreview = () => receive(reply); });
+        };
+    }""")
+    page.locator("[data-listen]").click()
+    page.wait_for_function("() => !!window.finishPreview")
+    page.locator(".speech > .row select").first.select_option(label="C")
+    page.evaluate("window.finishPreview()")
+    ready_frame(page)
+    expect(page.locator("[data-wave] svg")).to_have_count(0)
+    expect(page.locator("[data-listen] .lucide-play")).to_have_count(1)
     page.get_by_role("button", name="Сохранить", exact=True).click()
     expect(page.locator("main")).to_contain_text("Настройки сохранены")
     compressor = transport.config.audio.profile("sentence").compressor
     assert compressor is not None
     assert compressor.threshold == pytest.approx(0.1)
+
+
+def test_speech_selection_and_response(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    tabs = page.locator("[data-audio-tab]")
+    expect(tabs).to_have_count(4)
+    for tab in tabs.all():
+        tab.focus()
+        tab.press("Enter")
+        expect(tab).to_be_focused()
+        expect(tab).to_have_attribute("aria-pressed", "true")
+        tab.hover()
+        expect(tab).to_have_css("box-shadow", re.compile("inset"))
+        expect(tab).to_have_css("outline-style", "solid")
+    tabs.nth(1).click()
+    page.locator('[data-profile="spNew"]').click()
+    page.locator(".speech form input").fill("音声")
+    page.locator(".speech form button[type=submit]").click()
+    bands = page.locator(".band")
+    bands.last.get_by_role("button").click()
+    bands.first.locator("input").nth(1).fill("12")
+    curve = page.locator(".speech polyline")
+    points = curve.evaluate("p => Array.from(p.points, v => [v.x,v.y])")
+    # В центре одиночного фильтра усиление равно заданному, независимо от Q.
+    x, y = min(points, key=lambda pair: pair[1])
+    assert x == pytest.approx(100 * math.log(650 / 20, 1000))
+    assert y == pytest.approx(0, abs=1e-5)
+    bands.first.locator("input").first.fill("1000")
+    expect(curve).not_to_have_attribute("points", "")
+    peak = curve.evaluate("p => Array.from(p.points).reduce((a,b) => a.y < b.y ? a : b).x")
+    assert peak == pytest.approx(100 * math.log(1000 / 20, 1000))
+    bands.first.locator("input").first.fill("650")
+    bands.first.locator("input").nth(2).fill("30")
+    assert curve.evaluate("p => p.points[180].y") > points[180][1]
+    page.get_by_role("button", name="Добавить полосу").click()
+    expect(bands).to_have_count(2)
+    page.get_by_role("switch", name="Эквалайзер").click()
+    expect(curve).to_have_count(0)
+
+
+def test_speech_model_and_cache_actions(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-catalog"
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="2"]').click()
+    models = page.locator("[data-model]")
+    expect(models).to_have_count(2)
+    expect(models.last).to_contain_text("Не загружена в память")
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    form.locator("select").select_option("https")
+    form.locator("input").fill("https://example.org/voice.aivmx")
+    form.get_by_role("button", name="Установить").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("UUID")
+    dialog.get_by_role("button", name="Отмена").click()
+    form.get_by_role("button", name="Отмена").click()
+    expect(form).to_have_count(0)
+    models.last.locator("summary").click()
+    models.last.locator("[data-delete]").click()
+    expect(dialog).to_contain_text("Удалить голосовую модель?")
+    expect(dialog).not_to_contain_text("В профилях")
+    dialog.get_by_role("button", name="Отмена").click()
+    page.locator('[data-audio-tab="3"]').click()
+    expect(page.locator(".speech")).to_contain_text("72 записи")
+    page.locator(".speech input").fill("64")
+    expect(page.locator("[data-prune]")).to_be_disabled()
+    page.locator("[data-clear]").click()
+    expect(dialog).to_contain_text("Используемые файлы сохранятся")
+    dialog.get_by_role("button", name="Очистить").click()
+    expect(page.locator(".speech")).to_contain_text("Использовано 0 МиБ из 512 МиБ")
+    expect(page.locator(".speech input")).to_have_value("64")
 
 
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:

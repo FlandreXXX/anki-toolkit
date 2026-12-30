@@ -2,7 +2,7 @@
   import { Button } from '$lib/components/ui/button';
   import { Switch } from '$lib/components/ui/switch';
   import NumberControl from '$lib/components/NumberControl.svelte';
-  import { t } from '$lib/i18n';
+  import { t, locale } from '$lib/i18n';
   import type { Profile, Band } from './bridge';
 
   let {profile = $bindable(),defaults}: {profile: Profile; defaults: Profile} = $props();
@@ -13,20 +13,25 @@
     ['lufs','spTarget',-70,-5,.1],['peak_dbtp','spPeak',-9,0,.1],
   ] as const;
   const compression = [
-    ['threshold','spThreshold',20*Math.log10(1/1024),0,.1,'dB'],['ratio','spRatio',1,20,.1,':1'],
+    ['threshold','spThreshold',20*Math.log10(1/1024),0,.1,t('spDb')],['ratio','spRatio',1,20,.1,':1'],
     ['attack_ms','spAttack',.01,2000,.01,t('spMs')],['release_ms','spRelease',.01,9000,.01,t('spMs')],
     ['knee','spKnee',1,8,.01,''],['makeup','spGain',1,64,.01,'×'],
   ] as const;
   const rates = [32000,44100,48000];
   let invalid = $derived(profile.eq.some(b=>!(b.hz>=20 && b.hz<=20000 && b.hz<Math.min(profile.rate,profile.source_rate)/2 && b.q>=.1 && b.q<=30 && b.db>=-24 && b.db<=24)));
 
+  const frequency = (hz: number) => hz < 1000 ? hz+' '+t('spHz') : (hz/1000).toLocaleString(locale)+' '+t('spKHz');
   let graph = $derived(response(profile.eq,profile.rate));
 
   // Амплитудная характеристика каскада пиковых фильтров FFmpeg equalizer после ресемплинга.
   function response(bands: Band[],rate: number) {
     const top = Math.min(20000,rate/2);
-    const points = Array.from({length:401},(_,i)=>{
-      const w = 2*Math.PI*20*(top/20)**(i/400)/rate;
+    const x = (hz: number) => 100*Math.log(hz/20)/Math.log(top/20);
+    const ticks = [20,100,1000,top<20000?5000:10000,top].map(hz=>({hz,x:x(hz)}));
+    const grid = Array.from({length:401},(_,i)=>20*(top/20)**(i/400));
+    const frequencies = grid.concat(bands.map(b=>b.hz)).sort((a,b)=>a-b);
+    const points = frequencies.map(hz=>{
+      const w = 2*Math.PI*hz/rate;
       return bands.reduce((db,b)=>{
         const center = 2*Math.PI*b.hz/rate;
         const alpha = Math.sin(center)/(2*b.q);
@@ -36,8 +41,8 @@
         return db + 10*Math.log10((real**2+(imag*gain)**2)/(real**2+(imag/gain)**2));
       },0);
     });
-    const limit = Math.max(6,...points.map(Math.abs));
-    return {limit:Math.ceil(limit), top, line:points.map((y,i)=>i+','+(50-45*y/Math.ceil(limit))).join(' ')};
+    const limit = Math.ceil(Math.max(6,...points.map(Math.abs)));
+    return {limit,ticks,line:points.map((y,i)=>x(frequencies[i])+','+(50-50*y/limit)).join(' ')};
   }
 </script>
 
@@ -50,8 +55,8 @@
   {/each}
 {/snippet}
 {#snippet signal(rate:'rate'|'source_rate',channels:'channels'|'source_channels')}
-  <label>{t('spRate')}<select bind:value={profile[rate]}>{#each rates as hz (hz)}<option value={hz}>{hz} {t('spHz')}</option>{/each}</select></label>
-  <label>{t('spChannels')}<select bind:value={profile[channels]}><option value={1}>1</option><option value={2}>2</option></select></label>
+  <label>{t('spRate')}<select bind:value={profile[rate]}>{#each rates as hz (hz)}<option value={hz}>{frequency(hz)}</option>{/each}</select></label>
+  <label>{t('spChannels')}<select bind:value={profile[channels]}><option value={1}>{t('spMono')}</option><option value={2}>{t('spStereo')}</option></select></label>
 {/snippet}
 {#snippet compressor(begin:number,end:number)}
   {#each compression.slice(begin,end) as [key,title,low,high,step,unit] (key)}
@@ -77,32 +82,43 @@
   <h2>{t('spDsp')}</h2>
   <div class="row justify-between"><strong>{t('spNormalize')}</strong><Switch aria-label={t('spNormalize')} bind:checked={profile.normalize}/></div>
   {#if profile.normalize}<div>{@render controls(7,9)}</div>{/if}
-  <div class="row justify-between"><strong>{t('spEq')}</strong>
+  <div class="row justify-between border-border border-t pt-3"><strong>{t('spEq')}</strong>
     <Switch aria-label={t('spEq')} checked={!!profile.eq.length} onCheckedChange={v=>profile.eq=v?$state.snapshot(defaults.eq):[]}/>
   </div>
   {#if profile.eq.length}
     {#if invalid}<p class="notice error">{t('spInvalid')}</p>
     {:else}
-      <div class="bg-background text-meta rounded-lg p-2">
-        <div class="row justify-between"><span>±{graph.limit} dB</span><span>{profile.rate} {t('spHz')}</span></div>
-        <svg role="img" aria-label={t('spEq')} viewBox="0 0 400 100" preserveAspectRatio="none" class="h-24 w-full">
-          <path d="M0 50H400" stroke="var(--border)" vector-effect="non-scaling-stroke"/>
-          <polyline points={graph.line} fill="none" stroke="var(--primary)" stroke-width="2" vector-effect="non-scaling-stroke"/>
-        </svg>
-        <div class="row justify-between"><span>20 {t('spHz')}</span><span>{graph.top} {t('spHz')}</span></div>
+      <div class="chart bg-background text-meta rounded-lg p-3 tabular-nums">
+        <p>{t('spSampleRate')} · {frequency(profile.rate)}</p>
+        <div class="relative mt-3 mb-6 ml-14 h-24">
+          {#each [graph.limit,0,-graph.limit] as gain,i (i)}
+            <span class="absolute right-full mr-2 -translate-y-1/2 whitespace-nowrap" style:top={i*50+'%'}>{gain>0?'+':''}{gain} {t('spDb')}</span>
+          {/each}
+          <svg role="img" aria-label={t('spEq')} viewBox="0 0 100 100" preserveAspectRatio="none" class="h-full w-full overflow-visible">
+            <path d="M0 0H100 M0 100H100" stroke="var(--border)" vector-effect="non-scaling-stroke"/>
+            {#each graph.ticks as tick (tick.hz)}
+              <path d={'M'+tick.x+' 0V100'} stroke="var(--border)" vector-effect="non-scaling-stroke"/>
+            {/each}
+            <path d="M0 50H100" stroke="var(--muted-foreground)" vector-effect="non-scaling-stroke"/>
+            <polyline points={graph.line} fill="none" stroke="var(--primary)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+          </svg>
+          {#each graph.ticks as tick,i (tick.hz)}
+            <span class={['absolute top-full mt-1 whitespace-nowrap',i===0?'':i===graph.ticks.length-1?'-translate-x-full':'-translate-x-1/2',{minor:i===1 || i===3}]} style:left={tick.x+'%'}>{frequency(tick.hz)}</span>
+          {/each}
+        </div>
       </div>
     {/if}
     {#each profile.eq as band,i (i)}
       <div class="band">
         <label>{t('spHz')}<input type="number" min="20" max="20000" step="any" bind:value={band.hz}/></label>
-        <label>dB<input type="number" min="-24" max="24" step="any" bind:value={band.db}/></label>
+        <label>{t('spDb')}<input type="number" min="-24" max="24" step="any" bind:value={band.db}/></label>
         <label>Q<input type="number" min="0.1" max="30" step="any" bind:value={band.q}/></label>
         <Button size="sm" variant="ghost" aria-label={t('delete')+' '+(i+1)} onclick={()=>profile.eq.splice(i,1)}>×</Button>
       </div>
     {/each}
-    <div><Button size="sm" variant="outline" onclick={()=>profile.eq.push({hz:1000,db:0,q:1})}>{t('spAdd')}</Button></div>
+    <div><Button size="sm" variant="outline" onclick={()=>profile.eq.push({hz:1000,db:0,q:1})}>{t('spAddBand')}</Button></div>
   {/if}
-  <div class="row justify-between"><strong>{t('spComp')}</strong>
+  <div class="row justify-between border-border border-t pt-3"><strong>{t('spComp')}</strong>
     <Switch aria-label={t('spComp')} checked={!!profile.compressor} onCheckedChange={v=>profile.compressor=v?$state.snapshot(defaults.compressor):null}/>
   </div>
   {#if profile.compressor}
@@ -116,11 +132,13 @@
     <label>{t('spFormat')}<select bind:value={profile.format}><option value="mp3">MP3</option><option value="wav">WAV</option></select></label>
     {@render signal('rate','channels')}
     {#if profile.format==='mp3'}
-      <label>{t('spBitrate')}<select bind:value={profile.kbps}>{#each [32,40,48,56,64,80,96,112,128,160,192,224,256,320] as n (n)}<option value={n}>{n} kbps</option>{/each}</select></label>
+      <label>{t('spBitrate')}<select bind:value={profile.kbps}>{#each [32,40,48,56,64,80,96,112,128,160,192,224,256,320] as n (n)}<option value={n}>{n} {t('spKbps')}</option>{/each}</select></label>
     {/if}
   </div>
 </section>
 <style>
+  .chart {container-type:inline-size}
+  @container(max-width:720px){.minor{display:none}}
   .control {display:grid;grid-template-columns: minmax(110px, 26%) 1fr;align-items:center;gap:12px;padding:6px 0}
   .control + .control {border-top:1px solid var(--border)}
   .band {display:grid;grid-template-columns: repeat(3,minmax(0,1fr)) auto;gap:8px;align-items:end}
