@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile, ZipFile
 
+from PIL import Image
+
 from anki_toolkit.anki.localization import locale_for
 from anki_toolkit.cli.arguments import local_path
 
 from .desktop.live import LANGUAGES, THEMES
-from .visual import _read, _sha, _source_state, frame_conditions
+from .visual import _digest, _read, _sha, _source_state, frame_conditions
 from .visual_images import compare, open_frame
 from .visual_scenarios import BROWSER_SCENARIOS, NATIVE_SCENARIOS, REPORT_SCENARIOS, SCENARIOS
 
@@ -51,6 +53,19 @@ def commands(parsers: argparse._SubParsersAction) -> None:
         "--view",
         choices=("Рядом", "Граница", "Наложение", "До", "После", "Различия"),
         default="Рядом",
+    )
+    report.add_argument(
+        "--image-format",
+        choices=("png", "jpeg"),
+        default="png",
+        help="формат изображений экспорта (исходные захваты и сравнение остаются PNG)",
+    )
+    report.add_argument(
+        "--variant",
+        action="append",
+        default=[],
+        metavar="SCENARIO@WIDTHxHEIGHT/DPI",
+        help="включить вариант во всех сочетаниях профиля, сохранив остальные прогоны в реестре",
     )
     report.add_argument("--analysis", required=True, help="итог проверки и наблюдения")
     report.add_argument("--output", type=Path, required=True)
@@ -157,6 +172,8 @@ def collect(args: argparse.Namespace, manifest: Record, root: Path) -> dict:
     groups: dict = {}
     seen = set()
     captures: dict[Path, str] = {}
+    variants = set(args.variant)
+    observed = set()
     for side in SIDES:
         for spec in getattr(args, side):
             state, _, raw = (
@@ -187,7 +204,10 @@ def collect(args: argparse.Namespace, manifest: Record, root: Path) -> dict:
                 if (side, identity) in seen:
                     raise ValueError(f"Дубликат состояния: {identity}")
                 seen.add((side, identity))
-                included = [language, effective] in manifest["matrix"]
+                variant = f"{scenario}@{width}x{height}/{data['dpi']}"
+                observed.add(variant)
+                selected = not variants or variant in variants
+                included = selected and [language, effective] in manifest["matrix"]
                 info: Record = dict(
                     scenario=scenario,
                     language=language,
@@ -220,7 +240,10 @@ def collect(args: argparse.Namespace, manifest: Record, root: Path) -> dict:
                         target = f"{side}/{fingerprint(identity)}.png"
                         (root / target).write_bytes(image)
                         info["path"] = target
-                groups.setdefault(key, {}).setdefault((language, effective), {})[side] = info
+                if selected:
+                    groups.setdefault(key, {}).setdefault((language, effective), {})[side] = info
+    if missing := variants - observed:
+        raise ValueError("Нет захватов для вариантов: " + ", ".join(sorted(missing)))
     return groups
 
 
@@ -287,6 +310,13 @@ def rows(groups: dict, args: argparse.Namespace, root: Path, manifest: Record) -
 
 def page(manifest: Record) -> str:
     template = Path(__file__).with_name("visual_report.html").read_text("utf-8")
+    jpeg = manifest.get("image_format") == "jpeg"
+    template = (
+        template.replace("@@EXT@@", "jpg" if jpeg else "png")
+        .replace("@@FORMAT@@", "JPEG" if jpeg else "PNG")
+        .replace("@@IMAGE_PATH@@", "imagePath" if jpeg else "png")
+        .replace("@@DIFF_NOTE@@", '+" · метрики из PNG, показ в JPEG"' if jpeg else "")
+    )
     return template.replace("@@REPORT@@", encoded(manifest).replace("<", r"\u003c"))
 
 
@@ -313,11 +343,42 @@ def files(root: Path) -> dict[str, Path]:
     return result
 
 
+def export_jpeg(root: Path, manifest: Record) -> None:
+    exported = {}
+    for name, path in files(root).items():
+        target = path.with_suffix(".jpg")
+        with Image.open(path, formats=["PNG"]) as source:
+            source.convert("RGB").save(target, "JPEG", quality=88, subsampling=0, optimize=True)
+        path.unlink()
+        exported[name] = (target.relative_to(root).as_posix(), _sha(target))
+    for run in manifest["runs"]:
+        for info in run["frames"]:
+            if "path" in info:
+                info["path"], info["export_sha256"] = exported[info["path"]]
+    for row in manifest["rows"]:
+        for field in ("diff", "pair"):
+            if field in row:
+                row[field] = exported[row[field]][0]
+
+
+def jpeg_size(path: Path) -> tuple[int, int]:
+    with Image.open(path, formats=["JPEG"]) as image:
+        image.load()
+        return image.size
+
+
 def verify(root: Path) -> Record:
     paths = files(root)
     manifest = _read(paths["manifest.json"])
     hashes = manifest["sha256"]
-    if manifest["schema"] != 1 or not manifest["analysis"].strip():
+    image_format = manifest.get("image_format", "png")
+    jpeg = image_format == "jpeg"
+    extension = "jpg" if jpeg else "png"
+    if (
+        manifest["schema"] != 1
+        or image_format not in ("png", "jpeg")
+        or not manifest["analysis"].strip()
+    ):
         raise ValueError("Неизвестный формат или нет анализа.")
     if paths.keys() != hashes.keys() | {"index.html", "manifest.json"} or any(
         _sha(paths[name]) != digest for name, digest in hashes.items()
@@ -350,14 +411,18 @@ def verify(root: Path) -> Record:
                 ):
                     raise ValueError("Условия кадра расходятся с прогоном.")
             if info.get("passed"):
-                name = f"{side}/{key}.png"
+                name = f"{side}/{key}.{extension}"
+                digest = info["export_sha256"] if jpeg else info["sha256"]
                 if (
                     info["path"] != name
-                    or hashes[name] != info["sha256"]
+                    or hashes[name] != digest
+                    or not _digest(info["sha256"])
                     or info["build"]["git_head"] != manifest[side]["head"]
                     or info["build"]["version"] != manifest[side]["version"]
-                    or list(open_frame(paths[name]).size) != info["size"]
                 ):
+                    raise ValueError("Снимок не соответствует реестру.")
+                size = jpeg_size(paths[name]) if jpeg else open_frame(paths[name]).size
+                if list(size) != info["size"]:
                     raise ValueError("Снимок не соответствует реестру.")
                 expected.add(name)
             elif "path" in info:
@@ -381,10 +446,13 @@ def verify(root: Path) -> Record:
                 or bool(row["metrics"]["changed_pixels"]) != (row["status"] == "changed")
             ):
                 raise ValueError("Противоречивое сравнение.")
-            for field, file in (("diff", "diff.png"), ("pair", "side-by-side.png")):
-                name = f"comparisons/{key}/{file}"
+            width, height = row["before"]["size"]
+            for field, file, scale in (("diff", "diff", 1), ("pair", "side-by-side", 2)):
+                name = f"comparisons/{key}/{file}.{extension}"
                 if row[field] != name:
                     raise ValueError("Некорректная ссылка на сравнение.")
+                if jpeg and jpeg_size(paths[name]) != (scale * width, height):
+                    raise ValueError("Некорректный размер сравнения JPEG.")
                 expected.add(name)
     if any(frames.values()) or expected != hashes.keys():
         raise ValueError("Неверный комплект файлов.")
@@ -499,8 +567,13 @@ def build(args: argparse.Namespace) -> Path:
     root.mkdir(parents=True)
     for side in SIDES:
         (root / side).mkdir()
+    if args.variant:
+        manifest["variants"] = args.variant
     groups = collect(args, manifest, root)
     manifest["rows"] = rows(groups, args, root, manifest)
+    if args.image_format == "jpeg":
+        manifest["image_format"] = "jpeg"
+        export_jpeg(root, manifest)
     manifest["complete"] = complete(manifest)
     manifest["sha256"] = {name: _sha(path) for name, path in files(root).items()}
     (root / "manifest.json").write_bytes(encoded(manifest).encode())

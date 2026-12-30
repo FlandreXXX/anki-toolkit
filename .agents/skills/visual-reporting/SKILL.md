@@ -41,6 +41,9 @@ introduce an iteration log or a second capture workflow.
   additions and removals. Supply the observed changes, checks, fixes and remaining
   limitations in the analysis. Record every unavailable or unresolved check with
   `--gap`, even if neither side exists. A pixel count cannot establish acceptance.
+- Use `--image-format jpeg` for a requested JPEG delivery. Keep lossless captures
+  outside the export and inspect JPEG at its original resolution. The manifest
+  keeps source hashes and pixel metrics from PNG and hashes the delivered JPEGs.
 - Run `report-check`, extract the ZIP separately, open the local index offline
   and inspect navigation, originals, representative comparisons and gaps. Repair
   integrity failures and rebuild in a fresh directory. Deliver an incomplete

@@ -167,11 +167,11 @@ function step(n){
 }
 $("prev").onclick=()=>step(-1);
 $("next").onclick=()=>step(1);
-function png(row,side){
+function @@IMAGE_PATH@@(row,side){
  if(!/^[a-f0-9]{64}$/.test(row.id))throw new Error("Неверный идентификатор кадра");
  const key=encodeURIComponent(row.id);
- if(side==="diff")return "./comparisons/"+key+"/diff.png";
- return (side==="before"?"./before/":"./after/")+key+".png";
+ if(side==="diff")return "./comparisons/"+key+"/diff.@@EXT@@";
+ return (side==="before"?"./before/":"./after/")+key+".@@EXT@@";
 }
 function select(r){
  current=r;
@@ -184,15 +184,15 @@ function select(r){
  $("prev").disabled=i===0;
  $("next").disabled=i===matches.length-1;
  $("title").textContent=caption(r);
- $("meta").textContent=subtitle(r)+" · "+names[r.status]+(r.metrics?" · пикселей изменено "+r.metrics.changed_pixels:"");
+ $("meta").textContent=subtitle(r)+" · "+names[r.status]+(r.metrics?" · пикселей изменено "+r.metrics.changed_pixels@@DIFF_NOTE@@:"");
  $("reason").textContent=r.reason;
  for(const id of ["fit","in","out","full"])$(id).disabled=!r.before?.path&&!r.after?.path;
  $("info").textContent=JSON.stringify(r,null,2);
  $("links").replaceChildren();
  for(const [side,name] of [["before","До"],["after","После"]]){
   if(!r[side]?.path)continue;
-  const link=add($("links"),"a",name+" · PNG "+r[side].size.join("×"));
-  link.href=png(r,side);
+  const link=add($("links"),"a",name+" · @@FORMAT@@ "+r[side].size.join("×"));
+  link.href=@@IMAGE_PATH@@(r,side);
   link.target="_blank";
   link.rel="noopener";
  }
@@ -239,13 +239,13 @@ function show(index){
  $("adjust").hidden=mode!==1&&mode!==2;
  $("adjust").firstElementChild.textContent=mode===1?"Граница":"Видимость после";
  if(mode<0){add($("stage"),"p","Снимки отсутствуют");return}
- if(mode===0||mode===3)pane(png(current,"before"),"До");
- if(mode===0||mode===4)pane(png(current,"after"),"После");
- if(mode===5)pane(png(current,"diff"),"Различия");
+ if(mode===0||mode===3)pane(@@IMAGE_PATH@@(current,"before"),"До");
+ if(mode===0||mode===4)pane(@@IMAGE_PATH@@(current,"after"),"После");
+ if(mode===5)pane(@@IMAGE_PATH@@(current,"diff"),"Различия");
  if(mode===1||mode===2){
-  const el=pane(png(current,"before"),mode===1?"До   ←   →   После":"До + После");
+  const el=pane(@@IMAGE_PATH@@(current,"before"),mode===1?"До   ←   →   После":"До + После");
   const mask=add(el,"div","");mask.id="mask";
-  image(mask,png(current,"after"),"После");
+  image(mask,@@IMAGE_PATH@@(current,"after"),"После");
   if(mode===1)add(el,"div","").id="divider";
   adjust();
  }
