@@ -1076,11 +1076,26 @@ def test_stop_engines_respects_timeout(monkeypatch):
 
 
 def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
-    stopped = Mock()
     audio = default_config().audio
     cancel = Event()
     results = []
-    monkeypatch.setattr(service, "execute", stopped)
+    calls = []
+    done = Event()
+
+    def execute(
+        audio_arg,
+        action,
+        value="",
+        *,
+        engines: set[str] | None = None,
+        timeout=None,
+        **kwargs,
+    ):
+        calls.append((audio_arg, action, set(engines or ()), timeout))
+        done.set()
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", execute)
     assert generation_module._try_acquire_synthesis()
 
     def run():
@@ -1094,12 +1109,49 @@ def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
         worker.join(2)
         assert not worker.is_alive()
         assert results == [{"state": "unowned"}]
-        stopped.assert_not_called()
+        assert not done.is_set()
     finally:
         generation_module._release_synthesis()
         cancel.set()
         worker.join(2)
-    stopped.assert_called_once_with(audio, "stop", engines={"token"})
+    assert done.wait(2)
+    assert calls == [(audio, "stop", {"token"}, None)]
+    deadline = time.monotonic() + 2
+    while generation_module._PENDING_STOPS and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not generation_module._PENDING_STOPS
+
+
+def test_deferred_stop_retries_and_logs_failure(monkeypatch, caplog):
+    audio = default_config().audio
+    calls = []
+    done = Event()
+
+    def execute(
+        audio_arg,
+        action,
+        value="",
+        *,
+        engines: set[str] | None = None,
+        timeout=None,
+        **kwargs,
+    ):
+        calls.append((action, set(engines or ())))
+        if len(calls) == 1:
+            raise AudioError("busy", "Занято")
+        done.set()
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", execute)
+    caplog.set_level("ERROR")
+    generation_module._schedule_stop(audio, {"token"})
+    assert done.wait(3)
+    assert calls == [("stop", {"token"}), ("stop", {"token"})]
+    assert "Не удалось остановить движок" in caplog.text
+    deadline = time.monotonic() + 2
+    while generation_module._PENDING_STOPS and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not generation_module._PENDING_STOPS
 
 
 @tools

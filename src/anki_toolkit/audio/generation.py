@@ -1,13 +1,14 @@
 """Асинхронное получение дорожек для нескольких потребителей одного процесса."""
 
 import hashlib
+import logging
 import threading
 from concurrent.futures import Future
-from contextlib import AbstractContextManager, suppress
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any
 from uuid import uuid4
 
@@ -22,12 +23,15 @@ from .transport import AudioError, canonical_endpoint
 
 _SYNTHESIS_CONDITION = threading.Condition()
 _SYNTHESIS_ACTIVE = False
-_DEFERRED_STOPS: list[tuple[AudioConfig, set[str]]] = []
+_STOP_CONDITION = threading.Condition()
+_STOP_WORKER: threading.Thread | None = None
+_PENDING_STOPS: list[tuple[AudioConfig, set[str]]] = []
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
 _PRONUNCIATION_RULES_VERSION = 2
 _CLOSED = "Очередь закрыта"
+_LOG = logging.getLogger(__name__)
 
 
 def _try_acquire_synthesis() -> bool:
@@ -42,15 +46,37 @@ def _try_acquire_synthesis() -> bool:
 
 def _release_synthesis() -> None:
     global _SYNTHESIS_ACTIVE
+    with _SYNTHESIS_CONDITION:
+        _SYNTHESIS_ACTIVE = False
+        _SYNTHESIS_CONDITION.notify_all()
+
+
+def _schedule_stop(audio: AudioConfig, engines: set[str]) -> None:
+    global _STOP_WORKER
+    with _STOP_CONDITION:
+        _PENDING_STOPS.append((audio, engines))
+        if _STOP_WORKER is None:
+            _STOP_WORKER = threading.Thread(
+                target=_run_stop_worker, daemon=True, name="anki-toolkit-engine-stop"
+            )
+            _STOP_WORKER.start()
+        _STOP_CONDITION.notify()
+
+
+def _run_stop_worker() -> None:
     while True:
-        with _SYNTHESIS_CONDITION:
-            if not _DEFERRED_STOPS:
-                _SYNTHESIS_ACTIVE = False
-                _SYNTHESIS_CONDITION.notify_all()
-                return
-            audio, engines = _DEFERRED_STOPS.pop(0)
-        with suppress(Exception):
-            service.execute(audio, "stop", engines=engines)
+        with _STOP_CONDITION:
+            while not _PENDING_STOPS:
+                _STOP_CONDITION.wait()
+            audio, engines = _PENDING_STOPS[0]
+        try:
+            stop_engines(audio, engines)
+        except Exception:
+            _LOG.exception("Не удалось остановить движок после синтеза; повторяю попытку.")
+            sleep(1.0)
+        else:
+            with _STOP_CONDITION:
+                _PENDING_STOPS.pop(0)
 
 
 def stop_engines(
@@ -69,7 +95,7 @@ def stop_engines(
                 _SYNTHESIS_ACTIVE = True
                 break
             if cancel is not None and cancel.is_set():
-                _DEFERRED_STOPS.append((audio, engines))
+                _schedule_stop(audio, engines)
                 return {"state": "unowned"}
             if deadline is None:
                 _SYNTHESIS_CONDITION.wait(0.05)
