@@ -11,7 +11,7 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
-from anki_toolkit.core.config import Config
+from anki_toolkit.core.config import AudioConfig, Config
 from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 
@@ -26,6 +26,27 @@ _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
 _PRONUNCIATION_RULES_VERSION = 2
 _CLOSED = "Очередь закрыта"
+
+
+def stop_engines(
+    audio: AudioConfig, engines: set[str], *, timeout: float | None = None
+) -> dict[str, Any]:
+    """Останавливает движки после завершения текущего синтеза."""
+    deadline = None if timeout is None else perf_counter() + max(0.0, timeout)
+    if deadline is None:
+        _SYNTHESIS.acquire()
+    else:
+        while True:
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                raise AudioError("busy", "Движок ещё используется синтезом")
+            if _SYNTHESIS.acquire(timeout=min(0.05, remaining)):
+                break
+    try:
+        remaining = None if deadline is None else max(0.0, deadline - perf_counter())
+        return service.execute(audio, "stop", engines=engines, timeout=remaining)
+    finally:
+        _SYNTHESIS.release()
 
 
 @dataclass(frozen=True)

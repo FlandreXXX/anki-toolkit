@@ -209,7 +209,7 @@ class Session:
     def _stop_engines(self, deadline: float | None = None) -> Exception | None:
         if not self.engines or self.engine_config is None:
             return None
-        from anki_toolkit.audio.service import execute
+        from anki_toolkit.audio.generation import stop_engines
 
         if deadline is None:
             remaining = None
@@ -218,7 +218,7 @@ class Session:
             if remaining <= 0.0:
                 return AudioError("busy", "Не удалось остановить движок вовремя")
         try:
-            execute(self.engine_config, "stop", engines=self.engines, timeout=remaining)
+            stop_engines(self.engine_config, self.engines, timeout=remaining)
         except Exception as exc:
             return exc
         self.engines.clear()

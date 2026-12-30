@@ -1032,6 +1032,48 @@ def test_audio_window_add_passes_expected_catalog(generation, tmp_path, monkeypa
         audio_ui.run(config, tmp_path, {"operation": "add", "value": UID, "expected": ""}, Event())
 
 
+def test_stop_engines_waits_for_synthesis(monkeypatch):
+    stopped = Event()
+    errors = []
+
+    def stop(audio, action, value="", *, engines=None, timeout=None, **kwargs):
+        stopped.set()
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", stop)
+    assert generation_module._SYNTHESIS.acquire(timeout=1)
+
+    def run():
+        try:
+            generation_module.stop_engines(default_config().audio, {"token"})
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=run)
+    try:
+        worker.start()
+        assert not stopped.wait(0.2)
+    finally:
+        generation_module._SYNTHESIS.release()
+    worker.join(2)
+    assert not worker.is_alive()
+    assert not errors
+    assert stopped.is_set()
+
+
+def test_stop_engines_respects_timeout(monkeypatch):
+    stopped = Mock()
+    monkeypatch.setattr(service, "execute", stopped)
+    assert generation_module._SYNTHESIS.acquire(timeout=1)
+    try:
+        with pytest.raises(AudioError) as error:
+            generation_module.stop_engines(default_config().audio, {"token"}, timeout=0.05)
+    finally:
+        generation_module._SYNTHESIS.release()
+    stopped.assert_not_called()
+    assert error.value.kind == "busy"
+
+
 @tools
 def test_audio_window_preview(generation, tmp_path):
     config, requests, _ = generation

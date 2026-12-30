@@ -1240,6 +1240,39 @@ def test_execute_timeout_cancels_pending_preflight(config, monkeypatch):
     assert time.monotonic() - started < 1.0
 
 
+def test_dangerous_voice_cancel_interrupts_control_lock_wait(external, monkeypatch):
+    runtime.root().mkdir(parents=True, exist_ok=True)
+    cancel = Event()
+    called = Event()
+    monkeypatch.setattr(service, "_run_voice", lambda *args, **kwargs: called.set() or {})
+    lock = sqlite3.connect(runtime.root() / service.CONTROL_DB, timeout=0)
+    lock.execute("BEGIN IMMEDIATE")
+    errors = []
+
+    def run():
+        try:
+            execute(external, "delete", UID, cancel=cancel)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=run)
+    try:
+        worker.start()
+        time.sleep(0.15)
+        cancel.set()
+        worker.join(2)
+    finally:
+        lock.rollback()
+        lock.close()
+        cancel.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], AudioError)
+    assert errors[0].kind == "closed"
+    assert not called.is_set()
+
+
 def test_deadline_event_wait_reports_deadline():
     expired = service._DeadlineEvent(time.monotonic() + 0.01, None)
     assert expired.wait(1)

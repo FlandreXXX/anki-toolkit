@@ -452,6 +452,64 @@ def test_speech_engine_server_change_reloads_catalog(
     expect(page.locator(".speech")).to_contain_text("Нет установленных моделей")
 
 
+def test_speech_server_change_closes_stale_confirmation(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-catalog"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="0"]').click()
+    page.locator("[data-configure]").click()
+    page.get_by_label("Подключение").select_option("api")
+    page.get_by_label("Адрес сервера").fill("https://voice.example.org")
+    page.locator('[data-audio-tab="2"]').click()
+    models = page.locator("[data-model]")
+    expect(models).to_have_count(2)
+    models.last.locator("summary").click()
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.speechDeleted = false;
+        window.releaseSave = null;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'delete')
+                window.speechDeleted = true;
+            if (request.action !== 'saveConfig') return send(request, receive);
+            window.releaseSave = () => send(request, receive);
+        };
+    }""")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    page.wait_for_function("() => !!window.releaseSave")
+    models.last.locator("[data-delete]").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_be_visible()
+    page.evaluate("window.releaseSave()")
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    expect(dialog).to_have_count(0)
+    assert not page.evaluate("window.speechDeleted")
+
+
+def test_speech_add_failure_allows_rechecking_metadata(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-rejected"
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="2"]').click()
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    form.locator("input").fill("voice")
+    form.get_by_role("button", name="Проверить").click()
+    expect(form).to_contain_text("テスト音声")
+    form.get_by_role("button", name="Установить").click()
+    dialog = page.get_by_role("alertdialog")
+    dialog.get_by_role("button", name="Установить").click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    expect(dialog).to_have_count(0)
+    expect(form.get_by_role("button", name="Проверить")).to_be_visible()
+    expect(form.locator("input")).to_have_value("voice")
+
+
 def test_speech_unresponsive_engine_can_be_stopped(
     visual_page: tuple[Page, Transport],
 ) -> None:

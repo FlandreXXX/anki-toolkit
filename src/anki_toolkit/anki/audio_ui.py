@@ -107,8 +107,7 @@ _ACTIONS = {
 
 
 def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, Any]:
-    from anki_toolkit.audio import service
-    from anki_toolkit.audio.generation import GenerationQueue, Request
+    from anki_toolkit.audio.generation import GenerationQueue, Request, stop_engines
 
     text, mode, draft = args.get("text"), args.get("mode"), args.get("profile")
     if (
@@ -141,7 +140,7 @@ def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, A
             return {"source": track(source[0]), "output": track(recording.path)}
     finally:
         if engines:
-            service.execute(config.audio, "stop", engines=engines)
+            stop_engines(config.audio, engines)
 
 
 def _result(action: str, result: dict[str, Any]) -> dict[str, Any]:

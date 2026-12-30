@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+from threading import Event
 from typing import Any
 from unittest.mock import Mock
 
@@ -393,6 +394,7 @@ def test_manage_add_installs_prepared_tuple(monkeypatch, tmp_path):
         check_engine=check,
         before_mutation=before,
         after_mutation=after,
+        cancel=None,
     )
 
 
@@ -433,6 +435,25 @@ def test_install_prepared_callback_order(monkeypatch, tmp_path):
     assert result["source"] == "источник"
     assert result["installed"] == [UID]
     assert result["changed"][0]["version"] == "1.0.0"
+
+
+def test_install_prepared_cancel_after_preflight_skips_upload(monkeypatch, tmp_path):
+    cancel = Event()
+    upload = Mock()
+    monkeypatch.setattr(models, "installed", lambda endpoint: {})
+    monkeypatch.setattr(models, "upload", upload)
+    with pytest.raises(AudioError) as error:
+        models.install_prepared(
+            "http://127.0.0.1:1",
+            tmp_path / "model.aivmx",
+            {"uuid": UID, "version": "1.0.0"},
+            "источник",
+            Mock(),
+            before_mutation=cancel.set,
+            cancel=cancel,
+        )
+    upload.assert_not_called()
+    assert error.value.kind == "closed"
 
 
 @pytest.mark.parametrize(

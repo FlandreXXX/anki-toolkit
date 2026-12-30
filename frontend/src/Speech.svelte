@@ -36,7 +36,7 @@
     origin = 'hub';
   }
   let sample = $state<Voice>();
-  let confirm = $state<{action: 'add'|'update'|'delete'|'clear'; value:string; title:string; expected?:string}>();
+  let confirm = $state<{action: 'add'|'update'|'delete'|'clear'; value:string; title:string; expected?:string; server:string}>();
   let ready = $derived(engine?.state === 'ready' || engine?.state === 'external');
   let starting = $derived(busy === 'start' || busy === 'restart' || engine?.state === 'starting');
   let transitioning = $derived(starting || busy === 'stop' || busy === 'install' || busy === 'update-engine');
@@ -57,10 +57,14 @@
       cache = undefined;
       hub = undefined;
       sample = undefined;
+      confirm = undefined;
       untrack(refresh);
     }
     previous = key;
   });
+  function ask(action: 'add'|'update'|'delete'|'clear', value: string, title: string, expected?: string) {
+    confirm = { action, value, title, expected, server: savedKey };
+  }
   onMount(refresh);
   onDestroy(() => { disposed = true; cancel(); });
 
@@ -127,6 +131,7 @@
         await status();
       }
     } catch (reason) {
+      if (action === 'add') hub = undefined;
       support = reason instanceof BridgeError && reason.diagnostic.kind === 'audio.psutil';
       error = support && action !== 'support' ? t('spSupport') : message(reason);
     } finally {
@@ -139,7 +144,7 @@
     try {
       const file = await call('audioFile',{model});
       if (!file) return;
-      if (model) confirm = {action:'add',value:file,title:file};
+      if (model) ask('add', file, file);
       else audio.executable = file;
     } catch (reason) { error = message(reason); }
   }
@@ -310,7 +315,7 @@
             <Button size="sm" disabled={!!busy || !source.trim()} onclick={() => run('hub',source.trim())}>{t('check')}</Button>
           {:else}
             <Button size="sm" disabled={!!busy || (!hub && (!/^https:\/\//i.test(source) || source.toLowerCase().startsWith('https://hub.aivis-project.com/')))}
-              onclick={() => confirm={action:'add',value:hub?.uuid ?? source,title:hub?.name ?? source,expected:hub?.fingerprint}}>{t('install')}</Button>
+              onclick={() => ask('add', hub?.uuid ?? source, hub?.name ?? source, hub?.fingerprint)}>{t('install')}</Button>
           {/if}
         </div>
       </section>
@@ -355,8 +360,8 @@
             <div class="row">
               <Button size="sm" variant="outline" disabled={!!busy} onclick={() => run(model.loaded?'unload':'load',model.uuid)}>{model.loaded?t('spUnload'):t('spLoad')}</Button>
               <Button size="sm" variant="outline" disabled={!!busy} onclick={() => run('check',model.uuid)}>{t('spCheck')}</Button>
-              {#if model.update_available}<Button size="sm" disabled={!!busy} onclick={() => confirm={action:'update',value:model.uuid,title:model.name}}>{t('update')}</Button>{/if}
-              <Button size="sm" variant="ghost" class="text-destructive" data-delete disabled={!!busy} onclick={() => confirm={action:'delete',value:model.uuid,title:model.name}}><Trash2 size={14}/>{t('remove')}</Button>
+              {#if model.update_available}<Button size="sm" disabled={!!busy} onclick={() => ask('update', model.uuid, model.name)}>{t('update')}</Button>{/if}
+              <Button size="sm" variant="ghost" class="text-destructive" data-delete disabled={!!busy} onclick={() => ask('delete', model.uuid, model.name)}><Trash2 size={14}/>{t('remove')}</Button>
             </div>
           </div>
         </details>
@@ -382,7 +387,7 @@
       <div class="fields"><label>{t('spBudget')}<input type="number" min="1" max="1048576" bind:value={audio.cache_mib}/></label></div>
       <div class="row">
         <Button size="sm" variant="outline" disabled={!!busy || audio.cache_mib !== saved.cache_mib} data-prune onclick={() => run('prune')}>{t('spPrune')}</Button>
-        <Button size="sm" variant="outline" disabled={!!busy} data-clear onclick={() => confirm={action:'clear',value:'',title:t('spClearTitle')}}><Trash2 size={14}/>{t('spClear')}</Button>
+        <Button size="sm" variant="outline" disabled={!!busy} data-clear onclick={() => ask('clear', '', t('spClearTitle'))}><Trash2 size={14}/>{t('spClear')}</Button>
         <Button size="sm" variant="ghost" onclick={() => call('openCache',{}).catch(e=>error=message(e))}>{t('spOpen')}</Button>
       </div>
       {#if saved.cache_mib !== audio.cache_mib}<p class="text-meta">{t('spSaveLimit')}</p>{/if}
@@ -395,7 +400,11 @@
     description={confirm.action === 'clear' ? t('spAll') : [confirm.title,
       confirm.action === 'add' ? t('spReplace') : t('spRisk'),
       affected.length ? [t('spUsed'),...affected].join('\n') : ''].filter(Boolean).join('\n\n')}
-    onAnswer={yes => {if (yes && confirm) void run(confirm.action,confirm.value,confirm.expected);confirm=undefined}}/>
+    onAnswer={yes => {
+      const pending = confirm;
+      confirm = undefined;
+      if (yes && pending && pending.server === savedKey) void run(pending.action,pending.value,pending.expected);
+    }}/>
 {/if}
 
 <style>
