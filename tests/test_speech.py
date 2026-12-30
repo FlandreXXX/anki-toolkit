@@ -1041,7 +1041,7 @@ def test_stop_engines_waits_for_synthesis(monkeypatch):
         return {"state": "stopped"}
 
     monkeypatch.setattr(service, "execute", stop)
-    assert generation_module._SYNTHESIS.acquire(timeout=1)
+    assert generation_module._try_acquire_synthesis()
 
     def run():
         try:
@@ -1054,7 +1054,7 @@ def test_stop_engines_waits_for_synthesis(monkeypatch):
         worker.start()
         assert not stopped.wait(0.2)
     finally:
-        generation_module._SYNTHESIS.release()
+        generation_module._release_synthesis()
     worker.join(2)
     assert not worker.is_alive()
     assert not errors
@@ -1065,12 +1065,12 @@ def test_stop_engines_respects_timeout(monkeypatch):
     stopped = Mock()
     audio = default_config().audio
     monkeypatch.setattr(service, "execute", stopped)
-    assert generation_module._SYNTHESIS.acquire(timeout=1)
+    assert generation_module._try_acquire_synthesis()
     try:
         with pytest.raises(AudioError) as error:
             generation_module.stop_engines(audio, {"token"}, timeout=0.05)
     finally:
-        generation_module._SYNTHESIS.release()
+        generation_module._release_synthesis()
     stopped.assert_not_called()
     assert error.value.kind == "busy"
 
@@ -1081,7 +1081,7 @@ def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
     cancel = Event()
     results = []
     monkeypatch.setattr(service, "execute", stopped)
-    assert generation_module._SYNTHESIS.acquire(timeout=1)
+    assert generation_module._try_acquire_synthesis()
 
     def run():
         results.append(generation_module.stop_engines(audio, {"token"}, cancel=cancel))
@@ -1092,13 +1092,14 @@ def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
         time.sleep(0.1)
         cancel.set()
         worker.join(2)
+        assert not worker.is_alive()
+        assert results == [{"state": "unowned"}]
+        stopped.assert_not_called()
     finally:
-        generation_module._SYNTHESIS.release()
+        generation_module._release_synthesis()
         cancel.set()
         worker.join(2)
-    assert not worker.is_alive()
-    assert results == [{"state": "unowned"}]
-    stopped.assert_not_called()
+    stopped.assert_called_once_with(audio, "stop", engines={"token"})
 
 
 @tools
@@ -2603,19 +2604,6 @@ def test_queue_close_can_keep_pins_and_claim_for_started_playback(generation):
             cache.release(queue.owner, claim)
 
 
-class ObservedLock:
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.waiting = Event()
-
-    def acquire(self, timeout=-1):
-        self.waiting.set()
-        return self._lock.acquire(timeout=timeout)
-
-    def release(self):
-        self._lock.release()
-
-
 @pytest.mark.parametrize("reverse", [False, True])
 def test_session_close_cancels_all_queues_before_waiting(
     generation, monkeypatch, tmp_path, reverse
@@ -2624,8 +2612,16 @@ def test_session_close_cancels_all_queues_before_waiting(
     config_b = replace(config, audio=replace(config.audio, word_profile="b"))
     with GenerationQueue(config, processor=processor) as seeded:
         seeded.submit(Request("雨")).result(5)
-    observed = ObservedLock()
-    monkeypatch.setattr("anki_toolkit.audio.generation._SYNTHESIS", observed)
+    waiting = Event()
+    acquire = generation_module._try_acquire_synthesis
+
+    def observed():
+        acquired = acquire()
+        if not acquired:
+            waiting.set()
+        return acquired
+
+    monkeypatch.setattr(generation_module, "_try_acquire_synthesis", observed)
     entered = Event()
     original = speech.synthesize
 
@@ -2658,10 +2654,10 @@ def test_session_close_cancels_all_queues_before_waiting(
         assert len(session.queues) == 2
         queue_b = session.queues[1]
         queues.append(queue_b)
-        observed.waiting.clear()
+        waiting.clear()
         third = card_audio.Button(("雪", "word"), False, 0)
         session.submit(third, config)
-        assert observed.waiting.wait(5)
+        assert waiting.wait(5)
         if reverse:
             session.queues.reverse()
         started_at = time.monotonic()

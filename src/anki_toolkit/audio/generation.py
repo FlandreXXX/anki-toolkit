@@ -3,7 +3,7 @@
 import hashlib
 import threading
 from concurrent.futures import Future
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event
@@ -20,12 +20,37 @@ from .cache import digest
 from .executor import DaemonExecutor
 from .transport import AudioError, canonical_endpoint
 
-_SYNTHESIS = threading.Lock()
+_SYNTHESIS_CONDITION = threading.Condition()
+_SYNTHESIS_ACTIVE = False
+_DEFERRED_STOPS: list[tuple[AudioConfig, set[str]]] = []
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
 _PRONUNCIATION_RULES_VERSION = 2
 _CLOSED = "Очередь закрыта"
+
+
+def _try_acquire_synthesis() -> bool:
+    global _SYNTHESIS_ACTIVE
+    with _SYNTHESIS_CONDITION:
+        if _SYNTHESIS_ACTIVE:
+            _SYNTHESIS_CONDITION.wait(0.05)
+            return False
+        _SYNTHESIS_ACTIVE = True
+        return True
+
+
+def _release_synthesis() -> None:
+    global _SYNTHESIS_ACTIVE
+    while True:
+        with _SYNTHESIS_CONDITION:
+            if not _DEFERRED_STOPS:
+                _SYNTHESIS_ACTIVE = False
+                _SYNTHESIS_CONDITION.notify_all()
+                return
+            audio, engines = _DEFERRED_STOPS.pop(0)
+        with suppress(Exception):
+            service.execute(audio, "stop", engines=engines)
 
 
 def stop_engines(
@@ -36,20 +61,28 @@ def stop_engines(
     cancel: Event | None = None,
 ) -> dict[str, Any]:
     """Останавливает движки после завершения текущего синтеза."""
+    global _SYNTHESIS_ACTIVE
     deadline = None if timeout is None else perf_counter() + max(0.0, timeout)
     while True:
-        wait = 0.05 if deadline is None else max(0.0, min(0.05, deadline - perf_counter()))
-        if _SYNTHESIS.acquire(timeout=wait):
-            break
-        if cancel is not None and cancel.is_set():
-            return {"state": "unowned"}
-        if deadline is not None and perf_counter() >= deadline:
-            raise AudioError("busy", "Движок ещё используется синтезом")
+        with _SYNTHESIS_CONDITION:
+            if not _SYNTHESIS_ACTIVE:
+                _SYNTHESIS_ACTIVE = True
+                break
+            if cancel is not None and cancel.is_set():
+                _DEFERRED_STOPS.append((audio, engines))
+                return {"state": "unowned"}
+            if deadline is None:
+                _SYNTHESIS_CONDITION.wait(0.05)
+                continue
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                raise AudioError("busy", "Движок ещё используется синтезом")
+            _SYNTHESIS_CONDITION.wait(remaining)
     try:
         remaining = None if deadline is None else max(0.0, deadline - perf_counter())
         return service.execute(audio, "stop", engines=engines, timeout=remaining)
     finally:
-        _SYNTHESIS.release()
+        _release_synthesis()
 
 
 @dataclass(frozen=True)
@@ -248,7 +281,7 @@ class _Job:
         return identity, data
 
     def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
-        while not _SYNTHESIS.acquire(timeout=0.05):
+        while not _try_acquire_synthesis():
             self.check()
         try:
             self.check()
@@ -277,7 +310,7 @@ class _Job:
                 path, key, source, "source" if found else "generated", identity, details, self.times
             )
         finally:
-            _SYNTHESIS.release()
+            _release_synthesis()
 
 
 def _automatic(request: Request, pronunciation: speech.Pronunciation) -> str:
