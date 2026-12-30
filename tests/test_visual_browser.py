@@ -315,8 +315,10 @@ def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
     page.get_by_role("button", name="Сохранить", exact=True).click()
     expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
     audio = transport.config.audio
-    assert not audio.enabled and transport.config.pitch_accent.enabled
-    assert audio.word_profile == "C" and audio.sentence_profile == "B"
+    assert not audio.enabled
+    assert transport.config.pitch_accent.enabled
+    assert audio.word_profile == "C"
+    assert audio.sentence_profile == "B"
     assert audio.profile("word").style_id == 7
     page.reload()
     page.locator('[data-section="speech"]').click()
@@ -341,7 +343,8 @@ def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
     page.get_by_role("button", name="Сохранить", exact=True).click()
     expect(page.locator("main")).to_contain_text("Настройки сохранены")
     compressor = transport.config.audio.profile("sentence").compressor
-    assert compressor and compressor.threshold == pytest.approx(0.1)
+    assert compressor is not None
+    assert compressor.threshold == pytest.approx(0.1)
 
 
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:

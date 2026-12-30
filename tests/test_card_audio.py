@@ -264,7 +264,8 @@ def test_disabled_audio_keeps_native_tags(host, tmp_path):
     result = player.buttons(card, "reviewQuestion", card._atk_fields[False][1], config, tmp_path)
     assert tags == reviewer.card.question_av_tags() == ["q"]
     assert not show.buttons
-    assert "atk-audio" not in result and "まゆげ{眉毛}_audio" in result
+    assert "atk-audio" not in result
+    assert "まゆげ{眉毛}_audio" in result
 
 
 def test_native_playback_and_stale_results(host, tmp_path):
