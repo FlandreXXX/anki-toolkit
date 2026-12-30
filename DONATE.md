@@ -1,6 +1,6 @@
 <div align="center">
 
-# <img src="docs/assets/readme/branding/logo.svg" width="32" alt=""> Support Anki Toolkit
+# <img src="docs/assets/readme/branding/logo.svg" width="32" alt=""> Support Anki Toolkit
 
 **English** · [Русский](docs/i18n/DONATE.ru.md) · [简体中文](docs/i18n/DONATE.zh-CN.md)
 
@@ -9,7 +9,7 @@ Free, open-source software ([AGPL-3.0-or-later](LICENSE)).<br>Voluntary donation
 <a name="ways-to-support"></a>
 <table>
 <tr>
-<th colspan="2" align="center">Boosty · recommended</th>
+<td colspan="2" align="center"><strong>Boosty · recommended</strong></td>
 </tr>
 <tr>
 <td align="center" width="50%" valign="top">

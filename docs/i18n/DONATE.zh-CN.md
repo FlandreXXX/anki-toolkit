@@ -1,6 +1,6 @@
 <div align="center">
 
-# <img src="../assets/readme/branding/logo.svg" width="32" alt=""> 支持 Anki Toolkit
+# <img src="../assets/readme/branding/logo.svg" width="32" alt=""> 支持 Anki Toolkit
 
 [English](../../DONATE.md) · [Русский](DONATE.ru.md) · **简体中文**
 
@@ -9,7 +9,7 @@
 <a name="支持方式"></a>
 <table>
 <tr>
-<th colspan="2" align="center">Boosty · 推荐方式</th>
+<td colspan="2" align="center"><strong>Boosty · 推荐方式</strong></td>
 </tr>
 <tr>
 <td align="center" width="50%" valign="top">
