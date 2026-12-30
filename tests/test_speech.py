@@ -1115,7 +1115,9 @@ def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
         cancel.set()
         worker.join(2)
     assert done.wait(2)
-    assert calls == [(audio, "stop", {"token"}, None)]
+    assert len(calls) == 1
+    assert calls[0][:3] == (audio, "stop", {"token"})
+    assert 0 < calls[0][3] <= 5.0
     assert generation_module.shutdown_stops(2)
 
 
@@ -1163,7 +1165,10 @@ def test_shutdown_stops_reports_pending(monkeypatch):
     finally:
         generation_module._release_synthesis()
     assert generation_module.shutdown_stops(2)
-    execute.assert_called_once_with(audio, "stop", engines={"token"}, timeout=None)
+    execute.assert_called_once()
+    assert execute.call_args.args == (audio, "stop")
+    assert execute.call_args.kwargs["engines"] == {"token"}
+    assert 0 < execute.call_args.kwargs["timeout"] <= 5.0
 
 
 @tools

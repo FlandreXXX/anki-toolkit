@@ -27,6 +27,7 @@ _STOP_CONDITION = threading.Condition()
 _STOP_WORKER: threading.Thread | None = None
 _STOP_SHUTDOWN = False
 _PENDING_STOPS: list[tuple[AudioConfig, set[str]]] = []
+_DEFERRED_STOP_TIMEOUT = 5.0
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
@@ -77,7 +78,7 @@ def _run_stop_worker() -> None:
                 return
             audio, engines = _PENDING_STOPS[0]
         try:
-            stop_engines(audio, engines)
+            stop_engines(audio, engines, timeout=_DEFERRED_STOP_TIMEOUT)
         except Exception:
             _LOG.exception("Не удалось остановить движок после синтеза; повторяю попытку.")
             sleep(1.0)

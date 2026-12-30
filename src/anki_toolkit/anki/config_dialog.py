@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sys
 from collections.abc import Callable
 from concurrent.futures import Future, wait
 from contextlib import suppress
@@ -150,6 +151,12 @@ def _guard_install(
             # Anki удаляет обработчик, прервавший установку исключением.
             hook.append(before_install)
             raise TimeoutError("Anki Toolkit остановлен. Повторите установку и перезапустите Anki.")
+        generation = sys.modules.get("anki_toolkit.audio.generation")
+        if generation is not None and not generation.shutdown_stops(_INSTALL_STOP_TIMEOUT):
+            hook.append(before_install)
+            raise TimeoutError(
+                "Не удалось дождаться остановки движка. Повторите установку и перезапустите Anki."
+            )
 
     hook.append(before_install)
 

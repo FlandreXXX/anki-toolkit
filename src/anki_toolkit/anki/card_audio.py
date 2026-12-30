@@ -560,10 +560,6 @@ class CardAudio:
         if not self._closing:
             self.close()
         self.release()
-        from anki_toolkit.audio.generation import shutdown_stops
-
-        if not shutdown_stops(_SESSION_CLOSE_TIMEOUT):
-            _LOG.error("Не удалось дождаться остановки движка перед установкой.")
         return True
 
     def quit(self) -> None:
@@ -591,9 +587,8 @@ class CardAudio:
             _LOG.exception("Не удалось завершить закрытие озвучивания.")
         finally:
             self._stop_worker()
-            from anki_toolkit.audio.generation import shutdown_stops
-
-            if not shutdown_stops(_SESSION_CLOSE_TIMEOUT):
+            generation = sys.modules.get("anki_toolkit.audio.generation")
+            if generation is not None and not generation.shutdown_stops(_SESSION_CLOSE_TIMEOUT):
                 _LOG.error("Не удалось дождаться остановки движка перед выходом.")
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
