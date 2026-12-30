@@ -140,7 +140,7 @@ def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, A
             return {"source": track(source[0]), "output": track(recording.path)}
     finally:
         if engines:
-            stop_engines(config.audio, engines)
+            stop_engines(config.audio, engines, cancel=cancel)
 
 
 def _result(action: str, result: dict[str, Any]) -> dict[str, Any]:

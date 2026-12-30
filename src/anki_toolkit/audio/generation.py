@@ -29,19 +29,22 @@ _CLOSED = "Очередь закрыта"
 
 
 def stop_engines(
-    audio: AudioConfig, engines: set[str], *, timeout: float | None = None
+    audio: AudioConfig,
+    engines: set[str],
+    *,
+    timeout: float | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     """Останавливает движки после завершения текущего синтеза."""
     deadline = None if timeout is None else perf_counter() + max(0.0, timeout)
-    if deadline is None:
-        _SYNTHESIS.acquire()
-    else:
-        while True:
-            remaining = deadline - perf_counter()
-            if remaining <= 0:
-                raise AudioError("busy", "Движок ещё используется синтезом")
-            if _SYNTHESIS.acquire(timeout=min(0.05, remaining)):
-                break
+    while True:
+        wait = 0.05 if deadline is None else max(0.0, min(0.05, deadline - perf_counter()))
+        if _SYNTHESIS.acquire(timeout=wait):
+            break
+        if cancel is not None and cancel.is_set():
+            return {"state": "unowned"}
+        if deadline is not None and perf_counter() >= deadline:
+            raise AudioError("busy", "Движок ещё используется синтезом")
     try:
         remaining = None if deadline is None else max(0.0, deadline - perf_counter())
         return service.execute(audio, "stop", engines=engines, timeout=remaining)

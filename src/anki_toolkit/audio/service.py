@@ -959,7 +959,7 @@ def _guarded_add(
     def check_engine() -> object:
         nonlocal baseline
         result = check()
-        baseline = _model_state(endpoint, timeout=timeout).get(uid)
+        baseline = _model_state(endpoint, timeout=timeout, cancel=cancel).get(uid)
         return result
 
     def before_mutation() -> None:
@@ -1563,8 +1563,8 @@ def _run_voice(
 
     def check_engine() -> dict[str, Any]:
         if configured == endpoint:
-            return probe(endpoint, config.timeout)
-        return probe(endpoint, config.timeout, configured=configured)
+            return probe(endpoint, config.timeout, cancel=cancel)
+        return probe(endpoint, config.timeout, configured=configured, cancel=cancel)
 
     if action == "add":
         return models.manage(
@@ -1596,8 +1596,8 @@ def _own_voice(
 
     def check_engine() -> dict[str, Any]:
         if configured == endpoint:
-            return probe(endpoint, config.timeout)
-        return probe(endpoint, config.timeout, configured=configured)
+            return probe(endpoint, config.timeout, cancel=cancel)
+        return probe(endpoint, config.timeout, configured=configured, cancel=cancel)
 
     if action == "add":
         return _guarded_add(
@@ -1628,7 +1628,7 @@ def _managed_voice(
 ) -> dict[str, Any]:
     run = _owned_state() if protected else _snapshot()
     if protected:
-        _ensure_no_pending()
+        _ensure_no_pending(cancel)
     process = run.process() if run and run.pid else None
     if run and not run.pid:
         info: dict[str, Any] = {"state": "starting"}
@@ -1641,14 +1641,14 @@ def _managed_voice(
                     notify,
                     run.endpoint,
                     prepared,
-                    lambda: _live(config, run, process, action),
+                    lambda: _live(config, run, process, action, cancel=cancel),
                     config.timeout,
                     confirmation,
                     cancel,
                 )
-            _live(config, run, process, action)
+            _live(config, run, process, action, cancel=cancel)
             return _guarded_mutation(run, action, value, notify, run.endpoint, cancel)
-        info = _live(config, run, process, action)
+        info = _live(config, run, process, action, cancel=cancel)
     else:
         info = _idle(config, run)
     if "endpoint" not in info:
@@ -1673,7 +1673,7 @@ def _dispatch_endpoint_voice(
         peer = _endpoint_peer(endpoint)
         target = _pinned_endpoint(endpoint, peer)
         if run is not None and _target_is_own(peer, run):
-            _ensure_no_pending()
+            _ensure_no_pending(cancel)
             return _own_voice(
                 config,
                 run,

@@ -1063,15 +1063,42 @@ def test_stop_engines_waits_for_synthesis(monkeypatch):
 
 def test_stop_engines_respects_timeout(monkeypatch):
     stopped = Mock()
+    audio = default_config().audio
     monkeypatch.setattr(service, "execute", stopped)
     assert generation_module._SYNTHESIS.acquire(timeout=1)
     try:
         with pytest.raises(AudioError) as error:
-            generation_module.stop_engines(default_config().audio, {"token"}, timeout=0.05)
+            generation_module.stop_engines(audio, {"token"}, timeout=0.05)
     finally:
         generation_module._SYNTHESIS.release()
     stopped.assert_not_called()
     assert error.value.kind == "busy"
+
+
+def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
+    stopped = Mock()
+    audio = default_config().audio
+    cancel = Event()
+    results = []
+    monkeypatch.setattr(service, "execute", stopped)
+    assert generation_module._SYNTHESIS.acquire(timeout=1)
+
+    def run():
+        results.append(generation_module.stop_engines(audio, {"token"}, cancel=cancel))
+
+    worker = Thread(target=run)
+    try:
+        worker.start()
+        time.sleep(0.1)
+        cancel.set()
+        worker.join(2)
+    finally:
+        generation_module._SYNTHESIS.release()
+        cancel.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    assert results == [{"state": "unowned"}]
+    stopped.assert_not_called()
 
 
 @tools
