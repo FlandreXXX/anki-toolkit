@@ -443,6 +443,49 @@ def test_speech_model_and_cache_actions(visual_page: tuple[Page, Transport]) -> 
     expect(page.locator(".speech input")).to_have_value("64")
 
 
+def test_speech_preview_volume(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="1"]').click()
+    page.locator('[data-profile="spNew"]').click()
+    page.locator(".speech form input").fill("A")
+    page.locator(".speech form button[type=submit]").click()
+    page.locator(".speech .fields select").first.select_option(index=1)
+    volume = page.get_by_role("spinbutton", name="Громкость предпросмотра, точное значение")
+    expect(volume).to_have_value("50")
+    page.evaluate("""() => {
+        const original = AudioContext.prototype.createGain;
+        AudioContext.prototype.createGain = function() {
+            const node = original.call(this);
+            (window.gains ??= []).push(node);
+            return node;
+        };
+    }""")
+    volume.fill("25")
+    page.locator("[data-listen]").click()
+    page.wait_for_function(
+        "() => window.gains?.length && Math.abs(window.gains[0].gain.value - 0.25) < 1e-6"
+    )
+    volume.fill("80")
+    page.wait_for_function("() => Math.abs(window.gains[0].gain.value - 0.8) < 1e-6")
+    assert page.evaluate("localStorage.getItem('anki-toolkit:preview-volume')") == "0.8"
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="1"]').click()
+    expect(volume).to_have_value("80")
+    page.evaluate("localStorage.setItem('anki-toolkit:preview-volume', '2')")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="1"]').click()
+    expect(volume).to_have_value("100")
+
+
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: true}))")

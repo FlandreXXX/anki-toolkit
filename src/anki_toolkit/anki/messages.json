@@ -131,6 +131,7 @@
   "spPitch": {"ru":"Высота голоса","en":"Voice pitch","zh-Hans":"音高"},
   "spExpression": {"ru":"Выраженность стиля","en":"Style intensity","zh-Hans":"风格强度"},
   "spVolume": {"ru":"Громкость синтеза","en":"Synthesis volume","zh-Hans":"合成音量"},
+  "spPreviewVolume": {"ru":"Громкость предпросмотра","en":"Preview volume","zh-Hans":"预览音量"},
   "spSignal": {"ru":"Паузы и исходный сигнал","en":"Pauses and source signal","zh-Hans":"停顿与原始信号"},
   "spBefore": {"ru":"Пауза до речи","en":"Leading silence","zh-Hans":"前置静音"},
   "spAfter": {"ru":"Пауза после речи","en":"Trailing silence","zh-Hans":"后置静音"},

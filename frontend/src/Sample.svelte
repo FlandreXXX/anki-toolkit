@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { Play, Square, RefreshCw } from '@lucide/svelte';
+  import { Play, Square, RefreshCw, Volume2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
+  import NumberControl from '$lib/components/NumberControl.svelte';
   import { t, locale } from '$lib/i18n';
   import { call, start, message, type Profile, type AudioResult } from './bridge';
 
@@ -27,8 +28,23 @@
   let playing = $state(false);
   let context: AudioContext | undefined;
   let source: AudioBufferSourceNode | undefined;
+  let gain: GainNode | undefined;
   let frame = 0;
   let serial = 0;
+  const VOLUME_KEY = 'anki-toolkit:preview-volume';
+  function storedVolume() {
+    try {
+      const raw = localStorage.getItem(VOLUME_KEY);
+      const value = raw === null ? .5 : Number(raw);
+      return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : .5;
+    } catch { return .5; }
+  }
+  let volume = $state(storedVolume());
+
+  $effect(() => {
+    try { localStorage.setItem(VOLUME_KEY, String(volume)); } catch { /* предпочтение необязательно */ }
+    if (gain) gain.gain.value = volume;
+  });
 
   function stop() {
     serial++;
@@ -59,6 +75,11 @@
     failed = requested;
     try {
       context ??= new AudioContext();
+      if (!gain) {
+        gain = context.createGain();
+        gain.connect(context.destination);
+      }
+      gain.gain.value = volume;
       await context.resume();
       if (id !== serial) return;
       if (force || prepared !== key) {
@@ -89,7 +110,7 @@
       }
       source = context.createBufferSource();
       source.buffer = buffer;
-      source.connect(context.destination);
+      source.connect(gain);
       source.onended = () => { if (serial === id) stop(); };
       playing = true;
       const began = context.currentTime;
@@ -133,6 +154,10 @@
       {#each [0,.25,.5,.75,1] as fraction (fraction)}<span>{seconds.format(track.seconds*fraction)} {t('spSeconds')}</span>{/each}
     </div>
   {/if}
+  <div class="control">
+    <span class="inline-flex items-center gap-1.5"><Volume2 size={14} aria-hidden="true"/>{t('spPreviewVolume')}</span>
+    <NumberControl id="preview-volume" label={t('spPreviewVolume')} range={[0,1]} step={.05} unit="%" percent bind:value={volume}/>
+  </div>
   <div class="row justify-between">
     <div class="row">
       <Button size="sm" data-listen disabled={!busy && !playing && unavailable} onclick={() => playing || busy ? stop() : listen()}>
@@ -161,3 +186,8 @@
   {/if}
   {#if error && failed === key}<p role="alert" class="notice error">{error}</p>{/if}
 </div>
+
+<style>
+  .control {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:12px}
+  @media(max-width:580px){.control{grid-template-columns:1fr;gap:4px}}
+</style>
