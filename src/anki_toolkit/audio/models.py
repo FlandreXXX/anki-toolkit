@@ -277,6 +277,21 @@ def _varint(stream: BinaryIO) -> int:
     raise ValueError
 
 
+def _length_field(stream: BinaryIO, end: int) -> tuple[int, int]:
+    size = _varint(stream)
+    boundary = stream.tell() + size
+    if boundary > end:
+        raise ValueError
+    return size, boundary
+
+
+def _skip_fixed(stream: BinaryIO, wire: int, end: int) -> None:
+    width = 8 if wire == 1 else 4
+    if stream.tell() + width > end:
+        raise ValueError
+    stream.seek(width, 1)
+
+
 def _fields(stream: BinaryIO, end: int) -> Iterator[tuple[int, int]]:
     # В ModelProto и StringStringEntryProto нужны только поля с длиной;
     # неизвестные целые и фиксированные поля пропускаются по правилам protobuf.
@@ -288,19 +303,13 @@ def _fields(stream: BinaryIO, end: int) -> Iterator[tuple[int, int]]:
         if not number or wire not in (0, 1, 2, 5) or stream.tell() > end:
             raise ValueError
         if wire == 2:
-            size = _varint(stream)
-            boundary = stream.tell() + size
-            if boundary > end:
-                raise ValueError
+            size, boundary = _length_field(stream, end)
             yield number, size
             stream.seek(boundary)
         elif wire == 0:
             _varint(stream)
         else:
-            width = 8 if wire == 1 else 4
-            if stream.tell() + width > end:
-                raise ValueError
-            stream.seek(width, 1)
+            _skip_fixed(stream, wire, end)
     raise ValueError
 
 

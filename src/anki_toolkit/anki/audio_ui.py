@@ -144,6 +144,16 @@ def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, A
             service.execute(config.audio, "stop", engines=engines)
 
 
+def _result(action: str, result: dict[str, Any]) -> dict[str, Any]:
+    if action == "list":
+        return result
+    if action == "hub":
+        return {"hub": result | {"fingerprint": models.fingerprint(result)}}
+    if action == "check":
+        return {"model": result}
+    return {"details": result}
+
+
 def run(config: Config, packages: Path, args: dict[str, Any], cancel: Event) -> dict[str, Any]:
     action = args.get("operation")
     value = args.get("value", "")
@@ -180,10 +190,4 @@ def run(config: Config, packages: Path, args: dict[str, Any], cancel: Event) -> 
         raise ValueError("Недопустимое ожидание каталога AivisHub")
     audio = replace(config.audio, executable=None) if action == "discover" else config.audio
     result = service.execute(audio, action, value, cancel=cancel, expected=expected)
-    if action == "list":
-        return result
-    if action == "hub":
-        return {"hub": result | {"fingerprint": models.fingerprint(result)}}
-    if action == "check":
-        return {"model": result}
-    return {"details": result}
+    return _result(action, result)

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from .models import Model
 
 from . import runtime
-from .transport import AudioError, canonical_endpoint
+from .transport import CANCELLED_MESSAGE, AudioError, canonical_endpoint
 
 _INDEX = "index.sqlite"
 _DELETE_CLIP = "DELETE FROM clips WHERE key=?"
@@ -46,6 +46,11 @@ def _wait_retry(cancel: Event | None) -> None:
         time.sleep(0.05)
 
 
+def _check_cancel(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
+
+
 def _busy_error(exc: sqlite3.OperationalError) -> bool:
     text = str(exc).lower()
     return "locked" in text or "busy" in text
@@ -57,8 +62,7 @@ def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
 
 def _begin_immediate(folder: Path, deadline: float, cancel: Event | None) -> sqlite3.Connection:
     while True:
-        if cancel is not None and cancel.is_set():
-            raise AudioError("closed", "Операция отменена")
+        _check_cancel(cancel)
         db = sqlite3.connect(folder / _INDEX, timeout=0.05)
         try:
             db.row_factory = sqlite3.Row
@@ -621,8 +625,7 @@ def publish(
 
 
 def _prune(db: sqlite3.Connection, excess: int, cancel: Event | None = None) -> int:
-    if cancel is not None and cancel.is_set():
-        raise AudioError("closed", "Операция отменена")
+    _check_cancel(cancel)
     for (owner,) in db.execute("SELECT DISTINCT owner FROM pins").fetchall():
         if not _owner_alive(owner):
             db.execute("DELETE FROM pins WHERE owner=?", (owner,))
@@ -631,8 +634,7 @@ def _prune(db: sqlite3.Connection, excess: int, cancel: Event | None = None) -> 
     rows = db.execute("""SELECT key,format,size FROM clips
         WHERE key NOT IN (SELECT key FROM pins) ORDER BY used""").fetchall()
     for key, fmt, size in rows:
-        if cancel is not None and cancel.is_set():
-            raise AudioError("closed", "Операция отменена")
+        _check_cancel(cancel)
         if excess <= 0:
             break
         _path(key, fmt).unlink(missing_ok=True)
@@ -650,6 +652,13 @@ def _cache_totals(db: sqlite3.Connection) -> tuple[int, int, int, int]:
     ).fetchone()
 
 
+def _drop_orphans(known: set[str], cancel: Event | None) -> None:
+    for path in directory().iterdir():
+        _check_cancel(cancel)
+        if path.name not in known and re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
+            path.unlink()
+
+
 def _maintain(
     limit: int,
     *,
@@ -659,8 +668,7 @@ def _maintain(
     cancel: Event | None = None,
 ) -> dict[str, int]:
     with transaction(cancel=cancel) as db:
-        if cancel is not None and cancel.is_set():
-            raise AudioError("closed", "Операция отменена")
+        _check_cancel(cancel)
         count, size, raw, source_bytes = _cache_totals(db)
         removed = 0
         if clear or prune:
@@ -669,13 +677,7 @@ def _maintain(
                 db.execute("DELETE FROM bindings")
                 _bump_generation(db)
             known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
-            for path in directory().iterdir():
-                if cancel is not None and cancel.is_set():
-                    raise AudioError("closed", "Операция отменена")
-                if path.name not in known and re.fullmatch(
-                    r"[a-f0-9]{64}\.(part|wav|mp3)", path.name
-                ):
-                    path.unlink()
+            _drop_orphans(known, cancel)
             count, size, raw, source_bytes = _cache_totals(db)
         return {
             "entries": count,

@@ -29,6 +29,7 @@ MAX_BINS = 4096
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 # Предел времени одной команды FFmpeg/FFprobe, независимый от бездействия движка.
 FFMPEG_TIMEOUT = 90
+PIPE_INPUT = "pipe:0"
 
 
 def check_source_size(size: int) -> None:
@@ -334,7 +335,7 @@ class Processor:
                 "-ac",
                 str(track.channels),
                 "-i",
-                "pipe:0",
+                PIPE_INPUT,
                 "-c:a",
                 "libmp3lame",
                 "-b:a",
@@ -368,7 +369,7 @@ class Processor:
             + ",asplit[out][mix];"
             + _meter("mix")
         )
-        audio, log = self._decode(["-f", "wav", "-i", "pipe:0"], graph, data, cancel)
+        audio, log = self._decode(["-f", "wav", "-i", PIPE_INPUT], graph, data, cancel)
         source = _track("wav-source", rate, channels, samples, _levels(log, "src"), bins)
         loudness, peak = _levels(log, "mix")
         gain = min(p.lufs - loudness, p.peak_dbtp - peak) if p.normalize else 0
@@ -393,7 +394,7 @@ class Processor:
                         "-ac",
                         str(p.channels),
                         "-i",
-                        "pipe:0",
+                        PIPE_INPUT,
                         "-af",
                         f"volume={gain}dB",
                         *codec,

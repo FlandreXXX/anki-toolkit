@@ -399,7 +399,8 @@ def test_speech_profile_copy_and_rename_keep_source(visual_page: tuple[Page, Tra
     assert profiles is not None
     assert profiles["C"].speed == pytest.approx(1.2)
     assert profiles["D"].speed == pytest.approx(1.4)
-    assert "A" not in profiles and "B" not in profiles
+    assert "A" not in profiles
+    assert "B" not in profiles
 
 
 def test_speech_discover_does_not_overwrite_manual_path(
