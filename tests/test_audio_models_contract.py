@@ -132,6 +132,31 @@ def test_catalog_rejects_non_string_license_text(monkeypatch, license_text):
     assert error.value.kind == "model"
 
 
+def test_onnx_manifest_skips_graph_and_checks_metadata_boundaries(tmp_path):
+    path = tmp_path / "voice.aivmx"
+    data = {"uuid": UID, "version": "1.0.0"}
+    payload = json.dumps(data).encode()
+    entry = b"\x0a\x0daivm_manifest\x12" + bytes([len(payload)]) + payload
+    metadata = b"\x72" + bytes([len(entry)]) + entry
+    graph = b"\x08\x08\x3a\x80\x01" + metadata.ljust(128, b"\0")
+    path.write_bytes(graph + b"\x72\x06\x0a\x01x\x12\x01y" + metadata)
+    assert models.manifest(path) == data
+    for invalid in (
+        graph,
+        graph + metadata[:-1],
+        graph + b"\x72\x04\x0a\x00\x0a\x00",
+        b"\x08\x01" * 65536 + metadata,
+        graph + metadata + metadata,
+        graph + b"\x72\x01\x12",
+        graph + b"\x72\x02\x0a\x7f",
+        graph + b"\x72" + b"\x80" * 10,
+        graph + b"\x0f\x01",
+    ):
+        path.write_bytes(invalid)
+        with pytest.raises(AudioError, match="манифест AIVMX"):
+            models.manifest(path)
+
+
 def test_manifest_reads_valid_header(tmp_path):
     path = write_aivmx(tmp_path / "voice.aivmx")
     assert models.manifest(path) == {"uuid": UID, "version": "1.0.0"}

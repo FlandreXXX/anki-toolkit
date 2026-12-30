@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
 
 from . import cache
@@ -252,15 +252,79 @@ def installed(endpoint: str, *, cancel: Event | None = None) -> dict[str, Model]
     return catalog
 
 
+def _varint(stream: BinaryIO) -> int:
+    value = 0
+    for shift in range(0, 64, 7):
+        byte = stream.read(1)
+        if not byte:
+            raise ValueError
+        value |= (byte[0] & 127) << shift
+        if byte[0] < 128:
+            return value
+    raise ValueError
+
+
+def _fields(stream: BinaryIO, end: int) -> Iterator[tuple[int, int]]:
+    # В ModelProto и StringStringEntryProto нужны только целые и поля с длиной.
+    # Ограничиваем и число полей, чтобы короткие записи не занимали поток надолго.
+    for _ in range(65536):
+        if stream.tell() == end:
+            return
+        number, wire = divmod(_varint(stream), 8)
+        size = _varint(stream)
+        if not number or wire not in (0, 2) or stream.tell() > end:
+            raise ValueError
+        if wire == 2:
+            boundary = stream.tell() + size
+            if boundary > end:
+                raise ValueError
+            yield number, size
+            stream.seek(boundary)
+    raise ValueError
+
+
+def _metadata_entry(stream: BinaryIO, size: int) -> dict[int, bytes]:
+    entry = {}
+    for key, length in _fields(stream, stream.tell() + size):
+        if key not in (1, 2) or key in entry:
+            raise ValueError
+        entry[key] = stream.read(length)
+    return entry
+
+
+def _onnx_manifest(stream: BinaryIO) -> bytes:
+    # Поле 14 — metadata_props. Граф и веса пропускаются без загрузки в память.
+    end = os.fstat(stream.fileno()).st_size
+    if end > MODEL_LIMIT:
+        raise ValueError
+    found = None
+    for number, size in _fields(stream, end):
+        if number != 14:
+            continue
+        if size > AIVMX_HEADER_LIMIT:
+            raise ValueError
+        entry = _metadata_entry(stream, size)
+        if entry.get(1) == b"aivm_manifest":
+            if found is not None:
+                raise ValueError
+            found = entry[2]
+    if found is None:
+        raise ValueError
+    return found
+
+
 def manifest(path: Path) -> dict[str, str]:
-    """UUID и версия из заголовка safetensors-файла AIVMX."""
+    """UUID и версия из метаданных ONNX или заголовка safetensors."""
     try:
         with path.open("rb") as stream:
             size = int.from_bytes(stream.read(8), "little")
-            if not 0 < size <= AIVMX_HEADER_LIMIT:
-                raise ValueError
-            header = json.loads(stream.read(size).decode("utf8"))
-        data = json.loads(header["__metadata__"]["aivm_manifest"])
+            if 0 < size <= AIVMX_HEADER_LIMIT:
+                header = json.loads(stream.read(size).decode("utf8"))
+                payload = header["__metadata__"]["aivm_manifest"]
+            else:
+                stream.seek(0)
+                payload = _onnx_manifest(stream)
+        data = json.loads(payload)
         uid = identifier(data["uuid"])
         version = data["version"]
         if not _meaningful(version):
