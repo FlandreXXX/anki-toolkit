@@ -172,6 +172,12 @@ def load_psutil(packages: Path) -> None:
         sys.path.remove(str(vendor))
 
 
+def _shutdown_audio_stops() -> None:
+    generation = sys.modules.get("anki_toolkit.audio.generation")
+    if generation is not None and not generation.shutdown_stops(_SESSION_CLOSE_TIMEOUT):
+        _LOG.error("Не удалось дождаться остановки движка перед выходом.")
+
+
 class Session:
     """Создание и закрытие очередей выполняются последовательно вне Qt."""
 
@@ -587,9 +593,7 @@ class CardAudio:
             _LOG.exception("Не удалось завершить закрытие озвучивания.")
         finally:
             self._stop_worker()
-            generation = sys.modules.get("anki_toolkit.audio.generation")
-            if generation is not None and not generation.shutdown_stops(_SESSION_CLOSE_TIMEOUT):
-                _LOG.error("Не удалось дождаться остановки движка перед выходом.")
+            _shutdown_audio_stops()
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
         self.idle.stop()

@@ -118,6 +118,15 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
+def _ensure_engine_stops(hook: Any, retry: Callable[[Any, str], None]) -> None:
+    generation = sys.modules.get("anki_toolkit.audio.generation")
+    if generation is not None and not generation.shutdown_stops(_INSTALL_STOP_TIMEOUT):
+        hook.append(retry)
+        raise TimeoutError(
+            "Не удалось дождаться остановки движка. Повторите установку и перезапустите Anki."
+        )
+
+
 def _guard_install(
     manager: Any,
     addon: str,
@@ -151,12 +160,7 @@ def _guard_install(
             # Anki удаляет обработчик, прервавший установку исключением.
             hook.append(before_install)
             raise TimeoutError("Anki Toolkit остановлен. Повторите установку и перезапустите Anki.")
-        generation = sys.modules.get("anki_toolkit.audio.generation")
-        if generation is not None and not generation.shutdown_stops(_INSTALL_STOP_TIMEOUT):
-            hook.append(before_install)
-            raise TimeoutError(
-                "Не удалось дождаться остановки движка. Повторите установку и перезапустите Anki."
-            )
+        _ensure_engine_stops(hook, before_install)
 
     hook.append(before_install)
 
