@@ -31,14 +31,14 @@ export type Voice = {
   speakers: { uuid: string; name: string; languages: string[] | null;
     styles: { id: number; name: string; type?: string }[] }[];
 };
-export type Track = { pcm: string; rate: number; channels: number; seconds: number;
+export type Track = { media: string; rate: number; channels: number; seconds: number;
   lufs: number; peak_dbtp: number; envelope: [number, number][] };
-export type Engine = { state: 'missing' | 'ready' | 'starting' | 'stopped' | 'external';
+export type Engine = { state: 'missing' | 'ready' | 'starting' | 'stopped' | 'external' | 'unresponsive';
   version?: string; device?: string; endpoint?: string; executable?: string;
   devices?: Record<string,boolean>; installation?: string; restart_required?: boolean };
 export type AudioResult = {
   engine?: Engine; missing?: string[]; models?: Voice[]; model?: Voice;
-  hub?: { uuid: string; name: string; version: string; license_type: string; license_text: string | null };
+  hub?: { uuid: string; name: string; version: string; license_type: string; license_text: string | null; fingerprint: string };
   details?: { executable?: string; version?: string };
   cache?: { entries: number; bytes: number; sources: number; source_bytes: number; limit: number; removed: number };
   source?: Track; output?: Track;
@@ -154,7 +154,7 @@ export type BatchPage = Batch & {
   rows: BatchNoteResult[];
 };
 type Contract = {
-  audio: [{ operation: AudioAction; value?: string; mode?: 'word' | 'sentence'; text?: string; profile?: Profile }, AudioResult];
+  audio: [{ operation: AudioAction; value?: string; expected?: string; mode?: 'word' | 'sentence'; text?: string; profile?: Profile }, AudioResult];
   audioFile: [{ model: boolean }, string];
   openCache: [NoArgs, null];
   canPreview: [NoArgs, boolean];

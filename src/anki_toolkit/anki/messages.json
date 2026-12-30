@@ -81,6 +81,7 @@
   "spMissing": {"ru":"Не установлен","en":"Not installed","zh-Hans":"未安装"},
   "spStopped": {"ru":"Остановлен","en":"Stopped","zh-Hans":"已停止"},
   "spStarting": {"ru":"Запускается","en":"Starting","zh-Hans":"正在启动"},
+  "spUnresponsive": {"ru":"Не отвечает","en":"Not responding","zh-Hans":"无响应"},
   "spReady": {"ru":"Готов","en":"Ready","zh-Hans":"就绪"},
   "spError": {"ru":"Ошибка подключения","en":"Connection error","zh-Hans":"连接错误"},
   "spTools": {"ru":"Добавьте в PATH для Anki и перезапустите Anki","en":"Add to Anki’s PATH and restart Anki","zh-Hans":"添加到 Anki 的 PATH 后重启 Anki"},

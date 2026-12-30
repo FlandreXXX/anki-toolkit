@@ -1,9 +1,10 @@
 """Каталог AivisHub и штатное хранилище движка."""
 
+import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from uuid import UUID
 
 from . import cache
 from .transport import (
+    CANCELLED_MESSAGE,
     CHUNK,
     MODEL_LIMIT,
     AudioError,
@@ -38,6 +40,17 @@ _METADATA_ERROR = "Некорректные метаданные модели в
 
 def _meaningful(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _check_cancel(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
+
+
+def fingerprint(metadata: Mapping[str, Any]) -> str:
+    """Отпечаток метаданных AivisHub, показанных пользователю до установки."""
+    payload = json.dumps(metadata, sort_keys=True, ensure_ascii=False).encode()
+    return hashlib.sha256(payload).hexdigest()
 
 
 def identifier(value: str) -> str:
@@ -110,9 +123,9 @@ def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
     }
 
 
-def catalog(value: str) -> dict[str, Any]:
+def catalog(value: str, *, cancel: Event | None = None) -> dict[str, Any]:
     uid = identifier(value)
-    data = request(API + uid, public=True, operation="hub")
+    data = request(API + uid, public=True, operation="hub", cancel=cancel)
     return _metadata(_selected_file(data, uid), uid)
 
 
@@ -265,21 +278,29 @@ def _varint(stream: BinaryIO) -> int:
 
 
 def _fields(stream: BinaryIO, end: int) -> Iterator[tuple[int, int]]:
-    # В ModelProto и StringStringEntryProto нужны только целые и поля с длиной.
+    # В ModelProto и StringStringEntryProto нужны только поля с длиной;
+    # неизвестные целые и фиксированные поля пропускаются по правилам protobuf.
     # Ограничиваем и число полей, чтобы короткие записи не занимали поток надолго.
     for _ in range(65536):
         if stream.tell() == end:
             return
         number, wire = divmod(_varint(stream), 8)
-        size = _varint(stream)
-        if not number or wire not in (0, 2) or stream.tell() > end:
+        if not number or wire not in (0, 1, 2, 5) or stream.tell() > end:
             raise ValueError
         if wire == 2:
+            size = _varint(stream)
             boundary = stream.tell() + size
             if boundary > end:
                 raise ValueError
             yield number, size
             stream.seek(boundary)
+        elif wire == 0:
+            _varint(stream)
+        else:
+            width = 8 if wire == 1 else 4
+            if stream.tell() + width > end:
+                raise ValueError
+            stream.seek(width, 1)
     raise ValueError
 
 
@@ -334,18 +355,22 @@ def manifest(path: Path) -> dict[str, str]:
     return {"uuid": uid, "version": version}
 
 
-def _catalog_source(source: str) -> dict[str, Any] | None:
+def _catalog_source(source: str, *, cancel: Event | None = None) -> dict[str, Any] | None:
     if source.lower().startswith(HUB.lower()) or not source.lower().startswith("https://"):
-        return catalog(source)
+        return catalog(source, cancel=cancel)
     return None
 
 
 def _download_source(
-    url: str, listed: dict[str, Any] | None, notify: Notify, temp: str
+    url: str,
+    listed: dict[str, Any] | None,
+    notify: Notify,
+    temp: str,
+    cancel: Event | None = None,
 ) -> tuple[Path, dict[str, str]]:
     path = Path(temp) / "download.aivmx"
     if listed is None:
-        download(url, path, notify)
+        download(url, path, notify, cancel=cancel)
     else:
         digest = listed.get("checksum")
         size = listed.get("file_size")
@@ -356,7 +381,8 @@ def _download_source(
             or not 0 < size <= MODEL_LIMIT
         ):
             raise AudioError("model", _METADATA_ERROR)
-        download(url, path, notify, digest=digest, size=size)
+        download(url, path, notify, digest=digest, size=size, cancel=cancel)
+    _check_cancel(cancel)
     info = manifest(path)
     if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
         raise AudioError("model", "Манифест модели не совпадает с AivisHub")
@@ -364,34 +390,46 @@ def _download_source(
 
 
 @contextmanager
-def prepare(source: str, notify: Notify) -> Iterator[Prepared]:
+def prepare(
+    source: str,
+    notify: Notify,
+    *,
+    cancel: Event | None = None,
+    expected: str | None = None,
+) -> Iterator[Prepared]:
+    _check_cancel(cancel)
     if not (source.lower().startswith("https://") or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
         with TemporaryDirectory() as temp:
             snapshot = Path(temp) / "source.aivmx"
-            _snapshot_local(path, snapshot)
+            _snapshot_local(path, snapshot, cancel)
             if manifest(snapshot) != info:
                 raise AudioError("model", "Файл модели изменился при подготовке")
+            _check_cancel(cancel)
             yield snapshot, info, source
         return
-    listed = _catalog_source(source)
+    listed = _catalog_source(source, cancel=cancel)
     if listed is not None:
+        if expected is not None and fingerprint(listed) != expected:
+            raise AudioError("model", "Данные модели в AivisHub изменились. Проверьте её снова")
         url = API + listed["uuid"] + "/download?model_type=AIVMX"
         label = listed["source"]
     else:
         url = source
         label = source.split("?")[0]
     with TemporaryDirectory() as temp:
-        path, info = _download_source(url, listed, notify, temp)
+        path, info = _download_source(url, listed, notify, temp, cancel)
+        _check_cancel(cancel)
         yield path, info, label
 
 
-def _snapshot_local(path: Path, snapshot: Path) -> None:
+def _snapshot_local(path: Path, snapshot: Path, cancel: Event | None = None) -> None:
     size = 0
     with path.open("rb") as source, snapshot.open("xb") as destination:
         before = os.fstat(source.fileno())
         while chunk := source.read(CHUNK):
+            _check_cancel(cancel)
             size += len(chunk)
             if size > MODEL_LIMIT:
                 raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")

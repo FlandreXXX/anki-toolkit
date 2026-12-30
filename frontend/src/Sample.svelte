@@ -99,15 +99,11 @@
         return;
       }
       if (!track) throw new Error();
-      const raw = atob(track.pcm);
+      const raw = atob(track.media);
       const bytes = new Uint8Array(raw.length);
       for (let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
-      const samples = new Float32Array(bytes.buffer);
-      const buffer = context.createBuffer(track.channels,samples.length / track.channels,track.rate);
-      for (let channel=0;channel<track.channels;channel++) {
-        const dest = buffer.getChannelData(channel);
-        for (let i=0;i<dest.length;i++) dest[i]=samples[i*track.channels+channel];
-      }
+      const buffer = await context.decodeAudioData(bytes.buffer);
+      if (serial !== id || requested !== key) return;
       source = context.createBufferSource();
       source.buffer = buffer;
       source.connect(gain);
@@ -156,7 +152,7 @@
   {/if}
   <div class="control">
     <span class="inline-flex items-center gap-1.5"><Volume2 size={14} aria-hidden="true"/>{t('spPreviewVolume')}</span>
-    <NumberControl id="preview-volume" label={t('spPreviewVolume')} range={[0,1]} step={.05} unit="%" percent bind:value={volume}/>
+    <NumberControl id="preview-volume" label={t('spPreviewVolume')} range={[0,1]} step={.01} unit="%" percent bind:value={volume}/>
   </div>
   <div class="row justify-between">
     <div class="row">

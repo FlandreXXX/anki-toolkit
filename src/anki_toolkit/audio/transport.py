@@ -736,9 +736,9 @@ def request(
     return data
 
 
-def _download_open(req: Request, deadline: float) -> Any:
+def _download_open(req: Request, deadline: float, cancel: Event | None = None) -> Any:
     try:
-        return _open(req, DOWNLOAD_BUDGET, True, deadline)
+        return _open(req, DOWNLOAD_BUDGET, True, deadline, cancel)
     except AudioError as exc:
         if exc.kind == "unavailable" and time.monotonic() >= deadline:
             raise _limit() from exc
@@ -766,9 +766,10 @@ def _read_download(
     deadline: float,
     limit: int,
     actual: Any,
+    cancel: Event | None = None,
 ) -> int:
     count = 0
-    while chunk := _read_chunk(response, deadline):
+    while chunk := _read_chunk(response, deadline, cancel):
         count += len(chunk)
         if count > limit:
             raise _limit()
@@ -805,7 +806,9 @@ def download(
     digest: str | None = None,
     size: int | None = None,
     limit: int = MODEL_LIMIT,
+    cancel: Event | None = None,
 ) -> None:
+    _check_cancelled(cancel)
     parsed = urlsplit(url)
     if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username is not None:
         raise AudioError("source", "Нужна прямая ссылка HTTPS")
@@ -820,11 +823,11 @@ def download(
     req_any.operation = "download"
     req = cast(Request, req_any)
     try:
-        response = _download_open(req, deadline)
+        response = _download_open(req, deadline, cancel)
         with response, target.open("xb") as out:
             created = True
             total = _download_total(response, size, limit)
-            count = _read_download(response, out, total, notify, deadline, limit, actual)
+            count = _read_download(response, out, total, notify, deadline, limit, actual, cancel)
         if time.monotonic() >= deadline:
             raise _limit()
         _confirm_download(count, size, total, digest, actual)
@@ -845,7 +848,8 @@ def _limit() -> AudioError:
     return AudioError("limit", LIMIT_ERROR)
 
 
-def _read_chunk(response: Any, deadline: float) -> bytes:
+def _read_chunk(response: Any, deadline: float, cancel: Event | None = None) -> bytes:
+    _check_cancelled(cancel)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise _limit()

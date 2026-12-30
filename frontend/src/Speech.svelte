@@ -12,7 +12,7 @@
   type Audio = Config['audio'];
   let { audio = $bindable(), saved, defaults }: {audio: Audio; saved: Audio; defaults: Profile} = $props();
   const tabs = ['spSettings','spProfiles','spModels','spCache'] as const;
-  const states = { missing:'spMissing', stopped:'spStopped', ready:'spReady', starting:'spStarting', external:'spConnected' } as const;
+  const states = { missing:'spMissing', stopped:'spStopped', ready:'spReady', starting:'spStarting', external:'spConnected', unresponsive:'spUnresponsive' } as const;
   const assignments = ['word_profile','sentence_profile'] as const;
   let tab = $state(0);
   let engine = $state<AudioResult['engine']>();
@@ -36,7 +36,7 @@
     origin = 'hub';
   }
   let sample = $state<Voice>();
-  let confirm = $state<{action: 'add'|'update'|'delete'|'clear'; value:string; title:string}>();
+  let confirm = $state<{action: 'add'|'update'|'delete'|'clear'; value:string; title:string; expected?:string}>();
   let ready = $derived(engine?.state === 'ready' || engine?.state === 'external');
   let starting = $derived(busy === 'start' || busy === 'restart' || engine?.state === 'starting');
   let transitioning = $derived(starting || busy === 'stop' || busy === 'install' || busy === 'update-engine');
@@ -51,7 +51,14 @@
 
   $effect(() => {
     const key = savedKey;
-    if (previous && previous !== key) untrack(refresh);
+    if (previous && previous !== key) {
+      engine = undefined;
+      models = undefined;
+      cache = undefined;
+      hub = undefined;
+      sample = undefined;
+      untrack(refresh);
+    }
     previous = key;
   });
   onMount(refresh);
@@ -77,9 +84,9 @@
     return Object.keys({...saved.profiles,...audio.profiles}).filter(name =>
       [audio,saved].some(a => a.profiles?.[name]?.model === id));
   }
-  async function request(operation: AudioAction, value = '') {
+  async function request(operation: AudioAction, value = '', expected?: string) {
     busy = operation;
-    const task = start('audio',{operation,value});
+    const task = start('audio',{operation,value,expected});
     job = task.id;
     return task.result;
   }
@@ -94,12 +101,13 @@
     if (!disposed && tab !== 3 && (engine?.state === 'ready' || engine?.state === 'external'))
       models = (await request('list')).models;
   }
-  async function run(action: AudioAction, value = '') {
+  async function run(action: AudioAction, value = '', expected?: string) {
     if (busy) return;
     error = note = '';
+    const executable = audio.executable;
     try {
       if (action === 'status') return await status();
-      const result = await request(action,value);
+      const result = await request(action,value,expected);
       if (result.cache) {
         cache = result.cache;
         if (action !== 'stats') note = t('spRemoved') + ' · ' + cache.removed +
@@ -109,7 +117,7 @@
         const item = result.model;
         models = models?.map(m => m.uuid === item.uuid ? item : m);
         note = item.name + ' · ' + t(item.update_available ? 'spAvailable' : 'spChecked');
-      } else if (action === 'discover') audio.executable = result.details?.executable ?? null;
+      } else if (action === 'discover' && audio.executable === executable) audio.executable = result.details?.executable ?? null;
       else if (action === 'verify') note = [result.details?.version,result.details?.executable].join(' · ');
       else if (!disposed) {
         closeInstall();
@@ -186,7 +194,7 @@
     <section>
       <div class="row"><Cpu size={17}/><h2>AivisSpeech Engine</h2>
         <span class="ml-auto inline-flex items-center gap-1.5" data-engine>
-          <span class={['size-2 rounded-full', transitioning ? 'bg-primary' : ready ? 'bg-success' : !engine && !busy ? 'bg-destructive' : 'bg-muted-foreground']}></span>
+          <span class={['size-2 rounded-full', transitioning ? 'bg-primary' : ready ? 'bg-success' : !engine && !busy || engine?.state === 'unresponsive' ? 'bg-destructive' : 'bg-muted-foreground']}></span>
           {statusText}
         </span>
         <Button size="icon-sm" variant="ghost" title={t('spRefresh')} aria-label={t('spRefresh')} disabled={!!busy} onclick={refresh}><RefreshCw size={15}/></Button>
@@ -207,7 +215,7 @@
           {/if}
           {#if engine?.state === 'stopped' || (!engine && !busy && !support)}
             <Button size="sm" disabled={!!busy || support} onclick={() => run('start')}>{t('spStart')}</Button>
-          {:else if ready}
+          {:else if ready || engine?.state === 'unresponsive'}
             <Button size="sm" variant="outline" disabled={!!busy} onclick={() => run('stop')}>{t('spStop')}</Button>
             <Button size="sm" variant="outline" disabled={!!busy} onclick={() => run('restart')}>{t('spRestart')}</Button>
           {/if}
@@ -302,7 +310,7 @@
             <Button size="sm" disabled={!!busy || !source.trim()} onclick={() => run('hub',source.trim())}>{t('check')}</Button>
           {:else}
             <Button size="sm" disabled={!!busy || (!hub && (!/^https:\/\//i.test(source) || source.toLowerCase().startsWith('https://hub.aivis-project.com/')))}
-              onclick={() => confirm={action:'add',value:hub?.uuid ?? source,title:hub?.name ?? source}}>{t('install')}</Button>
+              onclick={() => confirm={action:'add',value:hub?.uuid ?? source,title:hub?.name ?? source,expected:hub?.fingerprint}}>{t('install')}</Button>
           {/if}
         </div>
       </section>
@@ -387,7 +395,7 @@
     description={confirm.action === 'clear' ? t('spAll') : [confirm.title,
       confirm.action === 'add' ? t('spReplace') : t('spRisk'),
       affected.length ? [t('spUsed'),...affected].join('\n') : ''].filter(Boolean).join('\n\n')}
-    onAnswer={yes => {if (yes && confirm) void run(confirm.action,confirm.value);confirm=undefined}}/>
+    onAnswer={yes => {if (yes && confirm) void run(confirm.action,confirm.value,confirm.expected);confirm=undefined}}/>
 {/if}
 
 <style>

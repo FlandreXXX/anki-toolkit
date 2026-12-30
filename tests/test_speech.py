@@ -941,6 +941,14 @@ def test_audio_support(tmp_path, monkeypatch):
         audio_ui._install_support(tmp_path, Event())
 
 
+def test_load_psutil_invalidates_import_cache(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(card_audio, "invalidate_caches", lambda: calls.append("invalidate"))
+    monkeypatch.setattr(card_audio, "import_module", lambda name: calls.append(name))
+    card_audio.load_psutil(tmp_path)
+    assert calls == ["invalidate", "psutil"]
+
+
 def test_audio_window_operations(generation, tmp_path, monkeypatch):
     config, _, _ = generation
     assert config.audio.enabled
@@ -967,6 +975,63 @@ def test_audio_window_operations(generation, tmp_path, monkeypatch):
     assert run("load", value=UID)["details"]["uuid"] == UID
 
 
+def test_audio_window_add_cancel_interrupts_prepare(generation, tmp_path, monkeypatch):
+    config, _, _ = generation
+    entered, cancel = Event(), Event()
+
+    def slow_prepare(source, notify, *, cancel=None, expected=None):
+        entered.set()
+        assert cancel is not None
+        assert cancel.wait(5)
+        raise AudioError("closed", "Операция отменена")
+
+    monkeypatch.setattr(audio_ui.models, "prepare", slow_prepare)
+    errors = []
+
+    def call():
+        try:
+            audio_ui.run(
+                config,
+                tmp_path,
+                {"operation": "add", "value": audio_ui.models.HUB + UID},
+                cancel,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=call)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        started = time.monotonic()
+        cancel.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert time.monotonic() - started < 2
+    finally:
+        cancel.set()
+        worker.join(2)
+    assert len(errors) == 1
+    assert errors[0].kind == "closed"
+
+
+def test_audio_window_add_passes_expected_catalog(generation, tmp_path, monkeypatch):
+    config, _, _ = generation
+    seen = {}
+
+    def execute(audio, action, value="", *, cancel=None, expected=None):
+        seen.update(action=action, value=value, expected=expected)
+        return {"installed": []}
+
+    monkeypatch.setattr(service, "execute", execute)
+    audio_ui.run(
+        config, tmp_path, {"operation": "add", "value": UID, "expected": "digest"}, Event()
+    )
+    assert seen == {"action": "add", "value": UID, "expected": "digest"}
+    with pytest.raises(ValueError):
+        audio_ui.run(config, tmp_path, {"operation": "add", "value": UID, "expected": ""}, Event())
+
+
 @tools
 def test_audio_window_preview(generation, tmp_path):
     config, requests, _ = generation
@@ -977,17 +1042,74 @@ def test_audio_window_preview(generation, tmp_path):
         "profile": {"style_id": 13, "format": "wav"},
     }
     original = audio_ui.run(config, tmp_path, args, Event())
-    assert original["source"]["pcm"] != original["output"]["pcm"]
+    assert original["source"]["media"] != original["output"]["media"]
     assert original["output"]["envelope"]
     requests.clear()
     args["profile"]["lufs"] = -24
     changed = audio_ui.run(config, tmp_path, args, Event())
     assert not requests
     assert original["source"] == changed["source"]
-    assert original["output"]["pcm"] != changed["output"]["pcm"]
+    assert original["output"]["media"] != changed["output"]["media"]
     assert config.audio.profile("sentence").lufs == -19
     assert cache.maintain(0)["source_bytes"] == len(tone())
     assert audio_ui.run(config, tmp_path, {"operation": "clear"}, Event())["cache"]["entries"] == 0
+
+
+def test_preview_stops_engine_it_started(tmp_path, monkeypatch):
+    config = Config.from_mapping(
+        {
+            "audio": {
+                "profiles": {"a": {"style_id": 13}},
+                "word_profile": "a",
+            }
+        }
+    )
+    stopped = []
+
+    class FakeQueue:
+        def __init__(self, config, *, engines: set[str] | None = None, cancel=None, **kwargs):
+            assert engines is not None
+            self.engines = engines
+            self.owner = "owner"
+            self.processor = SimpleNamespace(
+                listenable=lambda path, *, cancel=None: (
+                    Track("wav", 16000, 1, 1.0, -20.0, -2.0, []),
+                    b"mp3",
+                )
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def submit(self, request):
+            self.engines.add("token")
+            recording = SimpleNamespace(source="source", path=tmp_path / "output.wav")
+            return SimpleNamespace(result=lambda: recording)
+
+    @contextmanager
+    def transaction(*args, **kwargs):
+        yield None
+
+    monkeypatch.setattr(generation_module, "GenerationQueue", FakeQueue)
+    monkeypatch.setattr(audio_ui.cache, "transaction", transaction)
+    monkeypatch.setattr(audio_ui.cache, "lookup", lambda *args: (tmp_path / "source.wav", {}))
+
+    def execute(audio, action, value="", *, engines=None, **kwargs):
+        stopped.append((action, set(engines) if engines is not None else None))
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", execute)
+    result = audio_ui._preview(
+        config,
+        {"text": "雨", "mode": "word", "profile": {"style_id": 13}},
+        Event(),
+    )
+    assert result["source"]["media"]
+    assert result["output"]["media"]
+    assert stopped == [("stop", {"token"})]
 
 
 def test_cache_effective_inputs(generation, monkeypatch, tmp_path):
@@ -1077,6 +1199,39 @@ def test_cache_recovery_and_budget(generation, tmp_path, monkeypatch):
                 operation.result(5)
         assert cache.maintain(0)["entries"] == 0
         assert queue.submit(request).result(5).origin == "generated"
+
+
+def test_cache_maintenance_cancel_interrupts_lock_wait(generation):
+    cache.directory().mkdir(parents=True, exist_ok=True)
+    lock = sqlite3.connect(cache.directory() / "index.sqlite")
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        cancel = Event()
+        errors = []
+
+        def call():
+            try:
+                cache.maintain(0, clear=True, cancel=cancel)
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = Thread(target=call)
+        worker.start()
+        try:
+            time.sleep(0.1)
+            started = time.monotonic()
+            cancel.set()
+            worker.join(5)
+            assert not worker.is_alive()
+            assert time.monotonic() - started < 2
+        finally:
+            cancel.set()
+            worker.join(2)
+        assert len(errors) == 1
+        assert errors[0].kind == "closed"
+    finally:
+        lock.rollback()
+        lock.close()
 
 
 def test_queue_order_failure_and_cancellation(generation, monkeypatch):

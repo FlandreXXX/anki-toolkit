@@ -113,7 +113,18 @@ class StartingStatus(TypedDict):
     state: Literal["starting"]
 
 
-type Status = ReadyStatus | ExternalStatus | StoppedStatus | MissingStatus | StartingStatus
+class UnresponsiveStatus(TypedDict):
+    state: Literal["unresponsive"]
+
+
+type Status = (
+    ReadyStatus
+    | ExternalStatus
+    | StoppedStatus
+    | MissingStatus
+    | StartingStatus
+    | UnresponsiveStatus
+)
 
 CONTROLS = ("start", "restart", "stop", "install", "update-engine", "remove")
 VOICES = ("list", "add", "check", "info", "load", "unload", "update", "delete")
@@ -775,11 +786,13 @@ def _file_matches(
         return False
 
 
-def _snapshot_confirmation(path: Path) -> tuple[int, str]:
+def _snapshot_confirmation(path: Path, cancel: Event | None = None) -> tuple[int, str]:
     digest = hashlib.sha256()
     size = 0
     with path.open("rb") as stream:
         while chunk := stream.read(CHUNK):
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
             digest.update(chunk)
             size += len(chunk)
     return size, digest.hexdigest()
@@ -1454,7 +1467,14 @@ def _managed_status(config: AudioConfig, cancel: Event | None = None) -> dict[st
     if run and not run.pid:
         return {"state": "starting"}
     if run and process:
-        return _live(config, run, process, "status", cancel)
+        try:
+            return _live(config, run, process, "status", cancel)
+        except AudioError as exc:
+            if cancel is not None and cancel.is_set():
+                raise
+            if exc.kind in ("starting", "unavailable"):
+                return {"state": "unresponsive"}
+            raise
     return _idle(config, run)
 
 
@@ -1694,23 +1714,39 @@ def _voices_locked(
     notify: Notify,
     prepared: models.Prepared | None,
     confirmation: SnapshotConfirmation | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     if action in READ_ONLY_VOICES:
         return _dispatch_voice(config, action, value, notify, prepared, confirmation)
     if action in DANGEROUS_VOICES:
         endpoint = config.endpoint
         if endpoint is None or _target_is_own(_endpoint_peer(endpoint), _snapshot()):
-            _preflight_pending()
-    with _lock(VOICES_DB):
+            _preflight_pending(cancel)
+    with _lock(VOICES_DB, cancel):
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
         return _dispatch_voice(config, action, value, notify, prepared, confirmation)
 
 
-def _voices(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
+def _voices(
+    config: AudioConfig,
+    action: str,
+    value: str,
+    notify: Notify,
+    cancel: Event | None = None,
+    expected: str | None = None,
+) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if action == "add":
-        with models.prepare(value, notify) as prepared:
-            confirmation = _snapshot_confirmation(prepared[0])
-            return _voices_locked(config, action, value, notify, prepared, confirmation)
-    return _voices_locked(config, action, value, notify, None, None)
+        with models.prepare(value, notify, cancel=cancel, expected=expected) as prepared:
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
+            confirmation = _snapshot_confirmation(prepared[0], cancel)
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
+            return _voices_locked(config, action, value, notify, prepared, confirmation, cancel)
+    return _voices_locked(config, action, value, notify, None, None, cancel)
 
 
 def _cleanup_previous() -> None:
@@ -1908,6 +1944,7 @@ def _status_value(data: Any) -> Status:
     schemas: dict[str, dict[str, Callable[[Any], bool]]] = {
         "missing": {"state": is_text},
         "starting": {"state": is_text},
+        "unresponsive": {"state": is_text},
         "external": {
             "state": is_text,
             "version": is_text,
@@ -1955,6 +1992,7 @@ def execute(
     engines: set[str] | None = None,
     cancel: Event | None = None,
     timeout: float | None = None,
+    expected: str | None = None,
 ) -> dict[str, Any]:
     deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
     effective_cancel = _DeadlineEvent(deadline, cancel) if deadline is not None else cancel
@@ -1981,7 +2019,7 @@ def execute(
         if action in CONTROLS:
             _preflight_pending(effective_cancel)
         if action in VOICES:
-            return _voices(config, action, value, notify)
+            return _voices(config, action, value, notify, effective_cancel, expected)
         if effective_cancel is not None and effective_cancel.is_set():
             raise AudioError("closed", CANCELLED_MESSAGE)
         with _lock(CONTROL_DB, effective_cancel):

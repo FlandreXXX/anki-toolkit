@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from html import escape, unescape
-from importlib import import_module
+from importlib import import_module, invalidate_caches
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any
@@ -165,6 +165,7 @@ def load_psutil(packages: Path) -> None:
     vendor = Path(__file__).resolve().parents[2]
     sys.path[:0] = [str(packages), str(vendor)]
     try:
+        invalidate_caches()
         import_module("psutil")
     finally:
         sys.path.remove(str(packages))

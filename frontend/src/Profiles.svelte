@@ -20,6 +20,7 @@
   ] as const;
   let action = $state<'spNew'|typeof actions[number]['key']>();
   let draft = $state('');
+  let target = $state('');
   let model = $derived(models?.find(v=>v.uuid === profile?.model));
   let speakers = $derived(model?.speakers.filter(s=>s.styles.some(v=>v.type === 'talk')) ?? []);
   let speaker = $derived(speakers.find(s=>s.styles.some(v=>v.id === profile?.style_id)) ?? speakers[0]);
@@ -32,19 +33,23 @@
   function apply() {
     const next = draft.trim();
     const profiles = {...audio.profiles};
+    const source = profiles[target];
     if (action === 'delete' || action === 'spRename') {
-      delete profiles[name];
+      delete profiles[target];
       for (const key of ['word_profile','sentence_profile'] as const) {
-        if (audio[key] === name) audio[key] = action === 'delete' ? null : next;
+        if (audio[key] === target) audio[key] = action === 'delete' ? null : next;
       }
     }
     if (action === 'delete') audio.profiles = profiles;
     else {
-      selected = action === 'spRestore' ? name : next;
-      const value = action === 'spRestore' || action === 'spNew' ? defaults : profile;
-      audio.profiles = {...profiles,[selected]:$state.snapshot(value!)};
+      const value = action === 'spRestore' || action === 'spNew' ? defaults : source;
+      if (!value) return;
+      const result = action === 'spRestore' ? target : next;
+      audio.profiles = {...profiles,[result]:$state.snapshot(value)};
+      selected = result;
     }
     action = undefined;
+    target = '';
     draft = '';
   }
 </script>
@@ -56,12 +61,12 @@
     </select>
   {/if}
   <div class="flex items-center gap-1">
-    <Button size="sm" variant="outline" data-profile="spNew" onclick={()=>{action='spNew'; draft=''}}>{t('spNew')}</Button>
+    <Button size="sm" variant="outline" data-profile="spNew" onclick={()=>{target=''; action='spNew'; draft=''}}>{t('spNew')}</Button>
     {#if profile}
       {#each actions as item (item.key)}
         {#if item.key === 'spRestore'}<span class="bg-border mx-1 h-5 w-px"></span>{/if}
         <Button size="icon-sm" variant="ghost" data-profile={item.key} aria-label={t(item.key)} title={t(item.key)}
-          onclick={()=>{action=item.key; draft=item.key === 'spRename'?name:''}}>
+          onclick={()=>{target=name; action=item.key; draft=item.key === 'spRename'?name:''}}>
           <item.icon size={16}/>
         </Button>
       {/each}
@@ -69,7 +74,7 @@
   </div>
 </div>
 {#if action === 'delete' || action === 'spRestore'}
-  <Confirm title={name} description={action === 'delete'?t('spRemove'):t('spRestore')+'?'} label={t(action)}
+  <Confirm title={target} description={action === 'delete'?t('spRemove'):t('spRestore')+'?'} label={t(action)}
     onAnswer={yes=>{if(yes) apply();else action=undefined}}/>
 {:else if action}
   <form class="row" onsubmit={e=>{e.preventDefault();apply()}}>

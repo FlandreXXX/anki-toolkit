@@ -368,6 +368,100 @@ def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
     assert compressor.threshold == pytest.approx(0.1)
 
 
+def test_speech_profile_copy_and_rename_keep_source(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="1"]').click()
+
+    def submit(action: str, name: str) -> None:
+        page.locator(f'[data-profile="{action}"]').click()
+        page.locator(".speech form input").fill(name)
+        page.locator(".speech form button[type=submit]").click()
+
+    submit("spNew", "A")
+    speed = page.get_by_role("spinbutton", name="Скорость речи, точное значение")
+    speed.fill("1.2")
+    submit("spCopy", "B")
+    page.locator(".speech select").first.select_option("A")
+    speed.fill("1.4")
+    page.locator(".speech select").first.select_option("B")
+    submit("spRename", "C")
+    page.locator(".speech select").first.select_option("A")
+    page.locator('[data-profile="spRename"]').click()
+    page.locator(".speech select").first.select_option("C")
+    page.locator(".speech form input").fill("D")
+    page.locator(".speech form button[type=submit]").click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    profiles = transport.config.audio.profiles
+    assert profiles is not None
+    assert profiles["C"].speed == pytest.approx(1.2)
+    assert profiles["D"].speed == pytest.approx(1.4)
+    assert "A" not in profiles and "B" not in profiles
+
+
+def test_speech_discover_does_not_overwrite_manual_path(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.locator('[data-section="speech"]').click()
+    page.locator("[data-configure]").click()
+    path = page.locator("#engine-path")
+    path.fill("/manual/start.exe")
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.args.operation !== 'discover') return send(request, receive);
+            window.finishDiscover = () => receive({
+                ok: true, value: {details: {executable: '/auto/found.exe'}}
+            });
+        };
+    }""")
+    page.get_by_role("button", name="Найти автоматически").click()
+    page.wait_for_function("() => !!window.finishDiscover")
+    path.fill("/manual/changed.exe")
+    page.evaluate("window.finishDiscover()")
+    find = page.get_by_role("button", name="Найти автоматически")
+    expect(find).to_be_enabled()
+    expect(path).to_have_value("/manual/changed.exe")
+
+
+def test_speech_engine_server_change_reloads_catalog(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-catalog"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="2"]').click()
+    expect(page.locator("[data-model]")).to_have_count(2)
+    page.locator('[data-audio-tab="0"]').click()
+    page.locator("[data-configure]").click()
+    page.get_by_label("Подключение").select_option("api")
+    page.get_by_label("Адрес сервера").fill("https://voice.example.org")
+    page.locator('[data-audio-tab="3"]').click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    transport.inputs["scenario"] = "speech-empty"
+    page.locator('[data-audio-tab="2"]').click()
+    expect(page.locator("[data-model]")).to_have_count(0)
+    expect(page.locator(".speech")).to_contain_text("Нет установленных моделей")
+
+
+def test_speech_unresponsive_engine_can_be_stopped(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-unresponsive"
+    page.locator('[data-section="speech"]').click()
+    expect(page.get_by_role("button", name="Остановить")).to_be_visible()
+    expect(page.get_by_role("button", name="Перезапустить")).to_be_visible()
+    expect(page.get_by_role("button", name="Запустить", exact=True)).to_have_count(0)
+
+
 def test_speech_selection_and_response(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     transport.inputs["scenario"] = "speech-ready"
@@ -455,6 +549,11 @@ def test_speech_preview_volume(visual_page: tuple[Page, Transport]) -> None:
     page.locator(".speech .fields select").first.select_option(index=1)
     volume = page.get_by_role("spinbutton", name="Громкость предпросмотра, точное значение")
     expect(volume).to_have_value("50")
+    slider = page.get_by_role("slider", name="Громкость предпросмотра")
+    slider.focus()
+    slider.press("ArrowRight")
+    expect(volume).to_have_value("51")
+    volume.fill("50")
     page.evaluate("""() => {
         const original = AudioContext.prototype.createGain;
         AudioContext.prototype.createGain = function() {

@@ -317,6 +317,37 @@ class Processor:
                 raise AudioError("duration", f"Дорожка длиннее {MAX_SECONDS} с")
             return _track(fmt, rate, channels, raw, _levels(log, "final"), bins), raw
 
+    def listenable(
+        self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
+    ) -> tuple[Track, bytes]:
+        """Измерения дорожки и сжатый MP3 для передачи в WebView."""
+        track, raw = self.decoded(path, bins, cancel=cancel)
+        encoded, _ = self._run(
+            self.ffmpeg,
+            [
+                "-v",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                str(track.rate),
+                "-ac",
+                str(track.channels),
+                "-i",
+                "pipe:0",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                "-f",
+                "mp3",
+                "pipe:1",
+            ],
+            raw,
+            cancel,
+        )
+        return track, encoded
+
     def process(
         self,
         data: bytes,

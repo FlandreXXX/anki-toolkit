@@ -483,11 +483,21 @@ class Response(io.BytesIO):
 
 
 def test_download(monkeypatch, tmp_path):
-    monkeypatch.setattr(transport, "_open", lambda *args: Response(b"data"))
+    seen = {}
+
+    def open_download(request, timeout, public, deadline=None, cancel=None):
+        seen["cancel"] = cancel
+        return Response(b"data")
+
+    monkeypatch.setattr(transport, "_open", open_download)
     url = "https://example.org/model"
     target = tmp_path / "file"
-    transport.download(url, target, Mock(), digest=hashlib.sha256(b"data").hexdigest())
+    cancel = Event()
+    transport.download(
+        url, target, Mock(), digest=hashlib.sha256(b"data").hexdigest(), cancel=cancel
+    )
     assert target.read_bytes() == b"data"
+    assert seen["cancel"] is cancel
     upper = tmp_path / "upper"
     transport.download(
         "HTTPS://example.org/model", upper, Mock(), digest=hashlib.sha256(b"data").hexdigest()
@@ -502,6 +512,11 @@ def test_download(monkeypatch, tmp_path):
         transport.download(url, tmp_path / "large", Mock(), limit=3)
     with pytest.raises(AudioError, match="HTTPS"):
         transport.download("file:///data", tmp_path / "local", Mock())
+    cancel.set()
+    with pytest.raises(AudioError) as error:
+        transport.download(url, tmp_path / "cancelled", Mock(), cancel=cancel)
+    assert error.value.kind == "closed"
+    assert not (tmp_path / "cancelled").exists()
 
 
 def _metadata(payload: bytes, **changes):
@@ -1586,6 +1601,17 @@ def test_status_typed_contract_and_validation(config, external, monkeypatch, cap
             service.status(external)
         assert error.value.kind == "invalid"
     assert capsys.readouterr().out == ""
+
+
+def test_status_reports_unresponsive_live_engine(config, monkeypatch):
+    run = SimpleNamespace(pid=123, process=lambda: object())
+    monkeypatch.setattr(service, "_snapshot", lambda: run)
+
+    def fail(*args, **kwargs):
+        raise AudioError("unavailable", "Движок не отвечает")
+
+    monkeypatch.setattr(service, "_live", fail)
+    assert service.status(config) == {"state": "unresponsive"}
 
 
 def test_pause_before_spawn_model_command_does_not_delete_pending_record(tmp_path):
@@ -3289,10 +3315,10 @@ def test_slow_model_download_does_not_hold_voice_or_control_locks(external, tmp_
     original_prepare = models.prepare
 
     @contextmanager
-    def slow_prepare(source, notify):
+    def slow_prepare(source, notify, **kwargs):
         started.set()
         assert release.wait(5)
-        with original_prepare(source, notify) as prepared:
+        with original_prepare(source, notify, **kwargs) as prepared:
             yield prepared
 
     monkeypatch.setattr(models, "prepare", slow_prepare)
@@ -3358,8 +3384,8 @@ def test_prepared_local_source_is_snapshotted_before_lock_wait(external, tmp_pat
     original_prepare = models.prepare
 
     @contextmanager
-    def observing_prepare(value, notify):
-        with original_prepare(value, notify) as item:
+    def observing_prepare(value, notify, **kwargs):
+        with original_prepare(value, notify, **kwargs) as item:
             prepared.set()
             yield item
 
@@ -3393,10 +3419,10 @@ def test_snapshot_hashing_does_not_hold_locks(external, tmp_path, monkeypatch):
     release = Event()
     original = service._snapshot_confirmation
 
-    def slow_snapshot(path):
+    def slow_snapshot(path, cancel=None):
         started.set()
         assert release.wait(10)
-        return original(path)
+        return original(path, cancel)
 
     monkeypatch.setattr(service, "_snapshot_confirmation", slow_snapshot)
     result: dict[str, object] = {}

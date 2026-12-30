@@ -138,7 +138,14 @@ def test_onnx_manifest_skips_graph_and_checks_metadata_boundaries(tmp_path):
     payload = json.dumps(data).encode()
     entry = b"\x0a\x0daivm_manifest\x12" + bytes([len(payload)]) + payload
     metadata = b"\x72" + bytes([len(entry)]) + entry
-    graph = b"\x08\x08\x3a\x80\x01" + metadata.ljust(128, b"\0")
+    graph = (
+        b"\x08\x08\x3a\x80\x01"
+        + metadata.ljust(128, b"\0")
+        + b"\x39"
+        + b"\0" * 8
+        + b"\x3d"
+        + b"\0" * 4
+    )
     path.write_bytes(graph + b"\x72\x06\x0a\x01x\x12\x01y" + metadata)
     assert models.manifest(path) == data
     for invalid in (
@@ -196,6 +203,21 @@ def test_prepare_snapshots_local_model(tmp_path):
         assert path.read_bytes() == source.read_bytes()
         assert info == {"uuid": UID, "version": "1.0.0"}
         assert label == str(source)
+
+
+def test_prepare_rejects_changed_hub_metadata(monkeypatch):
+    metadata = catalog_metadata()
+    monkeypatch.setattr(models, "request", Mock(return_value={"model_files": [metadata]}))
+    expected = models.fingerprint(models.catalog(models.HUB + UID))
+    download = Mock(side_effect=AssertionError("скачивание не должно начинаться"))
+    monkeypatch.setattr(models, "download", download)
+    metadata["license_type"] = "Proprietary"
+    with (
+        pytest.raises(AudioError, match="изменились"),
+        models.prepare(models.HUB + UID, Mock(), expected=expected),
+    ):
+        pass
+    download.assert_not_called()
 
 
 def test_model_maps_valid_engine_response():

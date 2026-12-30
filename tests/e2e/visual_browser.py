@@ -1,9 +1,11 @@
 """Захват собранного интерфейса в Chromium с изолированным тестовым транспортом."""
 
+import io
 import json
 import math
 import platform
 import sys
+import wave
 from array import array
 from base64 import b64encode
 from collections.abc import Callable, Mapping
@@ -231,11 +233,18 @@ def _signal(gain: float) -> dict:
         "f", (gain * math.sin(i * 0.14) * math.sin(i * 0.001) ** 2 for i in range(16000))
     )
     blocks = [samples[i : i + 125] for i in range(0, len(samples), 125)]
+    pcm = array("h", (int(max(-1, min(1, value)) * 32767) for value in samples))
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(16000)
+        output.writeframes(pcm.tobytes())
     return {
         "rate": 16000,
         "channels": 1,
         "seconds": 1,
-        "pcm": b64encode(samples).decode(),
+        "media": b64encode(buffer.getvalue()).decode(),
         "envelope": [(min(b), max(b)) for b in blocks],
         "lufs": -18 if gain > 0.5 else -24,
         "peak_dbtp": 20 * math.log10(gain),
@@ -258,12 +267,13 @@ def _audio_reply(scenario: str, action: str) -> dict:
                 "uuid": _VOICE,
                 "license_type": "CC0",
                 "license_text": "CC0 1.0 Universal",
+                "fingerprint": "stub",
             }
         }
     if action == "add":
         return {"details": {}}
     if action == "status":
-        if scenario in ("speech-stopped", "speech-starting"):
+        if scenario in ("speech-stopped", "speech-starting", "speech-unresponsive"):
             return {"engine": {"state": scenario.removeprefix("speech-")}}
         if scenario == "speech-external":
             return {"engine": {"state": "external", "endpoint": "https://voice.example.org"}}

@@ -620,7 +620,9 @@ def publish(
     return path
 
 
-def _prune(db: sqlite3.Connection, excess: int) -> int:
+def _prune(db: sqlite3.Connection, excess: int, cancel: Event | None = None) -> int:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", "Операция отменена")
     for (owner,) in db.execute("SELECT DISTINCT owner FROM pins").fetchall():
         if not _owner_alive(owner):
             db.execute("DELETE FROM pins WHERE owner=?", (owner,))
@@ -629,6 +631,8 @@ def _prune(db: sqlite3.Connection, excess: int) -> int:
     rows = db.execute("""SELECT key,format,size FROM clips
         WHERE key NOT IN (SELECT key FROM pins) ORDER BY used""").fetchall()
     for key, fmt, size in rows:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", "Операция отменена")
         if excess <= 0:
             break
         _path(key, fmt).unlink(missing_ok=True)
@@ -646,17 +650,28 @@ def _cache_totals(db: sqlite3.Connection) -> tuple[int, int, int, int]:
     ).fetchone()
 
 
-def _maintain(limit: int, *, prune: bool, clear: bool, reset_stale: bool) -> dict[str, int]:
-    with transaction() as db:
+def _maintain(
+    limit: int,
+    *,
+    prune: bool,
+    clear: bool,
+    reset_stale: bool,
+    cancel: Event | None = None,
+) -> dict[str, int]:
+    with transaction(cancel=cancel) as db:
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", "Операция отменена")
         count, size, raw, source_bytes = _cache_totals(db)
         removed = 0
         if clear or prune:
-            removed = _prune(db, size if clear else size - limit)
+            removed = _prune(db, size if clear else size - limit, cancel)
             if clear and (reset_stale or stale()):
                 db.execute("DELETE FROM bindings")
                 _bump_generation(db)
             known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
             for path in directory().iterdir():
+                if cancel is not None and cancel.is_set():
+                    raise AudioError("closed", "Операция отменена")
                 if path.name not in known and re.fullmatch(
                     r"[a-f0-9]{64}\.(part|wav|mp3)", path.name
                 ):
@@ -686,13 +701,21 @@ def _reset_corrupt(limit: int) -> dict[str, int]:
     return {"entries": 0, "bytes": 0, "sources": 0, "source_bytes": 0, "limit": limit, "removed": 0}
 
 
-def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:
+def maintain(
+    limit: int,
+    *,
+    prune: bool = False,
+    clear: bool = False,
+    cancel: Event | None = None,
+) -> dict[str, int]:
     failures = _stale_failures()
     tokens = _stale_tokens()
     pending = _pending_names() if clear else []
     was_stale = bool(tokens) or failures > 0 or bool(pending)
     try:
-        result = _maintain(limit, prune=prune, clear=clear, reset_stale=clear and was_stale)
+        result = _maintain(
+            limit, prune=prune, clear=clear, reset_stale=clear and was_stale, cancel=cancel
+        )
     except AudioError as exc:
         cause = exc.__cause__
         corrupt = isinstance(cause, sqlite3.DatabaseError) and not isinstance(

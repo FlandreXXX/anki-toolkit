@@ -13,7 +13,7 @@ from threading import Event
 from typing import Any
 from zipfile import ZipFile
 
-from anki_toolkit.audio import cache
+from anki_toolkit.audio import cache, models
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.speech import Profile
@@ -107,6 +107,7 @@ _ACTIONS = {
 
 
 def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, Any]:
+    from anki_toolkit.audio import service
     from anki_toolkit.audio.generation import GenerationQueue, Request
 
     text, mode, draft = args.get("text"), args.get("mode"), args.get("profile")
@@ -119,23 +120,28 @@ def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, A
         raise ValueError("Укажите профиль и текст")
     profile = Profile().updated(draft)
     request = Request(text, mode, profile=profile)
-    with GenerationQueue(config, cancel=cancel) as queue:
-        recording = queue.submit(request).result()
-        with cache.transaction(cancel=cancel) as db:
-            source = cache.lookup(db, recording.source, queue.owner)
-        if source is None:
-            # При очистке мог сохраниться только закреплённый результат карточки.
-            recording = queue.submit(replace(request, force=True)).result()
+    engines: set[str] = set()
+    try:
+        with GenerationQueue(config, engines=engines, cancel=cancel) as queue:
+            recording = queue.submit(request).result()
             with cache.transaction(cancel=cancel) as db:
                 source = cache.lookup(db, recording.source, queue.owner)
             if source is None:
-                raise AudioError("cache", "Нет исходника для сравнения. Обновите пример.")
+                # При очистке мог сохраниться только закреплённый результат карточки.
+                recording = queue.submit(replace(request, force=True)).result()
+                with cache.transaction(cancel=cancel) as db:
+                    source = cache.lookup(db, recording.source, queue.owner)
+                if source is None:
+                    raise AudioError("cache", "Нет исходника для сравнения. Обновите пример.")
 
-        def track(path: Path) -> dict[str, Any]:
-            info, raw = queue.processor.decoded(path, cancel=cancel)
-            return asdict(info) | {"pcm": b64encode(raw).decode("ascii")}
+            def track(path: Path) -> dict[str, Any]:
+                info, encoded = queue.processor.listenable(path, cancel=cancel)
+                return asdict(info) | {"media": b64encode(encoded).decode("ascii")}
 
-        return {"source": track(source[0]), "output": track(recording.path)}
+            return {"source": track(source[0]), "output": track(recording.path)}
+    finally:
+        if engines:
+            service.execute(config.audio, "stop", engines=engines)
 
 
 def run(config: Config, packages: Path, args: dict[str, Any], cancel: Event) -> dict[str, Any]:
@@ -146,7 +152,10 @@ def run(config: Config, packages: Path, args: dict[str, Any], cancel: Event) -> 
     if action in ("stats", "prune", "clear"):
         return {
             "cache": cache.maintain(
-                config.audio.cache_mib * 1024**2, prune=action == "prune", clear=action == "clear"
+                config.audio.cache_mib * 1024**2,
+                prune=action == "prune",
+                clear=action == "clear",
+                cancel=cancel,
             )
         }
     if action == "support":
@@ -166,12 +175,15 @@ def run(config: Config, packages: Path, args: dict[str, Any], cancel: Event) -> 
         }
     if action not in _ACTIONS:
         raise ValueError("Неизвестная операция озвучки")
+    expected = args.get("expected") if action == "add" else None
+    if expected is not None and (not isinstance(expected, str) or not expected):
+        raise ValueError("Недопустимое ожидание каталога AivisHub")
     audio = replace(config.audio, executable=None) if action == "discover" else config.audio
-    result = service.execute(audio, action, value, cancel=cancel)
+    result = service.execute(audio, action, value, cancel=cancel, expected=expected)
     if action == "list":
         return result
     if action == "hub":
-        return {"hub": result}
+        return {"hub": result | {"fingerprint": models.fingerprint(result)}}
     if action == "check":
         return {"model": result}
     return {"details": result}
