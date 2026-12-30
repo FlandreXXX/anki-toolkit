@@ -103,6 +103,10 @@ def _message(value: dict[str, Any], locale: str) -> None:
     if "message" not in value:
         return
     kind = value.get("kind") or value.get("code")
+    if isinstance(kind, str) and kind.startswith("audio."):
+        if locale == "ru":
+            return
+        kind = kind if kind in MESSAGES else "audio.failure"
     if kind:
         value["message"] = translate(value["message"], locale, kind)
 

@@ -69,6 +69,7 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
         "frequency": MappingProxyType({"rules": (), "overwrite": False}),
         "audio": MappingProxyType(
             {
+                "enabled": True,
                 "endpoint": None,
                 "executable": None,
                 "port": 10101,
@@ -250,6 +251,7 @@ class AudioConfig:
     word_profile: str | None = None
     sentence_profile: str | None = None
     cache_mib: int = 512
+    enabled: bool = True
 
     def to_mapping(self) -> dict[str, Any]:
         data = asdict(self)
@@ -314,6 +316,7 @@ def _audio(data: Mapping[str, Any]) -> AudioConfig:
             )
     if data["device"] not in ("cpu", "gpu"):
         raise ConfigValueError("ожидается cpu или gpu", parameter="audio.device")
+    _bool(data["enabled"], "audio.enabled")
     endpoint = _endpoint(data["endpoint"])
     _data_dir(data["executable"], "audio.executable")
     try:

@@ -24,6 +24,7 @@ DEFAULT_JSON: dict[str, Any] = {
         "font_scale": 1.0,
     },
     "audio": {
+        "enabled": True,
         "endpoint": None,
         "executable": None,
         "port": 10101,

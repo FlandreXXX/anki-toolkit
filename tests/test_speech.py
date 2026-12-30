@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 import psutil
 import pytest
 
-from anki_toolkit.anki import card_audio
+from anki_toolkit.anki import audio_ui, card_audio
 from anki_toolkit.audio import cache, dsp, runtime, service, speech, transport
 from anki_toolkit.audio import generation as generation_module
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
@@ -912,6 +912,82 @@ def generation(engine, tmp_path):
         }
     )
     return config, requests, CountingProcessor()
+
+
+def test_audio_support(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    stream = io.BytesIO()
+    with ZipFile(stream, "w") as archive_file:
+        archive_file.writestr("psutil/__init__.py", "")
+    payload = stream.getvalue()
+    monkeypatch.setattr(audio_ui.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(audio_ui.sys, "platform", "win32")
+    monkeypatch.setattr(audio_ui.sysconfig, "get_config_var", lambda _: 0)
+    monkeypatch.setattr(
+        audio_ui.PublicTransport, "fetch", lambda self, url, out, size, op: out.write(payload)
+    )
+    with pytest.raises(AudioError, match="сумма"):
+        audio_ui._install_support(tmp_path, Event())
+    assert not (tmp_path / "psutil").exists()
+    monkeypatch.setitem(
+        audio_ui._WHEELS,
+        "win32",
+        ("https://example.org", hashlib.sha256(payload).hexdigest(), len(payload)),
+    )
+    audio_ui._install_support(tmp_path, Event())
+    assert (tmp_path / "psutil/__init__.py").is_file()
+    with pytest.raises(AudioError, match="перезапустите"):
+        audio_ui._install_support(tmp_path, Event())
+
+
+def test_audio_window_operations(generation, tmp_path, monkeypatch):
+    config, _, _ = generation
+    assert config.audio.enabled
+    with pytest.raises(ConfigValueError):
+        Config.from_mapping({"audio": {"enabled": 1}})
+    assert not Config.from_mapping({"audio": {"enabled": False}}).audio.enabled
+
+    def run(action, **args):
+        return audio_ui.run(config, tmp_path, {"operation": action, **args}, Event())
+
+    assert run("status")["engine"]["state"] == "external"
+    assert run("list")["models"][0]["uuid"] == UID
+    assert run("check", value=UID)["model"]["uuid"] == UID
+    assert run("stats")["cache"]["limit"] == 512 * 1024**2
+    for invalid in ("recover", "remove", 1):
+        with pytest.raises(ValueError):
+            run(invalid)
+    with pytest.raises(ValueError):
+        run("preview", profile={}, text="", mode="word")
+    with pytest.raises(AudioError, match="Внешним"):
+        run("stop")
+    monkeypatch.setattr(service, "execute", lambda *a, **kw: {"uuid": UID})
+    assert run("hub", value=UID)["hub"]["uuid"] == UID
+    assert run("load", value=UID)["details"]["uuid"] == UID
+
+
+@tools
+def test_audio_window_preview(generation, tmp_path):
+    config, requests, _ = generation
+    args = {
+        "operation": "preview",
+        "text": "雨です。",
+        "mode": "sentence",
+        "profile": {"style_id": 13, "format": "wav"},
+    }
+    original = audio_ui.run(config, tmp_path, args, Event())
+    assert original["source"]["pcm"] != original["output"]["pcm"]
+    assert original["output"]["envelope"]
+    requests.clear()
+    args["profile"]["lufs"] = -24
+    changed = audio_ui.run(config, tmp_path, args, Event())
+    assert not requests
+    assert original["source"] == changed["source"]
+    assert original["output"]["pcm"] != changed["output"]["pcm"]
+    assert config.audio.profile("sentence").lufs == -19
+    assert cache.maintain(0)["source_bytes"] == len(tone())
+    assert audio_ui.run(config, tmp_path, {"operation": "clear"}, Event())["cache"]["entries"] == 0
 
 
 def test_cache_effective_inputs(generation, monkeypatch, tmp_path):

@@ -1,0 +1,129 @@
+<script lang="ts">
+  import { Button } from '$lib/components/ui/button';
+  import { Switch } from '$lib/components/ui/switch';
+  import NumberControl from '$lib/components/NumberControl.svelte';
+  import { t } from '$lib/i18n';
+  import type { Profile, Band } from './bridge';
+
+  let {profile = $bindable(),defaults}: {profile: Profile; defaults: Profile} = $props();
+  const synth = [
+    ['speed','spSpeed',.5,2,.01],['tempo','spTempo',0,2,.01],['pitch','spPitch',-.15,.15,.001],
+    ['expression','spExpression',0,2,.01],['volume','spVolume',0,2,.01],
+    ['before','spBefore',0,5,.01],['after','spAfter',0,5,.01],
+    ['lufs','spTarget',-70,-5,.1],['peak_dbtp','spPeak',-9,0,.1],
+  ] as const;
+  const compression = [
+    ['threshold','spThreshold',20*Math.log10(1/1024),0,.1,'dB'],['ratio','spRatio',1,20,.1,':1'],
+    ['attack_ms','spAttack',.01,2000,.01,t('spMs')],['release_ms','spRelease',.01,9000,.01,t('spMs')],
+    ['knee','spKnee',1,8,.01,''],['makeup','spGain',1,64,.01,'×'],
+  ] as const;
+  const rates = [32000,44100,48000];
+  let invalid = $derived(profile.eq.some(b=>!(b.hz>=20 && b.hz<=20000 && b.hz<Math.min(profile.rate,profile.source_rate)/2 && b.q>=.1 && b.q<=30 && b.db>=-24 && b.db<=24)));
+
+  let graph = $derived(response(profile.eq,profile.rate));
+
+  // Амплитудная характеристика каскада пиковых фильтров FFmpeg equalizer после ресемплинга.
+  function response(bands: Band[],rate: number) {
+    const top = Math.min(20000,rate/2);
+    const points = Array.from({length:401},(_,i)=>{
+      const w = 2*Math.PI*20*(top/20)**(i/400)/rate;
+      return bands.reduce((db,b)=>{
+        const center = 2*Math.PI*b.hz/rate;
+        const alpha = Math.sin(center)/(2*b.q);
+        const gain = 10**(b.db/40);
+        const real = Math.cos(w)-Math.cos(center);
+        const imag = Math.sin(w)*alpha;
+        return db + 10*Math.log10((real**2+(imag*gain)**2)/(real**2+(imag/gain)**2));
+      },0);
+    });
+    const limit = Math.max(6,...points.map(Math.abs));
+    return {limit:Math.ceil(limit), top, line:points.map((y,i)=>i+','+(50-45*y/Math.ceil(limit))).join(' ')};
+  }
+</script>
+
+{#snippet controls(begin:number,end:number)}
+  {#each synth.slice(begin,end) as [key,title,low,high,step] (key)}
+    <div class="control"><span>{t(title)}</span>
+      <NumberControl id={'audio-'+key} label={t(title)} range={[low,high]} {step}
+        unit={key==='before'||key==='after'?t('spSeconds'):key==='lufs'?'LUFS':key==='peak_dbtp'?'dBTP':''} bind:value={profile[key]}/>
+    </div>
+  {/each}
+{/snippet}
+{#snippet signal(rate:'rate'|'source_rate',channels:'channels'|'source_channels')}
+  <label>{t('spRate')}<select bind:value={profile[rate]}>{#each rates as hz (hz)}<option value={hz}>{hz} {t('spHz')}</option>{/each}</select></label>
+  <label>{t('spChannels')}<select bind:value={profile[channels]}><option value={1}>1</option><option value={2}>2</option></select></label>
+{/snippet}
+{#snippet compressor(begin:number,end:number)}
+  {#each compression.slice(begin,end) as [key,title,low,high,step,unit] (key)}
+    {#if profile.compressor}
+      <div class="control"><span>{t(title)}</span>
+        <NumberControl id={'audio-'+key} label={t(title)} range={[low,high]} {step} {unit}
+          bind:value={()=>key==='threshold'?Math.max(low,Number((20*Math.log10(profile.compressor!.threshold)).toFixed(2))):profile.compressor![key],
+            v=>profile.compressor![key]=key==='threshold'?Math.max(1/1024,10**(v/20)):v}/>
+      </div>
+    {/if}
+  {/each}
+{/snippet}
+
+<section>
+  <h2>{t('spSynth')}</h2>
+  <div>{@render controls(0,5)}</div>
+  <details><summary>{t('spSignal')}</summary>
+    {@render controls(5,7)}
+    <div class="fields">{@render signal('source_rate','source_channels')}</div>
+  </details>
+</section>
+<section>
+  <h2>{t('spDsp')}</h2>
+  <div class="row justify-between"><strong>{t('spNormalize')}</strong><Switch aria-label={t('spNormalize')} bind:checked={profile.normalize}/></div>
+  {#if profile.normalize}<div>{@render controls(7,9)}</div>{/if}
+  <div class="row justify-between"><strong>{t('spEq')}</strong>
+    <Switch aria-label={t('spEq')} checked={!!profile.eq.length} onCheckedChange={v=>profile.eq=v?$state.snapshot(defaults.eq):[]}/>
+  </div>
+  {#if profile.eq.length}
+    {#if invalid}<p class="notice error">{t('spInvalid')}</p>
+    {:else}
+      <div class="bg-background text-meta rounded-lg p-2">
+        <div class="row justify-between"><span>±{graph.limit} dB</span><span>{profile.rate} {t('spHz')}</span></div>
+        <svg role="img" aria-label={t('spEq')} viewBox="0 0 400 100" preserveAspectRatio="none" class="h-24 w-full">
+          <path d="M0 50H400" stroke="var(--border)" vector-effect="non-scaling-stroke"/>
+          <polyline points={graph.line} fill="none" stroke="var(--primary)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <div class="row justify-between"><span>20 {t('spHz')}</span><span>{graph.top} {t('spHz')}</span></div>
+      </div>
+    {/if}
+    {#each profile.eq as band,i (i)}
+      <div class="band">
+        <label>{t('spHz')}<input type="number" min="20" max="20000" step="any" bind:value={band.hz}/></label>
+        <label>dB<input type="number" min="-24" max="24" step="any" bind:value={band.db}/></label>
+        <label>Q<input type="number" min="0.1" max="30" step="any" bind:value={band.q}/></label>
+        <Button size="sm" variant="ghost" aria-label={t('delete')+' '+(i+1)} onclick={()=>profile.eq.splice(i,1)}>×</Button>
+      </div>
+    {/each}
+    <div><Button size="sm" variant="outline" onclick={()=>profile.eq.push({hz:1000,db:0,q:1})}>{t('spAdd')}</Button></div>
+  {/if}
+  <div class="row justify-between"><strong>{t('spComp')}</strong>
+    <Switch aria-label={t('spComp')} checked={!!profile.compressor} onCheckedChange={v=>profile.compressor=v?$state.snapshot(defaults.compressor):null}/>
+  </div>
+  {#if profile.compressor}
+    <div>{@render compressor(0,2)}</div>
+    <details><summary>{t('spAdvanced')}</summary>{@render compressor(2,6)}</details>
+  {/if}
+</section>
+<section>
+  <h2>{t('spFileFormat')}</h2>
+  <div class="fields">
+    <label>{t('spFormat')}<select bind:value={profile.format}><option value="mp3">MP3</option><option value="wav">WAV</option></select></label>
+    {@render signal('rate','channels')}
+    {#if profile.format==='mp3'}
+      <label>{t('spBitrate')}<select bind:value={profile.kbps}>{#each [32,40,48,56,64,80,96,112,128,160,192,224,256,320] as n (n)}<option value={n}>{n} kbps</option>{/each}</select></label>
+    {/if}
+  </div>
+</section>
+<style>
+  .control {display:grid;grid-template-columns: minmax(110px, 26%) 1fr;align-items:center;gap:12px;padding:6px 0}
+  .control + .control {border-top:1px solid var(--border)}
+  .band {display:grid;grid-template-columns: repeat(3,minmax(0,1fr)) auto;gap:8px;align-items:end}
+  .band label {display:grid;gap:4px}
+  @media(max-width:580px){.control{grid-template-columns:1fr;gap:4px}}
+</style>

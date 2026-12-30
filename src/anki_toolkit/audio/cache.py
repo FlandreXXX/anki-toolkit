@@ -639,15 +639,16 @@ def _prune(db: sqlite3.Connection, excess: int) -> int:
     return removed
 
 
-def _cache_totals(db: sqlite3.Connection) -> tuple[int, int, int]:
+def _cache_totals(db: sqlite3.Connection) -> tuple[int, int, int, int]:
     return db.execute(
-        "SELECT count(*),coalesce(sum(size),0),count(*) FILTER(WHERE key=source) FROM clips"
+        "SELECT count(*),coalesce(sum(size),0),count(*) FILTER(WHERE key=source),"
+        "coalesce(sum(size) FILTER(WHERE key=source),0) FROM clips"
     ).fetchone()
 
 
 def _maintain(limit: int, *, prune: bool, clear: bool, reset_stale: bool) -> dict[str, int]:
     with transaction() as db:
-        count, size, raw = _cache_totals(db)
+        count, size, raw, source_bytes = _cache_totals(db)
         removed = 0
         if clear or prune:
             removed = _prune(db, size if clear else size - limit)
@@ -660,11 +661,12 @@ def _maintain(limit: int, *, prune: bool, clear: bool, reset_stale: bool) -> dic
                     r"[a-f0-9]{64}\.(part|wav|mp3)", path.name
                 ):
                     path.unlink()
-            count, size, raw = _cache_totals(db)
+            count, size, raw, source_bytes = _cache_totals(db)
         return {
             "entries": count,
             "bytes": size,
             "sources": raw,
+            "source_bytes": source_bytes,
             "limit": limit,
             "removed": removed,
         }
@@ -681,7 +683,7 @@ def _reset_corrupt(limit: int) -> dict[str, int]:
         if re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
             path.unlink(missing_ok=True)
     _clear_stale(_stale_tokens())
-    return {"entries": 0, "bytes": 0, "sources": 0, "limit": limit, "removed": 0}
+    return {"entries": 0, "bytes": 0, "sources": 0, "source_bytes": 0, "limit": limit, "removed": 0}
 
 
 def maintain(limit: int, *, prune: bool = False, clear: bool = False) -> dict[str, int]:

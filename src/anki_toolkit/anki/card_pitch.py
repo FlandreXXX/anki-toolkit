@@ -860,6 +860,15 @@ def register(
     hooks = import_module("anki.hooks")
     gui = import_module("aqt.gui_hooks")
     audio = card_audio.register(gui, audio_packages) if audio_packages else None
+    if audio:
+
+        def enabled() -> bool:
+            try:
+                return get_config().audio.enabled
+            except (ConfigError, ValueError):
+                return False
+
+        audio.enabled = enabled
     renderer = CardPitch()
     profile = object()
 

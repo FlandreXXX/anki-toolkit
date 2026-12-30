@@ -262,6 +262,12 @@ class Processor:
     def measure(
         self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
     ) -> Track:
+        return self.decoded(path, bins, cancel=cancel)[0]
+
+    def decoded(
+        self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
+    ) -> tuple[Track, bytes]:
+        """Измерения и тот же сигнал PCM float32 LE для прослушивания в WebView."""
         with tempfile.TemporaryDirectory() as folder:
             snapshot = Path(folder) / "track"
             total = 0
@@ -309,7 +315,7 @@ class Processor:
             )
             if len(raw) > MAX_SECONDS * rate * channels * 4:
                 raise AudioError("duration", f"Дорожка длиннее {MAX_SECONDS} с")
-            return _track(fmt, rate, channels, raw, _levels(log, "final"), bins)
+            return _track(fmt, rate, channels, raw, _levels(log, "final"), bins), raw
 
     def process(
         self,

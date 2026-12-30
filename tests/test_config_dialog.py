@@ -119,7 +119,7 @@ def test_native_language_and_theme_lifetime(
     dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     module = dialog_module
-    hooks = SimpleNamespace(theme_did_change=[])
+    hooks = SimpleNamespace(theme_did_change=[], av_player_will_play=[])
     monkeypatch.setattr(module._aqt, "gui_hooks", hooks, raising=False)
     monkeypatch.setattr(module._aqt, "mw", Mock(), raising=False)
     monkeypatch.setattr(module._qt, "QVBoxLayout", Mock(), raising=False)
@@ -156,6 +156,24 @@ def test_native_language_and_theme_lifetime(
         "",
         "词典 (*.zip *.xml *.gz *.jmdict *.tsv);;所有文件 (*)",
     )
+    assert dialog._local("audioFile", {"model": True}) == ""
+    assert dialog._local("audioFile", {"model": False}) == ""
+    assert "profile" in dialog._local("initialize", {})
+    hooks.av_player_will_play[0](None)
+    assert "interruptPreview" in dialog.web.eval.call_args.args[0]
+    player = SimpleNamespace(current_player=object())
+    monkeypatch.setitem(sys.modules, "aqt.sound", SimpleNamespace(av_player=player))
+    assert not dialog._local("canPreview", {})
+    player.current_player = None
+    assert dialog._local("canPreview", {})
+    module._aqt.mw.addonManager.addonsFolder.return_value = str(tmp_path)
+    dialog._start = Mock()
+    assert (
+        dialog._dispatch('anki-toolkit:{"id":2,"action":"audio","args":{"operation":"stats"}}')
+        is None
+    )
+    assert dialog._start.call_args.args[:2] == (2, "audio")
+    assert module._failure(module.AudioError("voice", "Сбой"))["error"]["kind"] == "audio.voice"
     dialog.done(0)
     dialog.done(1)
     assert dialog.result == 0

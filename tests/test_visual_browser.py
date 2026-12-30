@@ -290,6 +290,60 @@ def test_card_scrolls_long_reading_inside_its_container(
     card.screenshot(path=tmp_path / "card-long.png")
 
 
+def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.locator('[data-section="speech"]').click()
+    page.locator('.speech [role="switch"]').click()
+    page.locator('[data-audio-tab="1"]').click()
+
+    def edit(action: str, name: str) -> None:
+        page.locator(f'[data-profile="{action}"]').click()
+        page.locator(".speech form input").fill(name)
+        page.locator(".speech form button[type=submit]").click()
+
+    edit("spNew", "A")
+    page.locator(".speech .fields select").first.select_option(index=1)
+    edit("spCopy", "B")
+    page.locator('[data-audio-tab="0"]').click()
+    assignments = page.locator(".speech .fields select")
+    assignments.first.select_option(label="A")
+    assignments.last.select_option(label="B")
+    page.locator('[data-audio-tab="1"]').click()
+    edit("spRename", "C")
+    page.locator('[data-section="appearance"]').click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
+    audio = transport.config.audio
+    assert not audio.enabled and transport.config.pitch_accent.enabled
+    assert audio.word_profile == "C" and audio.sentence_profile == "B"
+    assert audio.profile("word").style_id == 7
+    page.reload()
+    page.locator('[data-section="speech"]').click()
+    expect(assignments.first).to_have_value("C")
+    page.locator('[data-audio-tab="1"]').click()
+    page.locator('[data-profile="delete"]').click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Удалить").click()
+    page.locator('[data-audio-tab="0"]').click()
+    expect(assignments.last.locator("option:checked")).to_have_text("Не назначен")
+    assert transport.config.audio.sentence_profile == "B"
+    page.get_by_role("button", name="Отменить правки").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Отменить правки").click()
+    expect(assignments.last).to_have_value("B")
+    page.locator('[data-audio-tab="1"]').click()
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-20")
+    page.locator("[data-listen]").click()
+    expect(page.locator(".speech svg line").first).to_be_attached()
+    page.get_by_role("button", name="Исходное", exact=True).click()
+    expect(page.locator(".speech")).to_contain_text("-24.0 LUFS")
+    page.get_by_role("spinbutton", name="Скорость, точное значение").fill("1.2")
+    expect(page.locator(".speech")).to_contain_text("Пример устарел")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    compressor = transport.config.audio.profile("sentence").compressor
+    assert compressor and compressor.threshold == pytest.approx(0.1)
+
+
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: true}))")

@@ -1,0 +1,107 @@
+<script lang="ts">
+  import { Button } from '$lib/components/ui/button';
+  import { Copy, Pencil, RotateCcw, Trash2 } from '@lucide/svelte';
+  import { t } from '$lib/i18n';
+  import type { Config, Profile, Voice } from './bridge';
+  import Confirm from './Confirm.svelte';
+  import Sample from './Sample.svelte';
+  import Effects from './Effects.svelte';
+
+  let {audio = $bindable(),models,defaults,onModels}: {
+    audio:Config['audio']; models?:Voice[]; defaults:Profile; onModels:()=>void;
+  } = $props();
+  let selected = $state('');
+  let names = $derived(Object.keys(audio.profiles ?? {}));
+  let name = $derived(names.includes(selected) ? selected : names[0]);
+  let profile = $derived(audio.profiles?.[name]);
+  const actions = [
+    {key:'spCopy',icon:Copy},{key:'spRename',icon:Pencil},
+    {key:'spRestore',icon:RotateCcw},{key:'delete',icon:Trash2},
+  ] as const;
+  let action = $state<'spNew'|typeof actions[number]['key']>();
+  let draft = $state('');
+  let model = $derived(models?.find(v=>v.uuid === profile?.model));
+  let speakers = $derived(model?.speakers.filter(s=>s.styles.some(v=>v.type === 'talk')) ?? []);
+  let speaker = $derived(speakers.find(s=>s.styles.some(v=>v.id === profile?.style_id)) ?? speakers[0]);
+  let styles = $derived(speaker?.styles.filter(v=>v.type === 'talk') ?? []);
+  function choose(id: string) {
+    if (!profile) return;
+    profile.model = id;
+    profile.style_id = models?.find(v=>v.uuid===id)?.speakers.flatMap(s=>s.styles).find(s=>s.type==='talk')?.id ?? null;
+  }
+  function apply() {
+    const next = draft.trim();
+    const profiles = {...audio.profiles};
+    if (action === 'delete' || action === 'spRename') {
+      delete profiles[name];
+      for (const key of ['word_profile','sentence_profile'] as const) {
+        if (audio[key] === name) audio[key] = action === 'delete' ? null : next;
+      }
+    }
+    if (action === 'delete') audio.profiles = profiles;
+    else {
+      selected = action === 'spRestore' ? name : next;
+      const value = action === 'spRestore' || action === 'spNew' ? defaults : profile;
+      audio.profiles = {...profiles,[selected]:$state.snapshot(value!)};
+    }
+    action = undefined;
+    draft = '';
+  }
+</script>
+
+<div class="row">
+  {#if profile}
+    <select title={name} class="flex-1" aria-label={t('spName')} value={name} onchange={e=>selected=e.currentTarget.value}>
+      {#each names as item (item)}<option value={item}>{item}</option>{/each}
+    </select>
+  {/if}
+  <Button size="sm" variant="outline" data-profile="spNew" onclick={()=>{action='spNew'; draft=''}}>{t('spNew')}</Button>
+  {#if profile}
+    {#each actions as item (item.key)}
+      <Button size="sm" variant="ghost" data-profile={item.key} aria-label={t(item.key)} title={t(item.key)}
+        onclick={()=>{action=item.key; draft=item.key === 'spRename'?name:''}}>
+        <item.icon size={16}/>
+      </Button>
+    {/each}
+  {/if}
+</div>
+{#if action === 'delete' || action === 'spRestore'}
+  <Confirm title={name} description={action === 'delete'?t('spRemove'):t('spRestore')+'?'} label={t(action)}
+    onAnswer={yes=>{if(yes) apply();else action=undefined}}/>
+{:else if action}
+  <form class="row" onsubmit={e=>{e.preventDefault();apply()}}>
+    <input class="flex-1" aria-label={t('spName')} placeholder={t('spName')} bind:value={draft}/>
+    <Button size="sm" type="submit" disabled={!draft.trim() || names.includes(draft.trim())}>{t(action)}</Button>
+    <Button size="sm" type="button" variant="ghost" onclick={()=>action=undefined}>{t('cancel')}</Button>
+  </form>
+{/if}
+{#if profile}
+  {#key name}
+    <section>
+      <div class="fields">
+        <label>{t('spVoice')}
+          <select title={model?.name ?? profile.model ?? undefined} value={profile.model ?? ''} onchange={e=>choose(e.currentTarget.value)}>
+            {#if !model}<option value={profile.model ?? ''} disabled>{profile.model ? t('spUnavailable')+' · '+profile.model:t('spSelect')}</option>{/if}
+            {#each models ?? [] as v (v.uuid)}<option value={v.uuid}>{v.name}</option>{/each}
+          </select>
+        </label>
+        {#if speakers.length>1}
+          <label>{t('spSpeaker')}
+            <select value={speaker.uuid} onchange={e=>{if(profile)profile.style_id=speakers.find(s=>s.uuid===e.currentTarget.value)?.styles.find(v=>v.type==='talk')?.id ?? null}}>
+              {#each speakers as s (s.uuid)}<option value={s.uuid}>{s.name}</option>{/each}
+            </select>
+          </label>
+        {/if}
+        <label>{t('spStyle')}
+          <select bind:value={profile.style_id}>
+            {#if !styles.some(s=>s.id===profile?.style_id)}<option disabled value={profile.style_id}>{t('spUnavailable')} {profile.style_id ?? ''}</option>{/if}
+            {#each styles as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
+          </select>
+        </label>
+      </div>
+      {#if !models?.length}<div><Button size="sm" variant="outline" onclick={onModels}>{t('spModels')}</Button></div>{/if}
+      <Sample {profile}/>
+    </section>
+    <Effects bind:profile={audio.profiles![name]} {defaults}/>
+  {/key}
+{/if}

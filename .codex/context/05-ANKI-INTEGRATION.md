@@ -8,6 +8,8 @@
 
 ## Bridge and state owners
 
+[audio_ui.py](../../src/anki_toolkit/anki/audio_ui.py) runs audio operations with a snapshot of the saved connection and dictionary path. Only explicit previews supply a draft profile. GenerationQueue pins both tracks until decoding completes. The window owns native file pickers and cache folder navigation. CardAudio checks audio.enabled before constructing dynamic tags.
+
 [config_dialog.py](../../src/anki_toolkit/anki/config_dialog.py) owns native `AnkiWebView`, request dispatch and side effects. [ui_model.py](../../src/anki_toolkit/anki/ui_model.py) owns `UiModel`, `analysis_view`, `entry_view`, `segmentation`, validation of UI-facing inputs and snapshot/page projections; it delegates to `DictionaryService` and `analyze_request`. It is not an alternative linguistic engine. [bridge.ts](../../frontend/src/bridge.ts) is the other side of the same protocol; change it together with affected Python contracts.
 
 - `ConfigDialog._bridge` accepts the namespaced request with exactly id/action/args, checks the bounded payload and increasing safe integer ID, and dispatches explicitly. Synchronous actions return a typed reply; asynchronous actions resolve by ID via the namespaced reply event. Unknown actions and invalid arguments are rejected, not forwarded as arbitrary Python.

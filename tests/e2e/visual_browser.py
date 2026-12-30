@@ -1,8 +1,11 @@
 """Захват собранного интерфейса в Chromium с изолированным тестовым транспортом."""
 
 import json
+import math
 import platform
 import sys
+from array import array
+from base64 import b64encode
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from hashlib import file_digest, sha256
@@ -20,12 +23,14 @@ from anki_toolkit import __version__, default_config
 from anki_toolkit.anki.localization import locale_for, localize
 from anki_toolkit.anki.ui_model import UiModel, segmentation
 from anki_toolkit.core.config import Config
+from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation
 from anki_toolkit.dictionaries.user import UserEntry
 
 from .user_reference import main as load_words
 from .visual_scenarios import (
+    BROWSER_SCENARIOS,
     ISOLATED_SCENARIOS,
     assert_window_width,
     frame_metrics,
@@ -121,9 +126,14 @@ class Transport:
         action, args = request["action"], request["args"]
         try:
             match action:
+                case "canPreview":
+                    value = True
+                case "audio":
+                    value = _audio_reply(self.inputs.get("scenario", ""), args["operation"])
                 case "initialize":
                     value = {
                         "config": self.config.to_mapping(),
+                        "profile": asdict(Profile()),
                         "defaults": default_config().to_mapping(),
                         "dark": self.inputs.get("dark", False),
                         "version": __version__,
@@ -183,10 +193,140 @@ class Transport:
         return {"ok": True, "value": asdict(value) if isinstance(value, Config) else value}
 
 
+_VOICE = "c552b328-3cb8-4a05-8830-c9c993197001"
+
+
+def _speech_transport(work: Path, inputs: dict, language: str, scenario: str) -> Transport:
+    active = Transport(
+        work,
+        {
+            "dark": inputs.get("dark", False),
+            "empty": True,
+            "language": language,
+            "scenario": scenario,
+        },
+    )
+    name = "日本語 · Подробный профиль разговорной речи для изучения длинных выражений"
+    active.config = Config.from_mapping(
+        {
+            "audio": {
+                "profiles": {name: {"model": _VOICE, "style_id": 7}},
+                "word_profile": name,
+                "sentence_profile": name,
+            }
+        }
+    )
+    return active
+
+
+def _signal(gain: float) -> dict:
+    samples = array(
+        "f", (gain * math.sin(i * 0.14) * math.sin(i * 0.001) ** 2 for i in range(16000))
+    )
+    blocks = [samples[i : i + 125] for i in range(0, len(samples), 125)]
+    return {
+        "rate": 16000,
+        "channels": 1,
+        "seconds": 1,
+        "pcm": b64encode(samples).decode(),
+        "envelope": [(min(b), max(b)) for b in blocks],
+        "lufs": -18 if gain > 0.5 else -24,
+        "peak_dbtp": 20 * math.log10(gain),
+    }
+
+
+def _audio_reply(scenario: str, action: str) -> dict:
+    if action == "status":
+        if not scenario or scenario == "speech":
+            return {"engine": {"state": "missing"}}
+        return {
+            "engine": {
+                "state": "ready",
+                "version": "1.0.0",
+                "device": "cpu",
+                "endpoint": "http://127.0.0.1:10101",
+            }
+        }
+    if action == "list":
+        voice = {
+            "name": "テスト音声 · Японский голос для чтения предложений и диалогов",
+            "uuid": _VOICE,
+            "version": "1.0",
+            "architecture": "Style-Bert-VITS2",
+            "loaded": True,
+            "speakers": [
+                {
+                    "uuid": _VOICE,
+                    "name": "テスト",
+                    "styles": [{"name": "通常", "type": "talk", "id": 7}],
+                    "languages": ["ja"],
+                }
+            ],
+        }
+        return {"models": [] if scenario == "speech-empty" else [voice]}
+    if action == "preview":
+        return {"source": _signal(0.4), "output": _signal(0.8)}
+    if action == "stats":
+        return {
+            "cache": {
+                "entries": 156,
+                "sources": 72,
+                "bytes": 350 * 1048576,
+                "source_bytes": 212 * 1048576,
+                "limit": 512 * 1048576,
+                "removed": 0,
+            }
+        }
+    raise ValueError(action)
+
+
+def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
+    section(surface, "speech")
+    page.locator("[data-configure]").wait_for()
+    page.locator(".speech [role=status]").wait_for(state="hidden")
+    state = scenario.removeprefix("speech-")
+    if state == "settings":
+        page.locator("[data-configure]").click()
+    elif state == "draft":
+        page.locator(".speech [role=switch]").click()
+        section(surface, "appearance")
+        page.locator(".footer-actions button").first.wait_for()
+    elif state in ("profile", "original", "dsp", "output"):
+        page.locator('[data-audio-tab="1"]').click()
+        page.locator("[data-listen]").click()
+        page.locator(".speech svg[role=img]").first.wait_for()
+        page.locator("[data-listen] .lucide-play").wait_for()
+        if state == "original":
+            page.locator(".speech button[aria-pressed]").nth(4).click()
+        if state == "output":
+            page.locator(".speech summary").last.click()
+            page.locator(".speech section").last.evaluate("e=>e.scrollIntoView({block:'end'})")
+        if state == "dsp":
+            page.locator(".speech polyline").evaluate("e=>e.scrollIntoView({block:'center'})")
+    elif state in ("cache", "clear"):
+        page.locator('[data-audio-tab="3"]').click()
+        page.locator("[data-clear]:enabled").wait_for()
+        if state == "clear":
+            page.locator("[data-clear]").click()
+    elif state in ("models", "empty", "add", "delete"):
+        page.locator('[data-audio-tab="2"]').click()
+        if state == "add":
+            page.locator("[data-add]").click()
+        if state in ("models", "delete"):
+            page.locator(".speech summary").click()
+        if state == "delete":
+            page.locator("[data-delete]").click()
+    if state in ("clear", "delete"):
+        page.get_by_role("alertdialog").wait_for()
+    return {"state": state}
+
+
 def scenario_transport(
     work: Path, scenario: str, inputs: dict[str, Any], language: str
 ) -> Transport | None:
     """Собственный транспорт сценария: загрузка и изолированные данные ему не нужны общие."""
+    if scenario in BROWSER_SCENARIOS and scenario.startswith("speech-"):
+        return _speech_transport(work / scenario, inputs, language, scenario)
     if scenario not in ISOLATED_SCENARIOS and scenario != "progress":
         return None
     root = work / scenario
@@ -402,7 +542,9 @@ def capture(
                 assert loaded == ASSETS.keys(), f"Не загружены ресурсы: {ASSETS.keys() - loaded}"
                 ready = perf_counter() - started
                 started = perf_counter()
-                if scenario == "progress":
+                if scenario in BROWSER_SCENARIOS and scenario.startswith("speech-"):
+                    requested = _speech_page(page, surface, scenario)
+                elif scenario == "progress":
                     _progress(page, surface)
                     requested = {"phase": "download", "completed": 4096, "total": 8192}
                 else:

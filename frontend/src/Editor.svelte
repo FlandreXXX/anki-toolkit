@@ -16,7 +16,7 @@
     contourStyle: ContourStyle;
     initial?: EntryView;
     previous: Entry | null;
-    returnTo?: 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
+    returnTo?: 'appearance' | 'speech' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
     onDone: (saved: boolean) => void;
     onDirty?: (dirty: boolean) => void;
     onSaving: (saving: boolean) => void;
@@ -24,7 +24,7 @@
 
   const backLabels: Record<string, string> = {
     words: t('words'), analysis: t('analysis'), dictionaries: t('dictionaries'),
-    appearance: t('appearance'), about: t('about'), tools: t('tools'),
+    appearance: t('appearance'), speech: t('speech'), about: t('about'), tools: t('tools'),
   };
 
   const starting = untrack(() => initial);

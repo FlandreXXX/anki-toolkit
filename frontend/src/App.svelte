@@ -7,13 +7,14 @@
     ExternalLink,
     FolderOpen,
     Loader2,
-    Palette,
+    Palette, AudioLines,
     RotateCcw,
     Search,
     Waves, Wrench,
   } from '@lucide/svelte';
   import AnalysisPanel, { type AnalysisForm } from './Analysis.svelte';
   import { AnalysisQuery } from './analysis-query.svelte';
+  import Speech from './Speech.svelte';
   import Appearance from './Appearance.svelte';
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
@@ -29,11 +30,12 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { cn, validHex } from '$lib/utils';
 
-  type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
+  type Page = 'appearance' | 'speech' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
   type SourceAction = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
 
   const pages = [
     { id: 'appearance', title: t('appearance'), icon: Palette },
+    { id: 'speech', title: t('speech'), icon: AudioLines },
     { id: 'dictionaries', title: t('dictionaries'), icon: BookOpen },
     { id: 'words', title: t('words'), icon: Waves },
     { id: 'analysis', title: t('analysis'), icon: Search },
@@ -191,6 +193,10 @@
 
   function reset() {
     if (!initial || !config) return;
+    if (current === 'speech') {
+      config.audio = $state.snapshot(initial.defaults.audio);
+      return;
+    }
     config = {
       ...$state.snapshot(initial.defaults),
       appearance: config.appearance,
@@ -460,6 +466,8 @@
           {:else if current === 'appearance'}
             <Appearance {contourStyle} bind:config {dictionaryRevision} analysis={previewAnalysis}
               bind:choice={previewChoice} bind:custom={previewQuery} />
+          {:else if current === 'speech'}
+            <Speech bind:audio={config.audio} defaults={initial.profile} saved={JSON.parse(saved).audio} />
           {:else if current === 'dictionaries'}
             <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)}
               checking={checking?.generation === sourceRequest ? checking.source : null}
@@ -580,7 +588,7 @@
     onAnswer={handleConfirmation} />
 {:else if confirmation === 'reset'}
   <Confirm title={t('resetTitle')} label={t('defaults')}
-    description={t('resetBody')}
+    description={current === 'speech' ? t('speechReset') : t('resetBody')}
     onAnswer={handleConfirmation} />
 {:else if importPrompt}
   {#key importPrompt}
@@ -708,6 +716,11 @@
     .content {
       padding: 14px 12px 18px;
     }
+  }
+
+  @media (max-height: 440px) {
+    nav { overflow-y: auto; padding-block: 4px; gap: 1px; }
+    nav button { min-height: 30px; padding-block: 4px; }
   }
 
   @media (max-height: 580px) {

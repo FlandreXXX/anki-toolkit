@@ -48,6 +48,7 @@
 | `display.padding` | number | конечное число, `0.0 ≤ x ≤ 32.0` | `10.0` |
 | `display.font_scale` | number | конечное число, `0.5 ≤ x ≤ 3.0` | `1.0` |
 | `appearance.theme` | str | `"inherit"`, `"light"` или `"dark"` | `"inherit"` |
+| `audio.enabled` | bool | динамическая озвучка карточек Anki. Предпросмотр профиля и управление движком доступны и при отключении | `true` |
 | `audio.endpoint` | str или null | явный HTTPS-адрес сервера без пути и пароля (HTTP только для loopback), null для управляемого процесса | `null` |
 | `audio.executable` | str или null | абсолютный путь к движку или автоматический поиск | `null` |
 | `audio.port` | int | порт loopback от 1 до 65535 | `10101` |
@@ -104,7 +105,7 @@
     "font_scale": 1.0
   },
   "appearance": {"theme": "inherit"},
-  "audio": {"endpoint": null, "executable": null, "port": 10101, "device": "cpu", "threads": 0, "timeout": 180, "cache_mib": 512, "profiles": null, "word_profile": null, "sentence_profile": null},
+  "audio": {"enabled": true, "endpoint": null, "executable": null, "port": 10101, "device": "cpu", "threads": 0, "timeout": 180, "cache_mib": 512, "profiles": null, "word_profile": null, "sentence_profile": null},
   "frequency": {"rules": [], "overwrite": false}
 }
 ```

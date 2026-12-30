@@ -161,6 +161,16 @@ def positions(marked: str, answer: bool) -> list[Button]:
     return buttons
 
 
+def load_psutil(packages: Path) -> None:
+    vendor = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(packages), str(vendor)]
+    try:
+        import_module("psutil")
+    finally:
+        sys.path.remove(str(packages))
+        sys.path.remove(str(vendor))
+
+
 class Session:
     """Создание и закрытие очередей выполняются последовательно вне Qt."""
 
@@ -182,13 +192,7 @@ class Session:
             self.cancel_event = Event()
             if not self.stack.enter_context(lifetime.use(self.cancel_event)):
                 return
-            vendor = Path(__file__).resolve().parents[2]
-            sys.path[:0] = [str(self.packages), str(vendor)]
-            try:
-                import_module("psutil")
-            finally:
-                sys.path.remove(str(self.packages))
-                sys.path.remove(str(vendor))
+            load_psutil(self.packages)
         from anki_toolkit.audio.generation import GenerationQueue, Request
 
         queue = next((q for q in self.queues if q.config == config), None)
@@ -392,6 +396,7 @@ class CardAudio:
         self.idle = timer()
         self.idle.setSingleShot(True)
         self.idle.timeout.connect(self.release)
+        self.enabled: Callable[[], bool] = lambda: True
         self.shows: dict[Any, Show] = {}
         self.layouts: set[Any] = set()
         self.reviewer: Any = None
@@ -591,7 +596,8 @@ class CardAudio:
             self.history[host] = old
         self.clear(host)
         marked = getattr(card, "_atk_fields", {}).get(answer, ("", ""))[1]
-        show = Show(card, answer, web, positions(marked, answer), host=host)
+        buttons = positions(marked, answer) if self.enabled() else []
+        show = Show(card, answer, web, buttons, host=host)
         for button in show.buttons:
             button.show = show
         if old and old.card is card and old.answer == answer:
@@ -713,7 +719,7 @@ class CardAudio:
         show = self.shows.get(host)
         if not show or not show.buttons:
             return _MARK.sub(lambda m: unescape(m[2]), marked)
-        if not self._show_current(show):
+        if not config.audio.enabled or not self._show_current(show):
             self._invalidate(show)
             return _MARK.sub(lambda m: unescape(m[2]), marked)
         show.config = replace(config, dictionaries=replace(config.dictionaries, data_dir=str(path)))
@@ -891,7 +897,7 @@ class CardAudio:
         if not message.startswith(_PREFIX):
             return handled
         show = next((s for h, s in self.shows.items() if h is host), None)
-        if not show or lifetime.stopped.is_set():
+        if not show or lifetime.stopped.is_set() or not self.enabled():
             return True, None
         if not self._show_current(show):
             self._invalidate(show)
@@ -939,6 +945,9 @@ class CardAudio:
         return bool(show.buttons) or visible
 
     def replay(self, original: Callable, card: Any, question: bool) -> None:
+        if not self.enabled():
+            original(card, question)
+            return
         for host, show in self.shows.copy().items():
             if show.card is not card or show.answer == question:
                 continue
