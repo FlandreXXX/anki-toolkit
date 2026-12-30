@@ -1116,10 +1116,7 @@ def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
         worker.join(2)
     assert done.wait(2)
     assert calls == [(audio, "stop", {"token"}, None)]
-    deadline = time.monotonic() + 2
-    while generation_module._PENDING_STOPS and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not generation_module._PENDING_STOPS
+    assert generation_module.shutdown_stops(2)
 
 
 def test_deferred_stop_retries_and_logs_failure(monkeypatch, caplog):
@@ -1148,10 +1145,25 @@ def test_deferred_stop_retries_and_logs_failure(monkeypatch, caplog):
     assert done.wait(3)
     assert calls == [("stop", {"token"}), ("stop", {"token"})]
     assert "Не удалось остановить движок" in caplog.text
-    deadline = time.monotonic() + 2
-    while generation_module._PENDING_STOPS and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not generation_module._PENDING_STOPS
+    assert generation_module.shutdown_stops(2)
+
+
+def test_shutdown_stops_reports_pending(monkeypatch):
+    audio = default_config().audio
+    execute = Mock(return_value={"state": "stopped"})
+    monkeypatch.setattr(service, "execute", execute)
+    assert generation_module._try_acquire_synthesis()
+    cancel = Event()
+    cancel.set()
+    try:
+        assert generation_module.stop_engines(audio, {"token"}, cancel=cancel) == {
+            "state": "unowned"
+        }
+        assert not generation_module.shutdown_stops(0.05)
+    finally:
+        generation_module._release_synthesis()
+    assert generation_module.shutdown_stops(2)
+    execute.assert_called_once_with(audio, "stop", engines={"token"}, timeout=None)
 
 
 @tools

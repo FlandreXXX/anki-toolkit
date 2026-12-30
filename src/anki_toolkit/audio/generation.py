@@ -25,6 +25,7 @@ _SYNTHESIS_CONDITION = threading.Condition()
 _SYNTHESIS_ACTIVE = False
 _STOP_CONDITION = threading.Condition()
 _STOP_WORKER: threading.Thread | None = None
+_STOP_SHUTDOWN = False
 _PENDING_STOPS: list[tuple[AudioConfig, set[str]]] = []
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
@@ -52,22 +53,28 @@ def _release_synthesis() -> None:
 
 
 def _schedule_stop(audio: AudioConfig, engines: set[str]) -> None:
-    global _STOP_WORKER
+    global _STOP_SHUTDOWN, _STOP_WORKER
     with _STOP_CONDITION:
         _PENDING_STOPS.append((audio, engines))
         if _STOP_WORKER is None:
+            _STOP_SHUTDOWN = False
             _STOP_WORKER = threading.Thread(
                 target=_run_stop_worker, daemon=True, name="anki-toolkit-engine-stop"
             )
             _STOP_WORKER.start()
-        _STOP_CONDITION.notify()
+        _STOP_CONDITION.notify_all()
 
 
 def _run_stop_worker() -> None:
+    global _STOP_WORKER
     while True:
         with _STOP_CONDITION:
-            while not _PENDING_STOPS:
+            while not _PENDING_STOPS and not _STOP_SHUTDOWN:
                 _STOP_CONDITION.wait()
+            if not _PENDING_STOPS:
+                _STOP_WORKER = None
+                _STOP_CONDITION.notify_all()
+                return
             audio, engines = _PENDING_STOPS[0]
         try:
             stop_engines(audio, engines)
@@ -77,6 +84,25 @@ def _run_stop_worker() -> None:
         else:
             with _STOP_CONDITION:
                 _PENDING_STOPS.pop(0)
+                _STOP_CONDITION.notify_all()
+
+
+def shutdown_stops(timeout: float) -> bool:
+    """Дожидается остановки движков и завершает фоновый обработчик."""
+    global _STOP_SHUTDOWN
+    deadline = perf_counter() + max(0.0, timeout)
+    with _STOP_CONDITION:
+        while _PENDING_STOPS:
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                return False
+            _STOP_CONDITION.wait(remaining)
+        _STOP_SHUTDOWN = True
+        _STOP_CONDITION.notify_all()
+        worker = _STOP_WORKER
+    if worker is not None:
+        worker.join(max(0.0, deadline - perf_counter()))
+    return worker is None or not worker.is_alive()
 
 
 def stop_engines(
