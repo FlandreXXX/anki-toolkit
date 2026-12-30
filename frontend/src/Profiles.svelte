@@ -74,7 +74,8 @@
   </div>
 </div>
 {#if action === 'delete' || action === 'spRestore'}
-  <Confirm title={target} description={action === 'delete'?t('spRemove'):t('spRestore')+'?'} label={t(action)}
+  <Confirm title={action === 'spRestore' ? t('spRestoreTitle') : target}
+    description={action === 'spRestore' ? target : t('spRemove')} label={t(action)}
     onAnswer={yes=>{if(yes) apply();else action=undefined}}/>
 {:else if action}
   <form class="row" onsubmit={e=>{e.preventDefault();apply()}}>

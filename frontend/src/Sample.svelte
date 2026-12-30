@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { Play, Square, RefreshCw, Volume2 } from '@lucide/svelte';
+  import { Play, Square, RefreshCw, TriangleAlert, Volume2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import NumberControl from '$lib/components/NumberControl.svelte';
   import { t, locale } from '$lib/i18n';
@@ -18,6 +18,7 @@
     profile.speed, profile.tempo, profile.pitch, profile.expression, profile.volume,
     profile.before, profile.after, profile.source_rate, profile.source_channels]));
   let original = $state('');
+  let stale = $derived(!!track && prepared !== key);
   let unavailable = $derived(profile.style_id === null || !texts[mode].trim());
   const seconds = new Intl.NumberFormat(locale,{minimumFractionDigits:2,maximumFractionDigits:2});
   const level = new Intl.NumberFormat(locale,{minimumFractionDigits:1,maximumFractionDigits:1});
@@ -118,7 +119,7 @@
       tick();
     } catch (reason) {
       if (serial === id) {
-        error = busy ? message(reason) : t('spPlayError');
+        error = busy ? t('spPreviewError') + ' ' + message(reason) : t('spPlayError');
         stop();
       }
     }
@@ -126,34 +127,47 @@
 </script>
 
 <div class="border-border grid min-w-0 gap-2 border-t pt-3">
-  <div class="row justify-between">
+  <div class="sample-heading">
     <strong>{t('preview')}</strong>
     <select aria-label={t('spExample')} bind:value={mode}>
       <option value="word">{t('spOne')}</option><option value="sentence">{t('spPhrase')}</option>
     </select>
+    <label class="grid min-w-0 gap-1">{t('spText')}
+      <input lang="ja" bind:value={texts[mode]}/>
+    </label>
   </div>
-  <label class="grid min-w-0 gap-1">{t('spText')}
-    <input lang="ja" bind:value={texts[mode]}/>
-  </label>
-  <div class="bg-background relative grid h-24 place-items-center overflow-hidden rounded-lg" data-wave>
+  <div class="grid gap-1">
+    <div class="bg-background relative grid h-20 place-items-center overflow-hidden rounded-lg" data-wave>
+      {#if track}
+        <svg viewBox={'0 -1 '+track.envelope.length+' 2'} preserveAspectRatio="none" role="img" aria-label={t('preview')} class="text-primary h-full w-full">
+          {#each track.envelope as pair,i (i)}
+            <line x1={i+.5} x2={i+.5} y1={-pair[1]} y2={-pair[0]} stroke="currentColor" stroke-width=".85"/>
+          {/each}
+        </svg>
+        <span class="bg-foreground absolute inset-y-0 w-px" style:left={100*position/track.seconds+'%'}></span>
+      {:else}<span class="text-meta">{busy ? t('spGenerating') : profile.style_id === null ? t('spSelect') : t('spNoSample')}</span>{/if}
+    </div>
     {#if track}
-      <svg viewBox={'0 -1 '+track.envelope.length+' 2'} preserveAspectRatio="none" role="img" aria-label={t('preview')} class="text-primary h-full w-full">
-        {#each track.envelope as pair,i (i)}
-          <line x1={i+.5} x2={i+.5} y1={-pair[1]} y2={-pair[0]} stroke="currentColor" stroke-width=".85"/>
-        {/each}
-      </svg>
-      <span class="bg-foreground absolute inset-y-0 w-px" style:left={100*position/track.seconds+'%'}></span>
-    {:else}<span class="text-meta">{busy ? t('spGenerating') : profile.style_id === null ? t('spSelect') : t('spNoSample')}</span>{/if}
+      <div class="flex justify-between text-meta tabular-nums">
+        {#each [0,.25,.5,.75,1] as fraction (fraction)}<span>{seconds.format(track.seconds*fraction)} {t('spSeconds')}</span>{/each}
+      </div>
+    {/if}
   </div>
   {#if track}
-    <div class="flex justify-between text-meta tabular-nums">
-      {#each [0,.25,.5,.75,1] as fraction (fraction)}<span>{seconds.format(track.seconds*fraction)} {t('spSeconds')}</span>{/each}
+    <div class="row justify-between">
+      <span class={['flex flex-auto basis-40 items-start gap-1.5', stale ? 'text-warning' : 'text-meta']} role="status">
+        {#if stale}
+          <TriangleAlert class="mt-0.5 shrink-0" size={14} aria-hidden="true"/>
+          <span><strong>{t('spOld')}</strong> · {t(original === synthesis ? 'spReprocess' : 'spResynth')}
+            {#if busy || playing}<span class="text-meta block">{t(busy ? 'spGenerating' : 'spPlaying')}</span>{/if}
+          </span>
+        {:else}
+          {t(busy ? 'spGenerating' : playing ? 'spPlaying' : 'spCurrent')}
+        {/if}
+      </span>
+      <Button size="sm" variant="outline" disabled={!!busy || unavailable} onclick={()=>listen(true)}><RefreshCw size={14}/>{t('spAgain')}</Button>
     </div>
   {/if}
-  <div class="control">
-    <span class="inline-flex items-center gap-1.5"><Volume2 size={14} aria-hidden="true"/>{t('spPreviewVolume')}</span>
-    <NumberControl id="preview-volume" label={t('spPreviewVolume')} range={[0,1]} step={.01} unit="%" percent bind:value={volume}/>
-  </div>
   <div class="row justify-between">
     <div class="row">
       <Button size="sm" data-listen disabled={!busy && !playing && unavailable} onclick={() => playing || busy ? stop() : listen()}>
@@ -168,22 +182,30 @@
       <Button size="sm" variant="ghost" disabled={!track || !!busy} data-track="output" aria-pressed={side==='output'} onclick={()=>side='output'}>{t('spProcessed')}</Button>
     </div>
   </div>
+  {#if error && failed === key}
+    <p role="alert" class="notice error wrap-anywhere" {@attach element => element.scrollIntoView({block:'nearest'})}>{error}</p>
+  {/if}
+  <div class="control">
+    <span class="inline-flex items-center gap-1.5"><Volume2 size={14} aria-hidden="true"/>{t('spPreviewVolume')}</span>
+    <NumberControl id="preview-volume" label={t('spPreviewVolume')} range={[0,1]} step={.01} unit="%" percent bind:value={volume}/>
+  </div>
   {#if track}
-    <div class="row justify-between">
-      <span class="text-meta flex-auto basis-40" role="status">{busy ? t('spGenerating') : playing ? t('spPlaying') : prepared === key ? t('spCurrent') :
-        t('spOld')+' · '+t(original === synthesis ? 'spReprocess' : 'spResynth')}</span>
-      <Button size="sm" variant="outline" disabled={!!busy || unavailable} onclick={()=>listen(true)}><RefreshCw size={14}/>{t('spAgain')}</Button>
-    </div>
     <dl class="border-border flex flex-wrap gap-2 border-t pt-2 tabular-nums">
       {#each [[t('spLoudness'),level.format(track.lufs)+' LUFS'],[t('spTruePeak'),level.format(track.peak_dbtp)+' dBTP'],[t('spDuration'),seconds.format(track.seconds)+' '+t('spSeconds')]] as [label,value] (label)}
         <div class="flex-1 basis-24"><dt class="text-meta">{label}</dt><dd class="text-primary font-medium">{value}</dd></div>
       {/each}
     </dl>
   {/if}
-  {#if error && failed === key}<p role="alert" class="notice error">{error}</p>{/if}
 </div>
 
 <style>
+  .sample-heading {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:end;gap:8px}
+  .sample-heading strong {padding-bottom:8px}
+  .sample-heading label {grid-column:1/-1}
+  @media(min-width:720px){
+    .sample-heading {grid-template-columns:max-content minmax(8.5rem,max-content) minmax(0,1fr)}
+    .sample-heading label {grid-column:auto}
+  }
   .control {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:12px}
   @media(max-width:580px){.control{grid-template-columns:1fr;gap:4px}}
 </style>

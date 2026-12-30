@@ -24,6 +24,7 @@ from playwright.sync_api import BrowserContext, Page, Route, sync_playwright
 from anki_toolkit import __version__, default_config
 from anki_toolkit.anki.localization import locale_for, localize
 from anki_toolkit.anki.ui_model import UiModel, segmentation
+from anki_toolkit.audio.transport import UNREACHABLE, AudioError
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryError
@@ -193,6 +194,13 @@ class Transport:
                     }
                 case _:
                     value = self.model.run(action, args, Operation())
+        except AudioError as error:
+            return {"ok": False, "error": {"kind": "audio." + error.kind, "message": str(error)}}
+        except PermissionError:
+            return {
+                "ok": False,
+                "error": {"kind": "unexpected", "message": "Не удалось выполнить операцию."},
+            }
         except DictionaryError as error:
             return {"ok": False, "error": error.to_json()}
         except ValueError as error:
@@ -201,6 +209,14 @@ class Transport:
 
 
 _VOICE = "c552b328-3cb8-4a05-8830-c9c993197001"
+_VOICE_ENDPOINT = "https://voice.example.org"
+_VOICE_ENDPOINT_LONG = _VOICE_ENDPOINT + "/api/speech/japanese/reading/long-lived-endpoint/v1"
+_FAILURES = {
+    "speech-error": "audio.unavailable",
+    "speech-failed": "audio.voice",
+    "speech-rejected": "audio.checksum",
+    "speech-denied": "unexpected",
+}
 
 
 def _speech_transport(work: Path, inputs: dict, language: str, scenario: str) -> Transport:
@@ -214,12 +230,18 @@ def _speech_transport(work: Path, inputs: dict, language: str, scenario: str) ->
         },
     )
     name = "日本語 · Подробный профиль разговорной речи для изучения длинных выражений"
+    style = {"model": _VOICE, "style_id": 7}
+    profiles = {name: style}
+    if scenario in ("speech-delete-many", "speech-delete-end"):
+        profiles.update({f"{name} · {i}": style for i in range(1, 6)})
     active.config = Config.from_mapping(
         {
             "audio": {
-                "endpoint": "https://voice.example.org" if scenario == "speech-external" else None,
+                "endpoint": _VOICE_ENDPOINT
+                if scenario in ("speech-external", "speech-external-long")
+                else None,
                 "cache_mib": 100 if scenario in ("speech-pinned", "speech-pruned") else 512,
-                "profiles": {name: {"model": _VOICE, "style_id": 7}},
+                "profiles": profiles,
                 "word_profile": name,
                 "sentence_profile": name,
             }
@@ -252,13 +274,14 @@ def _signal(gain: float) -> dict:
 
 
 def _audio_reply(scenario: str, action: str) -> dict:
-    if (scenario, action) in {
-        ("speech-error", "status"),
-        ("speech-failed", "preview"),
-        ("speech-rejected", "add"),
-        ("speech-denied", "clear"),
-    }:
-        raise ValueError("Операция недоступна на тестовом стенде.")
+    if (scenario, action) == ("speech-error", "status"):
+        raise AudioError("unavailable", UNREACHABLE)
+    if (scenario, action) == ("speech-failed", "preview"):
+        raise AudioError("voice", "Выбранный стиль не найден в движке")
+    if (scenario, action) == ("speech-rejected", "add"):
+        raise AudioError("checksum", "Не совпадает SHA-256")
+    if (scenario, action) == ("speech-denied", "clear"):
+        raise PermissionError
     if action == "hub":
         return {
             "hub": {
@@ -275,8 +298,8 @@ def _audio_reply(scenario: str, action: str) -> dict:
     if action == "status":
         if scenario in ("speech-stopped", "speech-starting", "speech-unresponsive"):
             return {"engine": {"state": scenario.removeprefix("speech-")}}
-        if scenario == "speech-external":
-            return {"engine": {"state": "external", "endpoint": "https://voice.example.org"}}
+        if scenario in ("speech-external", "speech-external-long"):
+            return {"engine": {"state": "external", "endpoint": _VOICE_ENDPOINT}}
         if not scenario or scenario == "speech":
             return {"engine": {"state": "missing"}}
         return {
@@ -376,8 +399,12 @@ def _profile_page(page: Page, state: str) -> None:
         page.locator('[data-track="source"]').click()
     elif state == "metrics":
         page.locator(".speech dl").evaluate("e=>e.scrollIntoView({block:'end'})")
-    elif state == "stale":
+    elif state in ("stale", "refreshed"):
         page.locator('.speech input[lang="ja"]').fill("おはよう")
+        if state == "refreshed":
+            page.get_by_role("button", name=ui(ChromiumSurface(page), "spAgain")).click()
+            page.locator("[data-listen] .lucide-square").wait_for()
+            page.locator("[data-listen] .lucide-play").wait_for()
     elif state == "processing":
         page.locator(".band input").nth(1).fill("3")
         listen.scroll_into_view_if_needed()
@@ -419,12 +446,16 @@ def _confirm(page: Page) -> None:
 
 def _model_page(page: Page, state: str) -> None:
     page.locator('[data-audio-tab="2"]').click()
-    if state in ("models", "delete", "unused", "catalog"):
+    if state in ("models", "delete", "delete-many", "delete-end", "unused", "catalog"):
         card = page.locator("[data-model]").nth(int(state in ("unused", "catalog")))
         card.locator("summary").click()
-        if state in ("delete", "unused"):
+        if state in ("delete", "delete-many", "delete-end", "unused"):
             card.locator("[data-delete]").click()
-            page.get_by_role("alertdialog").wait_for()
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for()
+            if state == "delete-end":
+                body = dialog.locator("[data-confirm-body]")
+                body.evaluate("node => { node.scrollTop = node.scrollHeight; }")
         return
     if state == "empty":
         return
@@ -484,12 +515,17 @@ def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
     section(surface, "speech")
     page.locator("[data-configure]").wait_for()
     page.locator(".speech [role=status]").wait_for(state="hidden")
-    if state in ("settings", "external", "path"):
+    if state in ("settings", "external", "external-long", "path"):
         page.locator("[data-configure]").click()
         if state == "path":
             page.locator("#engine-path").fill(
                 "C:/Program Files/AivisSpeech/AivisSpeech-Engine/run.exe"
             )
+        if state == "external-long":
+            address = page.locator(".fields.external input").first
+            address.fill(_VOICE_ENDPOINT_LONG)
+            address.locator("..").evaluate("node => node.scrollIntoView({block:'center'})")
+            address.press("End")
     elif state == "diagnostics":
         page.locator(".speech summary").click()
     elif state == "focus":
@@ -507,6 +543,8 @@ def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
         "empty",
         "add",
         "delete",
+        "delete-many",
+        "delete-end",
         "unused",
         "catalog",
         "file",
@@ -518,9 +556,12 @@ def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
         "replace",
     ):
         _model_page(page, state)
-    elif state not in ("ready", "stopped", "starting", "error"):
+    elif state not in ("ready", "stopped", "starting", "unresponsive", "error"):
         _profile_page(page, state)
-    return {"state": state}
+    requested = {"state": state}
+    if scenario in _FAILURES:
+        requested["response"] = _FAILURES[scenario]
+    return requested
 
 
 def scenario_transport(

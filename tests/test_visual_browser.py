@@ -504,7 +504,8 @@ def test_speech_add_failure_allows_rechecking_metadata(
     form.get_by_role("button", name="Установить").click()
     dialog = page.get_by_role("alertdialog")
     dialog.get_by_role("button", name="Установить").click()
-    expect(page.get_by_role("alert")).to_be_visible()
+    expect(page.get_by_role("alert")).to_contain_text("Не удалось установить голосовую модель")
+    expect(page.get_by_role("alert")).to_contain_text("SHA-256")
     expect(dialog).to_have_count(0)
     expect(form.get_by_role("button", name="Проверить")).to_be_visible()
     expect(form.locator("input")).to_have_value("voice")
@@ -642,6 +643,41 @@ def test_speech_preview_volume(visual_page: tuple[Page, Transport]) -> None:
     page.locator('[data-section="speech"]').click()
     page.locator('[data-audio-tab="1"]').click()
     expect(volume).to_have_value("100")
+
+
+def test_speech_preview_stale_warning_and_first_screen_metrics(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="1"]').click()
+    page.locator('[data-profile="spNew"]').click()
+    page.locator(".speech form input").fill("例")
+    page.locator(".speech form button[type=submit]").click()
+    page.locator(".speech .fields select").first.select_option(index=1)
+    listen = page.locator("[data-listen]")
+    listen.click()
+    status = page.locator(".speech [role=status]")
+    expect(status).to_have_text("Пример актуален")
+    metrics = page.locator(".speech dl").first
+    expect(metrics).to_be_in_viewport(ratio=1)
+    assert page.locator("main").evaluate("main => main.scrollTop") == 0
+    text = page.get_by_label("Текст для проверки")
+    text.fill("おはよう")
+    expect(status).to_contain_text("Нужен новый синтез")
+    expect(listen).to_be_enabled()
+    page.locator('[data-track="source"]').click()
+    expect(status).to_contain_text("Пример устарел")
+    page.get_by_role("button", name="Обновить пример").click()
+    expect(status).to_have_text("Пример актуален")
+    page.locator(".band input").nth(1).fill("3")
+    expect(status).to_contain_text("Нужна повторная обработка")
+    page.set_viewport_size({"width": 430, "height": 390})
+    status.scroll_into_view_if_needed()
+    expect(status).to_be_in_viewport(ratio=1)
+    assert_window_width(ChromiumSurface(page))
 
 
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:
@@ -1461,14 +1497,23 @@ def test_long_stored_entry_can_be_edited_and_removed_in_a_compact_window(
     page.locator('button[aria-label^="Действия: 来客"]').click()
     page.get_by_role("menuitem", name="Удалить запись…").click()
     dialog = page.get_by_role("alertdialog")
-    text = dialog.locator('[data-slot="alert-dialog-header"]')
+    text = dialog.locator("[data-confirm-body]")
     page.wait_for_function(
         """() => {
-            const el = document.querySelector('[data-slot=alert-dialog-header]');
+            const el = document.querySelector('[data-confirm-body]');
             return el && el.scrollHeight > el.clientHeight;
         }"""
     )
     expect(text).to_contain_text(entry.reading)
+    expect(dialog.get_by_text("Прокрутите текст, чтобы прочитать его целиком.")).to_be_visible()
+    text.focus()
+    expect(text).to_be_focused()
+    text.press("End")
+    page.wait_for_function("""() => {
+        const el = document.querySelector('[data-confirm-body]');
+        return el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+    }""")
+    expect(dialog.get_by_role("heading")).to_be_in_viewport(ratio=1)
     for label in ("Отмена", "Удалить"):
         expect(dialog.get_by_role("button", name=label, exact=True)).to_be_in_viewport()
     assert_window_width(ChromiumSurface(page))

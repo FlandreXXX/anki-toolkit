@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { AudioLines, Cpu, Trash2, Database, RefreshCw, SlidersHorizontal } from '@lucide/svelte';
+  import { AudioLines, Cpu, Trash2, Database, RefreshCw, SlidersHorizontal, Loader2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Switch } from '$lib/components/ui/switch';
   import { t, locale, unit } from '$lib/i18n';
@@ -13,6 +13,10 @@
   let { audio = $bindable(), saved, defaults }: {audio: Audio; saved: Audio; defaults: Profile} = $props();
   const tabs = ['spSettings','spProfiles','spModels','spCache'] as const;
   const states = { missing:'spMissing', stopped:'spStopped', ready:'spReady', starting:'spStarting', external:'spConnected', unresponsive:'spUnresponsive' } as const;
+  const operationErrors: Partial<Record<AudioAction, Parameters<typeof t>[0]>> = {
+    status:'spConnectError', start:'spStartError', restart:'spStartError',
+    add:'spInstallError', clear:'spClearError', prune:'spClearError',
+  };
   const assignments = ['word_profile','sentence_profile'] as const;
   let tab = $state(0);
   let engine = $state<AudioResult['engine']>();
@@ -133,7 +137,10 @@
     } catch (reason) {
       if (action === 'add') hub = undefined;
       support = reason instanceof BridgeError && reason.diagnostic.kind === 'audio.psutil';
-      error = support && action !== 'support' ? t('spSupport') : message(reason);
+      const context = busy && operationErrors[busy];
+      if (support && action !== 'support') error = t('spSupport');
+      else if (context && reason instanceof BridgeError && reason.diagnostic.kind === 'unexpected') error = t(context);
+      else error = context ? t(context) + ' ' + message(reason) : message(reason);
     } finally {
       busy = undefined;
       job = 0;
@@ -199,7 +206,11 @@
     <section>
       <div class="row"><Cpu size={17}/><h2>AivisSpeech Engine</h2>
         <span class="ml-auto inline-flex items-center gap-1.5" data-engine>
-          <span class={['size-2 rounded-full', transitioning ? 'bg-primary' : ready ? 'bg-success' : !engine && !busy || engine?.state === 'unresponsive' ? 'bg-destructive' : 'bg-muted-foreground']}></span>
+          {#if transitioning}
+            <Loader2 size={13} class="text-primary motion-safe:animate-spin" aria-hidden="true"/>
+          {:else}
+            <span class={['size-2 rounded-full', ready ? 'bg-success' : !engine && !busy || engine?.state === 'unresponsive' ? 'bg-destructive' : 'bg-muted-foreground']}></span>
+          {/if}
           {statusText}
         </span>
         <Button size="icon-sm" variant="ghost" title={t('spRefresh')} aria-label={t('spRefresh')} disabled={!!busy} onclick={refresh}><RefreshCw size={15}/></Button>
@@ -229,13 +240,12 @@
         <Button size="sm" variant="outline" aria-expanded={configure} data-configure onclick={() => configure = !configure}><SlidersHorizontal size={14}/>{t('spConfigure')}</Button>
       </div>
       {#if configure}
-        <div class={['fields border-border border-t pt-3', {connection:audio.endpoint === null}]}>
+        <div class={['fields border-border border-t pt-3', {connection:audio.endpoint === null, external:audio.endpoint !== null}]}>
           <label>{t('spMode')}<select value={audio.endpoint !== null ? 'api':'local'} onchange={e => audio.endpoint = e.currentTarget.value === 'api' ? saved.endpoint ?? '' : null}>
             <option value="local">{t('spLocal')}</option><option value="api">{t('spExternal')}</option>
           </select></label>
           {#if audio.endpoint !== null}
-            <label>{t('spAddress')}<input bind:value={audio.endpoint} placeholder="https://…"/></label>
-            {#if !saved.endpoint}<p class="text-meta col-span-full">{t('spPrivacy')}</p>{/if}
+            <label>{t('spAddress')}<input bind:value={audio.endpoint} title={audio.endpoint} placeholder="https://…"/></label>
           {:else}
             <label>{t('spDevice')}<select bind:value={audio.device}><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>
             <div class="grid col-span-full gap-1.5">
@@ -254,6 +264,7 @@
             {/if}
             <label>{t('spTimeout')}<input type="number" min="1" max="3600" bind:value={audio.timeout}/></label>
           </div>
+          {#if audio.endpoint !== null && !saved.endpoint}<p class="text-meta col-span-full">{t('spPrivacy')}</p>{/if}
         </div>
       {/if}
     </section>
@@ -419,6 +430,9 @@
   .speech :global(.row) { display:flex; flex-wrap:wrap; gap:8px; align-items:center; min-width:0 }
   .speech :global(.fields) { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)) }
   .speech :global(.fields.connection) {grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+  .fields.external {grid-template-columns:minmax(0,12rem) minmax(0,1fr) minmax(0,8rem)}
+  .fields.external > .fields {display:contents}
+  @media(max-width:650px){.fields.external{grid-template-columns:minmax(0,1fr)}}
   .speech :global(.row > input.flex-1), .speech :global(.row > select.flex-1) {flex-basis:160px}
   .speech :global(input::placeholder) { color:var(--muted-foreground) }
   .speech :global(.fields label) { display:grid; gap:5px; min-width:0 }

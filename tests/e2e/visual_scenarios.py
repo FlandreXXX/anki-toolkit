@@ -117,6 +117,8 @@ REPORT_SCENARIOS = {"report-viewer": "Обозреватель отчёта"}
 BROWSER_SCENARIOS = {
     "speech-stopped": "Остановленный движок",
     "speech-starting": "Запуск движка",
+    "speech-unresponsive": "Движок не отвечает",
+    "speech-external-long": "Редактирование длинного адреса",
     "speech-external": "Внешнее подключение",
     "speech-error": "Ошибка подключения",
     "speech-diagnostics": "Диагностика и перезапуск",
@@ -126,6 +128,7 @@ BROWSER_SCENARIOS = {
     "speech-waiting": "Ожидание синтеза",
     "speech-failed": "Ошибка предпросмотра",
     "speech-stale": "Изменённый текст",
+    "speech-refreshed": "Обновлённый пример",
     "speech-processing": "Повторная обработка",
     "speech-rename": "Переименование профиля",
     "speech-signal": "Паузы и исходный сигнал",
@@ -158,6 +161,8 @@ BROWSER_SCENARIOS = {
     "speech-models": "Установленная модель",
     "speech-empty": "Нет моделей",
     "speech-add": "Добавление модели",
+    "speech-delete-many": "Подтверждение удаления с несколькими профилями",
+    "speech-delete-end": "Последние строки подтверждения удаления",
     "speech-delete": "Удаление модели",
     "speech-cache": "Постоянный кэш",
     "speech-clear": "Очистка кэша",
@@ -787,7 +792,7 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             shown(surface, '[role="alertdialog"]')
             surface.wait("""(() => {
                 const dialog = document.querySelector('[role=alertdialog]');
-                const text = dialog.querySelector('[data-slot=alert-dialog-header]');
+                const text = dialog.querySelector('[data-confirm-body]');
                 const buttons = [...dialog.querySelectorAll('button')];
                 return text.scrollHeight > text.clientHeight && buttons.every(button => {
                         const box = button.getBoundingClientRect();
