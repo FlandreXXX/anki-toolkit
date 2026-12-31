@@ -5,7 +5,7 @@
   import { Switch } from '$lib/components/ui/switch';
   import { t, locale, unit } from '$lib/i18n';
   import { BridgeError, call, message, start, type AudioAction, type AudioResult, type Config, type Profile, type Voice } from './bridge';
-  import { profileUsesModel } from './audio-models';
+  import { modelVoice, profileUsesModel } from './audio-models';
   import { AUDIO_RANGES, numberIn, validEndpoint } from './audio-validation';
   import Confirm from './Confirm.svelte';
   import Profiles from './Profiles.svelte';
@@ -23,6 +23,7 @@
     status:'spConnectError', start:'spStartError', restart:'spStartError',
     add:'spInstallError', clear:'spClearError', prune:'spClearError',
   };
+  const selfContainedErrors = new Set(['audio.model', 'audio.gpu_unavailable']);
   const cancellable: AudioAction[] = ['status','verify','support','list','hub','check','stats'];
   const assignments = ['word_profile','sentence_profile'] as const;
   let tab = $state<SpeechTab>('settings');
@@ -173,9 +174,10 @@
       if (action === 'add') hub = undefined;
       support = reason instanceof BridgeError && reason.diagnostic.kind === 'audio.psutil';
       const context = busy && operationErrors[busy];
+      const detailed = reason instanceof BridgeError && selfContainedErrors.has(reason.diagnostic.kind);
       if (support && action !== 'support') error = t('spSupport');
       else if (context && reason instanceof BridgeError && reason.diagnostic.kind === 'unexpected') error = t(context);
-      else error = context ? t(context) + ' ' + message(reason) : message(reason);
+      else error = context && !detailed ? t(context) + ' ' + message(reason) : message(reason);
     } finally {
       busy = undefined;
       job = 0;
@@ -370,6 +372,7 @@
     {:else if models?.length === 0}<p class="text-meta">{t('spEmpty')}</p>{/if}
     {#each models ?? [] as model (model.uuid)}
       {const linked = $derived(used(model.uuid))}
+      {const previewVoice = $derived(modelVoice(models, model))}
       <section data-model={model.uuid}>
         <div class="row">
           <AudioLines class="text-muted-foreground mt-1 self-start" size={17}/>
@@ -383,9 +386,9 @@
             onclick={() => sample = sample?.uuid === model.uuid ? undefined : model}>{t('spListen')}</Button>
         </div>
         {#if sample?.uuid === model.uuid}
-          {#each model.speakers.flatMap(s=>s.styles).filter(s=>s.type === 'talk').slice(0,1) as style (style.id)}
-            <Sample profile={{...defaults,model:model.uuid,style_id:style.id}}/>
-          {:else}<p>{t('spUnavailable')}</p>{/each}
+          {#if previewVoice}
+            <Sample profile={{...defaults,model:previewVoice.model.uuid,style_id:previewVoice.style.id}}/>
+          {:else}<p class="notice error" data-voice-warning>{t('spVoiceUnavailable')}</p>{/if}
         {/if}
         <details class="border-border border-t pt-2"><summary>{t('details')}</summary>
           <div class="grid gap-3 pt-2 wrap-anywhere">

@@ -19,6 +19,7 @@ from PIL import Image, ImageChops
 from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 
 from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+from anki_toolkit.audio.service import _status_value
 from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
@@ -557,6 +558,32 @@ def test_speech_unresponsive_engine_can_be_stopped(
     expect(page.get_by_role("button", name="Запустить", exact=True)).to_have_count(0)
 
 
+def test_speech_self_contained_error_does_not_repeat_operation_context(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-stopped"
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    detail = "Не удалось запустить движок на GPU. Выберите CPU или проверьте драйверы."
+    page.evaluate(
+        """(detail) => {
+        const send = window.ankiToolkitTransport;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'start') {
+                receive({ok: false, error: {kind: 'audio.gpu_unavailable', message: detail}});
+                return;
+            }
+            return send(request, receive);
+        };
+    }""",
+        detail,
+    )
+    page.locator('[data-section="speech"]').click()
+    page.get_by_role("button", name="Запустить", exact=True).click()
+    expect(page.get_by_role("alert")).to_have_text(detail)
+
+
 def test_speech_selection_and_response(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     transport.inputs["scenario"] = "speech-ready"
@@ -583,8 +610,14 @@ def test_speech_selection_and_response(visual_page: tuple[Page, Transport]) -> N
     rate.select_option("44100")
     expect(source_rate).to_have_value("44100")
     expect(rate).to_have_value("44100")
-    page.locator('[data-band-row="2"]').get_by_role("button").click()
-    expect(page.locator("[data-band-row]")).to_have_count(1)
+    bands = page.locator("[data-band-row]")
+    if bands.count() == 0:
+        page.get_by_role("switch", name="Эквалайзер").click()
+        if bands.count() == 0:
+            page.get_by_role("button", name="Добавить полосу").click()
+    while bands.count() > 1:
+        page.locator(f'[data-band-row="{bands.count()}"]').get_by_role("button").click()
+    expect(bands).to_have_count(1)
     band = page.locator('[data-band-row="1"]')
     band.locator('[data-band="hz"]').fill("650")
     band.locator('[data-band="db"]').fill("12")
@@ -783,6 +816,29 @@ def test_speech_style_only_profile_is_listed_in_delete_warning(
     expect(dialog).to_contain_text("Слова и словосочетания")
 
 
+def test_speech_catalog_preview_uses_first_unambiguous_style(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {}, scenario="speech-mixed")
+    page.locator('[data-audio-tab="models"]').click()
+    model = page.locator(f'[data-model="{_VOICE}"]')
+    model.get_by_role("button", name="Прослушать").click()
+    expect(model.locator("[data-listen]")).to_be_enabled()
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.previewProfiles = [];
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'preview')
+                window.previewProfiles.push(request.args.profile);
+            return send(request, receive);
+        };
+    }""")
+    model.locator("[data-listen]").click()
+    expect(page.locator("[data-wave] svg")).to_be_visible()
+    assert page.evaluate("window.previewProfiles[0]?.style_id") == 8
+
+
 def test_speech_ambiguous_style_disables_preview_but_keeps_dependency(
     visual_page: tuple[Page, Transport],
 ) -> None:
@@ -803,6 +859,9 @@ def test_speech_ambiguous_style_disables_preview_but_keeps_dependency(
     model = page.locator(f'[data-model="{_VOICE}"]')
     expect(model).to_contain_text("В профилях")
     expect(model).to_contain_text("old")
+    model.get_by_role("button", name="Прослушать").click()
+    expect(model.locator("[data-voice-warning]")).to_contain_text("неоднозначен")
+    expect(model.locator("[data-listen]")).to_have_count(0)
 
 
 def test_speech_profile_restore_keeps_selected_voice(
@@ -995,24 +1054,35 @@ def test_speech_support_clears_missing_flag(
 ) -> None:
     page, transport = visual_page
     transport.inputs["scenario"] = "speech-ready"
+    engines = {
+        "ready": _status_value(
+            {
+                "state": "ready",
+                "restart_required": False,
+                "devices": {"cpu": True, "cuda": False},
+                "version": "1.0.0",
+                "device": "cpu",
+                "endpoint": "http://127.0.0.1:10101",
+                "pid": 4242,
+                "executable": "C:/Program Files/AivisSpeech/run.exe",
+                "port": 10101,
+                "threads": 4,
+            }
+        ),
+        "stopped": _status_value(
+            {
+                "state": "stopped",
+                "version": "1.0.0",
+                "executable": "C:/Program Files/AivisSpeech/run.exe",
+                "installation": "managed",
+            }
+        ),
+        "missing": _status_value({"state": "missing"}),
+    }
     page.evaluate(
-        """(state) => {
+        """({state, engines}) => {
         const send = window.ankiToolkitTransport;
         window.audioCalls = [];
-        const engines = {
-            ready: {
-                state: 'ready', restart_required: false,
-                devices: {cpu: true, cuda: false}, version: '1.0.0',
-                device: 'cpu', endpoint: 'http://127.0.0.1:10101',
-                pid: 4242, executable: 'C:/Program Files/AivisSpeech/run.exe',
-                port: 10101, threads: 4,
-            },
-            stopped: {
-                state: 'stopped', version: '1.0.0',
-                executable: 'C:/Program Files/AivisSpeech/run.exe', port: 10101,
-            },
-            missing: {state: 'missing'},
-        };
         window.ankiToolkitTransport = (request, receive) => {
             if (request.action === 'audio') {
                 window.audioCalls.push(request.args.operation);
@@ -1034,7 +1104,7 @@ def test_speech_support_clears_missing_flag(
             return send(request, receive);
         };
     }""",
-        state,
+        {"state": state, "engines": engines},
     )
     page.locator('[data-section="speech"]').click()
     install = page.get_by_role("button", name="Установить psutil")

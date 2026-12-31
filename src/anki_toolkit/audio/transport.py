@@ -85,6 +85,23 @@ _ACTION_LABELS = {
     "synthesis": "синтез речи",
     "api": "запрос API",
 }
+AUDIO_REASONS = frozenset(
+    {
+        "audioHubChanged",
+        "audioHubMetadata",
+        "audioCatalogMissing",
+        "audioCatalogInvalid",
+        "audioHubUnavailable",
+        "audioHubHttp",
+        "audioDownloadUnavailable",
+        "audioDownloadHttp",
+        "audioManifestMismatch",
+        "audioManifestInvalid",
+        "audioPendingModel",
+        "audioStyleMissing",
+        "audioVoiceUnavailable",
+    }
+)
 
 
 class AudioError(Exception):
@@ -92,6 +109,16 @@ class AudioError(Exception):
         super().__init__(message)
         self.kind = kind
         self.reason = reason
+
+    @property
+    def reason(self) -> str | None:
+        return self._reason
+
+    @reason.setter
+    def reason(self, value: str | None) -> None:
+        if value is not None and value not in AUDIO_REASONS:
+            raise ValueError(f"Неизвестная причина аудиоошибки: {value}")
+        self._reason = value
 
 
 @dataclass(frozen=True)
@@ -697,6 +724,19 @@ def _http_reason(operation: str, public: bool, code: int) -> str | None:
     return None
 
 
+def _incompatible_reason(operation: str, public: bool) -> str | None:
+    return "audioCatalogInvalid" if public and operation == "hub" else None
+
+
+def _enrich_reason(error: AudioError, operation: str, public: bool) -> None:
+    if error.reason is not None:
+        return
+    if error.kind == "unavailable":
+        error.reason = _network_reason(operation, public)
+    elif error.kind == "incompatible":
+        error.reason = _incompatible_reason(operation, public)
+
+
 def _open(
     request: Request,
     timeout: float,
@@ -738,7 +778,8 @@ def _open(
                 _http_message(exc.code, operation, public, detail),
                 reason=_http_reason(operation, public, exc.code),
             ) from exc
-    except AudioError:
+    except AudioError as exc:
+        _enrich_reason(exc, operation, public)
         raise
     except _Deadline as exc:
         raise AudioError(
@@ -780,8 +821,7 @@ def request(
             try:
                 raw = _read_api(response, deadline, cancel)
             except AudioError as exc:
-                if exc.kind == "unavailable" and exc.reason is None:
-                    exc.reason = _network_reason(operation, public)
+                _enrich_reason(exc, operation, public)
                 raise
     finally:
         close = getattr(body, "close", None)
@@ -795,7 +835,9 @@ def request(
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError) as exc:
-        raise AudioError("incompatible", API_ERROR) from exc
+        error = AudioError("incompatible", API_ERROR)
+        _enrich_reason(error, operation, public)
+        raise error from exc
     if time.monotonic() >= deadline:
         raise AudioError("unavailable", UNREACHABLE, reason=_network_reason(operation, public))
     return data
@@ -899,8 +941,8 @@ def download(
     except BaseException as exc:
         if created:
             target.unlink(missing_ok=True)
-        if isinstance(exc, AudioError) and exc.kind == "unavailable" and exc.reason is None:
-            exc.reason = "audioDownloadUnavailable"
+        if isinstance(exc, AudioError):
+            _enrich_reason(exc, "download", True)
         raise
 
 

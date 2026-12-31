@@ -383,6 +383,17 @@ def _audio_reply(scenario: str, action: str) -> dict:
                 name="Другой говорящий",
             )
             voice = dict(voice, speakers=[voice["speakers"][0], other_speaker])
+        if scenario == "speech-mixed":
+            other_speaker = dict(
+                voice["speakers"][0],
+                uuid=_VOICE[:-1] + "3",
+                name="Другой говорящий",
+                styles=[
+                    {"name": "通常", "type": "talk", "id": 7},
+                    {"name": "Другой", "type": "talk", "id": 8},
+                ],
+            )
+            voice = dict(voice, speakers=[voice["speakers"][0], other_speaker])
         return {"models": [] if scenario == "speech-empty" else [voice]}
     if action == "preview":
         return {"source": _signal(0.4), "output": _signal(0.8)}

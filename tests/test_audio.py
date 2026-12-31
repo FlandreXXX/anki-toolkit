@@ -532,6 +532,11 @@ def test_download_read_failure_has_download_reason(monkeypatch, tmp_path):
     assert not (tmp_path / "broken").exists()
 
 
+def test_audio_error_rejects_unregistered_reason():
+    with pytest.raises(ValueError):
+        AudioError("model", "Сбой", reason="unknownReason")
+
+
 def _metadata(payload: bytes, **changes):
     metadata = {
         "aivm_model_uuid": UID,
@@ -3902,6 +3907,47 @@ def test_public_transport_errors_keep_source_reasons(lab, trusted_tls, tmp_path)
     port = free_port()
     with pytest.raises(AudioError) as error:
         transport.download(f"https://127.0.0.1:{port}/model", tmp_path / "offline", Mock())
+    assert error.value.kind == "unavailable"
+    assert error.value.reason == "audioDownloadUnavailable"
+
+
+def test_public_transport_enriches_lookup_and_invalid_json_reasons(
+    lab, trusted_tls, monkeypatch, tmp_path
+):
+    lab.routes = {
+        "/invalid": lambda h: LabHandler.send(
+            h, 200, b"not json", {"Content-Type": "application/json"}
+        )
+    }
+    base = f"http://127.0.0.1:{lab.port}"
+    with pytest.raises(AudioError) as error:
+        transport.request(base + "/invalid", public=True, operation="hub", timeout=1)
+    assert error.value.kind == "incompatible"
+    assert error.value.reason == "audioCatalogInvalid"
+    with pytest.raises(AudioError) as error:
+        transport.request(base + "/invalid", public=False, operation="list", timeout=1)
+    assert error.value.reason is None
+
+    def fail_lookup(host, port, state):
+        raise OSError("DNS lookup failed")
+
+    monkeypatch.setattr(transport, "_resolve_addresses", fail_lookup)
+    with pytest.raises(AudioError) as error:
+        transport.request(
+            "https://hub.aivis-project.com/aivm-models/" + UID,
+            public=True,
+            operation="hub",
+            timeout=1,
+        )
+    assert error.value.kind == "unavailable"
+    assert error.value.reason == "audioHubUnavailable"
+    with pytest.raises(AudioError) as error:
+        transport.request(
+            "https://127.0.0.1/aivm_models", public=False, operation="list", timeout=1
+        )
+    assert error.value.reason is None
+    with pytest.raises(AudioError) as error:
+        transport.download("https://example.org/model.aivmx", tmp_path / "lookup", Mock())
     assert error.value.kind == "unavailable"
     assert error.value.reason == "audioDownloadUnavailable"
 

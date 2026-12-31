@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  modelVoice,
   profileModel,
   profileUsesModel,
   profileVoice,
@@ -62,6 +63,29 @@ const duplicateSpeaker = {
     },
   ],
 };
+const mixedStyles = {
+  ...voice,
+  speakers: [
+    voice.speakers[0],
+    {
+      ...voice.speakers[0],
+      uuid: 's3',
+      name: 'Other',
+      styles: [
+        { id: 7, name: 'Normal', type: 'talk' },
+        { id: 8, name: 'Other', type: 'talk' },
+      ],
+    },
+  ],
+};
+const sharedStyle = {
+  ...voice,
+  speakers: [{
+    ...voice.speakers[0],
+    styles: [{ id: 8, name: 'Other', type: 'talk' }],
+  }],
+};
+const sharedOther = { ...sharedStyle, uuid: 'm2' };
 const styleOnly = { model: null, style_id: 7 };
 assert.equal(profileModel([voice], styleOnly)?.uuid, 'm1');
 assert.equal(profileVoice([voice], styleOnly)?.model.uuid, 'm1');
@@ -69,6 +93,10 @@ assert.equal(profileModel([voice, otherModel], styleOnly), undefined);
 assert.equal(profileVoice([voice, otherModel], styleOnly), undefined);
 assert.equal(profileModel([duplicateSpeaker], styleOnly)?.uuid, 'm1');
 assert.equal(profileVoice([duplicateSpeaker], styleOnly), undefined);
+assert.equal(modelVoice([voice], voice)?.style.id, 7);
+assert.equal(modelVoice([duplicateSpeaker], duplicateSpeaker), undefined);
+assert.equal(modelVoice([mixedStyles], mixedStyles)?.style.id, 8);
+assert.equal(modelVoice([sharedStyle, sharedOther], sharedStyle), undefined);
 assert.equal(profileUsesModel([voice], styleOnly, 'm1'), true);
 assert.equal(profileUsesModel([voice, otherModel], styleOnly, 'm1'), false);
 assert.equal(profileModel([voice], { model: 'm1', style_id: 7 })?.uuid, 'm1');
