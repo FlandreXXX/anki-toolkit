@@ -10,7 +10,7 @@ from typing import get_args, get_type_hints
 
 import pytest
 
-from anki_toolkit.core.config import DISPLAY_RANGES
+from anki_toolkit.core.config import AUDIO_RANGES, DISPLAY_RANGES
 from anki_toolkit.core.speech import (
     BAND_RANGES,
     BITRATES,
@@ -131,50 +131,43 @@ def test_frontend_display_ranges_match_config_validation() -> None:
 
 
 def test_frontend_audio_limits_match_profile_validation() -> None:
-    effects = (FRONTEND / "Effects.svelte").read_text(encoding="utf-8")
+    validation = (FRONTEND / "audio-validation.ts").read_text(encoding="utf-8")
+    for component in ("App.svelte", "Effects.svelte", "Speech.svelte"):
+        assert "from './audio-validation'" in (FRONTEND / component).read_text(encoding="utf-8")
 
-    synth = effects.split("const synth = [", 1)[1].split("] as const;", 1)[0]
-    assert {
-        key: (float(low), float(high))
-        for key, low, high in re.findall(
-            r"\['(\w+)','\w+',\s*([\d.-]+),\s*([\d.-]+),\s*[\d.-]+\]", synth
+    def numbers(value: str) -> float:
+        if "/" in value:
+            numerator, denominator = value.split("/", 1)
+            return float(numerator) / float(denominator)
+        return float(value)
+
+    def ranges(name: str) -> dict[str, tuple[float, float]]:
+        block = validation.split(f"export const {name} = {{", 1)[1].split("} as const;", 1)[0]
+        return {
+            key: (numbers(low), numbers(high))
+            for key, low, high in re.findall(r"(\w+):\[([^,]+),([^\]]+)\]", block)
+        }
+
+    assert ranges("PROFILE_RANGES") == {
+        key: (float(low), float(high)) for key, (low, high) in PROFILE_RANGES.items()
+    }
+    compression = ranges("COMPRESSOR_RANGES")
+    for key, (low, high) in COMPRESSOR_RANGES.items():
+        assert (compression[key][0], compression[key][1]) == pytest.approx(
+            (low, high), rel=0, abs=1e-6
         )
-    } == {key: (float(low), float(high)) for key, (low, high) in PROFILE_RANGES.items()}
-
-    compression = effects.split("const compression = [", 1)[1].split("] as const;", 1)[0]
-    for key, low, high in re.findall(
-        r"\['(\w+)','\w+',\s*([^,]+),\s*([^,]+),\s*[^,]+,", compression
-    ):
-        if key == "threshold":
-            assert float(high) == 0
-            inner = low.strip().removeprefix("20*Math.log10(").removesuffix(")")
-            numerator, denominator = inner.split("/")
-            actual = (float(numerator) / float(denominator), 1)
-        else:
-            actual = (float(low), float(high))
-        assert actual == pytest.approx(COMPRESSOR_RANGES[key], rel=0, abs=1e-3)
+    assert ranges("BAND_RANGES") == {
+        key: (float(low), float(high)) for key, (low, high) in BAND_RANGES.items()
+    }
+    assert ranges("AUDIO_RANGES") == {
+        key: (float(low), float(high)) for key, (low, high) in AUDIO_RANGES.items()
+    }
 
     def values(name: str) -> list[str]:
-        table = effects.split(f"const {name} = [", 1)[1].split("]", 1)[0]
-        return re.findall(r"-?\d+(?:\.\d+)?", table)
+        table = validation.split(f"export const {name} = [", 1)[1].split("]", 1)[0]
+        return re.findall(r"-?\w+", table)
 
-    assert tuple(map(int, values("rates"))) == SAMPLE_RATES
-    assert tuple(map(int, values("channelOptions"))) == SAMPLE_CHANNELS
-    assert tuple(map(int, values("bitrates"))) == BITRATES
-    formats = re.search(r"const formats = \[([^\]]+)\]", effects)
-    assert formats
-    assert tuple(re.findall(r"'(\w+)'", formats.group(1))) == FORMATS
-
-    ranges = re.search(
-        r"const eqRanges = \{hz:\[([\d.]+),([\d.]+)\],db:\[(-?[\d.]+),(-?[\d.]+)\],"
-        r"q:\[([\d.]+),([\d.]+)\]\}",
-        effects,
-    )
-    assert ranges
-    low_hz, high_hz, low_db, high_db, low_q, high_q = map(float, ranges.groups())
-    actual_ranges = {
-        "hz": (low_hz, high_hz),
-        "db": (low_db, high_db),
-        "q": (low_q, high_q),
-    }
-    assert actual_ranges == BAND_RANGES
+    assert tuple(map(int, values("SAMPLE_RATES"))) == SAMPLE_RATES
+    assert tuple(map(int, values("SAMPLE_CHANNELS"))) == SAMPLE_CHANNELS
+    assert tuple(map(int, values("BITRATES"))) == BITRATES
+    assert tuple(value.strip("'\"") for value in values("FORMATS")) == FORMATS

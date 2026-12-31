@@ -211,11 +211,18 @@ def _check_cancelled(cancel: Event | None) -> None:
 
 
 class _DeadlineState:
-    __slots__ = ("cancel", "value")
+    __slots__ = ("_started", "cancel", "on_start", "value")
 
-    def __init__(self, value: float, cancel: Event | None = None):
+    def __init__(
+        self,
+        value: float,
+        cancel: Event | None = None,
+        on_start: Callable[[], None] | None = None,
+    ):
         self.value = value
         self.cancel = cancel
+        self.on_start = on_start
+        self._started = False
 
     def remaining(self) -> float:
         _check_cancelled(self.cancel)
@@ -223,6 +230,13 @@ class _DeadlineState:
         if left <= 0:
             raise _Deadline("Истёк срок операции")
         return left
+
+    def started(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        if self.on_start is not None:
+            self.on_start()
 
 
 def _dns_worker() -> None:
@@ -419,6 +433,7 @@ class _HTTPConnection(HTTPConnection):
         connection = cast(Any, self)
         if connection._tunnel_host:
             connection._tunnel()
+        self._deadline_state.started()
 
 
 class _HTTPSConnection(HTTPSConnection):
@@ -435,6 +450,7 @@ class _HTTPSConnection(HTTPSConnection):
                 connection._tunnel()
             server_hostname = connection._tunnel_host or self.host
             self.sock = _wrap_tls(connection._context, raw, server_hostname, self._deadline_state)
+            self._deadline_state.started()
         except BaseException:
             raw.close()
             raise
@@ -661,8 +677,13 @@ def _open(
     public: bool,
     deadline: float | None = None,
     cancel: Event | None = None,
+    on_start: Callable[[], None] | None = None,
 ):
-    state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout, cancel)
+    state = _DeadlineState(
+        deadline if deadline is not None else time.monotonic() + timeout,
+        cancel,
+        on_start,
+    )
     operation = str(getattr(request, "operation", "api"))
     handlers = [
         _Proxy(None if public else {}),
@@ -704,6 +725,7 @@ def request(
     headers: dict[str, str] | None = None,
     operation: str = "api",
     cancel: Event | None = None,
+    on_start: Callable[[], None] | None = None,
 ) -> Any:
     _check_cancelled(cancel)
     deadline = time.monotonic() + timeout
@@ -711,7 +733,7 @@ def request(
     req_any.operation = operation
     req = cast(Request, req_any)
     try:
-        with _open(req, timeout, public, deadline, cancel) as response:
+        with _open(req, timeout, public, deadline, cancel, on_start) as response:
             if response.status == 204:
                 _check_cancelled(cancel)
                 if time.monotonic() >= deadline:
@@ -959,7 +981,14 @@ def _read_api(response: Any, deadline: float, cancel: Event | None = None) -> by
     return bytes(data)
 
 
-def upload(endpoint: str, file: Path, notify: Notify) -> None:
+def upload(
+    endpoint: str,
+    file: Path,
+    notify: Notify,
+    *,
+    cancel: Event | None = None,
+    on_start: Callable[[], None] | None = None,
+) -> None:
     boundary = uuid4().hex
     start = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
@@ -971,10 +1000,12 @@ def upload(endpoint: str, file: Path, notify: Notify) -> None:
         raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
 
     def chunks() -> Iterator[bytes]:
+        _check_cancelled(cancel)
         yield start
         sent = 0
         with file.open("rb") as stream:
             while chunk := stream.read(CHUNK):
+                _check_cancelled(cancel)
                 sent += len(chunk)
                 if sent > size:
                     raise AudioError("model", "Размер модели изменился при чтении")
@@ -994,4 +1025,6 @@ def upload(endpoint: str, file: Path, notify: Notify) -> None:
             "Content-Length": str(len(start) + size + len(end)),
         },
         operation="install",
+        cancel=cancel,
+        on_start=on_start,
     )

@@ -814,10 +814,14 @@ def test_speech_required_numeric_fields_block_save(
     expect(save).to_be_enabled()
     port.fill("")
     expect(save).to_be_disabled()
+    expect(port).to_have_attribute("aria-invalid", "true")
+    expect(page.locator("footer [role=alert]")).to_have_text("Проверьте настройки озвучки")
     port.fill("10102.5")
     expect(save).to_be_disabled()
     port.fill("10102")
     expect(save).to_be_enabled()
+    expect(port).to_have_attribute("aria-invalid", "false")
+    expect(page.locator("footer [role=alert]")).to_have_count(0)
     page.locator('[data-audio-tab="cache"]').click()
     limit = page.locator('[data-field="cache_mib"]')
     limit.fill("")
@@ -994,8 +998,20 @@ def test_speech_long_valid_endpoint_saves_and_invalid_is_rejected(
     expect(page.locator("main")).to_contain_text("Настройки сохранены")
     assert transport.config.audio.endpoint == _VOICE_ENDPOINT_LONG
     endpoint.fill(_VOICE_ENDPOINT_INVALID)
-    expect(page.get_by_role("button", name="Сохранить", exact=True)).to_be_disabled()
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    expect(save).to_be_disabled()
+    expect(endpoint).to_have_attribute("aria-invalid", "true")
     assert transport.config.audio.endpoint == _VOICE_ENDPOINT_LONG
+    for address in (
+        "http://[::ffff:127.0.0.1]:10101",
+        "http://[0:0:0:0:0:0:0:1]:10101",
+    ):
+        endpoint.fill(address)
+        expect(save).to_be_enabled()
+    endpoint.fill("http://127.evil.example")
+    expect(save).to_be_disabled()
+    endpoint.fill("https://127.evil.example")
+    expect(save).to_be_enabled()
 
 
 def test_profile_delete_confirmation_keeps_description_visible_for_long_name(

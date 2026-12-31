@@ -407,7 +407,7 @@ def test_install_prepared_callback_order(monkeypatch, tmp_path):
         events.append("installed")
         return installed_results.pop(0)
 
-    def fake_upload(endpoint, path, notify):
+    def fake_upload(endpoint, path, notify, *, cancel=None, on_start=None):
         events.append("upload")
 
     def fake_check():
@@ -495,7 +495,7 @@ def test_install_prepared_callback_failures(monkeypatch, tmp_path, failure, expe
             return {}
         return {UID: stored_model("9.9.9" if failure == "verification" else "1.0.0")}
 
-    def fake_upload(endpoint, path, notify):
+    def fake_upload(endpoint, path, notify, *, cancel=None, on_start=None):
         events.append("upload")
         if failure == "upload":
             raise AudioError("model", "сбой")

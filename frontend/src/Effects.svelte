@@ -4,24 +4,28 @@
   import NumberControl from '$lib/components/NumberControl.svelte';
   import { t, locale } from '$lib/i18n';
   import type { Profile, Band } from './bridge';
+  import { BAND_RANGES, BITRATES, COMPRESSOR_RANGES, FORMATS, PROFILE_RANGES, SAMPLE_CHANNELS, SAMPLE_RATES } from './audio-validation';
 
   let {profile = $bindable(),defaults}: {profile: Profile; defaults: Profile} = $props();
   const synth = [
-    ['speed','spSpeed',.5,2,.01],['tempo','spTempo',0,2,.01],['pitch','spPitch',-.15,.15,.001],
-    ['expression','spExpression',0,2,.01],['volume','spVolume',0,2,.01],
-    ['before','spBefore',0,5,.01],['after','spAfter',0,5,.01],
-    ['lufs','spTarget',-70,-5,.1],['peak_dbtp','spPeak',-9,0,.1],
+    ['speed','spSpeed',...PROFILE_RANGES.speed,.01],['tempo','spTempo',...PROFILE_RANGES.tempo,.01],
+    ['pitch','spPitch',...PROFILE_RANGES.pitch,.001],
+    ['expression','spExpression',...PROFILE_RANGES.expression,.01],['volume','spVolume',...PROFILE_RANGES.volume,.01],
+    ['before','spBefore',...PROFILE_RANGES.before,.01],['after','spAfter',...PROFILE_RANGES.after,.01],
+    ['lufs','spTarget',...PROFILE_RANGES.lufs,.1],['peak_dbtp','spPeak',...PROFILE_RANGES.peak_dbtp,.1],
   ] as const;
   const compression = [
-    ['threshold','spThreshold',20*Math.log10(1/1024),0,.1,t('spDb')],['ratio','spRatio',1,20,.1,':1'],
-    ['attack_ms','spAttack',.01,2000,.01,t('spMs')],['release_ms','spRelease',.01,9000,.01,t('spMs')],
-    ['knee','spKnee',1,8,.01,''],['makeup','spGain',1,64,.01,'×'],
+    ['threshold','spThreshold',20*Math.log10(COMPRESSOR_RANGES.threshold[0]),0,.1,t('spDb')],
+    ['ratio','spRatio',...COMPRESSOR_RANGES.ratio,.1,':1'],
+    ['attack_ms','spAttack',...COMPRESSOR_RANGES.attack_ms,.01,t('spMs')],
+    ['release_ms','spRelease',...COMPRESSOR_RANGES.release_ms,.01,t('spMs')],
+    ['knee','spKnee',...COMPRESSOR_RANGES.knee,.01,''],['makeup','spGain',...COMPRESSOR_RANGES.makeup,.01,'×'],
   ] as const;
-  const rates = [32000,44100,48000];
-  const channelOptions = [1,2];
-  const formats = ['mp3','wav'] as const;
-  const bitrates = [32,40,48,56,64,80,96,112,128,160,192,224,256,320];
-  const eqRanges = {hz:[20,20000],db:[-24,24],q:[.1,30]} as const;
+  const rates = SAMPLE_RATES;
+  const channelOptions = SAMPLE_CHANNELS;
+  const formats = FORMATS;
+  const bitrates = BITRATES;
+  const eqRanges = BAND_RANGES;
   let invalid = $derived(profile.eq.some(b=>
     !(b.hz>=eqRanges.hz[0] && b.hz<=eqRanges.hz[1]
       && b.hz<Math.min(profile.rate,profile.source_rate)/2

@@ -24,11 +24,12 @@
   import Words from './Words.svelte';
   import {
     BridgeError, call, connect, message, start,
-    type Config, type Entry, type EntryView, type Initial, type Phase, type Profile,
+    type Config, type Entry, type EntryView, type Initial, type Phase,
     type Progress, type Sources, type Update,
   } from './bridge';
   import { Button } from '$lib/components/ui/button/index.js';
   import { cn, validHex } from '$lib/utils';
+  import { validAudio } from './audio-validation';
 
   type Page = 'appearance' | 'speech' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
   type SourceAction = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
@@ -89,67 +90,6 @@
     fontScale: config.display.font_scale,
   });
   const dirty = $derived(config !== null && JSON.stringify(config) !== saved);
-  function numberIn(value: unknown, low: number, high: number, integer = false) {
-    return typeof value === 'number' && Number.isFinite(value)
-      && (!integer || Number.isInteger(value)) && value >= low && value <= high;
-  }
-  function validProfile(profile: Profile) {
-    if (!profile || typeof profile !== 'object') return false;
-    const rates = [32000,44100,48000];
-    const bitrates = [32,40,48,56,64,80,96,112,128,160,192,224,256,320];
-    if (!numberIn(profile.speed,.5,2) || !numberIn(profile.tempo,0,2)
-      || !numberIn(profile.pitch,-.15,.15) || !numberIn(profile.expression,0,2)
-      || !numberIn(profile.volume,0,2) || !numberIn(profile.before,0,5)
-      || !numberIn(profile.after,0,5) || !numberIn(profile.lufs,-70,-5)
-      || !numberIn(profile.peak_dbtp,-9,0) || typeof profile.normalize !== 'boolean'
-      || !rates.includes(profile.source_rate) || !rates.includes(profile.rate)
-      || !Number.isInteger(profile.source_rate) || !Number.isInteger(profile.rate)
-      || ![1,2].includes(profile.source_channels) || ![1,2].includes(profile.channels)
-      || !Number.isInteger(profile.source_channels) || !Number.isInteger(profile.channels)
-      || !bitrates.includes(profile.kbps) || !Number.isInteger(profile.kbps)
-      || (profile.format !== 'mp3' && profile.format !== 'wav')
-      || (profile.style_id !== null && !(Number.isInteger(profile.style_id) && profile.style_id >= 0))
-      || (profile.model !== null && typeof profile.model !== 'string')) return false;
-    const nyquist = Math.min(profile.source_rate,profile.rate)/2;
-    if (!Array.isArray(profile.eq) || !profile.eq.every(band =>
-      band && typeof band === 'object'
-      && numberIn(band.hz,20,20000) && band.hz < nyquist
-      && numberIn(band.db,-24,24) && numberIn(band.q,.1,30))) return false;
-    if (profile.compressor !== null) {
-      const c = profile.compressor;
-      if (!c || typeof c !== 'object'
-        || !numberIn(c.threshold,1/1024,1) || !numberIn(c.ratio,1,20)
-        || !numberIn(c.attack_ms,.01,2000) || !numberIn(c.release_ms,.01,9000)
-        || !numberIn(c.knee,1,8) || !numberIn(c.makeup,1,64)) return false;
-    }
-    return true;
-  }
-  function validAudio(audio: Config['audio']) {
-    if (!audio || typeof audio !== 'object') return false;
-    if (!numberIn(audio.port,1,65535,true) || !numberIn(audio.threads,0,1024,true)
-      || !numberIn(audio.timeout,1,3600,true) || !numberIn(audio.cache_mib,1,1048576,true)
-      || (audio.device !== 'cpu' && audio.device !== 'gpu')
-      || typeof audio.enabled !== 'boolean') return false;
-    if (audio.endpoint !== null) {
-      if (typeof audio.endpoint !== 'string'
-        || !/^https?:\/\/[a-z0-9.\[\]:-]+$/i.test(audio.endpoint)
-        || audio.endpoint.endsWith(':')) return false;
-      const host = audio.endpoint.replace(/^https?:\/\//i,'')
-        .replace(/:\d+$/,'').replace(/^\[|\]$/g,'').toLowerCase();
-      const loopback = host === 'localhost' || host === '::1' || host.startsWith('127.');
-      if (/^http:\/\//i.test(audio.endpoint) && !loopback) return false;
-    }
-    if (audio.profiles !== null) {
-      if (typeof audio.profiles !== 'object' || Array.isArray(audio.profiles)
-        || !Object.values(audio.profiles).every(validProfile)) return false;
-    }
-    for (const key of ['word_profile','sentence_profile'] as const) {
-      const name = audio[key];
-      if (name !== null && (typeof name !== 'string' || !audio.profiles || !(name in audio.profiles)))
-        return false;
-    }
-    return true;
-  }
   const valid = $derived(config !== null
     && Object.values(config.display).every((value) =>
       typeof value === 'string' ? validHex(value) : Number.isFinite(value))
@@ -607,7 +547,8 @@
     {#if !editor}
       <footer class="border-border bg-background action-bar flex min-h-[52px] flex-none items-center gap-2 border-t px-4 py-1.5">
         <span class="footer-note text-meta flex min-w-0 items-center gap-1.5 truncate" aria-live="polite">
-          {#if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> {t('dirty')}
+          {#if dirty && !valid}<span class="text-destructive" role="alert">{t('audioSettingsInvalid')}</span>
+          {:else if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> {t('dirty')}
           {:else if immediate}{t('immediate')}
           {:else}{t('clean')}{/if}
         </span>

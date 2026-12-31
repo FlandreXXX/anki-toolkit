@@ -485,8 +485,7 @@ def install_prepared(
     cache.invalidate(endpoint, info["uuid"])
     _run_callback(before_mutation)
     _check_cancel(cancel)
-    _run_callback(request_started)
-    upload(endpoint, path, notify)
+    upload(endpoint, path, notify, cancel=cancel, on_start=request_started)
     _run_callback(after_mutation)
     cache.invalidate(endpoint, info["uuid"])
     after = installed(endpoint, cancel=cancel)
@@ -512,13 +511,13 @@ def _request_model_action(
     if action == "update":
         _run_callback(before_mutation)
         _check_cancel(cancel)
-    _run_callback(request_started)
     request(
         url + "/" + action,
         "POST",
         timeout=MODEL_ACTION_TIMEOUT,
         operation=action,
         cancel=cancel,
+        on_start=request_started,
     )
     if action == "update":
         _run_callback(after_mutation)
@@ -568,13 +567,13 @@ def manage(
         _check_cancel(cancel)
         _run_callback(before_mutation)
         _check_cancel(cancel)
-        _run_callback(request_started)
         request(
             url + "/uninstall",
             "DELETE",
             timeout=MODEL_INFO_TIMEOUT,
             operation="delete",
             cancel=cancel,
+            on_start=request_started,
         )
         _run_callback(after_mutation)
         if uid in installed(endpoint, cancel=cancel):

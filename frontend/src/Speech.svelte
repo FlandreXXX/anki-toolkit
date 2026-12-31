@@ -6,6 +6,7 @@
   import { t, locale, unit } from '$lib/i18n';
   import { BridgeError, call, message, start, type AudioAction, type AudioResult, type Config, type Profile, type Voice } from './bridge';
   import { profileUsesModel } from './audio-models';
+  import { AUDIO_RANGES, numberIn, validEndpoint } from './audio-validation';
   import Confirm from './Confirm.svelte';
   import Profiles from './Profiles.svelte';
   import Sample from './Sample.svelte';
@@ -272,7 +273,7 @@
             <option value="local">{t('spLocal')}</option><option value="api">{t('spExternal')}</option>
           </select></label>
           {#if audio.endpoint !== null}
-            <label>{t('spAddress')}<input bind:value={audio.endpoint} title={audio.endpoint} placeholder="https://…" data-field="endpoint"/></label>
+            <label>{t('spAddress')}<input bind:value={audio.endpoint} title={audio.endpoint} placeholder="https://…" aria-invalid={!validEndpoint(audio.endpoint)} data-field="endpoint"/></label>
           {:else}
             <label>{t('spDevice')}<select bind:value={audio.device}><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>
             <div class="grid col-span-full gap-1.5">
@@ -286,10 +287,10 @@
           {/if}
           <div class="fields col-span-full">
             {#if audio.endpoint === null}
-              <label>{t('spPort')}<input type="number" min="1" max="65535" bind:value={audio.port} data-field="port"/></label>
-              <label>{t('spThreads')}<input type="number" min="0" max="1024" bind:value={audio.threads} data-field="threads"/></label>
+              <label>{t('spPort')}<input type="number" min={AUDIO_RANGES.port[0]} max={AUDIO_RANGES.port[1]} aria-invalid={!numberIn(audio.port,...AUDIO_RANGES.port,true)} bind:value={audio.port} data-field="port"/></label>
+              <label>{t('spThreads')}<input type="number" min={AUDIO_RANGES.threads[0]} max={AUDIO_RANGES.threads[1]} aria-invalid={!numberIn(audio.threads,...AUDIO_RANGES.threads,true)} bind:value={audio.threads} data-field="threads"/></label>
             {/if}
-            <label>{t('spTimeout')}<input type="number" min="1" max="3600" bind:value={audio.timeout} data-field="timeout"/></label>
+            <label>{t('spTimeout')}<input type="number" min={AUDIO_RANGES.timeout[0]} max={AUDIO_RANGES.timeout[1]} aria-invalid={!numberIn(audio.timeout,...AUDIO_RANGES.timeout,true)} bind:value={audio.timeout} data-field="timeout"/></label>
           </div>
           {#if audio.endpoint !== null && !saved.endpoint}<p class="text-meta col-span-full">{t('spPrivacy')}</p>{/if}
         </div>
@@ -422,7 +423,7 @@
           <span>● {t('spDone')} · {count(cache.entries-cache.sources)} · {size(cache.bytes-cache.source_bytes)}</span>
         </div>
       {/if}
-      <div class="fields"><label>{t('spBudget')}<input type="number" min="1" max="1048576" bind:value={audio.cache_mib} data-field="cache_mib"/></label></div>
+      <div class="fields"><label>{t('spBudget')}<input type="number" min={AUDIO_RANGES.cache_mib[0]} max={AUDIO_RANGES.cache_mib[1]} aria-invalid={!numberIn(audio.cache_mib,...AUDIO_RANGES.cache_mib,true)} bind:value={audio.cache_mib} data-field="cache_mib"/></label></div>
       <div class="row">
         <Button size="sm" variant="outline" disabled={!!busy || audio.cache_mib !== saved.cache_mib} data-prune onclick={() => run('prune')}>{t('spPrune')}</Button>
         <Button size="sm" variant="outline" disabled={!!busy} data-clear onclick={() => ask('clear', '', t('spClearTitle'))}><Trash2 size={14}/>{t('spClear')}</Button>
@@ -463,7 +464,8 @@
   .speech :global(.row > input.flex-1), .speech :global(.row > select.flex-1) {flex-basis:160px}
   .speech :global(input::placeholder) { color:var(--muted-foreground) }
   .speech :global(.fields label) { display:grid; gap:5px; min-width:0 }
-  .speech :global(select), .speech :global(input:not([aria-invalid])) { min-width:0; max-width:100%; height:35px; border:1px solid var(--input); border-radius:8px; padding:0 9px; background:var(--background); text-overflow:ellipsis }
+  .speech :global(select), .speech :global(input:not([aria-invalid="true"])) { min-width:0; max-width:100%; height:35px; border:1px solid var(--input); border-radius:8px; padding:0 9px; background:var(--background); text-overflow:ellipsis }
+  .speech :global(input[aria-invalid="true"]) { border-color: var(--destructive) }
   .speech :global(summary) { cursor:pointer; font-weight:500; color:var(--muted-foreground) }
   .speech :global(section > *) { min-width:0 }
 </style>

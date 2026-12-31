@@ -1288,7 +1288,7 @@ def test_install_requires_confirmed_model_version(external, monkeypatch, tmp_pat
     other = "11111111-1111-4111-8111-111111111111"
     second = tmp_path / "other.aivmx"
     second.write_bytes(aivmx(content=b"payload", uid=other))
-    monkeypatch.setattr(models, "upload", lambda *args: None)
+    monkeypatch.setattr(models, "upload", lambda *args, **kwargs: None)
     with pytest.raises(AudioError, match="не подтвердил"):
         execute(external, "add", str(second))
     mismatched = tmp_path / "mismatched.aivmx"
@@ -3118,6 +3118,9 @@ def test_mutation_transport_failures_clear_or_keep_journal(tmp_path, monkeypatch
 
         def network_break(url, method="GET", **kwargs):
             if method == "POST" and url.endswith("/update"):
+                started = kwargs.get("on_start")
+                if started is not None:
+                    started()
                 raise AudioError("unavailable", transport.UNREACHABLE)
             return original_request(url, method, **kwargs)
 
@@ -3231,10 +3234,16 @@ def test_cancel_during_started_mutation_keeps_pending_journal(tmp_path, monkeypa
     def fake_request(url, method="GET", **kwargs):
         if method == "GET":
             return make_entry(UID, "1.0.0")
+        started = kwargs.get("on_start")
+        if started is not None:
+            started()
         cancel.set()
         raise AudioError("closed", service.CANCELLED_MESSAGE)
 
     def fake_upload(*args, **kwargs):
+        started = kwargs.get("on_start")
+        if started is not None:
+            started()
         cancel.set()
         raise AudioError("closed", service.CANCELLED_MESSAGE)
 
@@ -3869,7 +3878,11 @@ def test_transport_overall_deadline_headers_body_and_resource_release(
     }
     with LabServer(routes, tls=True) as lab:
         base = f"https://127.0.0.1:{lab.port}"
-        assert transport.request(base + "/json", timeout=1.0) == {"ok": True}
+        started: list[bool] = []
+        assert transport.request(
+            base + "/json", timeout=1.0, on_start=lambda: started.append(True)
+        ) == {"ok": True}
+        assert started == [True]
         before = time.monotonic()
         with pytest.raises(AudioError) as error:
             transport.request(base + "/slow_headers", timeout=0.25)
@@ -3985,6 +3998,28 @@ def test_upload_deadline_releases_file_and_connection(tmp_path, monkeypatch):
         renamed = tmp_path / "released.aivmx"
         large.rename(renamed)
         assert renamed.exists()
+
+
+def test_upload_cancel_stops_streaming(tmp_path, monkeypatch):
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    cancel = Event()
+    endpoint = "http://127.0.0.1:10101"
+
+    def notify(_):
+        return None
+
+    def fake_request(url, method="GET", *, body=None, timeout=10, **kwargs):
+        assert kwargs["cancel"] is cancel
+        assert body is not None
+        assert next(body)
+        cancel.set()
+        next(body)
+
+    monkeypatch.setattr(transport, "request", fake_request)
+    with pytest.raises(AudioError) as error:
+        transport.upload(endpoint, source, notify, cancel=cancel)
+    assert error.value.kind == "closed"
 
 
 def test_transport_deadline_covers_multipart_api_and_204(lab, monkeypatch):
