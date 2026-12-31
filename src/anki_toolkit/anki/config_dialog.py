@@ -346,7 +346,10 @@ def register(module: str) -> None:
 
 def _failure(error: Exception) -> dict[str, Any]:
     if isinstance(error, AudioError):
-        return {"ok": False, "error": {"kind": "audio." + error.kind, "message": str(error)}}
+        payload: dict[str, Any] = {"kind": "audio." + error.kind, "message": str(error)}
+        if error.reason is not None:
+            payload["reason"] = error.reason
+        return {"ok": False, "error": payload}
     if isinstance(error, ConfigError | DictionaryError):
         return {"ok": False, "error": error.to_json()}
     if isinstance(error, ValueError | RecursionError):

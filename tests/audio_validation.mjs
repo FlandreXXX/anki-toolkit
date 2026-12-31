@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import {
+  profileModel,
+  profileUsesModel,
+  profileVoice,
+} from '../frontend/src/audio-models.ts';
+import {
   AUDIO_RANGES,
   BAND_RANGES,
   BITRATES,
@@ -28,6 +33,47 @@ assert.equal(numberIn('1', 1, 2), false);
 assert.equal(numberIn(Number.NaN, 1, 2), false);
 assert.equal(numberIn(0.5, 1, 2), false);
 assert.equal(numberIn(3, 1, 2), false);
+
+const voice = {
+  uuid: 'm1',
+  name: 'Model',
+  version: '1',
+  architecture: 'Style-Bert-VITS2',
+  license: null,
+  loaded: true,
+  update_available: false,
+  latest_version: null,
+  speakers: [{
+    uuid: 's1',
+    name: 'Speaker',
+    languages: ['ja'],
+    styles: [{ id: 7, name: 'Normal', type: 'talk' }],
+  }],
+};
+const otherModel = { ...voice, uuid: 'm2' };
+const duplicateSpeaker = {
+  ...voice,
+  speakers: [
+    voice.speakers[0],
+    {
+      ...voice.speakers[0],
+      uuid: 's2',
+      name: 'Other',
+    },
+  ],
+};
+const styleOnly = { model: null, style_id: 7 };
+assert.equal(profileModel([voice], styleOnly)?.uuid, 'm1');
+assert.equal(profileVoice([voice], styleOnly)?.model.uuid, 'm1');
+assert.equal(profileModel([voice, otherModel], styleOnly), undefined);
+assert.equal(profileVoice([voice, otherModel], styleOnly), undefined);
+assert.equal(profileModel([duplicateSpeaker], styleOnly)?.uuid, 'm1');
+assert.equal(profileVoice([duplicateSpeaker], styleOnly), undefined);
+assert.equal(profileUsesModel([voice], styleOnly, 'm1'), true);
+assert.equal(profileUsesModel([voice, otherModel], styleOnly, 'm1'), false);
+assert.equal(profileModel([voice], { model: 'm1', style_id: 7 })?.uuid, 'm1');
+assert.equal(profileVoice([voice, otherModel], { model: 'm1', style_id: 7 }), undefined);
+assert.equal(profileUsesModel([voice], { model: 'm1', style_id: 7 }, 'm1'), true);
 
 for (const address of [
   null,

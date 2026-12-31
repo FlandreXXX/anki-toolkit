@@ -243,6 +243,17 @@ def test_profiles(tmp_path, capsys):
         Config.from_mapping({"audio": {"profiles": []}})
 
 
+def test_voice_errors_keep_concrete_reasons(monkeypatch):
+    endpoint = "http://127.0.0.1:10101"
+    with pytest.raises(AudioError) as error:
+        speech._voice(endpoint, Profile(style_id=None))
+    assert error.value.reason == "audioStyleMissing"
+    monkeypatch.setattr(speech.models, "installed", lambda endpoint, cancel=None: {})
+    with pytest.raises(AudioError) as error:
+        speech._voice(endpoint, Profile(style_id=7))
+    assert error.value.reason == "audioVoiceUnavailable"
+
+
 def test_dictionary_choices(tmp_path, capsys):
     service = DictionaryService(tmp_path)
     service.save_user_entry("空く", "あく", (0, 1))
@@ -1478,6 +1489,44 @@ def test_cache_reopen_after_interrupted_clear(generation, monkeypatch):
     assert not any(path.suffix in (".wav", ".mp3", ".part") for path in cache.directory().iterdir())
     with cache.transaction() as db:
         assert db.execute("SELECT count(*) FROM bindings").fetchone()[0] == 0
+
+
+def test_concurrent_prune_recomputes_excess(generation, monkeypatch):
+    size = 1024 * 1024
+    with cache.transaction() as db:
+        for number in range(10):
+            key = hashlib.sha256(f"concurrent-{number}".encode()).hexdigest()
+            cache.publish(db, key, key, "wav", b"x" * size, {}, "0" * 32)
+    limit = 8 * size
+    barrier = threading.Barrier(2)
+    real_prune = cache._prune
+
+    def synchronized_prune(*args, **kwargs):
+        barrier.wait(timeout=5)
+        return real_prune(*args, **kwargs)
+
+    errors: list[BaseException] = []
+    results: list[dict[str, int]] = []
+
+    def prune() -> None:
+        try:
+            results.append(cache.maintain(limit, prune=True))
+        except BaseException as exc:
+            errors.append(exc)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "_prune", synchronized_prune)
+        workers = [Thread(target=prune) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(10)
+        assert not any(worker.is_alive() for worker in workers)
+    assert not errors
+    assert len(results) == 2
+    assert sum(item["removed"] for item in results) == 2
+    stats = cache.maintain(limit)
+    assert stats["bytes"] == limit
 
 
 def test_queue_order_failure_and_cancellation(generation, monkeypatch):

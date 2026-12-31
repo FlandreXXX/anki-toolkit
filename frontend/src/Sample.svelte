@@ -6,7 +6,7 @@
   import { t, locale } from '$lib/i18n';
   import { call, start, message, type Profile, type AudioResult } from './bridge';
 
-  let { profile }: {profile: Profile} = $props();
+  let { profile, available = true }: {profile: Profile; available?: boolean} = $props();
   let texts = $state({word:'さくら{桜}',sentence:'桜が咲きました。'});
   let mode = $state<'word'|'sentence'>('word');
   let side = $state<'source'|'output'>('output');
@@ -19,7 +19,7 @@
     profile.before, profile.after, profile.source_rate, profile.source_channels]));
   let original = $state('');
   let stale = $derived(!!track && prepared !== key);
-  let unavailable = $derived(profile.style_id === null || !texts[mode].trim());
+  let unavailable = $derived(!available || profile.style_id === null || !texts[mode].trim());
   const seconds = new Intl.NumberFormat(locale,{minimumFractionDigits:2,maximumFractionDigits:2});
   const level = new Intl.NumberFormat(locale,{minimumFractionDigits:1,maximumFractionDigits:1});
   let busy = $state(0);

@@ -706,10 +706,14 @@ def _file_signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _installed_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int, ...] | None:
+def _installed_baseline_stat(
+    endpoint: str, uid: str, expected: str, cancel: Event | None = None
+) -> tuple[int, ...] | None:
     try:
-        path = _installed_model_file_path(endpoint, uid, expected)
-    except AudioError:
+        path = _installed_model_file_path(endpoint, uid, expected, cancel=cancel)
+    except AudioError as exc:
+        if exc.kind == "closed":
+            raise
         return None
     if path is None:
         return None
@@ -719,8 +723,10 @@ def _installed_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[in
         return None
 
 
-def _required_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int, ...]:
-    stat = _installed_baseline_stat(endpoint, uid, expected)
+def _required_baseline_stat(
+    endpoint: str, uid: str, expected: str, cancel: Event | None = None
+) -> tuple[int, ...]:
+    stat = _installed_baseline_stat(endpoint, uid, expected, cancel=cancel)
     if stat is None:
         raise AudioError(
             "model",
@@ -876,7 +882,7 @@ def _settle_pending(
 
 def _ensure_no_pending(cancel: Event | None = None) -> None:
     if _settle_pending(allow_file=False, cancel=cancel):
-        raise AudioError("busy", PENDING_MESSAGE)
+        raise AudioError("busy", PENDING_MESSAGE, reason="audioPendingModel")
 
 
 def _pending_diagnostic(entry: ModelOperation) -> dict[str, Any]:
@@ -975,7 +981,7 @@ def _guarded_add(
             if confirmation is None:
                 raise AudioError("model", "Не подготовлено подтверждение снимка модели")
             size, digest = confirmation
-            baseline_stat = _required_baseline_stat(endpoint, uid, expected)
+            baseline_stat = _required_baseline_stat(endpoint, uid, expected, cancel=cancel)
         created = ModelOperation(
             "add",
             uid,
@@ -1686,7 +1692,7 @@ def _dispatch_endpoint_voice(
     with _lock(CONTROL_DB, cancel):
         _check_cancel(cancel)
         run = _owned_state()
-        peer = _endpoint_peer(endpoint)
+        peer = _endpoint_peer(endpoint, cancel=cancel)
         target = _pinned_endpoint(endpoint, peer)
         if run is not None and _target_is_own(peer, run):
             _ensure_no_pending(cancel)
@@ -1773,7 +1779,7 @@ def _voices_locked(
         return _dispatch_voice(config, action, value, notify, prepared, confirmation, cancel)
     if action in DANGEROUS_VOICES:
         endpoint = config.endpoint
-        if endpoint is None or _target_is_own(_endpoint_peer(endpoint), _snapshot()):
+        if endpoint is None or _target_is_own(_endpoint_peer(endpoint, cancel=cancel), _snapshot()):
             _preflight_pending(cancel)
     with _lock(VOICES_DB, cancel):
         if cancel is not None and cancel.is_set():

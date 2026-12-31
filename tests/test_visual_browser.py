@@ -27,6 +27,7 @@ from tests.e2e.visual_browser import (
     _VOICE,
     _VOICE_ENDPOINT_INVALID,
     _VOICE_ENDPOINT_LONG,
+    _VOICE_OTHER,
     URL,
     ChromiumSurface,
     Transport,
@@ -498,9 +499,9 @@ def test_speech_server_change_closes_stale_confirmation(
     page.get_by_label("Подключение").select_option("api")
     page.get_by_label("Адрес сервера").fill("https://voice.example.org")
     page.locator('[data-audio-tab="models"]').click()
-    models = page.locator("[data-model]")
-    expect(models).to_have_count(2)
-    models.last.locator("summary").click()
+    expect(page.locator("[data-model]")).to_have_count(2)
+    other = page.locator(f'[data-model="{_VOICE_OTHER}"]')
+    other.locator("summary").click()
     page.evaluate("""() => {
         const send = window.ankiToolkitTransport;
         window.speechDeleted = false;
@@ -514,7 +515,7 @@ def test_speech_server_change_closes_stale_confirmation(
     }""")
     page.get_by_role("button", name="Сохранить", exact=True).click()
     page.wait_for_function("() => !!window.releaseSave")
-    models.last.locator("[data-delete]").click()
+    other.locator("[data-delete]").click()
     dialog = page.get_by_role("alertdialog")
     expect(dialog).to_be_visible()
     page.evaluate("window.releaseSave()")
@@ -571,30 +572,40 @@ def test_speech_selection_and_response(visual_page: tuple[Page, Transport]) -> N
         tab.hover()
         expect(tab).to_have_css("box-shadow", re.compile("inset"))
         expect(tab).to_have_css("outline-style", "solid")
-    tabs.nth(1).click()
+    page.locator('[data-audio-tab="profiles"]').click()
     page.locator('[data-profile="spNew"]').click()
     page.locator("[data-profile-name]").fill("音声")
     page.locator("[data-profile-submit]").click()
-    bands = page.locator("[data-band-row]")
-    bands.last.get_by_role("button").click()
-    bands.first.locator('[data-band="db"]').fill("12")
+    page.locator('[data-effects="synth"] details summary').click()
+    source_rate = page.locator('[data-effects="synth"] [data-field="source_rate"]')
+    rate = page.locator('[data-effects="output"] [data-field="rate"]')
+    source_rate.select_option("44100")
+    rate.select_option("44100")
+    expect(source_rate).to_have_value("44100")
+    expect(rate).to_have_value("44100")
+    page.locator('[data-band-row="2"]').get_by_role("button").click()
+    expect(page.locator("[data-band-row]")).to_have_count(1)
+    band = page.locator('[data-band-row="1"]')
+    band.locator('[data-band="hz"]').fill("650")
+    band.locator('[data-band="db"]').fill("12")
+    band.locator('[data-band="q"]').fill("0.9")
     curve = page.locator("[data-eq-curve]")
     points = curve.evaluate("p => Array.from(p.points, v => [v.x,v.y])")
     # В центре одиночного фильтра усиление равно заданному, независимо от Q.
     x, y = min(points, key=lambda pair: pair[1])
     assert x == pytest.approx(100 * math.log(650 / 20, 1000))
     assert y == pytest.approx(0, abs=1e-5)
-    bands.first.locator('[data-band="hz"]').fill("1000")
+    band.locator('[data-band="hz"]').fill("1000")
     expect(curve).not_to_have_attribute("points", "")
     peak = curve.evaluate("p => Array.from(p.points).reduce((a,b) => a.y < b.y ? a : b).x")
     assert peak == pytest.approx(100 * math.log(1000 / 20, 1000))
-    bands.first.locator('[data-band="hz"]').fill("650")
+    band.locator('[data-band="hz"]').fill("650")
     assert graph_db(curve, 400) == pytest.approx(eq_gain_db([(650, 12, 0.9)], 44100, 400), abs=0.05)
-    bands.first.locator('[data-band="q"]').fill("30")
+    band.locator('[data-band="q"]').fill("30")
     assert graph_db(curve, 400) == pytest.approx(eq_gain_db([(650, 12, 30)], 44100, 400), abs=0.05)
     assert graph_db(curve, 650) == pytest.approx(12, abs=0.05)
     page.get_by_role("button", name="Добавить полосу").click()
-    expect(bands).to_have_count(2)
+    expect(page.locator("[data-band-row]")).to_have_count(2)
     page.get_by_role("switch", name="Эквалайзер").click()
     expect(curve).to_have_count(0)
 
@@ -604,9 +615,9 @@ def test_speech_model_and_cache_actions(visual_page: tuple[Page, Transport]) -> 
     transport.inputs["scenario"] = "speech-catalog"
     page.locator('[data-section="speech"]').click()
     page.locator('[data-audio-tab="models"]').click()
-    models = page.locator("[data-model]")
-    expect(models).to_have_count(2)
-    expect(models.last).to_contain_text("Не загружена в память")
+    expect(page.locator("[data-model]")).to_have_count(2)
+    other = page.locator(f'[data-model="{_VOICE_OTHER}"]')
+    expect(other).to_contain_text("Не загружена в память")
     page.locator("[data-add]").click()
     form = page.locator("[data-install]")
     form.locator("select").select_option("https")
@@ -617,8 +628,8 @@ def test_speech_model_and_cache_actions(visual_page: tuple[Page, Transport]) -> 
     dialog.get_by_role("button", name="Отмена").click()
     form.get_by_role("button", name="Отмена").click()
     expect(form).to_have_count(0)
-    models.last.locator("summary").click()
-    models.last.locator("[data-delete]").click()
+    other.locator("summary").click()
+    other.locator("[data-delete]").click()
     expect(dialog).to_contain_text("Удалить голосовую модель?")
     expect(dialog).not_to_contain_text("В профилях")
     dialog.get_by_role("button", name="Отмена").click()
@@ -762,7 +773,7 @@ def test_speech_style_only_profile_is_listed_in_delete_warning(
         {"profiles": {"old": {"style_id": 7}}, "word_profile": "old"},
     )
     page.locator('[data-audio-tab="models"]').click()
-    model = page.locator("[data-model]").first
+    model = page.locator(f'[data-model="{_VOICE}"]')
     expect(model).to_contain_text("В профилях")
     expect(model).to_contain_text("old")
     model.locator("summary").click()
@@ -770,6 +781,28 @@ def test_speech_style_only_profile_is_listed_in_delete_warning(
     dialog = page.get_by_role("alertdialog")
     expect(dialog).to_contain_text("old")
     expect(dialog).to_contain_text("Слова и словосочетания")
+
+
+def test_speech_ambiguous_style_disables_preview_but_keeps_dependency(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {
+            "profiles": {"old": {"style_id": 7, "model": _VOICE}},
+            "word_profile": "old",
+        },
+        scenario="speech-ambiguous",
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    expect(page.locator("[data-voice-warning]")).to_contain_text("неоднозначен")
+    expect(page.locator("[data-listen]")).to_be_disabled()
+    page.locator('[data-audio-tab="models"]').click()
+    model = page.locator(f'[data-model="{_VOICE}"]')
+    expect(model).to_contain_text("В профилях")
+    expect(model).to_contain_text("old")
 
 
 def test_speech_profile_restore_keeps_selected_voice(
@@ -955,14 +988,31 @@ def test_speech_late_hub_result_is_ignored_after_connection_change(
     expect(form.get_by_role("button", name="Установить")).to_have_count(0)
 
 
-def test_speech_support_reuses_status_result(
+@pytest.mark.parametrize("state", ["ready", "stopped", "missing"])
+def test_speech_support_clears_missing_flag(
     visual_page: tuple[Page, Transport],
+    state: str,
 ) -> None:
     page, transport = visual_page
     transport.inputs["scenario"] = "speech-ready"
-    page.evaluate("""() => {
+    page.evaluate(
+        """(state) => {
         const send = window.ankiToolkitTransport;
         window.audioCalls = [];
+        const engines = {
+            ready: {
+                state: 'ready', restart_required: false,
+                devices: {cpu: true, cuda: false}, version: '1.0.0',
+                device: 'cpu', endpoint: 'http://127.0.0.1:10101',
+                pid: 4242, executable: 'C:/Program Files/AivisSpeech/run.exe',
+                port: 10101, threads: 4,
+            },
+            stopped: {
+                state: 'stopped', version: '1.0.0',
+                executable: 'C:/Program Files/AivisSpeech/run.exe', port: 10101,
+            },
+            missing: {state: 'missing'},
+        };
         window.ankiToolkitTransport = (request, receive) => {
             if (request.action === 'audio') {
                 window.audioCalls.push(request.args.operation);
@@ -975,13 +1025,7 @@ def test_speech_support_reuses_status_result(
                 if (request.args.operation === 'support') {
                     window.psutilReady = true;
                     receive({ok: true, value: {
-                        engine: {
-                            state: 'ready', restart_required: false,
-                            devices: {cpu: true, cuda: false}, version: '1.0.0',
-                            device: 'cpu', endpoint: 'http://127.0.0.1:10101',
-                            pid: 4242, executable: 'C:/Program Files/AivisSpeech/run.exe',
-                            port: 10101, threads: 4,
-                        },
+                        engine: engines[state],
                         missing: [],
                     }});
                     return;
@@ -989,12 +1033,20 @@ def test_speech_support_reuses_status_result(
             }
             return send(request, receive);
         };
-    }""")
+    }""",
+        state,
+    )
     page.locator('[data-section="speech"]').click()
     install = page.get_by_role("button", name="Установить psutil")
     expect(install).to_be_visible()
     install.click()
-    expect(page.locator("[data-engine]")).to_contain_text("Готов")
+    expect(page.get_by_role("button", name="Установить psutil")).to_have_count(0)
+    if state == "ready":
+        expect(page.locator("[data-engine]")).to_contain_text("Готов")
+    elif state == "stopped":
+        expect(page.get_by_role("button", name="Запустить", exact=True)).to_be_enabled()
+    else:
+        expect(page.get_by_role("button", name="Установить", exact=True)).to_be_enabled()
     calls = page.evaluate("window.audioCalls")
     assert calls.count("status") == 1
     assert calls.count("support") == 1

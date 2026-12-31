@@ -634,11 +634,15 @@ def _remove_file(path: Path) -> None:
         raise AudioError("cache", f"Ошибка аудиокэша: {exc}") from exc
 
 
-def _prune(excess: int, cancel: Event | None = None) -> int:
+def _prune(limit: int, *, clear: bool = False, cancel: Event | None = None) -> int:
     removed = 0
-    while excess > 0:
+    while True:
         _check_cancel(cancel)
         with transaction(cancel=cancel) as db:
+            _, size, _, _ = _cache_totals(db)
+            excess = size if clear else size - limit
+            if excess <= 0:
+                break
             rows = db.execute(
                 """SELECT key,format,size FROM clips
                 WHERE key NOT IN (SELECT key FROM pins) ORDER BY used LIMIT ?""",
@@ -697,8 +701,7 @@ def _maintain(
                 if not _owner_alive(owner):
                     db.execute("DELETE FROM pins WHERE owner=?", (owner,))
                     _drop_claim(owner)
-            _, size, _, _ = _cache_totals(db)
-        removed = _prune(size if clear else size - limit, cancel)
+        removed = _prune(limit, clear=clear, cancel=cancel)
     with transaction(cancel=cancel) as db:
         _check_cancel(cancel)
         if clear or prune:

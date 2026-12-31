@@ -123,7 +123,7 @@ class Button:
             }
             reason = reasons.get(self.error, "failure")
             return label("audio.errorTitle", locale).format(
-                reason=label(_LABEL + reason, locale), text=text
+                reason=label(_LABEL + reason, locale).rstrip(".。"), text=text
             )
         if self.recording and self.request[1] == "word":
             automatic = self.recording.identity.get("automatic")

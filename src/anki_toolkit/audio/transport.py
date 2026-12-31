@@ -88,9 +88,10 @@ _ACTION_LABELS = {
 
 
 class AudioError(Exception):
-    def __init__(self, kind: str, message: str):
+    def __init__(self, kind: str, message: str, reason: str | None = None):
         super().__init__(message)
         self.kind = kind
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -677,6 +678,25 @@ def _http_message(code: int, operation: str, public: bool, detail: str) -> str:
     return primary
 
 
+def _network_reason(operation: str, public: bool) -> str | None:
+    if not public:
+        return None
+    return {
+        "hub": "audioHubUnavailable",
+        "download": "audioDownloadUnavailable",
+    }.get(operation)
+
+
+def _http_reason(operation: str, public: bool, code: int) -> str | None:
+    if not public:
+        return None
+    if operation == "hub":
+        return "audioCatalogMissing" if code == 404 else "audioHubHttp"
+    if operation == "download":
+        return "audioDownloadHttp"
+    return None
+
+
 def _open(
     request: Request,
     timeout: float,
@@ -709,15 +729,25 @@ def _open(
                 except (OSError, HTTPException):
                     raw = b""
             if time.monotonic() >= state.value:
-                raise AudioError("unavailable", UNREACHABLE) from exc
+                raise AudioError(
+                    "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+                ) from exc
             detail = _sanitize_detail(raw)
-            raise AudioError("http", _http_message(exc.code, operation, public, detail)) from exc
+            raise AudioError(
+                "http",
+                _http_message(exc.code, operation, public, detail),
+                reason=_http_reason(operation, public, exc.code),
+            ) from exc
     except AudioError:
         raise
     except _Deadline as exc:
-        raise AudioError("unavailable", UNREACHABLE) from exc
+        raise AudioError(
+            "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+        ) from exc
     except (OSError, HTTPException) as exc:
-        raise AudioError("unavailable", UNREACHABLE) from exc
+        raise AudioError(
+            "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+        ) from exc
 
 
 def request(
@@ -743,16 +773,23 @@ def request(
             if response.status == 204:
                 _check_cancelled(cancel)
                 if time.monotonic() >= deadline:
-                    raise AudioError("unavailable", UNREACHABLE)
+                    raise AudioError(
+                        "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+                    )
                 return None
-            raw = _read_api(response, deadline, cancel)
+            try:
+                raw = _read_api(response, deadline, cancel)
+            except AudioError as exc:
+                if exc.kind == "unavailable" and exc.reason is None:
+                    exc.reason = _network_reason(operation, public)
+                raise
     finally:
         close = getattr(body, "close", None)
         if callable(close):
             close()
     _check_cancelled(cancel)
     if time.monotonic() >= deadline:
-        raise AudioError("unavailable", UNREACHABLE)
+        raise AudioError("unavailable", UNREACHABLE, reason=_network_reason(operation, public))
     if binary:
         return raw
     try:
@@ -760,7 +797,7 @@ def request(
     except (ValueError, RecursionError) as exc:
         raise AudioError("incompatible", API_ERROR) from exc
     if time.monotonic() >= deadline:
-        raise AudioError("unavailable", UNREACHABLE)
+        raise AudioError("unavailable", UNREACHABLE, reason=_network_reason(operation, public))
     return data
 
 
@@ -859,9 +896,11 @@ def download(
         if time.monotonic() >= deadline:
             raise _limit()
         _confirm_download(count, size, total, digest, actual)
-    except BaseException:
+    except BaseException as exc:
         if created:
             target.unlink(missing_ok=True)
+        if isinstance(exc, AudioError) and exc.kind == "unavailable" and exc.reason is None:
+            exc.reason = "audioDownloadUnavailable"
         raise
 
 

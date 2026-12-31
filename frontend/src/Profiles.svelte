@@ -3,7 +3,7 @@
   import { Copy, Pencil, RotateCcw, Trash2 } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import type { Config, Profile, Voice } from './bridge';
-  import { profileVoice } from './audio-models';
+  import { profileModel, profileVoice } from './audio-models';
   import Confirm from './Confirm.svelte';
   import Sample from './Sample.svelte';
   import Effects from './Effects.svelte';
@@ -22,9 +22,13 @@
   let action = $state<'spNew'|typeof actions[number]['key']>();
   let draft = $state('');
   let target = $state('');
-  let model = $derived(profileVoice(models, profile));
+  let model = $derived(profileModel(models, profile));
+  let voice = $derived(profileVoice(models, profile));
+  let voiceUnavailable = $derived(
+    profile?.style_id !== null && profile?.style_id !== undefined
+    && models !== undefined && !voice);
   let speakers = $derived(model?.speakers.filter(s=>s.styles.some(v=>v.type === 'talk')) ?? []);
-  let speaker = $derived(speakers.find(s=>s.styles.some(v=>v.id === profile?.style_id)) ?? speakers[0]);
+  let speaker = $derived(voice?.speaker ?? speakers.find(s=>s.styles.some(v=>v.id === profile?.style_id)) ?? speakers[0]);
   let styles = $derived(speaker?.styles.filter(v=>v.type === 'talk') ?? []);
   function choose(id: string) {
     if (!profile) return;
@@ -112,7 +116,8 @@
         </label>
       </div>
       {#if !models?.length}<div><Button size="sm" variant="outline" onclick={onModels}>{t('spModels')}</Button></div>{/if}
-      <Sample {profile}/>
+      {#if voiceUnavailable}<p class="notice error" data-voice-warning>{t('spVoiceUnavailable')}</p>{/if}
+      <Sample {profile} available={!voiceUnavailable}/>
     </section>
     <Effects bind:profile={audio.profiles![name]} {defaults}/>
   {/key}

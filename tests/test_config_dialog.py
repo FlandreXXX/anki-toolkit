@@ -174,6 +174,8 @@ def test_native_language_and_theme_lifetime(
     )
     assert dialog._start.call_args.args[:2] == (2, "audio")
     assert module._failure(module.AudioError("voice", "Сбой"))["error"]["kind"] == "audio.voice"
+    reasoned = module._failure(module.AudioError("model", "Сбой", reason="audioHubChanged"))
+    assert reasoned["error"]["reason"] == "audioHubChanged"
     dialog.done(0)
     dialog.done(1)
     assert dialog.result == 0

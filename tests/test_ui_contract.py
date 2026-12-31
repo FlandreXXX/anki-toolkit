@@ -131,46 +131,30 @@ def test_frontend_display_ranges_match_config_validation() -> None:
 
 
 def test_frontend_audio_limits_match_profile_validation() -> None:
-    validation = (FRONTEND / "audio-validation.ts").read_text(encoding="utf-8")
-    for component in ("App.svelte", "Effects.svelte", "Speech.svelte"):
-        assert "from './audio-validation'" in (FRONTEND / component).read_text(encoding="utf-8")
-
-    def numbers(value: str) -> float:
-        if "/" in value:
-            numerator, denominator = value.split("/", 1)
-            return float(numerator) / float(denominator)
-        return float(value)
-
-    def ranges(name: str) -> dict[str, tuple[float, float]]:
-        block = validation.split(f"export const {name} = {{", 1)[1].split("} as const;", 1)[0]
-        return {
-            key: (numbers(low), numbers(high))
-            for key, low, high in re.findall(r"(\w+):\[([^,]+),([^\]]+)\]", block)
-        }
-
-    assert ranges("PROFILE_RANGES") == {
+    node = shutil.which("node")
+    assert node, "Для проверки контракта нужен Node.js."
+    completed = subprocess.run(
+        [node, str(Path(__file__).with_name("audio_contract.mjs"))],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    contract = json.loads(completed.stdout)
+    assert {key: tuple(value) for key, value in contract["profile"].items()} == {
         key: (float(low), float(high)) for key, (low, high) in PROFILE_RANGES.items()
     }
-    compression = ranges("COMPRESSOR_RANGES")
     for key, (low, high) in COMPRESSOR_RANGES.items():
-        assert (compression[key][0], compression[key][1]) == pytest.approx(
-            (low, high), rel=0, abs=1e-6
-        )
-    assert ranges("BAND_RANGES") == {
+        assert tuple(contract["compressor"][key]) == pytest.approx((low, high), rel=0, abs=1e-6)
+    assert {key: tuple(value) for key, value in contract["band"].items()} == {
         key: (float(low), float(high)) for key, (low, high) in BAND_RANGES.items()
     }
-    assert ranges("AUDIO_RANGES") == {
+    assert {key: tuple(value) for key, value in contract["audio"].items()} == {
         key: (float(low), float(high)) for key, (low, high) in AUDIO_RANGES.items()
     }
-
-    def values(name: str) -> list[str]:
-        table = validation.split(f"export const {name} = [", 1)[1].split("]", 1)[0]
-        return re.findall(r"-?\w+", table)
-
-    assert tuple(map(int, values("SAMPLE_RATES"))) == SAMPLE_RATES
-    assert tuple(map(int, values("SAMPLE_CHANNELS"))) == SAMPLE_CHANNELS
-    assert tuple(map(int, values("BITRATES"))) == BITRATES
-    assert tuple(value.strip("'\"") for value in values("FORMATS")) == FORMATS
+    assert tuple(contract["sample_rates"]) == SAMPLE_RATES
+    assert tuple(contract["sample_channels"]) == SAMPLE_CHANNELS
+    assert tuple(contract["bitrates"]) == BITRATES
+    assert tuple(contract["formats"]) == FORMATS
 
 
 def test_frontend_audio_validation_contract() -> None:

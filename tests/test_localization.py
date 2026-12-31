@@ -1,5 +1,6 @@
 """Контракты локализации на границе Anki."""
 
+import ast
 import json
 import re
 import shutil
@@ -270,21 +271,88 @@ def test_composite_user_diagnostic_keeps_its_reason(tmp_path: Path) -> None:
         assert reason in message
 
 
-def test_audio_error_kinds_have_localized_messages() -> None:
+def _audio_error_calls() -> list[tuple[Path, int, ast.Call]]:
     root = Path(__file__).resolve().parents[1] / "src" / "anki_toolkit"
     files = [*list((root / "audio").glob("*.py")), root / "anki" / "audio_ui.py"]
-    kinds = set()
+    calls = []
     for path in files:
-        kinds.update(re.findall(r'AudioError\(\s*"([a-z_]+)"', path.read_text(encoding="utf-8")))
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "AudioError"
+            ):
+                calls.append((path, node.lineno, node))
+    return calls
+
+
+def _audio_error_argument(path: Path, line: int, call: ast.Call, name: str) -> str:
+    argument = (
+        call.args[0]
+        if name == "kind" and call.args
+        else next((item.value for item in call.keywords if item.arg == name), None)
+    )
+    if not isinstance(argument, ast.Constant) or not isinstance(argument.value, str):
+        raise AssertionError(f"AudioError {name} должен быть строковым литералом: {path}:{line}")
+    return argument.value
+
+
+_AUDIO_REASONS = [
+    "audioHubChanged",
+    "audioHubMetadata",
+    "audioCatalogMissing",
+    "audioCatalogInvalid",
+    "audioHubUnavailable",
+    "audioHubHttp",
+    "audioDownloadUnavailable",
+    "audioDownloadHttp",
+    "audioManifestMismatch",
+    "audioManifestInvalid",
+    "audioPendingModel",
+    "audioStyleMissing",
+    "audioVoiceUnavailable",
+]
+_TRANSPORT_REASONS = {
+    "audioHubUnavailable",
+    "audioHubHttp",
+    "audioDownloadUnavailable",
+    "audioDownloadHttp",
+}
+
+
+def test_audio_error_kinds_have_localized_messages() -> None:
+    kinds = set()
+    reasons = set()
+    for path, line, call in _audio_error_calls():
+        kinds.add(_audio_error_argument(path, line, call, "kind"))
+        if any(
+            item.arg == "reason"
+            and isinstance(item.value, ast.Constant)
+            and isinstance(item.value.value, str)
+            for item in call.keywords
+        ):
+            reasons.add(_audio_error_argument(path, line, call, "reason"))
     assert "model" in kinds
     assert "busy" in kinds
     assert "closed" in kinds
+    assert reasons == set(_AUDIO_REASONS) - _TRANSPORT_REASONS
     aliases = {"audio.accent": "audio.errorAccent", "audio.reading": "audio.errorReading"}
     for kind in kinds:
         key = aliases.get(f"audio.{kind}", f"audio.{kind}")
         assert key in MESSAGES, kind
         for locale in ("en", "zh-Hans"):
             assert MESSAGES[key].get(locale), (key, locale)
+
+
+@pytest.mark.parametrize("reason", _AUDIO_REASONS)
+@pytest.mark.parametrize("locale", ["en", "zh-Hans"])
+def test_audio_error_reason_gives_specific_translation(reason: str, locale: str) -> None:
+    original = {"kind": "audio.model", "message": "Исходная диагностика", "reason": reason}
+    error = localize({"ok": False, "error": original}, locale)["error"]
+    assert error["message"] == MESSAGES[reason][locale]
+    assert error["message"] != MESSAGES["audio.model"][locale]
+    assert error["reason"] == reason
 
 
 @pytest.mark.parametrize("kind", ["audio.model", "audio.integrity", "audio.running", "audio.http"])

@@ -83,7 +83,13 @@
   onDestroy(() => { disposed = true; cancel(); });
 
   function cancel() {
-    if (job && busy && cancellable.includes(busy)) void call('cancel',{id:job});
+    if (job && cancellableOnClose(busy)) void call('cancel',{id:job});
+  }
+  function cancellableOnClose(action: AudioAction | undefined) {
+    return !!action && cancellable.includes(action);
+  }
+  function cancellableManually(action: AudioAction | undefined) {
+    return action === 'status' || action === 'verify' || action === 'support';
   }
   function refresh() {
     if (busy) {
@@ -143,6 +149,7 @@
           (cache.bytes > cache.limit ? ' · ' + t('spOver') : '');
       } else if (result.hub) hub = result.hub;
       else if (result.engine) {
+        support = false;
         engine = result.engine;
         missing = result.missing ?? missing;
         sample = undefined;
@@ -215,7 +222,7 @@
   </div>
   {#if busy}
     <div role="status" class="row text-meta" {@attach busy === 'add' ? reveal : undefined}>{busy === 'start' || busy === 'restart' ? t('spStarting') : t('spWait')}
-      {#if busy === 'status' || busy === 'verify' || busy === 'support'}<Button size="sm" variant="ghost" onclick={cancel}>{t('stop')}</Button>{/if}
+      {#if cancellableManually(busy)}<Button size="sm" variant="ghost" onclick={cancel}>{t('stop')}</Button>{/if}
     </div>
   {/if}
   {#if error}<div class="notice error wrap-anywhere" role="alert" data-notice {@attach reveal}>{error}</div>{/if}
@@ -351,9 +358,9 @@
           {#if origin === 'file'}
             <Button size="sm" disabled={!!busy} onclick={() => pick(true)}>{t('spFile')}</Button>
           {:else if origin === 'hub' && !hub}
-            <Button size="sm" disabled={!!busy || !source.trim()} onclick={() => run('hub',source.trim())}>{t('check')}</Button>
+            <Button size="sm" data-install-check disabled={!!busy || !source.trim()} onclick={() => run('hub',source.trim())}>{t('check')}</Button>
           {:else}
-            <Button size="sm" disabled={!!busy || (!hub && (!/^https:\/\//i.test(source) || source.toLowerCase().startsWith('https://hub.aivis-project.com/')))}
+            <Button size="sm" data-install-confirm disabled={!!busy || (!hub && (!/^https:\/\//i.test(source) || source.toLowerCase().startsWith('https://hub.aivis-project.com/')))}
               onclick={() => ask('add', hub?.uuid ?? source, hub?.name ?? source, hub?.fingerprint)}>{t('install')}</Button>
           {/if}
         </div>
@@ -363,7 +370,7 @@
     {:else if models?.length === 0}<p class="text-meta">{t('spEmpty')}</p>{/if}
     {#each models ?? [] as model (model.uuid)}
       {const linked = $derived(used(model.uuid))}
-      <section data-model>
+      <section data-model={model.uuid}>
         <div class="row">
           <AudioLines class="text-muted-foreground mt-1 self-start" size={17}/>
           <div class="grid min-w-0 flex-[1_1_230px] gap-1 wrap-anywhere">

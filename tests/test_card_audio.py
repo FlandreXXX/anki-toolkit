@@ -1162,9 +1162,12 @@ def test_button_error_reasons_are_localized(monkeypatch, error, key):
     for locale in ("ru", "en", "zh-Hans"):
         monkeypatch.setattr(audio, "host_locale", lambda locale=locale: locale)
         button = audio.Button(("雨", "word"), False, 0, state="error", error=error)
-        assert button.title() == audio.label("audio.errorTitle", locale).format(
-            reason=audio.label(key, locale), text=audio.label("audio.error", locale)
+        title = button.title()
+        assert title == audio.label("audio.errorTitle", locale).format(
+            reason=audio.label(key, locale).rstrip(".。"), text=audio.label("audio.error", locale)
         )
+        assert ".." not in title
+        assert "。。" not in title
 
 
 def test_button_automatic_unknown_and_known_origin(monkeypatch):

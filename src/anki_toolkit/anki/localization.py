@@ -106,6 +106,10 @@ def _message(value: dict[str, Any], locale: str) -> None:
     if isinstance(kind, str) and kind.startswith("audio."):
         if locale == "ru":
             return
+        reason = value.get("reason")
+        if isinstance(reason, str) and reason in MESSAGES:
+            value["message"] = label(reason, locale)
+            return
         kind = {"audio.accent": "audio.errorAccent", "audio.reading": "audio.errorReading"}.get(
             kind, kind
         )

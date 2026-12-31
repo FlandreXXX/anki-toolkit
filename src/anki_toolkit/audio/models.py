@@ -77,11 +77,13 @@ def _compatible_file(file: Any, uid: str) -> bool:
 
 def _selected_file(data: Any, uid: str) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("model_files"), list):
-        raise AudioError("model", "Некорректный ответ каталога AivisHub")
+        raise AudioError(
+            "model", "Некорректный ответ каталога AivisHub", reason="audioCatalogInvalid"
+        )
     for file in data["model_files"]:
         if _compatible_file(file, uid):
             return file
-    raise AudioError("model", "В AivisHub нет совместимого AIVMX")
+    raise AudioError("model", "В AivisHub нет совместимого AIVMX", reason="audioCatalogMissing")
 
 
 def _license_fields(selected: dict[str, Any]) -> bool:
@@ -105,11 +107,23 @@ def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
     file_size = selected.get("file_size")
     checksum = selected.get("checksum")
     if not _license_fields(selected):
-        raise AudioError("model", f"{_METADATA_ERROR}: имя, версия или лицензия")
+        raise AudioError(
+            "model",
+            f"{_METADATA_ERROR}: имя, версия или лицензия",
+            reason="audioHubMetadata",
+        )
     if type(file_size) is not int or not 0 < file_size <= MODEL_LIMIT:
-        raise AudioError("model", f"{_METADATA_ERROR}: недопустимый размер файла")
+        raise AudioError(
+            "model",
+            f"{_METADATA_ERROR}: недопустимый размер файла",
+            reason="audioHubMetadata",
+        )
     if not isinstance(checksum, str) or not _SHA256_HEX.fullmatch(checksum):
-        raise AudioError("model", f"{_METADATA_ERROR}: нет корректной контрольной суммы SHA-256")
+        raise AudioError(
+            "model",
+            f"{_METADATA_ERROR}: нет корректной контрольной суммы SHA-256",
+            reason="audioHubMetadata",
+        )
     return {
         "name": name,
         "version": version,
@@ -360,7 +374,9 @@ def manifest(path: Path) -> dict[str, str]:
         if not _meaningful(version):
             raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
-        raise AudioError("model", "Не удалось прочитать манифест AIVMX") from exc
+        raise AudioError(
+            "model", "Не удалось прочитать манифест AIVMX", reason="audioManifestInvalid"
+        ) from exc
     return {"uuid": uid, "version": version}
 
 
@@ -389,12 +405,14 @@ def _download_source(
             or type(size) is not int
             or not 0 < size <= MODEL_LIMIT
         ):
-            raise AudioError("model", _METADATA_ERROR)
+            raise AudioError("model", _METADATA_ERROR, reason="audioHubMetadata")
         download(url, path, notify, digest=digest, size=size, cancel=cancel)
     _check_cancel(cancel)
     info = manifest(path)
     if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
-        raise AudioError("model", "Манифест модели не совпадает с AivisHub")
+        raise AudioError(
+            "model", "Манифест модели не совпадает с AivisHub", reason="audioManifestMismatch"
+        )
     return path, info
 
 
@@ -421,7 +439,11 @@ def prepare(
     listed = _catalog_source(source, cancel=cancel)
     if listed is not None:
         if expected is not None and fingerprint(listed) != expected:
-            raise AudioError("model", "Данные модели в AivisHub изменились. Проверьте её снова")
+            raise AudioError(
+                "model",
+                "Данные модели в AivisHub изменились. Проверьте её снова",
+                reason="audioHubChanged",
+            )
         url = API + listed["uuid"] + "/download?model_type=AIVMX"
         label = listed["source"]
     else:

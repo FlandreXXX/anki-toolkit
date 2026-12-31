@@ -121,7 +121,7 @@
       </div>
     {/if}
     {#each profile.eq as band,i (i)}
-      <div class="band" data-band-row>
+      <div class="band" data-band-row={i+1}>
         <label>{t('spHz')}<input type="number" min={eqRanges.hz[0]} max={eqRanges.hz[1]} step="any" bind:value={band.hz} data-band="hz"/></label>
         <label>{t('spDb')}<input type="number" min={eqRanges.db[0]} max={eqRanges.db[1]} step="any" bind:value={band.db} data-band="db"/></label>
         <label>Q<input type="number" min={eqRanges.q[0]} max={eqRanges.q[1]} step="any" bind:value={band.q} data-band="q"/></label>

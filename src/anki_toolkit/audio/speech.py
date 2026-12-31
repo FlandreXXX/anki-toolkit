@@ -244,7 +244,11 @@ def analyze(
 
 def _voice(endpoint: str, p: Profile, cancel: Event | None = None) -> dict[str, Any]:
     if p.style_id is None:
-        raise AudioError("voice", "Выберите стиль голоса в настройках профиля")
+        raise AudioError(
+            "voice",
+            "Выберите стиль голоса в настройках профиля",
+            reason="audioStyleMissing",
+        )
     matches = [
         {
             "model": m.uuid,
@@ -264,6 +268,7 @@ def _voice(endpoint: str, p: Profile, cancel: Event | None = None) -> dict[str, 
             "voice",
             "Модель или стиль недоступны либо идентификатор стиля неоднозначен. "
             "Выберите стиль в настройках профиля",
+            reason="audioVoiceUnavailable",
         )
     return matches[0]
 

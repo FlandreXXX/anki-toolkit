@@ -47,8 +47,8 @@
       {#if scrollable}<p class="text-meta shrink-0">{t('confirmScroll')}</p>{/if}
     </AlertDialogHeader>
     <AlertDialogFooter class="shrink-0">
-      <button class={buttonVariants({ variant: 'outline', size: 'sm' })} onclick={() => onAnswer(false)}>{cancel}</button>
-      <button class={buttonVariants({ variant: 'default', size: 'sm' })} onclick={() => onAnswer(true)}>{label}</button>
+      <button class={buttonVariants({ variant: 'outline', size: 'sm' })} data-confirm-cancel onclick={() => onAnswer(false)}>{cancel}</button>
+      <button class={buttonVariants({ variant: 'default', size: 'sm' })} data-confirm-confirm onclick={() => onAnswer(true)}>{label}</button>
     </AlertDialogFooter>
   </AlertDialogContent>
 </AlertDialog>

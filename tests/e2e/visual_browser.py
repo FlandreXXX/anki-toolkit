@@ -212,6 +212,7 @@ class Transport:
 
 
 _VOICE = "c552b328-3cb8-4a05-8830-c9c993197001"
+_VOICE_OTHER = _VOICE[:-1] + "2"
 _VOICE_ENDPOINT = "https://voice.example.org"
 _VOICE_ENDPOINT_LONG = (
     "https://long-lived-japanese-speech-reading-and-dialogue-endpoint.production."
@@ -367,7 +368,7 @@ def _audio_reply(scenario: str, action: str) -> dict:
         if scenario in ("speech-catalog", "speech-unused"):
             other = dict(
                 voice,
-                uuid=_VOICE[:-1] + "2",
+                uuid=_VOICE_OTHER,
                 name="あかり",
                 loaded=False,
                 license="CC0",
@@ -375,6 +376,13 @@ def _audio_reply(scenario: str, action: str) -> dict:
                 latest_version="1.1",
             )
             return {"models": [voice, other]}
+        if scenario == "speech-ambiguous":
+            other_speaker = dict(
+                voice["speakers"][0],
+                uuid=_VOICE[:-1] + "3",
+                name="Другой говорящий",
+            )
+            voice = dict(voice, speakers=[voice["speakers"][0], other_speaker])
         return {"models": [] if scenario == "speech-empty" else [voice]}
     if action == "preview":
         return {"source": _signal(0.4), "output": _signal(0.8)}
@@ -475,14 +483,15 @@ def _effects_page(page: Page, state: str) -> None:
 
 def _confirm(page: Page) -> None:
     dialog = page.get_by_role("alertdialog")
-    dialog.get_by_role("button").last.click()
+    dialog.locator("[data-confirm-confirm]").click()
     dialog.wait_for(state="hidden")
 
 
 def _model_page(page: Page, state: str) -> None:
     page.locator('[data-audio-tab="models"]').click()
     if state in ("models", "delete", "delete-many", "delete-end", "unused", "catalog"):
-        card = page.locator("[data-model]").nth(int(state in ("unused", "catalog")))
+        card_id = _VOICE_OTHER if state in ("unused", "catalog") else _VOICE
+        card = page.locator(f'[data-model="{card_id}"]')
         card.locator("summary").click()
         if state in ("delete", "delete-many", "delete-end", "unused"):
             card.locator("[data-delete]").click()
@@ -502,10 +511,10 @@ def _model_page(page: Page, state: str) -> None:
             form.locator("input").fill("https://example.org/voice.aivmx")
     elif state != "add":
         form.locator("input").fill(_VOICE)
-        form.locator("button").last.click()
+        form.locator("[data-install-check]").click()
         form.locator("[data-license]").wait_for()
         if state != "hub":
-            form.locator("button").last.click()
+            form.locator("[data-install-confirm]").click()
             if state == "replace":
                 page.get_by_role("alertdialog").wait_for()
                 return
