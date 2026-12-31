@@ -71,7 +71,8 @@ def graph_db(curve: Locator, hz: float) -> float:
     points = curve.evaluate("p => Array.from(p.points, v => [v.x, v.y])")
     top_attr = curve.get_attribute("data-eq-top")
     limit_attr = curve.get_attribute("data-eq-limit")
-    assert top_attr is not None and limit_attr is not None
+    assert top_attr is not None
+    assert limit_attr is not None
     top = float(top_attr)
     limit = float(limit_attr)
     x = 100 * math.log(hz / 20) / math.log(top / 20)
@@ -1018,7 +1019,8 @@ def test_profile_delete_confirmation_keeps_description_visible_for_long_name(
     body = dialog.locator("[data-confirm-body]")
     title_box = title.bounding_box()
     body_box = body.bounding_box()
-    assert title_box is not None and body_box is not None
+    assert title_box is not None
+    assert body_box is not None
     assert title_box["height"] <= 390 * 0.3 + 1
     assert body_box["height"] > 20
     expect(dialog).to_contain_text("Назначения этого профиля будут сняты")

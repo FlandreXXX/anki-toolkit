@@ -276,7 +276,9 @@ def test_audio_error_kinds_have_localized_messages() -> None:
     kinds = set()
     for path in files:
         kinds.update(re.findall(r'AudioError\(\s*"([a-z_]+)"', path.read_text(encoding="utf-8")))
-    assert "model" in kinds and "busy" in kinds and "closed" in kinds
+    assert "model" in kinds
+    assert "busy" in kinds
+    assert "closed" in kinds
     aliases = {"audio.accent": "audio.errorAccent", "audio.reading": "audio.errorReading"}
     for kind in kinds:
         key = aliases.get(f"audio.{kind}", f"audio.{kind}")

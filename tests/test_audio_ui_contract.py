@@ -83,6 +83,9 @@ def test_preview_passes_force_to_request(monkeypatch, tmp_path):
 @pytest.mark.parametrize("force", [1, 0, "true", None])
 def test_preview_rejects_non_boolean_force(monkeypatch, tmp_path, force):
     submitted = _install_fake_preview(monkeypatch, tmp_path)
+    config = _config()
+    args = _args(force=force)
+    cancel = Event()
     with pytest.raises(ValueError):
-        audio_ui.run(_config(), tmp_path, _args(force=force), Event())
+        audio_ui.run(config, tmp_path, args, cancel)
     assert not submitted

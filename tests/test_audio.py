@@ -3155,14 +3155,25 @@ def test_cancelled_add_before_upload_clears_pending_journal(tmp_path, monkeypatc
     monkeypatch.setattr(models, "upload", upload)
     monkeypatch.setattr(models, "installed", lambda endpoint, *, cancel=None: {})
     monkeypatch.setattr(service, "_model_state", lambda *args, **kwargs: {})
+    run = _owned_run()
+
+    def notify(_):
+        return None
+
+    source_text = str(source)
+    prepared = (source, {"uuid": UID, "version": "1.0.0"}, source_text)
+
+    def profile():
+        return {}
+
     with pytest.raises(AudioError) as error:
         service._guarded_add(
-            _owned_run(),
-            str(source),
-            lambda _: None,
+            run,
+            source_text,
+            notify,
             endpoint,
-            (source, {"uuid": UID, "version": "1.0.0"}, str(source)),
-            lambda: {},
+            prepared,
+            profile,
             1.0,
             cancel=cancel,
         )
@@ -3185,12 +3196,17 @@ def test_cancelled_mutation_before_request_clears_pending_journal(tmp_path, monk
         return make_entry(UID, "1.0.0")
 
     monkeypatch.setattr(models, "request", fake_request)
+    run = _owned_run()
+
+    def notify(_):
+        return None
+
     with pytest.raises(AudioError) as error:
         service._guarded_mutation(
-            _owned_run(),
+            run,
             action,
             UID,
-            lambda _: None,
+            notify,
             endpoint,
             cancel=cancel,
         )
@@ -3224,27 +3240,30 @@ def test_cancel_during_started_mutation_keeps_pending_journal(tmp_path, monkeypa
 
     monkeypatch.setattr(models, "request", fake_request)
     monkeypatch.setattr(models, "upload", fake_upload)
+    run = _owned_run()
+
+    def notify(_):
+        return None
+
+    if action == "add":
+        source_text = str(source)
+        prepared = (source, {"uuid": UID, "version": "1.0.0"}, source_text)
+
+        def profile():
+            return {}
+
+        def operation():
+            return service._guarded_add(
+                run, source_text, notify, endpoint, prepared, profile, 1.0, cancel=cancel
+            )
+
+    else:
+
+        def operation():
+            return service._guarded_mutation(run, action, UID, notify, endpoint, cancel=cancel)
+
     with pytest.raises(AudioError) as error:
-        if action == "add":
-            service._guarded_add(
-                _owned_run(),
-                str(source),
-                lambda _: None,
-                endpoint,
-                (source, {"uuid": UID, "version": "1.0.0"}, str(source)),
-                lambda: {},
-                1.0,
-                cancel=cancel,
-            )
-        else:
-            service._guarded_mutation(
-                _owned_run(),
-                action,
-                UID,
-                lambda _: None,
-                endpoint,
-                cancel=cancel,
-            )
+        operation()
     assert error.value.kind == "closed"
     assert [(entry.action, entry.uuid) for entry in service._journal_read()] == [(action, UID)]
     assert _journal_file().exists()

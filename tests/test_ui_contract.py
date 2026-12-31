@@ -172,8 +172,9 @@ def test_frontend_audio_limits_match_profile_validation() -> None:
     )
     assert ranges
     low_hz, high_hz, low_db, high_db, low_q, high_q = map(float, ranges.groups())
-    assert {
+    actual_ranges = {
         "hz": (low_hz, high_hz),
         "db": (low_db, high_db),
         "q": (low_q, high_q),
-    } == BAND_RANGES
+    }
+    assert actual_ranges == BAND_RANGES
