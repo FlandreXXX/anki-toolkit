@@ -171,3 +171,12 @@ def test_frontend_audio_limits_match_profile_validation() -> None:
     assert tuple(map(int, values("SAMPLE_CHANNELS"))) == SAMPLE_CHANNELS
     assert tuple(map(int, values("BITRATES"))) == BITRATES
     assert tuple(value.strip("'\"") for value in values("FORMATS")) == FORMATS
+
+
+def test_frontend_audio_validation_contract() -> None:
+    node = shutil.which("node")
+    assert node, "Для проверки валидации нужен Node.js."
+    subprocess.run(
+        [node, str(Path(__file__).with_name("audio_validation.mjs"))],
+        check=True,
+    )
