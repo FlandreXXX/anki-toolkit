@@ -634,29 +634,34 @@ def _remove_file(path: Path) -> None:
         raise AudioError("cache", f"Ошибка аудиокэша: {exc}") from exc
 
 
+def _prune_batch(limit: int, *, clear: bool, cancel: Event | None) -> list[tuple[str, str]]:
+    _check_cancel(cancel)
+    with transaction(cancel=cancel) as db:
+        _, size, _, _ = _cache_totals(db)
+        excess = size if clear else size - limit
+        if excess <= 0:
+            return []
+        rows = db.execute(
+            """SELECT key,format,size FROM clips
+            WHERE key NOT IN (SELECT key FROM pins) ORDER BY used LIMIT ?""",
+            (_PRUNE_BATCH,),
+        ).fetchall()
+        selected: list[tuple[str, str]] = []
+        for key, fmt, size in rows:
+            if excess <= 0:
+                break
+            db.execute(_DELETE_CLIP, (key,))
+            selected.append((key, fmt))
+            excess -= size
+        if selected:
+            db.execute("DELETE FROM bindings WHERE source NOT IN (SELECT source FROM clips)")
+        return selected
+
+
 def _prune(limit: int, *, clear: bool = False, cancel: Event | None = None) -> int:
     removed = 0
     while True:
-        _check_cancel(cancel)
-        with transaction(cancel=cancel) as db:
-            _, size, _, _ = _cache_totals(db)
-            excess = size if clear else size - limit
-            if excess <= 0:
-                break
-            rows = db.execute(
-                """SELECT key,format,size FROM clips
-                WHERE key NOT IN (SELECT key FROM pins) ORDER BY used LIMIT ?""",
-                (_PRUNE_BATCH,),
-            ).fetchall()
-            selected: list[tuple[str, str]] = []
-            for key, fmt, size in rows:
-                if excess <= 0:
-                    break
-                db.execute(_DELETE_CLIP, (key,))
-                selected.append((key, fmt))
-                excess -= size
-            if selected:
-                db.execute("DELETE FROM bindings WHERE source NOT IN (SELECT source FROM clips)")
+        selected = _prune_batch(limit, clear=clear, cancel=cancel)
         if not selected:
             break
         removed += len(selected)
