@@ -36,7 +36,7 @@
 >
   <AlertDialogContent class="max-[480px]:p-4">
     <AlertDialogHeader class="min-h-0 wrap-anywhere">
-      <AlertDialogTitle class="shrink-0">{title}</AlertDialogTitle>
+      <AlertDialogTitle class="max-h-[30dvh] shrink-0 overflow-y-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabindex={0} data-confirm-title>{title}</AlertDialogTitle>
       <div class={['min-h-0 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring', { 'pr-2': scrollable }]}
         data-confirm-body role="group" aria-label={t('confirmDetails')}
         bind:clientHeight={bodyHeight}>

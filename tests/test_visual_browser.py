@@ -997,6 +997,34 @@ def test_speech_long_valid_endpoint_saves_and_invalid_is_rejected(
     assert transport.config.audio.endpoint == _VOICE_ENDPOINT_LONG
 
 
+def test_profile_delete_confirmation_keeps_description_visible_for_long_name(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    name = "Очень длинное имя профиля " * 12
+    transport.inputs["scenario"] = "speech-ready"
+    transport.config = Config.from_mapping(
+        {"audio": {"profiles": {name: {"style_id": 7, "model": _VOICE}}}}
+    )
+    page.set_viewport_size({"width": 430, "height": 390})
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator('[data-profile="delete"]').click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_be_visible()
+    title = dialog.locator("[data-confirm-title]")
+    body = dialog.locator("[data-confirm-body]")
+    title_box = title.bounding_box()
+    body_box = body.bounding_box()
+    assert title_box is not None and body_box is not None
+    assert title_box["height"] <= 390 * 0.3 + 1
+    assert body_box["height"] > 20
+    expect(dialog).to_contain_text("Назначения этого профиля будут сняты")
+    assert dialog.get_by_role("button", name="Удалить").is_visible()
+
+
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     page.evaluate("window.dispatchEvent(new CustomEvent('anki-toolkit:theme', {detail: true}))")
