@@ -5,20 +5,26 @@
   import { Switch } from '$lib/components/ui/switch';
   import { t, locale, unit } from '$lib/i18n';
   import { BridgeError, call, message, start, type AudioAction, type AudioResult, type Config, type Profile, type Voice } from './bridge';
+  import { profileUsesModel } from './audio-models';
   import Confirm from './Confirm.svelte';
   import Profiles from './Profiles.svelte';
   import Sample from './Sample.svelte';
 
   type Audio = Config['audio'];
+  type SpeechTab = 'settings'|'profiles'|'models'|'cache';
   let { audio = $bindable(), saved, defaults }: {audio: Audio; saved: Audio; defaults: Profile} = $props();
-  const tabs = ['spSettings','spProfiles','spModels','spCache'] as const;
+  const tabs: {id: SpeechTab; label: Parameters<typeof t>[0]}[] = [
+    {id:'settings', label:'spSettings'}, {id:'profiles', label:'spProfiles'},
+    {id:'models', label:'spModels'}, {id:'cache', label:'spCache'},
+  ];
   const states = { missing:'spMissing', stopped:'spStopped', ready:'spReady', starting:'spStarting', external:'spConnected', unresponsive:'spUnresponsive' } as const;
   const operationErrors: Partial<Record<AudioAction, Parameters<typeof t>[0]>> = {
     status:'spConnectError', start:'spStartError', restart:'spStartError',
     add:'spInstallError', clear:'spClearError', prune:'spClearError',
   };
+  const cancellable: AudioAction[] = ['status','verify','support','list','hub','check','stats'];
   const assignments = ['word_profile','sentence_profile'] as const;
-  let tab = $state(0);
+  let tab = $state<SpeechTab>('settings');
   let engine = $state<AudioResult['engine']>();
   let models = $state<Voice[]>();
   let support = $state(false);
@@ -52,16 +58,19 @@
   let disposed = false;
   let previous = '';
   let reload = false;
+  let generation = 0;
 
   $effect(() => {
     const key = savedKey;
     if (previous && previous !== key) {
+      generation++;
       engine = undefined;
       models = undefined;
       cache = undefined;
       hub = undefined;
       sample = undefined;
       confirm = undefined;
+      cancel();
       untrack(refresh);
     }
     previous = key;
@@ -73,24 +82,24 @@
   onDestroy(() => { disposed = true; cancel(); });
 
   function cancel() {
-    if (job && (busy === 'status' || busy === 'verify' || busy === 'support')) void call('cancel',{id:job});
+    if (job && busy && cancellable.includes(busy)) void call('cancel',{id:job});
   }
   function refresh() {
     if (busy) {
       reload = true;
-      if (tab === 3) cancel();
+      if (tab === 'cache') cancel();
     }
-    else void run(tab === 3 ? 'stats' : 'status');
+    else void run(tab === 'cache' ? 'stats' : 'status');
   }
-  function change(index: number) {
-    tab = index;
+  function change(next: SpeechTab) {
+    tab = next;
     sample = undefined;
     note = error = '';
-    if (index === 3 || !engine || (ready && !models) || engine.state === 'starting') refresh();
+    if (next === 'cache' || !engine || (ready && !models) || engine.state === 'starting') refresh();
   }
   function used(id: string) {
     return Object.keys({...saved.profiles,...audio.profiles}).filter(name =>
-      [audio,saved].some(a => a.profiles?.[name]?.model === id));
+      [audio,saved].some(a => profileUsesModel(models, a.profiles?.[name], id)));
   }
   async function request(operation: AudioAction, value = '', expected?: string) {
     busy = operation;
@@ -98,36 +107,53 @@
     job = task.id;
     return task.result;
   }
-  async function status() {
+  async function loadModels(expected: number) {
+    if (disposed || expected !== generation) return;
+    if (tab !== 'cache' && (engine?.state === 'ready' || engine?.state === 'external')) {
+      const listed = await request('list');
+      if (expected !== generation || disposed) return;
+      models = listed.models;
+    }
+  }
+  async function status(expected = generation) {
+    if (disposed || expected !== generation) return;
     support = false;
     engine = undefined;
     models = undefined;
     sample = undefined;
     const result = await request('status');
+    if (expected !== generation || disposed) return;
     engine = result.engine;
     missing = result.missing ?? [];
-    if (!disposed && tab !== 3 && (engine?.state === 'ready' || engine?.state === 'external'))
-      models = (await request('list')).models;
+    await loadModels(expected);
   }
   async function run(action: AudioAction, value = '', expected?: string) {
     if (busy) return;
     error = note = '';
     const executable = audio.executable;
+    const started = generation;
     try {
       if (action === 'status') return await status();
       const result = await request(action,value,expected);
+      if (disposed || started !== generation) return;
       if (result.cache) {
         cache = result.cache;
         if (action !== 'stats') note = t('spRemoved') + ' · ' + cache.removed +
           (cache.bytes > cache.limit ? ' · ' + t('spOver') : '');
       } else if (result.hub) hub = result.hub;
+      else if (result.engine) {
+        engine = result.engine;
+        missing = result.missing ?? missing;
+        sample = undefined;
+        await loadModels(started);
+      }
       else if (result.model) {
         const item = result.model;
         models = models?.map(m => m.uuid === item.uuid ? item : m);
         note = item.name + ' · ' + t(item.update_available ? 'spAvailable' : 'spChecked');
       } else if (action === 'discover' && audio.executable === executable) audio.executable = result.details?.executable ?? null;
       else if (action === 'verify') note = [result.details?.version,result.details?.executable].join(' · ');
-      else if (!disposed) {
+      else {
         closeInstall();
         if (action === 'add' || action === 'update' || action === 'delete')
           note = t(action === 'add' ? 'spAdded' : action === 'update' ? 'spUpdated' : 'spDeleted');
@@ -135,6 +161,7 @@
         await status();
       }
     } catch (reason) {
+      if (disposed || started !== generation) return;
       if (action === 'add') hub = undefined;
       support = reason instanceof BridgeError && reason.diagnostic.kind === 'audio.psutil';
       const context = busy && operationErrors[busy];
@@ -167,7 +194,7 @@
   function consequences(id: string) {
     return used(id).map(name => {
       const roles = assignments.filter(key => [audio,saved].some(a =>
-        a[key] === name && a.profiles?.[name]?.model === id));
+        a[key] === name && profileUsesModel(models, a.profiles?.[name], id)));
       return '• ' + [name,...roles.map(key => t(key === 'word_profile' ? 'spWord' : 'spSentence'))].join(' · ');
     });
   }
@@ -180,9 +207,9 @@
 <div class="speech grid min-w-0 gap-3">
   <h1 class="text-[23px] leading-tight font-semibold tracking-[-0.025em]">{t('speech')}</h1>
   <div class="row border-border border-b pb-2">
-    {#each tabs as key,i (key)}
-      <Button size="sm" variant="ghost" data-audio-tab={i} aria-pressed={tab === i}
-        class="text-muted-foreground" onclick={() => change(i)}>{t(key)}</Button>
+    {#each tabs as item (item.id)}
+      <Button size="sm" variant="ghost" data-audio-tab={item.id} aria-pressed={tab === item.id}
+        class="text-muted-foreground" onclick={() => change(item.id)}>{t(item.label)}</Button>
     {/each}
   </div>
   {#if busy}
@@ -190,12 +217,12 @@
       {#if busy === 'status' || busy === 'verify' || busy === 'support'}<Button size="sm" variant="ghost" onclick={cancel}>{t('stop')}</Button>{/if}
     </div>
   {/if}
-  {#if error}<div class="notice error wrap-anywhere" role="alert" {@attach reveal}>{error}</div>{/if}
-  {#if support && tab !== 3}<div><Button size="sm" disabled={!!busy} onclick={() => run('support')}>{t('install')} psutil</Button></div>{/if}
-  {#if note}<div class="notice wrap-anywhere" role="status" {@attach reveal}>{note}</div>{/if}
-  {#if tab !== 3 && pending}<p class="notice">{t('spPending')}</p>{/if}
-  {#if tab < 2 && missing.length}<p class="notice error">{t('spTools')} · {missing.join(', ')}</p>{/if}
-  {#if tab === 0}
+  {#if error}<div class="notice error wrap-anywhere" role="alert" data-notice {@attach reveal}>{error}</div>{/if}
+  {#if support && tab !== 'cache'}<div><Button size="sm" disabled={!!busy} onclick={() => run('support')}>{t('install')} psutil</Button></div>{/if}
+  {#if note}<div class="notice wrap-anywhere" role="status" data-notice {@attach reveal}>{note}</div>{/if}
+  {#if tab !== 'cache' && pending}<p class="notice">{t('spPending')}</p>{/if}
+  {#if (tab === 'settings' || tab === 'profiles') && missing.length}<p class="notice error">{t('spTools')} · {missing.join(', ')}</p>{/if}
+  {#if tab === 'settings'}
     <div class="row justify-between py-1">
       <div class="min-w-0 flex-1"><strong>{t('spDynamic')}</strong>
         <span class="bg-selected text-primary ml-1 rounded-full px-2 py-1 text-[11px]">{audio.enabled ? t('spOn') : t('spOff')}</span>
@@ -218,7 +245,7 @@
       {#if saved.endpoint}<p class="text-meta">{t('spPrivacy')}</p>{/if}
       <p class="text-meta wrap-anywhere">{[saved.endpoint ? t('spExternal') : t('spLocal'),engine?.version,engine?.device?.toUpperCase(),engine?.endpoint ?? saved.endpoint ?? engine?.executable].filter(Boolean).join(' · ')}</p>
       {#if engine?.state === 'ready' || engine?.state === 'external'}
-        <details><summary>{t('spDiagnose')}</summary>
+        <details><summary data-diagnostics>{t('spDiagnose')}</summary>
           <p class="text-meta pt-2 wrap-anywhere">{[engine.executable,engine.endpoint,engine.version,
             ...Object.entries(engine.devices ?? {}).filter(([,v])=>v).map(([k])=>k.toUpperCase())].filter(Boolean).join(' · ')}</p>
         </details>
@@ -245,7 +272,7 @@
             <option value="local">{t('spLocal')}</option><option value="api">{t('spExternal')}</option>
           </select></label>
           {#if audio.endpoint !== null}
-            <label>{t('spAddress')}<input bind:value={audio.endpoint} title={audio.endpoint} placeholder="https://…"/></label>
+            <label>{t('spAddress')}<input bind:value={audio.endpoint} title={audio.endpoint} placeholder="https://…" data-field="endpoint"/></label>
           {:else}
             <label>{t('spDevice')}<select bind:value={audio.device}><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>
             <div class="grid col-span-full gap-1.5">
@@ -259,10 +286,10 @@
           {/if}
           <div class="fields col-span-full">
             {#if audio.endpoint === null}
-              <label>{t('spPort')}<input type="number" min="1" max="65535" bind:value={audio.port}/></label>
-              <label>{t('spThreads')}<input type="number" min="0" max="1024" bind:value={audio.threads}/></label>
+              <label>{t('spPort')}<input type="number" min="1" max="65535" bind:value={audio.port} data-field="port"/></label>
+              <label>{t('spThreads')}<input type="number" min="0" max="1024" bind:value={audio.threads} data-field="threads"/></label>
             {/if}
-            <label>{t('spTimeout')}<input type="number" min="1" max="3600" bind:value={audio.timeout}/></label>
+            <label>{t('spTimeout')}<input type="number" min="1" max="3600" bind:value={audio.timeout} data-field="timeout"/></label>
           </div>
           {#if audio.endpoint !== null && !saved.endpoint}<p class="text-meta col-span-full">{t('spPrivacy')}</p>{/if}
         </div>
@@ -273,19 +300,19 @@
       <div class="fields">
         {#each assignments as key (key)}
           <label>{t(key === 'word_profile' ? 'spWord':'spSentence')}
-            <select title={audio[key] ?? undefined} bind:value={audio[key]}><option value={null}>{t('spNone')}</option>
+            <select title={audio[key] ?? undefined} bind:value={audio[key]} data-field={key}><option value={null}>{t('spNone')}</option>
               {#each Object.keys(audio.profiles ?? {}) as name (name)}<option value={name}>{name}</option>{/each}
             </select>
           </label>
         {/each}
       </div>
-      <div><Button size="sm" variant="outline" onclick={() => change(1)}>{t('spManage')}</Button></div>
+      <div><Button size="sm" variant="outline" onclick={() => change('profiles')}>{t('spManage')}</Button></div>
     </section>
-  {:else if tab === 1}
+  {:else if tab === 'profiles'}
     {#key connection(saved)}
-      <Profiles bind:audio {models} {defaults} onModels={() => change(2)}/>
+      <Profiles bind:audio {models} {defaults} onModels={() => change('models')}/>
     {/key}
-  {:else if tab === 2}
+  {:else if tab === 'models'}
     <div class="row">
       <h2 class="mr-auto">{t('spCatalog')}</h2>
       <div class="row">
@@ -395,7 +422,7 @@
           <span>● {t('spDone')} · {count(cache.entries-cache.sources)} · {size(cache.bytes-cache.source_bytes)}</span>
         </div>
       {/if}
-      <div class="fields"><label>{t('spBudget')}<input type="number" min="1" max="1048576" bind:value={audio.cache_mib}/></label></div>
+      <div class="fields"><label>{t('spBudget')}<input type="number" min="1" max="1048576" bind:value={audio.cache_mib} data-field="cache_mib"/></label></div>
       <div class="row">
         <Button size="sm" variant="outline" disabled={!!busy || audio.cache_mib !== saved.cache_mib} data-prune onclick={() => run('prune')}>{t('spPrune')}</Button>
         <Button size="sm" variant="outline" disabled={!!busy} data-clear onclick={() => ask('clear', '', t('spClearTitle'))}><Trash2 size={14}/>{t('spClear')}</Button>

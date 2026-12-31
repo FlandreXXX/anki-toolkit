@@ -3,6 +3,7 @@
   import { Copy, Pencil, RotateCcw, Trash2 } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import type { Config, Profile, Voice } from './bridge';
+  import { profileVoice } from './audio-models';
   import Confirm from './Confirm.svelte';
   import Sample from './Sample.svelte';
   import Effects from './Effects.svelte';
@@ -21,7 +22,7 @@
   let action = $state<'spNew'|typeof actions[number]['key']>();
   let draft = $state('');
   let target = $state('');
-  let model = $derived(models?.find(v=>v.uuid === profile?.model));
+  let model = $derived(profileVoice(models, profile));
   let speakers = $derived(model?.speakers.filter(s=>s.styles.some(v=>v.type === 'talk')) ?? []);
   let speaker = $derived(speakers.find(s=>s.styles.some(v=>v.id === profile?.style_id)) ?? speakers[0]);
   let styles = $derived(speaker?.styles.filter(v=>v.type === 'talk') ?? []);
@@ -42,7 +43,9 @@
     }
     if (action === 'delete') audio.profiles = profiles;
     else {
-      const value = action === 'spRestore' || action === 'spNew' ? defaults : source;
+      const value = action === 'spRestore' && source
+        ? {...defaults, model: source.model ?? null, style_id: source.style_id ?? null}
+        : action === 'spRestore' || action === 'spNew' ? defaults : source;
       if (!value) return;
       const result = action === 'spRestore' ? target : next;
       audio.profiles = {...profiles,[result]:$state.snapshot(value)};
@@ -56,7 +59,7 @@
 
 <div class="row">
   {#if profile}
-    <select title={name} class="flex-1" aria-label={t('spName')} value={name} onchange={e=>selected=e.currentTarget.value}>
+    <select title={name} class="flex-1" aria-label={t('spName')} value={name} data-profile-select onchange={e=>selected=e.currentTarget.value}>
       {#each names as item (item)}<option value={item}>{item}</option>{/each}
     </select>
   {/if}
@@ -79,8 +82,8 @@
     onAnswer={yes=>{if(yes) apply();else action=undefined}}/>
 {:else if action}
   <form class="row" onsubmit={e=>{e.preventDefault();apply()}}>
-    <input class="flex-1" aria-label={t('spName')} placeholder={t('spName')} bind:value={draft}/>
-    <Button size="sm" type="submit" disabled={!draft.trim() || names.includes(draft.trim())}>{t(action)}</Button>
+    <input class="flex-1" aria-label={t('spName')} placeholder={t('spName')} bind:value={draft} data-profile-name/>
+    <Button size="sm" type="submit" data-profile-submit disabled={!draft.trim() || names.includes(draft.trim())}>{t(action)}</Button>
     <Button size="sm" type="button" variant="ghost" onclick={()=>action=undefined}>{t('cancel')}</Button>
   </form>
 {/if}
@@ -89,20 +92,20 @@
     <section>
       <div class="fields">
         <label>{t('spVoice')}
-          <select title={model?.name ?? profile.model ?? undefined} value={profile.model ?? ''} onchange={e=>choose(e.currentTarget.value)}>
+          <select title={model?.name ?? profile.model ?? undefined} value={model?.uuid ?? profile.model ?? ''} data-field="voice" onchange={e=>choose(e.currentTarget.value)}>
             {#if !model}<option value={profile.model ?? ''} disabled>{profile.model ? t('spUnavailable')+' · '+profile.model:t('spSelect')}</option>{/if}
             {#each models ?? [] as v (v.uuid)}<option value={v.uuid}>{v.name}</option>{/each}
           </select>
         </label>
         {#if speakers.length>1}
           <label>{t('spSpeaker')}
-            <select value={speaker.uuid} onchange={e=>{if(profile)profile.style_id=speakers.find(s=>s.uuid===e.currentTarget.value)?.styles.find(v=>v.type==='talk')?.id ?? null}}>
+            <select value={speaker.uuid} data-field="speaker" onchange={e=>{if(profile)profile.style_id=speakers.find(s=>s.uuid===e.currentTarget.value)?.styles.find(v=>v.type==='talk')?.id ?? null}}>
               {#each speakers as s (s.uuid)}<option value={s.uuid}>{s.name}</option>{/each}
             </select>
           </label>
         {/if}
         <label>{t('spStyle')}
-          <select bind:value={profile.style_id}>
+          <select bind:value={profile.style_id} data-field="style">
             {#if !styles.some(s=>s.id===profile?.style_id)}<option disabled value={profile.style_id}>{t('spUnavailable')} {profile.style_id ?? ''}</option>{/if}
             {#each styles as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
           </select>

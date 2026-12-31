@@ -110,6 +110,7 @@ def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, A
     from anki_toolkit.audio.generation import GenerationQueue, Request, stop_engines
 
     text, mode, draft = args.get("text"), args.get("mode"), args.get("profile")
+    force = args.get("force", False)
     if (
         not isinstance(mode, str)
         or not isinstance(text, str)
@@ -117,8 +118,10 @@ def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, A
         or not isinstance(draft, dict)
     ):
         raise ValueError("Укажите профиль и текст")
+    if type(force) is not bool:
+        raise ValueError("Параметр force должен быть логическим")
     profile = Profile().updated(draft)
-    request = Request(text, mode, profile=profile)
+    request = Request(text, mode, profile=profile, force=force)
     engines: set[str] = set()
     try:
         with GenerationQueue(config, engines=engines, cancel=cancel) as queue:

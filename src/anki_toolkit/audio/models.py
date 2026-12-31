@@ -472,22 +472,24 @@ def install_prepared(
     check_engine: Callable[[], object] | None = None,
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
+    request_started: Callable[[], None] | None = None,
     cancel: Event | None = None,
 ) -> dict[str, Any]:
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
     _check_cancel(cancel)
     if check_engine is not None:
         check_engine()
     _check_cancel(cancel)
-    before = installed(endpoint)
+    before = installed(endpoint, cancel=cancel)
     _check_cancel(cancel)
     cache.invalidate(endpoint, info["uuid"])
     _run_callback(before_mutation)
     _check_cancel(cancel)
+    _run_callback(request_started)
     upload(endpoint, path, notify)
     _run_callback(after_mutation)
     cache.invalidate(endpoint, info["uuid"])
-    after = installed(endpoint)
+    after = installed(endpoint, cancel=cancel)
     installed_model = after.get(info["uuid"])
     if installed_model is None or installed_model.version != info["version"]:
         raise AudioError("model", "Движок не подтвердил установку модели")
@@ -504,12 +506,20 @@ def _request_model_action(
     before_mutation: Callable[[], None] | None,
     after_mutation: Callable[[], None] | None,
     cancel: Event | None = None,
+    request_started: Callable[[], None] | None = None,
 ) -> None:
     _check_cancel(cancel)
     if action == "update":
         _run_callback(before_mutation)
         _check_cancel(cancel)
-    request(url + "/" + action, "POST", timeout=MODEL_ACTION_TIMEOUT, operation=action)
+    _run_callback(request_started)
+    request(
+        url + "/" + action,
+        "POST",
+        timeout=MODEL_ACTION_TIMEOUT,
+        operation=action,
+        cancel=cancel,
+    )
     if action == "update":
         _run_callback(after_mutation)
 
@@ -524,12 +534,13 @@ def manage(
     prepared: Prepared | None = None,
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
+    request_started: Callable[[], None] | None = None,
     cancel: Event | None = None,
 ) -> dict[str, Any]:
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
     _check_cancel(cancel)
     if action == "list":
-        return {"models": [asdict(m) for m in installed(endpoint).values()]}
+        return {"models": [asdict(m) for m in installed(endpoint, cancel=cancel).values()]}
     if action == "add":
         if prepared is None:
             raise AudioError("model", "Модель не подготовлена к установке")
@@ -543,12 +554,13 @@ def manage(
             check_engine=check_engine,
             before_mutation=before_mutation,
             after_mutation=after_mutation,
+            request_started=request_started,
             cancel=cancel,
         )
     uid = identifier(value)
     url = endpoint + "/aivm_models/" + uid
-    current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
-    cache.observe_models(endpoint, {uid: current}, complete=False)
+    current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info", cancel=cancel), uid)
+    cache.observe_models(endpoint, {uid: current}, complete=False, cancel=cancel)
     if action in ("info", "check"):
         return asdict(current)
     if action == "delete":
@@ -556,9 +568,16 @@ def manage(
         _check_cancel(cancel)
         _run_callback(before_mutation)
         _check_cancel(cancel)
-        request(url + "/uninstall", "DELETE", timeout=MODEL_INFO_TIMEOUT, operation="delete")
+        _run_callback(request_started)
+        request(
+            url + "/uninstall",
+            "DELETE",
+            timeout=MODEL_INFO_TIMEOUT,
+            operation="delete",
+            cancel=cancel,
+        )
         _run_callback(after_mutation)
-        if uid in installed(endpoint):
+        if uid in installed(endpoint, cancel=cancel):
             raise AudioError("model", "Удаление модели не подтверждено")
         return {"removed": uid}
     if action not in ("load", "unload", "update"):
@@ -566,9 +585,9 @@ def manage(
     notify(Progress("Ожидание ответа движка"))
     if action == "update":
         cache.invalidate(endpoint, uid)
-    _request_model_action(url, action, before_mutation, after_mutation, cancel)
-    result = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
-    cache.observe_models(endpoint, {uid: result}, complete=False)
+    _request_model_action(url, action, before_mutation, after_mutation, cancel, request_started)
+    result = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info", cancel=cancel), uid)
+    cache.observe_models(endpoint, {uid: result}, complete=False, cancel=cancel)
     if (action == "update" and result.version == current.version) or (
         action != "update" and result.loaded != (action == "load")
     ):

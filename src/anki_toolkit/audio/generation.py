@@ -499,7 +499,7 @@ class GenerationQueue(AbstractContextManager):
     def _check(self, job: _Job) -> Recording | None:
         job.check()
         if job.profile.style_id is None:
-            raise AudioError("voice", "Укажите style_id из audio list")
+            raise AudioError("voice", "Выберите стиль голоса в настройках профиля")
         job.key, job.effects = _keys(self.config, job.request, job.profile)
         job.stamp = _stamp(self.config, job.request.mode)
         job.check()

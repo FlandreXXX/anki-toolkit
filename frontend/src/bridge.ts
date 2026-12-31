@@ -154,7 +154,7 @@ export type BatchPage = Batch & {
   rows: BatchNoteResult[];
 };
 type Contract = {
-  audio: [{ operation: AudioAction; value?: string; expected?: string; mode?: 'word' | 'sentence'; text?: string; profile?: Profile }, AudioResult];
+  audio: [{ operation: AudioAction; value?: string; expected?: string; mode?: 'word' | 'sentence'; text?: string; profile?: Profile; force?: boolean }, AudioResult];
   audioFile: [{ model: boolean }, string];
   openCache: [NoArgs, null];
   canPreview: [NoArgs, boolean];

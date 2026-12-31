@@ -268,7 +268,7 @@ class Processor:
     def decoded(
         self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
     ) -> tuple[Track, bytes]:
-        """Измерения и тот же сигнал PCM float32 LE для прослушивания в WebView."""
+        """Возвращает измерения дорожки и декодированный сигнал PCM float32 LE."""
         with tempfile.TemporaryDirectory() as folder:
             snapshot = Path(folder) / "track"
             total = 0

@@ -18,7 +18,15 @@
     ['knee','spKnee',1,8,.01,''],['makeup','spGain',1,64,.01,'×'],
   ] as const;
   const rates = [32000,44100,48000];
-  let invalid = $derived(profile.eq.some(b=>!(b.hz>=20 && b.hz<=20000 && b.hz<Math.min(profile.rate,profile.source_rate)/2 && b.q>=.1 && b.q<=30 && b.db>=-24 && b.db<=24)));
+  const channelOptions = [1,2];
+  const formats = ['mp3','wav'] as const;
+  const bitrates = [32,40,48,56,64,80,96,112,128,160,192,224,256,320];
+  const eqRanges = {hz:[20,20000],db:[-24,24],q:[.1,30]} as const;
+  let invalid = $derived(profile.eq.some(b=>
+    !(b.hz>=eqRanges.hz[0] && b.hz<=eqRanges.hz[1]
+      && b.hz<Math.min(profile.rate,profile.source_rate)/2
+      && b.q>=eqRanges.q[0] && b.q<=eqRanges.q[1]
+      && b.db>=eqRanges.db[0] && b.db<=eqRanges.db[1])));
 
   const frequency = (hz: number) => hz < 1000 ? hz+' '+t('spHz') : (hz/1000).toLocaleString(locale)+' '+t('spKHz');
   let graph = $derived(response(profile.eq,profile.rate));
@@ -55,8 +63,8 @@
   {/each}
 {/snippet}
 {#snippet signal(rate:'rate'|'source_rate',channels:'channels'|'source_channels')}
-  <label>{t('spRate')}<select bind:value={profile[rate]}>{#each rates as hz (hz)}<option value={hz}>{frequency(hz)}</option>{/each}</select></label>
-  <label>{t('spChannels')}<select bind:value={profile[channels]}><option value={1}>{t('spMono')}</option><option value={2}>{t('spStereo')}</option></select></label>
+  <label>{t('spRate')}<select bind:value={profile[rate]} data-field={rate}>{#each rates as hz (hz)}<option value={hz}>{frequency(hz)}</option>{/each}</select></label>
+  <label>{t('spChannels')}<select bind:value={profile[channels]} data-field={channels}>{#each channelOptions as value (value)}<option value={value}>{t(value===1?'spMono':'spStereo')}</option>{/each}</select></label>
 {/snippet}
 {#snippet compressor(begin:number,end:number)}
   {#each compression.slice(begin,end) as [key,title,low,high,step,unit] (key)}
@@ -70,7 +78,7 @@
   {/each}
 {/snippet}
 
-<section>
+<section data-effects="synth">
   <h2>{t('spSynth')}</h2>
   <div>{@render controls(0,5)}</div>
   <details><summary>{t('spSignal')}</summary>
@@ -78,7 +86,7 @@
     <div class="fields">{@render signal('source_rate','source_channels')}</div>
   </details>
 </section>
-<section>
+<section data-effects="dsp">
   <h2>{t('spDsp')}</h2>
   <div class="row justify-between"><strong>{t('spNormalize')}</strong><Switch aria-label={t('spNormalize')} bind:checked={profile.normalize}/></div>
   {#if profile.normalize}<div>{@render controls(7,9)}</div>{/if}
@@ -100,7 +108,7 @@
               <path d={'M'+tick.x+' 0V100'} stroke="var(--border)" vector-effect="non-scaling-stroke"/>
             {/each}
             <path d="M0 50H100" stroke="var(--muted-foreground)" vector-effect="non-scaling-stroke"/>
-            <polyline points={graph.line} fill="none" stroke="var(--primary)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+            <polyline points={graph.line} fill="none" stroke="var(--primary)" stroke-width="2" vector-effect="non-scaling-stroke" data-eq-curve data-eq-limit={graph.limit} data-eq-top={Math.min(20000,profile.rate/2)}/>
           </svg>
           {#each graph.ticks as tick,i (tick.hz)}
             <span class={['absolute top-full mt-1 whitespace-nowrap',i===0?'':i===graph.ticks.length-1?'-translate-x-full':'-translate-x-1/2',{minor:i===1 || i===3}]} style:left={tick.x+'%'}>{frequency(tick.hz)}</span>
@@ -109,10 +117,10 @@
       </div>
     {/if}
     {#each profile.eq as band,i (i)}
-      <div class="band">
-        <label>{t('spHz')}<input type="number" min="20" max="20000" step="any" bind:value={band.hz}/></label>
-        <label>{t('spDb')}<input type="number" min="-24" max="24" step="any" bind:value={band.db}/></label>
-        <label>Q<input type="number" min="0.1" max="30" step="any" bind:value={band.q}/></label>
+      <div class="band" data-band-row>
+        <label>{t('spHz')}<input type="number" min={eqRanges.hz[0]} max={eqRanges.hz[1]} step="any" bind:value={band.hz} data-band="hz"/></label>
+        <label>{t('spDb')}<input type="number" min={eqRanges.db[0]} max={eqRanges.db[1]} step="any" bind:value={band.db} data-band="db"/></label>
+        <label>Q<input type="number" min={eqRanges.q[0]} max={eqRanges.q[1]} step="any" bind:value={band.q} data-band="q"/></label>
         <Button size="sm" variant="ghost" aria-label={t('delete')+' '+(i+1)} onclick={()=>profile.eq.splice(i,1)}>×</Button>
       </div>
     {/each}
@@ -126,13 +134,13 @@
     <details><summary>{t('spAdvanced')}</summary>{@render compressor(2,6)}</details>
   {/if}
 </section>
-<section>
+<section data-effects="output">
   <h2>{t('spFileFormat')}</h2>
   <div class="fields">
-    <label>{t('spFormat')}<select bind:value={profile.format}><option value="mp3">MP3</option><option value="wav">WAV</option></select></label>
+    <label>{t('spFormat')}<select bind:value={profile.format} data-field="format">{#each formats as format (format)}<option value={format}>{format.toUpperCase()}</option>{/each}</select></label>
     {@render signal('rate','channels')}
     {#if profile.format==='mp3'}
-      <label>{t('spBitrate')}<select bind:value={profile.kbps}>{#each [32,40,48,56,64,80,96,112,128,160,192,224,256,320] as n (n)}<option value={n}>{n} {t('spKbps')}</option>{/each}</select></label>
+      <label>{t('spBitrate')}<select bind:value={profile.kbps} data-field="kbps">{#each bitrates as n (n)}<option value={n}>{n} {t('spKbps')}</option>{/each}</select></label>
     {/if}
   </div>
 </section>

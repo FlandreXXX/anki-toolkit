@@ -34,7 +34,7 @@ from anki_toolkit.core.errors import ConfigError
 from .audio_http import CERTS
 from .audio_http import Handler as LabHandler
 from .audio_http import Server as LabServer
-from .audio_server import UID, Server, aivmx, parse_aivmx
+from .audio_server import UID, Server, aivmx, make_entry, parse_aivmx
 from .audio_server import Handler as StandHandler
 
 CONFIG = default_config().audio
@@ -377,7 +377,7 @@ def test_stale_pid_and_busy_port(config):
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         busy = replace(CONFIG, port=sock.getsockname()[1])
-        with pytest.raises(AudioError, match=r"audio\.port"):
+        with pytest.raises(AudioError, match="Измените порт"):
             execute(busy, "status")
 
 
@@ -762,7 +762,7 @@ def test_bad_engine(config, monkeypatch):
     monkeypatch.setattr(service, "request", Mock(side_effect=["1.3.1", {"uuid": UID}, {}]))
     with pytest.raises(AudioError, match="API"):
         execute(replace(CONFIG, endpoint="http://localhost:10102"), "status")
-    with pytest.raises(AudioError, match="Сначала"):
+    with pytest.raises(AudioError, match="Запустите движок"):
         execute(config, "list")
 
 
@@ -1900,6 +1900,29 @@ def _journal_operation(action: str) -> service.ModelOperation:
     return service.ModelOperation("delete", UID, endpoint, run)
 
 
+def _owned_run() -> service.Running:
+    return service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+
+
+def _cancel_on_journal_save(monkeypatch, cancel: Event) -> None:
+    original = service._journal_save
+
+    def save_then_cancel(entries):
+        original(entries)
+        if entries:
+            cancel.set()
+
+    monkeypatch.setattr(service, "_journal_save", save_then_cancel)
+
+
 def test_pending_add_survives_client_timeout_and_blocks_lifecycle(tmp_path):
     port = free_port()
     gate = tmp_path / "gate"
@@ -3007,7 +3030,7 @@ def test_pre_mutation_failures_do_not_leave_journal(tmp_path, monkeypatch):
         assert not _journal_file().exists()
         original_installed = models.installed
 
-        def broken_installed(_endpoint):
+        def broken_installed(_endpoint, *, cancel=None):
             raise AudioError("unavailable", "Сбой списка моделей")
 
         monkeypatch.setattr(models, "installed", broken_installed)
@@ -3119,6 +3142,138 @@ def test_mutation_transport_failures_clear_or_keep_journal(tmp_path, monkeypatch
     finally:
         kill_pid(pid)
         execute(replace(CONFIG, port=port), "stop")
+
+
+def test_cancelled_add_before_upload_clears_pending_journal(tmp_path, monkeypatch):
+    runtime.root().mkdir(parents=True)
+    endpoint = "http://127.0.0.1:10101"
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    cancel = Event()
+    _cancel_on_journal_save(monkeypatch, cancel)
+    upload = Mock(side_effect=AssertionError("Файл не должен передаваться"))
+    monkeypatch.setattr(models, "upload", upload)
+    monkeypatch.setattr(models, "installed", lambda endpoint, *, cancel=None: {})
+    monkeypatch.setattr(service, "_model_state", lambda *args, **kwargs: {})
+    with pytest.raises(AudioError) as error:
+        service._guarded_add(
+            _owned_run(),
+            str(source),
+            lambda _: None,
+            endpoint,
+            (source, {"uuid": UID, "version": "1.0.0"}, str(source)),
+            lambda: {},
+            1.0,
+            cancel=cancel,
+        )
+    assert error.value.kind == "closed"
+    assert not _journal_file().exists()
+    assert service._journal_read() == []
+    upload.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["update", "delete"])
+def test_cancelled_mutation_before_request_clears_pending_journal(tmp_path, monkeypatch, action):
+    runtime.root().mkdir(parents=True)
+    endpoint = "http://127.0.0.1:10101"
+    cancel = Event()
+    _cancel_on_journal_save(monkeypatch, cancel)
+    calls = []
+
+    def fake_request(url, method="GET", **kwargs):
+        calls.append((method, url))
+        return make_entry(UID, "1.0.0")
+
+    monkeypatch.setattr(models, "request", fake_request)
+    with pytest.raises(AudioError) as error:
+        service._guarded_mutation(
+            _owned_run(),
+            action,
+            UID,
+            lambda _: None,
+            endpoint,
+            cancel=cancel,
+        )
+    assert error.value.kind == "closed"
+    assert len(calls) == (2 if action == "update" else 1)
+    assert calls == [("GET", f"{endpoint}/aivm_models/{UID}")] * len(calls)
+    assert not _journal_file().exists()
+    assert service._journal_read() == []
+
+
+@pytest.mark.parametrize("action", ["add", "update", "delete"])
+def test_cancel_during_started_mutation_keeps_pending_journal(tmp_path, monkeypatch, action):
+    runtime.root().mkdir(parents=True)
+    endpoint = "http://127.0.0.1:10101"
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    cancel = Event()
+    monkeypatch.setattr(service, "_confirmed_pending", lambda *args, **kwargs: False)
+    monkeypatch.setattr(models, "installed", lambda endpoint, *, cancel=None: {})
+    monkeypatch.setattr(service, "_model_state", lambda *args, **kwargs: {})
+
+    def fake_request(url, method="GET", **kwargs):
+        if method == "GET":
+            return make_entry(UID, "1.0.0")
+        cancel.set()
+        raise AudioError("closed", service.CANCELLED_MESSAGE)
+
+    def fake_upload(*args, **kwargs):
+        cancel.set()
+        raise AudioError("closed", service.CANCELLED_MESSAGE)
+
+    monkeypatch.setattr(models, "request", fake_request)
+    monkeypatch.setattr(models, "upload", fake_upload)
+    with pytest.raises(AudioError) as error:
+        if action == "add":
+            service._guarded_add(
+                _owned_run(),
+                str(source),
+                lambda _: None,
+                endpoint,
+                (source, {"uuid": UID, "version": "1.0.0"}, str(source)),
+                lambda: {},
+                1.0,
+                cancel=cancel,
+            )
+        else:
+            service._guarded_mutation(
+                _owned_run(),
+                action,
+                UID,
+                lambda _: None,
+                endpoint,
+                cancel=cancel,
+            )
+    assert error.value.kind == "closed"
+    assert [(entry.action, entry.uuid) for entry in service._journal_read()] == [(action, UID)]
+    assert _journal_file().exists()
+
+
+def test_hub_read_passes_cancel_to_catalog(config, monkeypatch):
+    cancel = Event()
+    catalog = Mock(return_value={"uuid": UID})
+    monkeypatch.setattr(models, "catalog", catalog)
+    assert service._execute_unlocked(config, "hub", models.HUB + UID, cancel) == {"uuid": UID}
+    catalog.assert_called_once_with(models.HUB + UID, cancel=cancel)
+
+
+def test_run_voice_passes_cancel_to_canonical_endpoint(config, monkeypatch):
+    cancel = Event()
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    manage = Mock(return_value={"models": []})
+    monkeypatch.setattr(service, "canonical_endpoint", canonical)
+    monkeypatch.setattr(service, "probe", Mock(return_value={"state": "ready"}))
+    monkeypatch.setattr(models, "manage", manage)
+    assert service._run_voice(
+        config,
+        "list",
+        "",
+        lambda _: None,
+        "http://localhost:10101",
+        cancel=cancel,
+    ) == {"models": []}
+    canonical.assert_called_once_with("http://localhost:10101", cancel=cancel)
 
 
 def test_independent_external_mutation_does_not_block_local_lifecycle(tmp_path, monkeypatch):

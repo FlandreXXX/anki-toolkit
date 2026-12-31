@@ -244,7 +244,7 @@ def analyze(
 
 def _voice(endpoint: str, p: Profile, cancel: Event | None = None) -> dict[str, Any]:
     if p.style_id is None:
-        raise AudioError("voice", "Укажите style_id из audio list")
+        raise AudioError("voice", "Выберите стиль голоса в настройках профиля")
     matches = [
         {
             "model": m.uuid,
@@ -261,7 +261,9 @@ def _voice(endpoint: str, p: Profile, cancel: Event | None = None) -> dict[str, 
     ]
     if len(matches) != 1 or (p.model and matches[0]["model"] != p.model):
         raise AudioError(
-            "voice", "Модель или стиль недоступны либо ID неоднозначен. Проверьте audio list"
+            "voice",
+            "Модель или стиль недоступны либо идентификатор стиля неоднозначен. "
+            "Выберите стиль в настройках профиля",
         )
     return matches[0]
 
@@ -295,9 +297,7 @@ def prepare(
 ) -> Prepared:
     state = service.status(config.audio, cancel=cancel)
     if state["state"] != "ready" and state["state"] != "external":
-        raise AudioError(
-            "unavailable", "Запустите движок командой audio start или задайте --endpoint"
-        )
+        raise AudioError("unavailable", "Запустите движок или укажите адрес внешнего сервера")
     endpoint = state["endpoint"]
     voice = _voice(endpoint, profile, cancel)
     timeout = config.audio.timeout

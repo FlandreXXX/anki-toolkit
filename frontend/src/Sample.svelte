@@ -7,7 +7,7 @@
   import { call, start, message, type Profile, type AudioResult } from './bridge';
 
   let { profile }: {profile: Profile} = $props();
-  let texts = $state({word:'もうすこし{もう少し}',sentence:'もう少し待ってください。'});
+  let texts = $state({word:'さくら{桜}',sentence:'桜が咲きました。'});
   let mode = $state<'word'|'sentence'>('word');
   let side = $state<'source'|'output'>('output');
   let result = $state.raw<AudioResult>();
@@ -84,7 +84,7 @@
       await context.resume();
       if (id !== serial) return;
       if (force || prepared !== key) {
-        const job = start('audio',{operation:'preview',text:texts[mode],mode,profile});
+        const job = start('audio',{operation:'preview',text:texts[mode],mode,profile,force});
         busy = job.id;
         const response = await job.result;
         if (serial !== id || requested !== key) return;
@@ -129,11 +129,11 @@
 <div class="border-border grid min-w-0 gap-2 border-t pt-3">
   <div class="sample-heading">
     <strong>{t('preview')}</strong>
-    <select aria-label={t('spExample')} bind:value={mode}>
+    <select aria-label={t('spExample')} bind:value={mode} data-sample-mode>
       <option value="word">{t('spOne')}</option><option value="sentence">{t('spPhrase')}</option>
     </select>
     <label class="grid min-w-0 gap-1">{t('spText')}
-      <input lang="ja" bind:value={texts[mode]}/>
+      <input lang="ja" bind:value={texts[mode]} data-sample-text/>
     </label>
   </div>
   <div class="grid gap-1">
@@ -170,7 +170,7 @@
   {/if}
   <div class="row justify-between">
     <div class="row">
-      <Button size="sm" data-listen disabled={!busy && !playing && unavailable} onclick={() => playing || busy ? stop() : listen()}>
+      <Button size="sm" data-listen data-state={playing ? 'playing' : busy ? 'busy' : 'idle'} disabled={!busy && !playing && unavailable} onclick={() => playing || busy ? stop() : listen()}>
         {#if busy || playing}<Square size={13}/>{t('spStop')}{:else}<Play size={14}/>{t('spListen')}{/if}
       </Button>
       {#if track}
@@ -183,14 +183,14 @@
     </div>
   </div>
   {#if error && failed === key}
-    <p role="alert" class="notice error wrap-anywhere" {@attach element => element.scrollIntoView({block:'nearest'})}>{error}</p>
+    <p role="alert" class="notice error wrap-anywhere" data-notice {@attach element => element.scrollIntoView({block:'nearest'})}>{error}</p>
   {/if}
   <div class="control">
     <span class="inline-flex items-center gap-1.5"><Volume2 size={14} aria-hidden="true"/>{t('spPreviewVolume')}</span>
     <NumberControl id="preview-volume" label={t('spPreviewVolume')} range={[0,1]} step={.01} unit="%" percent bind:value={volume}/>
   </div>
   {#if track}
-    <dl class="border-border flex flex-wrap gap-2 border-t pt-2 tabular-nums">
+    <dl class="border-border flex flex-wrap gap-2 border-t pt-2 tabular-nums" data-metrics>
       {#each [[t('spLoudness'),level.format(track.lufs)+' LUFS'],[t('spTruePeak'),level.format(track.peak_dbtp)+' dBTP'],[t('spDuration'),seconds.format(track.seconds)+' '+t('spSeconds')]] as [label,value] (label)}
         <div class="flex-1 basis-24"><dt class="text-meta">{label}</dt><dd class="text-primary font-medium">{value}</dd></div>
       {/each}

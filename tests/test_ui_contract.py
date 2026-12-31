@@ -8,7 +8,18 @@ import subprocess
 from pathlib import Path
 from typing import get_args, get_type_hints
 
+import pytest
+
 from anki_toolkit.core.config import DISPLAY_RANGES
+from anki_toolkit.core.speech import (
+    BAND_RANGES,
+    BITRATES,
+    COMPRESSOR_RANGES,
+    FORMATS,
+    PROFILE_RANGES,
+    SAMPLE_CHANNELS,
+    SAMPLE_RATES,
+)
 from anki_toolkit.dictionaries.model import Progress
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,3 +128,52 @@ def test_frontend_display_ranges_match_config_validation() -> None:
         key: (float(low), float(high))
         for key, low, high in re.findall(r"(\w+): \[([\d.]+), ([\d.]+)\]", table)
     } == DISPLAY_RANGES
+
+
+def test_frontend_audio_limits_match_profile_validation() -> None:
+    effects = (FRONTEND / "Effects.svelte").read_text(encoding="utf-8")
+
+    synth = effects.split("const synth = [", 1)[1].split("] as const;", 1)[0]
+    assert {
+        key: (float(low), float(high))
+        for key, low, high in re.findall(
+            r"\['(\w+)','\w+',\s*([\d.-]+),\s*([\d.-]+),\s*[\d.-]+\]", synth
+        )
+    } == {key: (float(low), float(high)) for key, (low, high) in PROFILE_RANGES.items()}
+
+    compression = effects.split("const compression = [", 1)[1].split("] as const;", 1)[0]
+    for key, low, high in re.findall(
+        r"\['(\w+)','\w+',\s*([^,]+),\s*([^,]+),\s*[^,]+,", compression
+    ):
+        if key == "threshold":
+            assert float(high) == 0
+            inner = low.strip().removeprefix("20*Math.log10(").removesuffix(")")
+            numerator, denominator = inner.split("/")
+            actual = (float(numerator) / float(denominator), 1)
+        else:
+            actual = (float(low), float(high))
+        assert actual == pytest.approx(COMPRESSOR_RANGES[key], rel=0, abs=1e-3)
+
+    def values(name: str) -> list[str]:
+        table = effects.split(f"const {name} = [", 1)[1].split("]", 1)[0]
+        return re.findall(r"-?\d+(?:\.\d+)?", table)
+
+    assert tuple(map(int, values("rates"))) == SAMPLE_RATES
+    assert tuple(map(int, values("channelOptions"))) == SAMPLE_CHANNELS
+    assert tuple(map(int, values("bitrates"))) == BITRATES
+    formats = re.search(r"const formats = \[([^\]]+)\]", effects)
+    assert formats
+    assert tuple(re.findall(r"'(\w+)'", formats.group(1))) == FORMATS
+
+    ranges = re.search(
+        r"const eqRanges = \{hz:\[([\d.]+),([\d.]+)\],db:\[(-?[\d.]+),(-?[\d.]+)\],"
+        r"q:\[([\d.]+),([\d.]+)\]\}",
+        effects,
+    )
+    assert ranges
+    low_hz, high_hz, low_db, high_db, low_q, high_q = map(float, ranges.groups())
+    assert {
+        "hz": (low_hz, high_hz),
+        "db": (low_db, high_db),
+        "q": (low_q, high_q),
+    } == BAND_RANGES

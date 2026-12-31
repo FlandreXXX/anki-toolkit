@@ -268,3 +268,28 @@ def test_composite_user_diagnostic_keeps_its_reason(tmp_path: Path) -> None:
         message = localize({"ok": False, "error": error}, locale)["error"]["message"]
         assert "客 — きャく" in message
         assert reason in message
+
+
+def test_audio_error_kinds_have_localized_messages() -> None:
+    root = Path(__file__).resolve().parents[1] / "src" / "anki_toolkit"
+    files = [*list((root / "audio").glob("*.py")), root / "anki" / "audio_ui.py"]
+    kinds = set()
+    for path in files:
+        kinds.update(re.findall(r'AudioError\(\s*"([a-z_]+)"', path.read_text(encoding="utf-8")))
+    assert "model" in kinds and "busy" in kinds and "closed" in kinds
+    aliases = {"audio.accent": "audio.errorAccent", "audio.reading": "audio.errorReading"}
+    for kind in kinds:
+        key = aliases.get(f"audio.{kind}", f"audio.{kind}")
+        assert key in MESSAGES, kind
+        for locale in ("en", "zh-Hans"):
+            assert MESSAGES[key].get(locale), (key, locale)
+
+
+@pytest.mark.parametrize("kind", ["audio.model", "audio.integrity", "audio.running", "audio.http"])
+@pytest.mark.parametrize("locale", ["en", "zh-Hans"])
+def test_audio_error_category_survives_localization(kind: str, locale: str) -> None:
+    original = {"kind": kind, "message": "Исходная диагностика"}
+    error = localize({"ok": False, "error": deepcopy(original)}, locale)["error"]
+    assert error["kind"] == kind
+    assert error["message"] == MESSAGES[kind][locale]
+    assert error["message"] != MESSAGES["audio.uiFailure"][locale]

@@ -394,6 +394,7 @@ def test_manage_add_installs_prepared_tuple(monkeypatch, tmp_path):
         check_engine=check,
         before_mutation=before,
         after_mutation=after,
+        request_started=None,
         cancel=None,
     )
 
@@ -402,7 +403,7 @@ def test_install_prepared_callback_order(monkeypatch, tmp_path):
     events: list[str] = []
     installed_results = [{}, {UID: stored_model()}]
 
-    def fake_installed(endpoint):
+    def fake_installed(endpoint, *, cancel=None):
         events.append("installed")
         return installed_results.pop(0)
 
@@ -440,7 +441,7 @@ def test_install_prepared_callback_order(monkeypatch, tmp_path):
 def test_install_prepared_cancel_after_preflight_skips_upload(monkeypatch, tmp_path):
     cancel = Event()
     upload = Mock()
-    monkeypatch.setattr(models, "installed", lambda endpoint: {})
+    monkeypatch.setattr(models, "installed", lambda endpoint, *, cancel=None: {})
     monkeypatch.setattr(models, "upload", upload)
     with pytest.raises(AudioError) as error:
         models.install_prepared(
@@ -484,7 +485,7 @@ def test_install_prepared_callback_failures(monkeypatch, tmp_path, failure, expe
     events: list[str] = []
     installed_count = 0
 
-    def fake_installed(endpoint):
+    def fake_installed(endpoint, *, cancel=None):
         nonlocal installed_count
         installed_count += 1
         events.append("installed")
@@ -540,7 +541,7 @@ def test_manage_update_and_delete_callback_order(monkeypatch, action):
     responses = [engine_data(), None]
     if action == "update":
         responses.append(updated)
-    installed = Mock(side_effect=lambda endpoint: events.append("installed") or {})
+    installed = Mock(side_effect=lambda endpoint, *, cancel=None: events.append("installed") or {})
     monkeypatch.setattr(models, "request", record_request(events, *responses))
     monkeypatch.setattr(models, "installed", installed)
     before = Mock(side_effect=lambda: events.append("before_mutation"))
@@ -604,7 +605,7 @@ def test_manage_mutation_callback_failures(monkeypatch, action, stage, expected)
         responses = [engine_data(), error]
     else:
         responses = [engine_data(), None]
-    installed = Mock(side_effect=lambda endpoint: events.append("installed") or {})
+    installed = Mock(side_effect=lambda endpoint, *, cancel=None: events.append("installed") or {})
     monkeypatch.setattr(models, "request", record_request(events, *responses))
     monkeypatch.setattr(models, "installed", installed)
 
@@ -659,3 +660,76 @@ def test_manage_non_mutation_actions_do_not_call_callbacks(monkeypatch, action):
     assert outcome["models" if action == "list" else "uuid"] == ([] if action == "list" else UID)
     before.assert_not_called()
     after.assert_not_called()
+
+
+def test_catalog_cancel_reaches_transport(monkeypatch):
+    cancel = Event()
+    request = Mock(return_value={"model_files": [catalog_metadata()]})
+    monkeypatch.setattr(models, "request", request)
+    assert models.catalog(models.HUB + UID, cancel=cancel)["uuid"] == UID
+    assert request.call_args.kwargs["cancel"] is cancel
+
+
+def test_installed_cancel_reaches_transport(monkeypatch):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    request = Mock(return_value={UID: engine_data()})
+    observe = Mock()
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "request", request)
+    monkeypatch.setattr(models.cache, "observe_models", observe)
+    assert UID in models.installed(endpoint, cancel=cancel)
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    assert request.call_args.kwargs["cancel"] is cancel
+    assert observe.call_args.kwargs["cancel"] is cancel
+
+
+@pytest.mark.parametrize("action", ["info", "check"])
+def test_manage_read_cancel_reaches_transport(monkeypatch, action):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    request = Mock(return_value=engine_data())
+    observe = Mock()
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "request", request)
+    monkeypatch.setattr(models.cache, "observe_models", observe)
+    result = models.manage(endpoint, action, UID, Mock(), cancel=cancel)
+    assert result["uuid"] == UID
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    assert request.call_args.kwargs["cancel"] is cancel
+    assert observe.call_args.kwargs["cancel"] is cancel
+
+
+def test_manage_list_cancel_reaches_installed(monkeypatch):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    installed = Mock(return_value={})
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "installed", installed)
+    assert models.manage(endpoint, "list", "", Mock(), cancel=cancel) == {"models": []}
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    installed.assert_called_once_with("http://127.0.0.1:10101", cancel=cancel)
+
+
+def test_install_prepared_cancel_reaches_preflight_transport(monkeypatch, tmp_path):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    installed = Mock(side_effect=[{}, {UID: stored_model()}])
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "installed", installed)
+    monkeypatch.setattr(models, "upload", Mock())
+    monkeypatch.setattr(models.cache, "invalidate", Mock())
+    models.install_prepared(
+        endpoint,
+        tmp_path / "model.aivmx",
+        {"uuid": UID, "version": "1.0.0"},
+        "источник",
+        Mock(),
+        cancel=cancel,
+    )
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    assert [call.kwargs["cancel"] for call in installed.call_args_list] == [cancel, cancel]

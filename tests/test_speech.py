@@ -1373,6 +1373,110 @@ def test_cache_maintenance_cancel_interrupts_lock_wait(generation):
         lock.close()
 
 
+def _fill_cache(count):
+    keys = []
+    with cache.transaction() as db:
+        for number in range(count):
+            key = hashlib.sha256(f"cache-clip-{number}".encode()).hexdigest()
+            cache.publish(db, key, key, "wav", f"clip {number}".encode(), {}, "0" * 32)
+            keys.append(key)
+    return keys
+
+
+@pytest.mark.parametrize("clear", [True, False])
+def test_cache_maintenance_cancel_mid_delete_keeps_index_consistent(generation, monkeypatch, clear):
+    keys = _fill_cache(cache._PRUNE_BATCH + 5)
+    cancel = Event()
+    deleted = []
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        result = real_unlink(self, *args, **kwargs)
+        if self.parent == cache.directory() and self.suffix in (".wav", ".mp3"):
+            deleted.append(self)
+            if len(deleted) == 2:
+                cancel.set()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        with pytest.raises(AudioError) as captured:
+            cache.maintain(0, clear=clear, prune=not clear, cancel=cancel)
+    assert captured.value.kind == "closed"
+    assert len(deleted) == 2
+    with cache.transaction() as db:
+        rows = db.execute("SELECT key,format FROM clips").fetchall()
+    indexed = {f"{key}.{fmt}" for key, fmt in rows}
+    files = {
+        path.name
+        for path in cache.directory().iterdir()
+        if path.suffix in (".wav", ".mp3", ".part")
+    }
+    assert indexed <= files
+    assert all(path.name not in indexed for path in deleted)
+    assert len(indexed) == len(keys) - cache._PRUNE_BATCH
+    assert len(files) == len(indexed) + cache._PRUNE_BATCH - len(deleted)
+    with cache.transaction() as db:
+        for key, _ in rows:
+            assert cache.lookup(db, key, "0" * 32)
+    stats = cache.maintain(0, clear=clear, prune=not clear)
+    assert stats["entries"] == 0
+    assert stats["removed"] == len(indexed)
+    assert not any(path.suffix in (".wav", ".mp3", ".part") for path in cache.directory().iterdir())
+
+
+def test_cache_reopen_after_interrupted_clear(generation, monkeypatch):
+    config, _, processor = generation
+    request = Request("雨")
+    _fill_cache(cache._PRUNE_BATCH)
+    with cache.transaction() as db:
+        db.execute("UPDATE clips SET used=0")
+    with GenerationQueue(config, processor=processor) as queue:
+        result = queue.submit(request).result(5)
+        assert result.origin == "generated"
+    cancel = Event()
+    deleted = []
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        result = real_unlink(self, *args, **kwargs)
+        if self.parent == cache.directory() and self.suffix in (".wav", ".mp3"):
+            deleted.append(self)
+            if len(deleted) == 2:
+                cancel.set()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        with pytest.raises(AudioError) as captured:
+            cache.maintain(0, clear=True, cancel=cancel)
+    assert captured.value.kind == "closed"
+    assert len(deleted) == 2
+    with cache.transaction() as db:
+        rows = db.execute("SELECT key,format FROM clips").fetchall()
+    assert len(rows) == 2
+    indexed = {f"{key}.{fmt}" for key, fmt in rows}
+    assert all(cache._path(key, fmt).is_file() for key, fmt in rows)
+    orphans = [
+        path
+        for path in cache.directory().iterdir()
+        if path.suffix in (".wav", ".mp3") and path.name not in indexed
+    ]
+    assert orphans
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "hit"
+    cache._mark_stale()
+    assert cache.stale()
+    cache.repair_stale()
+    assert not cache.stale()
+    stats = cache.maintain(0, clear=True)
+    assert stats["entries"] == 0
+    assert stats["removed"] == 2
+    assert not any(path.suffix in (".wav", ".mp3", ".part") for path in cache.directory().iterdir())
+    with cache.transaction() as db:
+        assert db.execute("SELECT count(*) FROM bindings").fetchone()[0] == 0
+
+
 def test_queue_order_failure_and_cancellation(generation, monkeypatch):
     config, _, processor = generation
     started, release = Event(), Event()
@@ -2081,7 +2185,7 @@ def test_missing_style_and_local_start(generation, monkeypatch):
     monkeypatch.setattr(speech.service, "execute", start)
     with GenerationQueue(local, processor=processor) as queue:
         operation = queue.submit(Request("雨", profile=Profile()))
-        with pytest.raises(AudioError, match="style_id"):
+        with pytest.raises(AudioError, match="настройках профиля"):
             operation.result(5)
         assert not calls
         operation = queue.submit(Request("雨"))

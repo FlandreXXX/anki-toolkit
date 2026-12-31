@@ -624,24 +624,45 @@ def publish(
     return path
 
 
-def _prune(db: sqlite3.Connection, excess: int, cancel: Event | None = None) -> int:
-    _check_cancel(cancel)
-    for (owner,) in db.execute("SELECT DISTINCT owner FROM pins").fetchall():
-        if not _owner_alive(owner):
-            db.execute("DELETE FROM pins WHERE owner=?", (owner,))
-            _drop_claim(owner)
+_PRUNE_BATCH = 32
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise AudioError("cache", f"Ошибка аудиокэша: {exc}") from exc
+
+
+def _prune(excess: int, cancel: Event | None = None) -> int:
     removed = 0
-    rows = db.execute("""SELECT key,format,size FROM clips
-        WHERE key NOT IN (SELECT key FROM pins) ORDER BY used""").fetchall()
-    for key, fmt, size in rows:
+    while excess > 0:
         _check_cancel(cancel)
-        if excess <= 0:
+        with transaction(cancel=cancel) as db:
+            rows = db.execute(
+                """SELECT key,format,size FROM clips
+                WHERE key NOT IN (SELECT key FROM pins) ORDER BY used LIMIT ?""",
+                (_PRUNE_BATCH,),
+            ).fetchall()
+            selected: list[tuple[str, str]] = []
+            for key, fmt, size in rows:
+                if excess <= 0:
+                    break
+                db.execute(_DELETE_CLIP, (key,))
+                selected.append((key, fmt))
+                excess -= size
+            if selected:
+                db.execute("DELETE FROM bindings WHERE source NOT IN (SELECT source FROM clips)")
+        if not selected:
             break
-        _path(key, fmt).unlink(missing_ok=True)
-        db.execute(_DELETE_CLIP, (key,))
-        excess -= size
-        removed += 1
-    db.execute("DELETE FROM bindings WHERE source NOT IN (SELECT source FROM clips)")
+        removed += len(selected)
+        # Строки фиксируются раньше файлов, чтобы откат не воскресил запись об удалённом файле.
+        with transaction(cancel=cancel) as db:
+            for key, fmt in selected:
+                _check_cancel(cancel)
+                if db.execute("SELECT 1 FROM clips WHERE key=?", (key,)).fetchone():
+                    continue
+                _remove_file(_path(key, fmt))
     return removed
 
 
@@ -656,7 +677,7 @@ def _drop_orphans(known: set[str], cancel: Event | None) -> None:
     for path in directory().iterdir():
         _check_cancel(cancel)
         if path.name not in known and re.fullmatch(r"[a-f0-9]{64}\.(part|wav|mp3)", path.name):
-            path.unlink()
+            _remove_file(path)
 
 
 def _maintain(
@@ -667,26 +688,35 @@ def _maintain(
     reset_stale: bool,
     cancel: Event | None = None,
 ) -> dict[str, int]:
+    _check_cancel(cancel)
+    removed = 0
+    if clear or prune:
+        with transaction(cancel=cancel) as db:
+            _check_cancel(cancel)
+            for (owner,) in db.execute("SELECT DISTINCT owner FROM pins").fetchall():
+                if not _owner_alive(owner):
+                    db.execute("DELETE FROM pins WHERE owner=?", (owner,))
+                    _drop_claim(owner)
+            _, size, _, _ = _cache_totals(db)
+        removed = _prune(size if clear else size - limit, cancel)
     with transaction(cancel=cancel) as db:
         _check_cancel(cancel)
-        count, size, raw, source_bytes = _cache_totals(db)
-        removed = 0
         if clear or prune:
-            removed = _prune(db, size if clear else size - limit, cancel)
+            db.execute("DELETE FROM bindings WHERE source NOT IN (SELECT source FROM clips)")
             if clear and (reset_stale or stale()):
                 db.execute("DELETE FROM bindings")
                 _bump_generation(db)
-            known = {f"{k}.{f}" for k, f in db.execute("SELECT key,format FROM clips")}
+            known = {f"{key}.{fmt}" for key, fmt in db.execute("SELECT key,format FROM clips")}
             _drop_orphans(known, cancel)
-            count, size, raw, source_bytes = _cache_totals(db)
-        return {
-            "entries": count,
-            "bytes": size,
-            "sources": raw,
-            "source_bytes": source_bytes,
-            "limit": limit,
-            "removed": removed,
-        }
+        count, size, raw, source_bytes = _cache_totals(db)
+    return {
+        "entries": count,
+        "bytes": size,
+        "sources": raw,
+        "source_bytes": source_bytes,
+        "limit": limit,
+        "removed": removed,
+    }
 
 
 def _reset_corrupt(limit: int) -> dict[str, int]:

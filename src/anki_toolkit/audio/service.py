@@ -925,9 +925,11 @@ def _finish_pending(
     *,
     completed: bool = False,
     responded: bool = False,
+    request_started: bool = True,
 ) -> None:
     if (
-        completed
+        not request_started
+        or completed
         or responded
         or (error is not None and _server_responded(error))
         or (error is not None and _request_not_sent(error))
@@ -955,6 +957,7 @@ def _guarded_add(
     baseline: str | None = None
     entry: ModelOperation | None = None
     responded = False
+    request_started = False
 
     def check_engine() -> object:
         nonlocal baseline
@@ -991,6 +994,10 @@ def _guarded_add(
         nonlocal responded
         responded = True
 
+    def mark_request_started() -> None:
+        nonlocal request_started
+        request_started = True
+
     try:
         result = models.manage(
             endpoint,
@@ -1001,11 +1008,12 @@ def _guarded_add(
             prepared=prepared,
             before_mutation=before_mutation,
             after_mutation=after_mutation,
+            request_started=mark_request_started,
             cancel=cancel,
         )
     except Exception as exc:
         if entry is not None:
-            _finish_pending(entry, exc, responded=responded)
+            _finish_pending(entry, exc, responded=responded, request_started=request_started)
         raise
     if entry is not None:
         _finish_pending(entry, completed=True)
@@ -1027,6 +1035,7 @@ def _guarded_mutation(
         baseline = current["version"]
     entry: ModelOperation | None = None
     responded = False
+    request_started = False
 
     def before_mutation() -> None:
         nonlocal entry
@@ -1039,6 +1048,10 @@ def _guarded_mutation(
         nonlocal responded
         responded = True
 
+    def mark_request_started() -> None:
+        nonlocal request_started
+        request_started = True
+
     try:
         result = models.manage(
             endpoint,
@@ -1047,11 +1060,12 @@ def _guarded_mutation(
             notify,
             before_mutation=before_mutation,
             after_mutation=after_mutation,
+            request_started=mark_request_started,
             cancel=cancel,
         )
     except Exception as exc:
         if entry is not None:
-            _finish_pending(entry, exc, responded=responded)
+            _finish_pending(entry, exc, responded=responded, request_started=request_started)
         raise
     if entry is not None:
         _finish_pending(entry, completed=True)
@@ -1119,7 +1133,9 @@ def check_port(port: int) -> None:
         try:
             sock.bind((LOOPBACK_HOST, port))
         except OSError as exc:
-            raise AudioError("port_busy", "Измените audio.port или задайте audio.endpoint") from exc
+            raise AudioError(
+                "port_busy", "Измените порт или укажите адрес внешнего сервера"
+            ) from exc
 
 
 def _log_identity_matches(run: Running, info: os.stat_result) -> bool:
@@ -1559,7 +1575,7 @@ def _run_voice(
     cancel: Event | None = None,
 ) -> dict[str, Any]:
     configured = configured or endpoint
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
 
     def check_engine() -> dict[str, Any]:
         if configured == endpoint:
@@ -1652,7 +1668,7 @@ def _managed_voice(
     else:
         info = _idle(config, run)
     if "endpoint" not in info:
-        raise AudioError("stopped", "Сначала выполните audio start")
+        raise AudioError("stopped", "Запустите движок повторно")
     return models.manage(info["endpoint"], action, value, notify, prepared=prepared, cancel=cancel)
 
 
@@ -1867,7 +1883,9 @@ def _live(
 def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
     check_port(config.port)
     if run:
-        raise AudioError("crashed", "Процесс завершился или запись устарела. Выполните audio start")
+        raise AudioError(
+            "crashed", "Процесс завершился или запись устарела. Запустите движок повторно"
+        )
     path = runtime.discover(config.executable)
     if not path or not path.is_file():
         return {"state": "missing"}
@@ -1929,7 +1947,7 @@ def _managed_action(
         return _stop_or_restart(config, action, notify, run, timeout)
     if action in ("install", "update-engine", "remove"):
         if process:
-            raise AudioError("running", "Сначала выполните audio stop")
+            raise AudioError("running", "Сначала остановите движок")
         return installation(action, notify)
     return _live_or_start(config, action, notify, run, process, engines, cancel)
 
@@ -1941,7 +1959,7 @@ def _execute_unlocked(
     cancel: Event | None = None,
 ) -> dict[str, Any]:
     if action == "hub":
-        return models.catalog(value)
+        return models.catalog(value, cancel=cancel)
     if action in ("discover", "verify"):
         return runtime.inspect(
             runtime.discover(config.executable),

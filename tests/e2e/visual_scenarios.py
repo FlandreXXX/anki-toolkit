@@ -119,6 +119,7 @@ BROWSER_SCENARIOS = {
     "speech-starting": "Запуск движка",
     "speech-unresponsive": "Движок не отвечает",
     "speech-external-long": "Редактирование длинного адреса",
+    "speech-external-invalid": "Ошибочный адрес",
     "speech-external": "Внешнее подключение",
     "speech-error": "Ошибка подключения",
     "speech-diagnostics": "Диагностика и перезапуск",
@@ -635,16 +636,16 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             shown(surface, "[data-configure]")
             surface.wait("!document.querySelector('.speech [role=status]')")
             if scenario == "speech-new":
-                surface.click('[data-audio-tab="1"]')
+                surface.click('[data-audio-tab="profiles"]')
                 surface.click('[data-profile="spNew"]')
                 surface.fill(".speech form input", "日本語")
                 surface.click(".speech form button[type=submit]")
                 shown(surface, "[data-listen]")
             elif scenario == "speech-offline":
-                surface.click('[data-audio-tab="2"]')
+                surface.click('[data-audio-tab="models"]')
                 shown(surface, "[data-add]:disabled")
             elif scenario == "speech-storage":
-                surface.click('[data-audio-tab="3"]')
+                surface.click('[data-audio-tab="cache"]')
                 shown(surface, ".speech section strong")
         case "appearance-disabled":
             sample("国際空港")

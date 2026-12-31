@@ -26,6 +26,7 @@ from anki_toolkit.anki.localization import locale_for, localize
 from anki_toolkit.anki.ui_model import UiModel, segmentation
 from anki_toolkit.audio.transport import UNREACHABLE, AudioError
 from anki_toolkit.core.config import Config
+from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation
@@ -196,6 +197,8 @@ class Transport:
                     value = self.model.run(action, args, Operation())
         except AudioError as error:
             return {"ok": False, "error": {"kind": "audio." + error.kind, "message": str(error)}}
+        except ConfigError as error:
+            return {"ok": False, "error": error.to_json()}
         except PermissionError:
             return {
                 "ok": False,
@@ -210,7 +213,11 @@ class Transport:
 
 _VOICE = "c552b328-3cb8-4a05-8830-c9c993197001"
 _VOICE_ENDPOINT = "https://voice.example.org"
-_VOICE_ENDPOINT_LONG = _VOICE_ENDPOINT + "/api/speech/japanese/reading/long-lived-endpoint/v1"
+_VOICE_ENDPOINT_LONG = (
+    "https://long-lived-japanese-speech-reading-and-dialogue-endpoint.production."
+    "voice-testing.example.org"
+)
+_VOICE_ENDPOINT_INVALID = _VOICE_ENDPOINT + "/api/speech/japanese/reading/long-lived-endpoint/v1"
 _FAILURES = {
     "speech-error": "audio.unavailable",
     "speech-failed": "audio.voice",
@@ -238,7 +245,8 @@ def _speech_transport(work: Path, inputs: dict, language: str, scenario: str) ->
         {
             "audio": {
                 "endpoint": _VOICE_ENDPOINT
-                if scenario in ("speech-external", "speech-external-long")
+                if scenario
+                in ("speech-external", "speech-external-long", "speech-external-invalid")
                 else None,
                 "cache_mib": 100 if scenario in ("speech-pinned", "speech-pruned") else 512,
                 "profiles": profiles,
@@ -296,21 +304,49 @@ def _audio_reply(scenario: str, action: str) -> dict:
     if action == "add":
         return {"details": {}}
     if action == "status":
-        if scenario in ("speech-stopped", "speech-starting", "speech-unresponsive"):
-            return {"engine": {"state": scenario.removeprefix("speech-")}}
-        if scenario in ("speech-external", "speech-external-long"):
-            return {"engine": {"state": "external", "endpoint": _VOICE_ENDPOINT}}
-        if not scenario or scenario == "speech":
-            return {"engine": {"state": "missing"}}
-        return {
-            "engine": {
-                "state": "ready",
-                "restart_required": scenario == "speech-diagnostics",
-                "devices": {"cpu": True, "cuda": True},
-                "version": "1.0.0",
-                "device": "cpu",
-                "endpoint": "http://127.0.0.1:10101",
+        from anki_toolkit.audio.service import _status_value
+
+        if scenario == "speech-stopped":
+            return {
+                "engine": _status_value(
+                    {
+                        "state": "stopped",
+                        "executable": "C:/Program Files/AivisSpeech/run.exe",
+                        "version": "1.3.1",
+                        "installation": "managed",
+                    }
+                )
             }
+        if scenario in ("speech-starting", "speech-unresponsive"):
+            return {"engine": _status_value({"state": scenario.removeprefix("speech-")})}
+        if scenario in ("speech-external", "speech-external-long", "speech-external-invalid"):
+            return {
+                "engine": _status_value(
+                    {
+                        "state": "external",
+                        "version": "1.0.0",
+                        "devices": {"cpu": True, "cuda": False},
+                        "endpoint": _VOICE_ENDPOINT,
+                    }
+                )
+            }
+        if not scenario or scenario == "speech":
+            return {"engine": _status_value({"state": "missing"})}
+        return {
+            "engine": _status_value(
+                {
+                    "state": "ready",
+                    "restart_required": scenario == "speech-diagnostics",
+                    "devices": {"cpu": True, "cuda": True},
+                    "version": "1.0.0",
+                    "device": "cpu",
+                    "endpoint": "http://127.0.0.1:10101",
+                    "pid": 4242,
+                    "executable": "C:/Program Files/AivisSpeech/run.exe",
+                    "port": 10101,
+                    "threads": 4,
+                }
+            )
         }
     if action == "list":
         voice = {
@@ -370,7 +406,7 @@ def _audio_reply(scenario: str, action: str) -> dict:
 
 
 def _profile_page(page: Page, state: str) -> None:
-    page.locator('[data-audio-tab="1"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
     if state in ("rename", "restore"):
         page.locator(f'[data-profile="sp{state.title()}"]').click()
         if state == "restore":
@@ -380,61 +416,60 @@ def _profile_page(page: Page, state: str) -> None:
         _effects_page(page, state)
         return
     if state == "sentence":
-        page.locator(".speech section").first.locator("select").last.select_option("sentence")
+        page.locator("[data-sample-mode]").select_option("sentence")
     listen = page.locator("[data-listen]")
     listen.click()
     if state == "failed":
-        page.locator(".speech [role=alert]").wait_for()
+        page.locator("[data-notice][role=alert]").wait_for()
         return
     if state == "waiting":
-        listen.locator(".lucide-square").wait_for()
+        page.locator('[data-listen][data-state="busy"]').wait_for()
         return
     page.locator("[data-wave] svg").wait_for()
     if state == "playing":
         page.wait_for_function("""() => parseFloat(
           document.querySelector('[data-wave] span').style.left) > 10""")
         return
-    listen.locator(".lucide-play").wait_for()
+    page.locator('[data-listen][data-state="idle"]').wait_for()
     if state == "original":
         page.locator('[data-track="source"]').click()
     elif state == "metrics":
-        page.locator(".speech dl").evaluate("e=>e.scrollIntoView({block:'end'})")
+        page.locator("[data-metrics]").evaluate("e=>e.scrollIntoView({block:'end'})")
     elif state in ("stale", "refreshed"):
-        page.locator('.speech input[lang="ja"]').fill("おはよう")
+        page.locator("[data-sample-text]").fill("おはよう")
         if state == "refreshed":
             page.get_by_role("button", name=ui(ChromiumSurface(page), "spAgain")).click()
-            page.locator("[data-listen] .lucide-square").wait_for()
-            page.locator("[data-listen] .lucide-play").wait_for()
+            page.locator('[data-listen][data-state="busy"]').wait_for()
+            page.locator('[data-listen][data-state="idle"]').wait_for()
     elif state == "processing":
-        page.locator(".band input").nth(1).fill("3")
+        page.locator('[data-band="db"]').first.fill("3")
         listen.scroll_into_view_if_needed()
     elif state in ("output", "dsp"):
         _effects_page(page, state)
 
 
 def _effects_page(page: Page, state: str) -> None:
-    summaries = page.locator(".speech summary")
     if state == "signal":
-        summaries.first.click()
-        target = summaries.first
+        target = page.locator('[data-effects="synth"] details summary')
+        target.click()
     elif state in ("output", "wav"):
         if state == "output":
-            summaries.last.click()
+            page.locator('[data-effects="dsp"] details summary').click()
         else:
-            page.locator(".speech section").last.locator("select").first.select_option("wav")
-        target = page.locator(".speech section").last
+            page.locator('[data-field="format"]').select_option("wav")
+        target = page.locator('[data-effects="output"]')
     elif state == "bypass":
-        target = page.locator(".speech section [role=switch]").nth(1)
+        target = page.get_by_role("switch", name=ui(ChromiumSurface(page), "spEq"))
         target.click()
     else:
         if state == "limits":
-            for field, value in zip(
-                page.locator(".band input").all(),
-                ["20", "24", "30", "20000", "-24", "0.1"],
-                strict=True,
+            rows = page.locator("[data-band-row]").all()
+            for row, values in zip(
+                rows, [("20", "24", "30"), ("20000", "-24", "0.1")], strict=True
             ):
-                field.fill(value)
-        target = page.locator(".speech polyline")
+                for name, value in zip(("hz", "db", "q"), values, strict=True):
+                    row.locator(f'[data-band="{name}"]').fill(value)
+        target = page.locator("[data-eq-curve]")
     target.evaluate("e=>e.scrollIntoView({block:'center'})")
 
 
@@ -445,7 +480,7 @@ def _confirm(page: Page) -> None:
 
 
 def _model_page(page: Page, state: str) -> None:
-    page.locator('[data-audio-tab="2"]').click()
+    page.locator('[data-audio-tab="models"]').click()
     if state in ("models", "delete", "delete-many", "delete-end", "unused", "catalog"):
         card = page.locator("[data-model]").nth(int(state in ("unused", "catalog")))
         card.locator("summary").click()
@@ -476,17 +511,18 @@ def _model_page(page: Page, state: str) -> None:
                 return
             _confirm(page)
             if state != "install":
-                page.locator(".speech .notice").wait_for()
+                page.locator("[data-notice]").wait_for()
     if state in ("file", "https", "hub"):
         form.evaluate("e=>e.scrollIntoView({block:'center'})")
 
 
 def _cache_page(page: Page, state: str) -> None:
-    page.locator('[data-audio-tab="3"]').click()
+    page.locator('[data-audio-tab="cache"]').click()
     page.locator("[data-clear]:enabled").wait_for()
     if state == "budget":
-        page.locator(".speech input").fill("128")
-        page.locator(".speech section").evaluate("e=>e.scrollIntoView({block:'end'})")
+        budget = page.locator('[data-field="cache_mib"]')
+        budget.fill("128")
+        budget.evaluate("e=>e.scrollIntoView({block:'end'})")
         return
     if state in ("pinned", "pruned"):
         page.locator("[data-prune]").click()
@@ -497,7 +533,7 @@ def _cache_page(page: Page, state: str) -> None:
             return
         _confirm(page)
     if state != "cache":
-        page.locator(".speech .notice").wait_for()
+        page.locator("[data-notice]").wait_for()
 
 
 def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
@@ -515,23 +551,27 @@ def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
     section(surface, "speech")
     page.locator("[data-configure]").wait_for()
     page.locator(".speech [role=status]").wait_for(state="hidden")
-    if state in ("settings", "external", "external-long", "path"):
+    if state in ("settings", "external", "external-long", "external-invalid", "path"):
         page.locator("[data-configure]").click()
         if state == "path":
             page.locator("#engine-path").fill(
                 "C:/Program Files/AivisSpeech/AivisSpeech-Engine/run.exe"
             )
         if state == "external-long":
-            address = page.locator(".fields.external input").first
+            address = page.locator('[data-field="endpoint"]')
             address.fill(_VOICE_ENDPOINT_LONG)
             address.locator("..").evaluate("node => node.scrollIntoView({block:'center'})")
             address.press("End")
+        if state == "external-invalid":
+            address = page.locator('[data-field="endpoint"]')
+            address.fill(_VOICE_ENDPOINT_INVALID)
+            address.press("End")
     elif state == "diagnostics":
-        page.locator(".speech summary").click()
+        page.locator("[data-diagnostics]").click()
     elif state == "focus":
-        page.locator('[data-audio-tab="1"]').focus()
+        page.locator('[data-audio-tab="profiles"]').focus()
         page.keyboard.press("Shift+Tab")
-        page.locator('[data-audio-tab="2"]').hover()
+        page.locator('[data-audio-tab="models"]').hover()
     elif state == "draft":
         page.locator(".speech [role=switch]").click()
         section(surface, "appearance")
