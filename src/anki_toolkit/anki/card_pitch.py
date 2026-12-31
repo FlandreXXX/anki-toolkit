@@ -242,14 +242,16 @@ def _pitch_spans(value: str, audio: list[tuple[int, int]]) -> list[tuple[int, in
 
 def _mark_field(value: str, origin: str) -> str:
     matches = list(card_audio.REQUEST.finditer(value))
+    if not matches:
+        return pending_field(value, value)
     audio = [(match.start(), match.end()) for match in matches]
     over_audio = len(matches) > _MAX_REQUESTS_PER_FIELD
     valid_audio = [not over_audio and card_audio.parse(match[0]) is not None for match in matches]
     pitches = _pitch_spans(value, audio)
     if len(pitches) > _MAX_REQUESTS_PER_FIELD:
         pitches = []
-    if not any(valid_audio) and not (over_audio and pitches):
-        return pending_field(value, value)
+    if not any(valid_audio) and not pitches:
+        return value
     entries = [
         (match.start(), match.end(), "audio", match[0], valid)
         for match, valid in zip(matches, valid_audio, strict=True)

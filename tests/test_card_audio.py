@@ -1353,6 +1353,10 @@ def test_composite_field_ignores_hidden_pitch_and_enforces_limit():
     limited_audio = pitch._mark_field(over_audio, "audio")
     assert 'data-atk-pitch-field="@audio"' not in limited_audio
     assert limited_audio.count('data-atk-pitch-field="{雨}"') == 1
+    invalid_audio = "{雨} {雨!}_audio"
+    recovered = pitch._mark_field(invalid_audio, "audio")
+    assert recovered.count('data-atk-pitch-field="{雨}"') == 1
+    assert "{雨!}_audio" in recovered
     assert pitch._mark_field("текст {雨}", "audio") == "текст {雨}"
 
 
