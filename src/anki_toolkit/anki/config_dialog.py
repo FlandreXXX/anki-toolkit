@@ -838,51 +838,67 @@ class ConfigDialog(_qt.QDialog):
     def _local_ui(self, action: str, args: dict[str, Any]) -> Any:
         match action:
             case "audioFile":
-                if args.get("model") is True:
-                    return _qt.QFileDialog.getOpenFileName(self, "AIVMX", "", "*.aivmx")[0]
-                return _qt.QFileDialog.getOpenFileName(self, "AivisSpeech Engine")[0]
+                return self._pick_audio_file(args)
             case "copyText":
-                text = _bounded_text(args.get("text"), "копирования")
-                _qt.QApplication.clipboard().setText(text)
-                return None
+                return self._copy_text(args)
             case "saveText":
-                text = _bounded_text(args.get("text"), "сохранения")
-                name = args.get("name", "license.txt")
-                if not isinstance(name, str):
-                    raise ValueError("Недопустимый текст для сохранения.")
-                path, _ = _qt.QFileDialog.getSaveFileName(
-                    self,
-                    "Сохранить текст",
-                    Path(name).name or "license.txt",
-                    "Текстовый файл (*.txt)",
-                )
-                if not path:
-                    return None
-                target = Path(path)
-                if target.suffix.lower() != ".txt":
-                    target = target.with_name(target.name + ".txt")
-                target.write_text(text, encoding="utf-8")
-                return str(target)
+                return self._save_text(args)
             case "openUrl":
-                url = args.get("url")
-                parts = urlsplit(url) if isinstance(url, str) and len(url) <= 2048 else None
-                if parts is None or parts.scheme != "https" or not parts.netloc:
-                    raise ValueError("Недопустимая ссылка.")
-                if not _qt.QDesktopServices.openUrl(_qt.QUrl(url)):
-                    raise ValueError("Не удалось открыть ссылку.")
-                return None
+                return self._open_url(args)
             case "openCache":
-                if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(cache.directory()))):
-                    raise ValueError("Не удалось открыть каталог кэша.")
-                return None
+                return self._open_cache()
             case "openDirectory":
-                if not self.path.is_dir():
-                    raise ValueError("Каталог появится после установки словаря.")
-                if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(self.path))):
-                    raise ValueError("Не удалось открыть каталог словарей.")
-                return None
+                return self._open_directory()
             case _:
                 raise ValueError("Неизвестная операция.")
+
+    def _pick_audio_file(self, args: dict[str, Any]) -> str:
+        if args.get("model") is True:
+            return _qt.QFileDialog.getOpenFileName(self, "AIVMX", "", "*.aivmx")[0]
+        return _qt.QFileDialog.getOpenFileName(self, "AivisSpeech Engine")[0]
+
+    @staticmethod
+    def _copy_text(args: dict[str, Any]) -> None:
+        _qt.QApplication.clipboard().setText(_bounded_text(args.get("text"), "копирования"))
+
+    def _save_text(self, args: dict[str, Any]) -> str | None:
+        text = _bounded_text(args.get("text"), "сохранения")
+        name = args.get("name", "license.txt")
+        if not isinstance(name, str):
+            raise ValueError("Недопустимый текст для сохранения.")
+        path, _ = _qt.QFileDialog.getSaveFileName(
+            self,
+            "Сохранить текст",
+            Path(name).name or "license.txt",
+            "Текстовый файл (*.txt)",
+        )
+        if not path:
+            return None
+        target = Path(path)
+        if target.suffix.lower() != ".txt":
+            target = target.with_name(target.name + ".txt")
+        target.write_text(text, encoding="utf-8")
+        return str(target)
+
+    @staticmethod
+    def _open_url(args: dict[str, Any]) -> None:
+        url = args.get("url")
+        parts = urlsplit(url) if isinstance(url, str) and len(url) <= 2048 else None
+        if parts is None or parts.scheme != "https" or not parts.netloc:
+            raise ValueError("Недопустимая ссылка.")
+        if not _qt.QDesktopServices.openUrl(_qt.QUrl(url)):
+            raise ValueError("Не удалось открыть ссылку.")
+
+    @staticmethod
+    def _open_cache() -> None:
+        if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(cache.directory()))):
+            raise ValueError("Не удалось открыть каталог кэша.")
+
+    def _open_directory(self) -> None:
+        if not self.path.is_dir():
+            raise ValueError("Каталог появится после установки словаря.")
+        if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(self.path))):
+            raise ValueError("Не удалось открыть каталог словарей.")
 
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._plan_busy():
