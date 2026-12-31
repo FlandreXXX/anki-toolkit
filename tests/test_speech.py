@@ -48,6 +48,9 @@ from .dictionary_fixtures import archive, index, jmdict_file, pitch
 tools = pytest.mark.skipif(
     not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="Нужны FFmpeg и FFprobe"
 )
+# Первый синтез через localhost включает DNS, проверку peer и HTTP стенда,
+# поэтому ожидание должно покрывать задержки загруженного раннера.
+_LOCALHOST_QUEUE_TIMEOUT = 30
 
 
 def tone(amplitude=9000):
@@ -1588,10 +1591,10 @@ def test_cache_invalidation_uses_canonical_local_endpoint(generation):
     assert port
     local = replace(config, audio=replace(config.audio, endpoint=f"http://localhost:{port}"))
     with GenerationQueue(local, processor=processor) as queue:
-        first = queue.submit(Request("雨")).result(5)
+        first = queue.submit(Request("雨")).result(_LOCALHOST_QUEUE_TIMEOUT)
         assert first.identity["endpoint"] == f"http://127.0.0.1:{port}"
         cache.invalidate(f"http://127.0.0.1:{port}", UID)
-        assert queue.submit(Request("雨")).result(5).origin == "generated"
+        assert queue.submit(Request("雨")).result(_LOCALHOST_QUEUE_TIMEOUT).origin == "generated"
 
 
 def test_localhost_peer_change_invalidates_binding(generation, monkeypatch):
@@ -1601,7 +1604,7 @@ def test_localhost_peer_change_invalidates_binding(generation, monkeypatch):
     local = replace(config, audio=replace(config.audio, endpoint=f"http://localhost:{port}"))
     with GenerationQueue(local, processor=processor) as queue:
         request = Request("雨")
-        first = queue.submit(request).result(5)
+        first = queue.submit(request).result(_LOCALHOST_QUEUE_TIMEOUT)
         assert first.identity["endpoint"] == f"http://127.0.0.1:{port}"
         with monkeypatch.context() as patch:
 
@@ -1609,9 +1612,9 @@ def test_localhost_peer_change_invalidates_binding(generation, monkeypatch):
                 raise AssertionError("Попадание в кэш не должно разрешать адрес")
 
             patch.setattr(transport, "endpoint_peer", no_peer)
-            assert queue.submit(request).result(5).origin == "hit"
+            assert queue.submit(request).result(_LOCALHOST_QUEUE_TIMEOUT).origin == "hit"
         cache.observe_engine(f"http://[::1]:{port}", "2.0.0", configured=local.audio.endpoint)
-        assert queue.submit(request).result(5).origin == "generated"
+        assert queue.submit(request).result(_LOCALHOST_QUEUE_TIMEOUT).origin == "generated"
 
 
 def test_late_synthesis_does_not_publish_invalidated_binding(generation, monkeypatch):
