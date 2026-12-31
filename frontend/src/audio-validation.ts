@@ -29,41 +29,42 @@ function loopbackHost(host: string) {
   }
 }
 
-export function validEndpoint(value: unknown) {
-  if (value === null) return true;
-  if (typeof value !== 'string' || value.endsWith(':')
-    || !/^https?:\/\/[a-z0-9.\[\]:-]+$/i.test(value)) return false;
-  const match = /^(https?):\/\/(.+)$/i.exec(value);
-  if (!match) return false;
-  const scheme = match[1].toLowerCase();
-  const authority = match[2];
-  let host: string;
-  let port = '';
+function endpointParts(authority: string) {
   if (authority.startsWith('[')) {
     const close = authority.indexOf(']');
-    if (close < 0) return false;
-    host = authority.slice(1,close);
+    if (close < 0) return null;
+    const host = authority.slice(1,close);
     const rest = authority.slice(close+1);
-    if (rest) {
-      if (!/^:\d+$/.test(rest)) return false;
-      port = rest.slice(1);
-    }
-    if (!host.includes(':')) return false;
+    if (!host.includes(':') || (rest && !/^:\d+$/.test(rest))) return null;
     try {
       new URL(`http://[${host}]`);
     } catch {
-      return false;
+      return null;
     }
-  } else {
-    const parts = authority.split(':');
-    if (parts.length > 2) return false;
-    host = parts[0];
-    port = parts[1] ?? '';
-    if (port && !/^\d+$/.test(port)) return false;
-    if (!host || host.includes('[') || host.includes(']')) return false;
+    return {host,port:rest ? rest.slice(1) : ''};
   }
-  if (port && (Number(port) < AUDIO_RANGES.port[0] || Number(port) > AUDIO_RANGES.port[1])) return false;
-  return scheme === 'https' || loopbackHost(host);
+  const parts = authority.split(':');
+  if (parts.length > 2) return null;
+  const host = parts[0];
+  const port = parts[1] ?? '';
+  if (!host || host.includes('[') || host.includes(']') || (port && !/^\d+$/.test(port))) return null;
+  return {host,port};
+}
+
+function validPort(port: string) {
+  if (!port) return true;
+  return Number(port) >= AUDIO_RANGES.port[0] && Number(port) <= AUDIO_RANGES.port[1];
+}
+
+export function validEndpoint(value: unknown) {
+  if (value === null) return true;
+  if (typeof value !== 'string' || value.endsWith(':')
+    || !/^https?:\/\/[a-z0-9.[\]:-]+$/i.test(value)) return false;
+  const match = /^(https?):\/\/(.+)$/i.exec(value);
+  if (!match) return false;
+  const parts = endpointParts(match[2]);
+  if (!parts || !validPort(parts.port)) return false;
+  return match[1].toLowerCase() === 'https' || loopbackHost(parts.host);
 }
 
 export function validProfile(profile: Profile) {

@@ -815,6 +815,8 @@ def test_speech_required_numeric_fields_block_save(
     port.fill("")
     expect(save).to_be_disabled()
     expect(port).to_have_attribute("aria-invalid", "true")
+    expect(port).to_have_css("height", "35px")
+    expect(port).not_to_have_css("border-top-color", "rgba(0, 0, 0, 0)")
     expect(page.locator("footer [role=alert]")).to_have_text("Проверьте настройки озвучки")
     port.fill("10102.5")
     expect(save).to_be_disabled()
@@ -830,6 +832,23 @@ def test_speech_required_numeric_fields_block_save(
     expect(save).to_be_disabled()
     limit.fill("64")
     expect(save).to_be_enabled()
+
+
+def test_display_validation_has_its_own_footer_reason(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator("[data-configure]").click()
+    port = page.locator('[data-field="port"]')
+    port.fill("")
+    expect(page.locator("footer [role=alert]")).to_have_text("Проверьте настройки озвучки")
+    port.fill("10101")
+    page.locator('[data-section="appearance"]').click()
+    color = page.get_by_label("HEX: Высокий тон", exact=True)
+    color.fill("#12")
+    expect(page.get_by_role("button", name="Сохранить", exact=True)).to_be_disabled()
+    expect(page.locator("footer [role=alert]")).to_have_text("Проверьте настройки оформления")
 
 
 def test_speech_empty_profile_field_blocks_save(

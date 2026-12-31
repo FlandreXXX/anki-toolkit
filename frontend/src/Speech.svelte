@@ -464,7 +464,7 @@
   .speech :global(.row > input.flex-1), .speech :global(.row > select.flex-1) {flex-basis:160px}
   .speech :global(input::placeholder) { color:var(--muted-foreground) }
   .speech :global(.fields label) { display:grid; gap:5px; min-width:0 }
-  .speech :global(select), .speech :global(input:not([aria-invalid="true"])) { min-width:0; max-width:100%; height:35px; border:1px solid var(--input); border-radius:8px; padding:0 9px; background:var(--background); text-overflow:ellipsis }
+  .speech :global(select), .speech :global(input) { min-width:0; max-width:100%; height:35px; border:1px solid var(--input); border-radius:8px; padding:0 9px; background:var(--background); text-overflow:ellipsis }
   .speech :global(input[aria-invalid="true"]) { border-color: var(--destructive) }
   .speech :global(summary) { cursor:pointer; font-weight:500; color:var(--muted-foreground) }
   .speech :global(section > *) { min-width:0 }

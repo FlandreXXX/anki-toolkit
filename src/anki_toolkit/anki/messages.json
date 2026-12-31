@@ -427,6 +427,8 @@
   "dictionaryIntro": {"ru":"Чтения, тональный акцент и частотность. Операции применяются сразу.","en":"Readings, pitch accent, and frequency data. Changes take effect immediately.","zh-Hans":"读音、音高重音和词频。操作立即生效。"},
   "dirty": {"ru":"Есть несохранённые настройки","en":"Unsaved settings","zh-Hans":"设置尚未保存"},
   "audioSettingsInvalid": {"ru":"Проверьте настройки озвучки","en":"Check audio settings","zh-Hans":"请检查语音设置"},
+  "displaySettingsInvalid": {"ru":"Проверьте настройки оформления","en":"Check appearance settings","zh-Hans":"请检查外观设置"},
+  "settingsInvalid": {"ru":"Проверьте настройки","en":"Check settings","zh-Hans":"请检查设置"},
   "disabled": {"ru":"Модуль выключен: контур не рисуется, чтение остаётся.","en":"Module off. Only the reading is shown.","zh-Hans":"模块已关闭，仅显示读音。"},
   "disabledHelp": {"ru":"Без контура в предпросмотре останется чтение, а на карточках — исходное поле Anki. Контуры в списке слов также скроются.","en":"The preview will show just the reading. Cards will show the original Anki field. Contours will also be hidden in the word list.","zh-Hans":"预览中将只显示读音，卡片上将显示原始 Anki 字段。词条列表中的轮廓也将隐藏。"},
   "discard": {"ru":"Отменить правки","en":"Discard changes","zh-Hans":"放弃更改"},

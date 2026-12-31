@@ -90,10 +90,11 @@
     fontScale: config.display.font_scale,
   });
   const dirty = $derived(config !== null && JSON.stringify(config) !== saved);
-  const valid = $derived(config !== null
+  const displayValid = $derived(config !== null
     && Object.values(config.display).every((value) =>
-      typeof value === 'string' ? validHex(value) : Number.isFinite(value))
-    && validAudio(config.audio));
+      typeof value === 'string' ? validHex(value) : Number.isFinite(value)));
+  const audioValid = $derived(config !== null && validAudio(config.audio));
+  const valid = $derived(displayValid && audioValid);
   const immediate = $derived(current === 'words' || current === 'dictionaries' || Boolean(editor));
 
   $effect(() => {
@@ -547,7 +548,7 @@
     {#if !editor}
       <footer class="border-border bg-background action-bar flex min-h-[52px] flex-none items-center gap-2 border-t px-4 py-1.5">
         <span class="footer-note text-meta flex min-w-0 items-center gap-1.5 truncate" aria-live="polite">
-          {#if dirty && !valid}<span class="text-destructive" role="alert">{t('audioSettingsInvalid')}</span>
+          {#if dirty && !valid}<span class="text-destructive" role="alert">{t(!displayValid && !audioValid ? 'settingsInvalid' : !displayValid ? 'displaySettingsInvalid' : 'audioSettingsInvalid')}</span>
           {:else if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> {t('dirty')}
           {:else if immediate}{t('immediate')}
           {:else}{t('clean')}{/if}

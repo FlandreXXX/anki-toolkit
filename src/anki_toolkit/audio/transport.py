@@ -426,6 +426,10 @@ def _wrap_tls(
 class _HTTPConnection(HTTPConnection):
     _deadline_state: _DeadlineState
 
+    def send(self, data: Any) -> None:
+        super().send(data)
+        self._deadline_state.started()
+
     def connect(self) -> None:
         self.sock = _connect_socket(self.host, self.port, self._deadline_state)
         with contextlib.suppress(OSError):
@@ -433,11 +437,14 @@ class _HTTPConnection(HTTPConnection):
         connection = cast(Any, self)
         if connection._tunnel_host:
             connection._tunnel()
-        self._deadline_state.started()
 
 
 class _HTTPSConnection(HTTPSConnection):
     _deadline_state: _DeadlineState
+
+    def send(self, data: Any) -> None:
+        super().send(data)
+        self._deadline_state.started()
 
     def connect(self) -> None:
         raw = _connect_socket(self.host, self.port, self._deadline_state)
@@ -450,7 +457,6 @@ class _HTTPSConnection(HTTPSConnection):
                 connection._tunnel()
             server_hostname = connection._tunnel_host or self.host
             self.sock = _wrap_tls(connection._context, raw, server_hostname, self._deadline_state)
-            self._deadline_state.started()
         except BaseException:
             raw.close()
             raise
