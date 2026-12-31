@@ -854,8 +854,9 @@ class ConfigDialog(_qt.QDialog):
 
     def _pick_audio_file(self, args: dict[str, Any]) -> str:
         if args.get("model") is True:
-            return _qt.QFileDialog.getOpenFileName(self, "AIVMX", "", "*.aivmx")[0]
-        return _qt.QFileDialog.getOpenFileName(self, "AivisSpeech Engine")[0]
+            title = label("spPickModelFile", self.locale)
+            return _qt.QFileDialog.getOpenFileName(self, title, "", "*.aivmx")[0]
+        return _qt.QFileDialog.getOpenFileName(self, label("spPickEngineFile", self.locale))[0]
 
     @staticmethod
     def _copy_text(args: dict[str, Any]) -> None:
@@ -866,19 +867,33 @@ class ConfigDialog(_qt.QDialog):
         name = args.get("name", "license.txt")
         if not isinstance(name, str):
             raise ValueError("Недопустимый текст для сохранения.")
+        title = label("spSaveTextTitle", self.locale)
         path, _ = _qt.QFileDialog.getSaveFileName(
             self,
-            "Сохранить текст",
+            title,
             Path(name).name or "license.txt",
-            "Текстовый файл (*.txt)",
+            label("spLicenseFile", self.locale),
         )
         if not path:
             return None
         target = Path(path)
         if target.suffix.lower() != ".txt":
             target = target.with_name(target.name + ".txt")
+            if target.exists() and not self._confirm_overwrite(title, target.name):
+                return None
         target.write_text(text, encoding="utf-8")
         return str(target)
+
+    def _confirm_overwrite(self, title: str, name: str) -> bool:
+        box = _qt.QMessageBox
+        answer = box.question(
+            self,
+            title,
+            f"{label('spOverwriteText', self.locale)}\n{name}",
+            box.StandardButton.Yes | box.StandardButton.No,
+            box.StandardButton.No,
+        )
+        return answer == box.StandardButton.Yes
 
     @staticmethod
     def _open_url(args: dict[str, Any]) -> None:

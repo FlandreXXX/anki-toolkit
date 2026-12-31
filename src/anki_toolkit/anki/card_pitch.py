@@ -219,29 +219,6 @@ class _Slots(HTMLParser):
         )
 
 
-def _audio_fields(value: str, origin: str) -> str:
-    matches = list(card_audio.REQUEST.finditer(value))
-    if not matches or len(matches) > _MAX_REQUESTS_PER_FIELD:
-        return value
-    probe = uuid4().hex
-    slots = _Slots(card_audio.REQUEST.sub(probe, value), probe)
-    offset = 0
-    parts = []
-    end = 0
-    for match in matches:
-        raw = match[0]
-        if match.start() + offset in slots.positions and card_audio.parse(raw):
-            parts.extend(
-                (
-                    value[end : match.start()],
-                    f'<span data-atk-pitch-field="@{origin}">{escape(raw)}</span>',
-                )
-            )
-            end = match.end()
-        offset += len(probe) - len(raw)
-    return "".join(parts) + value[end:]
-
-
 def _pitch_spans(value: str, audio: list[tuple[int, int]]) -> list[tuple[int, int, str]]:
     spans = []
     for match in _PITCH_GROUP.finditer(value):
@@ -265,15 +242,14 @@ def _pitch_spans(value: str, audio: list[tuple[int, int]]) -> list[tuple[int, in
 
 def _mark_field(value: str, origin: str) -> str:
     matches = list(card_audio.REQUEST.finditer(value))
-    if len(matches) > _MAX_REQUESTS_PER_FIELD:
-        return value
     audio = [(match.start(), match.end()) for match in matches]
-    valid_audio = [card_audio.parse(match[0]) is not None for match in matches]
-    if not any(valid_audio):
-        return pending_field(value, value)
+    over_audio = len(matches) > _MAX_REQUESTS_PER_FIELD
+    valid_audio = [not over_audio and card_audio.parse(match[0]) is not None for match in matches]
     pitches = _pitch_spans(value, audio)
     if len(pitches) > _MAX_REQUESTS_PER_FIELD:
-        return value
+        pitches = []
+    if not any(valid_audio) and not (over_audio and pitches):
+        return pending_field(value, value)
     entries = [
         (match.start(), match.end(), "audio", match[0], valid)
         for match, valid in zip(matches, valid_audio, strict=True)

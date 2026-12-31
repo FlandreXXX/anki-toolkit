@@ -22,7 +22,7 @@ from anki_toolkit.dictionaries import DictionaryService
 
 
 def marked(value, origin="audio"):
-    return pitch._audio_fields(value, origin)
+    return pitch._mark_field(value, origin)
 
 
 def test_audio_in_text_only():
@@ -56,7 +56,6 @@ def test_audio_in_text_only():
     "value",
     [
         "{}",
-        "{雨}",
         "[sound:a.mp3]_audio",
         "[anki:play:q:1]_audio",
         "あめ,あま{雨}_audio",
@@ -1286,7 +1285,7 @@ def test_inline_audio_field_limit_is_named_boundary():
     assert pitch._is_audio_field("Поле", allowed, set())
     assert not pitch._is_audio_field("Поле", too_long, set())
     assert pitch._is_audio_field("Поле", too_long, {"Поле"})
-    marked = pitch._audio_fields(allowed, "audio")
+    marked = pitch._mark_field(allowed, "audio")
     assert marked.startswith('<span data-atk-pitch-field="@audio">')
     assert marked.endswith(" ")
     assert len(audio.positions(marked, False)) == 1
@@ -1297,12 +1296,12 @@ def test_inline_audio_field_limit_is_named_boundary():
 def test_composite_card_limits_are_independent():
     request = "{雨}_audio"
     requests = " ".join([request] * 16)
-    assert pitch._audio_fields(requests, "audio").count('data-atk-pitch-field="@audio"') == 16
+    assert pitch._mark_field(requests, "audio").count('data-atk-pitch-field="@audio"') == 16
     over = " ".join([request] * 17)
-    assert pitch._audio_fields(over, "audio") == over
+    assert pitch._mark_field(over, "audio") == over
     fields = {f"Поле{index}": " ".join([request] * 4) for index in range(5)}
     assert pitch._requests(fields) == set(fields)
-    marked = "".join(pitch._audio_fields(value, "audio") for value in fields.values())
+    marked = "".join(pitch._mark_field(value, "audio") for value in fields.values())
     assert len(audio.positions(marked, False)) == 20
     assert pitch._requests({f"Поле{index}": request for index in range(17)}) == set()
     assert pitch._slot_outcome([34]) == "limit"
@@ -1346,7 +1345,14 @@ def test_composite_field_ignores_hidden_pitch_and_enforces_limit():
         '<span title="{雨}"><span data-atk-pitch-field="@audio">{雨}_audio</span>'
     )
     over = "{雨}_audio " + " ".join(["{雨}"] * 17)
-    assert pitch._mark_field(over, "audio") == over
+    limited = pitch._mark_field(over, "audio")
+    assert limited.count('data-atk-pitch-field="@audio"') == 1
+    assert 'data-atk-pitch-field="{雨}"' not in limited
+    assert limited.count("{雨}") == 18
+    over_audio = " ".join(["{雨}_audio"] * 17) + " {雨}"
+    limited_audio = pitch._mark_field(over_audio, "audio")
+    assert 'data-atk-pitch-field="@audio"' not in limited_audio
+    assert limited_audio.count('data-atk-pitch-field="{雨}"') == 1
     assert pitch._mark_field("текст {雨}", "audio") == "текст {雨}"
 
 

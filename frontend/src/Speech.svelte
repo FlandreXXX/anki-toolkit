@@ -534,7 +534,7 @@
       {/if}
       <div class="row">
         {#if license.text}
-          <Button size="sm" variant="outline" data-license-copy onclick={copyLicense}>{t('spCopy')}</Button>
+          <Button size="sm" variant="outline" data-license-copy onclick={copyLicense}>{t('spLicenseCopy')}</Button>
           <Button size="sm" variant="outline" data-license-save onclick={saveLicense}>{t('spSaveLicense')}</Button>
         {/if}
         {#if license.url}

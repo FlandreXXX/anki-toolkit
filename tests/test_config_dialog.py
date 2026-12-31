@@ -80,12 +80,14 @@ def test_local_clipboard_license_file_and_external_link(
 ) -> None:
     module = dialog_module
     dialog = object.__new__(module.ConfigDialog)
+    dialog.locale = "ru"
     clipboard = Mock()
     monkeypatch.setattr(
         module._qt, "QApplication", SimpleNamespace(clipboard=lambda: clipboard), raising=False
     )
     picker = Mock()
     picker.getSaveFileName.return_value = (str(tmp_path / "license"), "Text (*.txt)")
+    picker.getOpenFileName.return_value = ("", "")
     monkeypatch.setattr(module._qt, "QFileDialog", picker, raising=False)
     opened = []
     monkeypatch.setattr(
@@ -107,6 +109,10 @@ def test_local_clipboard_license_file_and_external_link(
         dialog, "Сохранить текст", "terms", "Текстовый файл (*.txt)"
     )
     assert dialog._local("openUrl", {"url": "https://hub.aivis-project.com/aivm-models/x"}) is None
+    assert dialog._local("audioFile", {"model": True}) == ""
+    picker.getOpenFileName.assert_called_with(dialog, "Выберите файл AIVMX", "", "*.aivmx")
+    assert dialog._local("audioFile", {"model": False}) == ""
+    picker.getOpenFileName.assert_called_with(dialog, "Выберите файл AivisSpeech Engine")
     assert opened == ["https://hub.aivis-project.com/aivm-models/x"]
     for action, args in (
         ("copyText", {"text": 1}),
@@ -116,6 +122,40 @@ def test_local_clipboard_license_file_and_external_link(
     ):
         with pytest.raises(ValueError):
             dialog._local(action, args)
+
+
+def test_save_text_localizes_dialog_and_confirms_appended_suffix_overwrite(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    dialog.locale = "en"
+    picker = Mock()
+    picker.getSaveFileName.return_value = (str(tmp_path / "terms.old"), "")
+    monkeypatch.setattr(module._qt, "QFileDialog", picker, raising=False)
+    existing = tmp_path / "terms.old.txt"
+    existing.write_text("old", encoding="utf8")
+    question = Mock(return_value=0)
+    box = SimpleNamespace(
+        StandardButton=SimpleNamespace(Yes=1, No=0),
+        question=question,
+    )
+    monkeypatch.setattr(module._qt, "QMessageBox", box, raising=False)
+    assert dialog._local("saveText", {"text": "new", "name": "terms.txt"}) is None
+    assert existing.read_text(encoding="utf8") == "old"
+    picker.getSaveFileName.assert_called_once_with(
+        dialog, "Save text", "terms.txt", "Text file (*.txt)"
+    )
+    question.assert_called_once_with(
+        dialog,
+        "Save text",
+        "The file already exists. Replace it?\nterms.old.txt",
+        1,
+        0,
+    )
+    question.return_value = 1
+    assert dialog._local("saveText", {"text": "new", "name": "terms.txt"}) == str(existing)
+    assert existing.read_text(encoding="utf8") == "new"
 
 
 def _top_level(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *windows: Any) -> None:
