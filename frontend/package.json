@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@internationalized/date": "^3.12.4",
-    "@lucide/svelte": "1.94.0",
+    "@lucide/svelte": "1.96.0",
     "bits-ui": "2.24.3",
     "svelte": "5.63.0"
   },
