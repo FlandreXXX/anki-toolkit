@@ -128,7 +128,7 @@
 
 <div class="border-border grid min-w-0 gap-2 border-t pt-3">
   <div class="sample-heading">
-    <strong>{t('preview')}</strong>
+    <strong>{t('spAudioPreview')}</strong>
     <select aria-label={t('spExample')} bind:value={mode} data-sample-mode>
       <option value="word">{t('spOne')}</option><option value="sentence">{t('spPhrase')}</option>
     </select>
@@ -139,7 +139,7 @@
   <div class="grid gap-1">
     <div class="bg-background relative grid h-20 place-items-center overflow-hidden rounded-lg" data-wave>
       {#if track}
-        <svg viewBox={'0 -1 '+track.envelope.length+' 2'} preserveAspectRatio="none" role="img" aria-label={t('preview')} class="text-primary h-full w-full">
+        <svg viewBox={'0 -1 '+track.envelope.length+' 2'} preserveAspectRatio="none" role="img" aria-label={t('spAudioPreview')} class="text-primary h-full w-full">
           {#each track.envelope as pair,i (i)}
             <line x1={i+.5} x2={i+.5} y1={-pair[1]} y2={-pair[0]} stroke="currentColor" stroke-width=".85"/>
           {/each}

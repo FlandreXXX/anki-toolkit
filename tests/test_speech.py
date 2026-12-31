@@ -975,7 +975,10 @@ def test_audio_window_operations(generation, tmp_path, monkeypatch):
 
     assert run("status")["engine"]["state"] == "external"
     assert run("list")["models"][0]["uuid"] == UID
+    source = f"https://hub.aivis-project.com/aivm-models/{UID}"
+    assert run("list")["models"][0]["source_url"] == source
     assert run("check", value=UID)["model"]["uuid"] == UID
+    assert run("check", value=UID)["model"]["source_url"] == source
     assert run("stats")["cache"]["limit"] == 512 * 1024**2
     for invalid in ("recover", "remove", 1):
         with pytest.raises(ValueError):
@@ -2041,8 +2044,10 @@ def test_processor_run_cancels_subprocess(monkeypatch):
     cancel = Event()
     real_popen = dsp.subprocess.Popen
     processes = []
+    flags = []
 
     def record_popen(*args, **kwargs):
+        flags.append(kwargs.get("creationflags"))
         process = real_popen(*args, **kwargs)
         processes.append(process)
         return process
@@ -2067,6 +2072,7 @@ def test_processor_run_cancels_subprocess(monkeypatch):
         assert captured.value.kind == "closed"
         assert time.monotonic() - started < 5
         assert processes
+        assert flags == [runtime.FLAGS]
         assert processes[0].poll() is not None
     finally:
         cancel.set()
@@ -2075,6 +2081,27 @@ def test_processor_run_cancels_subprocess(monkeypatch):
             if process.poll() is None:
                 process.kill()
                 process.wait(5)
+
+
+def test_processor_run_hides_console_without_cancellation(monkeypatch):
+    calls = []
+
+    def fake_run(*args, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, b"out", b"")
+
+    monkeypatch.setattr("anki_toolkit.audio.dsp.shutil.which", lambda _: sys.executable)
+    monkeypatch.setattr(dsp.subprocess, "run", fake_run)
+    assert Processor._run(sys.executable, ["-version"]) == (b"out", "")
+    assert calls == [
+        {
+            "input": b"",
+            "capture_output": True,
+            "timeout": dsp.FFMPEG_TIMEOUT,
+            "check": False,
+            "creationflags": runtime.FLAGS,
+        }
+    ]
 
 
 def test_kill_tree_falls_back_without_psutil(monkeypatch):

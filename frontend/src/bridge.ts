@@ -27,6 +27,7 @@ export type Profile = {
 };
 export type Voice = {
   uuid: string; name: string; version: string; architecture: string; license: string | null;
+  source_url?: string | null;
   loaded: boolean; update_available: boolean; latest_version: string | null;
   speakers: { uuid: string; name: string; languages: string[] | null;
     styles: { id: number; name: string; type?: string }[] }[];
@@ -38,7 +39,8 @@ export type Engine = { state: 'missing' | 'ready' | 'starting' | 'stopped' | 'ex
   devices?: Record<string,boolean>; installation?: string; restart_required?: boolean };
 export type AudioResult = {
   engine?: Engine; missing?: string[]; models?: Voice[]; model?: Voice;
-  hub?: { uuid: string; name: string; version: string; license_type: string; license_text: string | null; fingerprint: string };
+  hub?: { uuid: string; name: string; version: string; license_type: string; license_text: string | null;
+    license_url?: string | null; source: string; fingerprint: string };
   details?: { executable?: string; version?: string };
   cache?: { entries: number; bytes: number; sources: number; source_bytes: number; limit: number; removed: number };
   source?: Track; output?: Track;
@@ -156,6 +158,9 @@ export type BatchPage = Batch & {
 type Contract = {
   audio: [{ operation: AudioAction; value?: string; expected?: string; mode?: 'word' | 'sentence'; text?: string; profile?: Profile; force?: boolean }, AudioResult];
   audioFile: [{ model: boolean }, string];
+  copyText: [{ text: string }, null];
+  saveText: [{ text: string; name: string }, string | null];
+  openUrl: [{ url: string }, null];
   openCache: [NoArgs, null];
   canPreview: [NoArgs, boolean];
   reviewPage: [{id:string; after:number; category:string}, {summary:Batch; cases:Conflict[]; matched:number; jmdict:boolean; stale:number[]; next:number|null}];

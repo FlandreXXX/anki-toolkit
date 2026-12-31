@@ -383,6 +383,31 @@ def test_close_or_unconfirmed_never_plays(host, tmp_path):
     done.assert_called_once()
 
 
+def test_cancel_clears_waiting_dom_and_confirmed_button_resyncs(host, tmp_path):
+    player, reviewer, _timer = host
+    _tags, show, _html = render(host, tmp_path)
+    first, hidden = show.buttons
+    hidden.cancel()
+    cancelled = reviewer.web.eval.call_args.args[0]
+    assert hidden.key in cancelled
+    assert "b.dataset.state = 'cancelled'" in cancelled
+    assert hidden.active is False
+    reviewer.web.eval.reset_mock()
+    show.update(first, "waiting", force=True)
+    assert first.key in reviewer.web.eval.call_args.args[0]
+    assert "b.dataset.state = 'waiting'" in reviewer.web.eval.call_args.args[0]
+    first.confirmed = True
+    first.state = "ready"
+    first.recording = SimpleNamespace(path=tmp_path / "ready.wav", identity={})
+    show.visible = [first]
+    reviewer.web.eval.reset_mock()
+    player._visible(show, 1, {"present": [first.key], "visible": [first.key]})
+    synced = reviewer.web.eval.call_args.args[0]
+    assert first.key in synced
+    assert "b.dataset.state = 'ready'" in synced
+    assert first.task is None
+
+
 def test_cancelled_playback_chain_does_not_overflow_stack():
     av = Mock()
     player = audio.Playback(av)
@@ -1282,6 +1307,47 @@ def test_composite_card_limits_are_independent():
     assert pitch._requests({f"Поле{index}": request for index in range(17)}) == set()
     assert pitch._slot_outcome([34]) == "limit"
     assert pitch._slot_outcome([32]) == "detected"
+
+
+def test_composite_field_marks_audio_and_pitch_independently():
+    value = "{お父さん}_audio\n{お父さん}"
+    assert pitch._mark_field(value, "audio") == (
+        '<span data-atk-pitch-field="@audio">{お父さん}_audio</span>\n'
+        '<span data-atk-pitch-field="{お父さん}">{お父さん}</span>'
+    )
+    reversed_value = "{お父さん}\n{お父さん}_audio"
+    assert pitch._mark_field(reversed_value, "audio") == (
+        '<span data-atk-pitch-field="{お父さん}">{お父さん}</span>\n'
+        '<span data-atk-pitch-field="@audio">{お父さん}_audio</span>'
+    )
+    with_reading = "{お父さん}_audio\nおとうさん{お父さん}"
+    assert pitch._mark_field(with_reading, "front") == (
+        '<span data-atk-pitch-field="@front">{お父さん}_audio</span>\n'
+        '<span data-atk-pitch-field="おとうさん{お父さん}">おとうさん{お父さん}</span>'
+    )
+    repeated = "{雨}_audio {雨}_audio {雨} {雨} [sound:sample.wav]"
+    marked = pitch._mark_field(repeated, "audio")
+    assert marked.count('data-atk-pitch-field="@audio"') == 2
+    assert marked.count('data-atk-pitch-field="{雨}"') == 2
+    assert "[sound:sample.wav]" in marked
+    assert [button.request for button in audio.positions(marked, False)] == [
+        ("{雨}", "word"),
+        ("{雨}", "word"),
+    ]
+
+
+def test_composite_field_ignores_hidden_pitch_and_enforces_limit():
+    value = '<span title="{雨}">{雨}_audio</span><script>{雨}</script>{雨}'
+    marked = pitch._mark_field(value, "audio")
+    assert 'title="{雨}"' in marked
+    assert "<script>{雨}</script>" in marked
+    assert marked.count('data-atk-pitch-field="{雨}"') == 1
+    assert marked.startswith(
+        '<span title="{雨}"><span data-atk-pitch-field="@audio">{雨}_audio</span>'
+    )
+    over = "{雨}_audio " + " ".join(["{雨}"] * 17)
+    assert pitch._mark_field(over, "audio") == over
+    assert pitch._mark_field("текст {雨}", "audio") == "текст {雨}"
 
 
 def test_card_uses_effective_personal_dictionary_when_visual_accent_disabled(host, tmp_path):

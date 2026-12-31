@@ -54,6 +54,7 @@
   let saved = $state('');
   let error = $state('');
   let notice = $state('');
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let saving = $state(false);
   let confirmation = $state<'close' | 'discard-settings' | 'reset' | null>(null);
   type ImportPrompt = { id: number; source: string; origin: boolean };
@@ -80,6 +81,23 @@
   let closing = $state(false);
   const analysis = new AnalysisQuery(() => dictionaryRevision);
   const previewAnalysis = new AnalysisQuery(() => dictionaryRevision);
+
+  function showNotice(text: string, duration = 4000) {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    notice = text;
+    noticeTimer = setTimeout(() => { noticeTimer = undefined; notice = ''; }, duration);
+  }
+
+  function clearNotice() {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    notice = '';
+  }
+
+  function clearMessages() {
+    error = '';
+    clearNotice();
+  }
 
   const contourStyle = $derived(config && {
     highColor: config.display.high_tone_color,
@@ -146,12 +164,13 @@
       window.removeEventListener('anki-toolkit:closeRequested', requestClose);
       window.removeEventListener('anki-toolkit:progress', onProgress);
       window.removeEventListener('anki-toolkit:confirmImport', onImportPrompt);
+      clearNotice();
     };
   });
 
   function navigate(next: Page, focus = true) {
     current = next;
-    error = notice = '';
+    clearMessages();
     if (next === 'dictionaries') void reloadSources(true);
     if (focus) void tick().then(() => { if (content) { content.scrollTop = 0; content.focus(); } });
   }
@@ -176,7 +195,7 @@
   async function save() {
     if (!config || saving) return;
     saving = true;
-    error = notice = '';
+    clearMessages();
     try {
       const requested = $state.snapshot(config);
       const stored = await call('saveConfig', { config: requested });
@@ -187,7 +206,7 @@
       }
       saved = JSON.stringify(stored);
       if (JSON.stringify(config) === JSON.stringify(requested)) config = stored;
-      notice = t('saved');
+      showNotice(t('saved'), 3000);
     } catch (reason) {
       error = message(reason);
     } finally {
@@ -208,7 +227,7 @@
       frequency: config.frequency,
       dictionaries: { ...initial.defaults.dictionaries, data_dir: config.dictionaries.data_dir },
     };
-    error = notice = '';
+    clearMessages();
   }
 
   function requestClose() {
@@ -236,11 +255,11 @@
     if (action === 'discard-settings') {
       config = JSON.parse(saved) as Config;
       error = '';
-      notice = t('discarded');
+      showNotice(t('discarded'), 3000);
     }
     if (action === 'reset') {
       reset();
-      notice = t('resetDone');
+      showNotice(t('resetDone'), 3000);
     }
   }
 
@@ -290,17 +309,17 @@
     sourceRequest++;
     operation = { id: task.id, label, cancellable };
     progress = null;
-    error = notice = '';
+    clearMessages();
     try {
       const result = success(await task.result);
       if (operation) operation.cancellable = false;
       if (result !== null) {
-        notice = result;
+        showNotice(result);
         dictionaryChanged();
       }
       if (!closing) await reloadSources();
     } catch (reason) {
-      if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
+      if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') showNotice(t('cancelled'));
       else error = message(reason);
       finishOperation(task.id);
       if (!closing) await reloadSources(true, true);
@@ -328,8 +347,7 @@
         }
         updates[id] = value.check;
         if (value.check.error) throw new BridgeError(value.check.error);
-        notice = t('noUpdate');
-        return null;
+        return t('noUpdate');
       });
       return;
     }
@@ -361,7 +379,7 @@
   }
 
   function openEditor(item?: EntryView, existing = Boolean(item)) {
-    error = notice = '';
+    clearMessages();
     editorDirty = false;
     editor = { initial: item, previous: existing ? item?.entry ?? null : null, returnTo: current };
     void tick().then(() => { if (content) content.scrollTop = 0; });
@@ -373,7 +391,7 @@
     editorDirty = false;
     if (written) dictionaryChanged();
     navigate(returnTo);
-    if (written) notice = t('entrySaved');
+    if (written) showNotice(t('entrySaved'));
   }
 </script>
 
@@ -436,7 +454,7 @@
       <main bind:this={content} tabindex="-1">
         <div class="content">
           {#if error}<p class="notice error mb-3.5" role="alert">{error}</p>{/if}
-          {#if notice}<p class="notice mb-3.5" role="status">{notice}</p>{/if}
+          {#if notice}<p class="notice toast" role="status" data-notice>{notice}</p>{/if}
           {#if operation}
             <div class="notice operation mb-3.5 flex items-center justify-between gap-3" role="status">
               <div class="min-w-0">
@@ -484,8 +502,7 @@
                 if (!operation) void runMutation(t('importing'), start('import', id ? { id } : {}),
                   true, (value) => {
                     if (value) { updates = {}; return t('imported'); }
-                    notice = t('importCancelled');
-                    return null;
+                    return t('importCancelled');
                   });
               }}
               onWords={() => navigate('words')} />

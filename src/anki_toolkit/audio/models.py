@@ -91,11 +91,20 @@ def _license_fields(selected: dict[str, Any]) -> bool:
     version = selected.get("version")
     license_type = selected.get("license_type")
     license_text = selected.get("license_text")
+    license_url = selected.get("license_url")
     return (
         _meaningful(name)
         and _meaningful(version)
         and _meaningful(license_type)
         and (license_text is None or isinstance(license_text, str))
+        and (
+            license_url is None
+            or (
+                isinstance(license_url, str)
+                and license_url.strip().startswith("https://")
+                and len(license_url) <= 2048
+            )
+        )
     )
 
 
@@ -104,6 +113,7 @@ def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
     version = selected.get("version")
     license_type = selected.get("license_type")
     license_text = selected.get("license_text")
+    license_url = selected.get("license_url")
     file_size = selected.get("file_size")
     checksum = selected.get("checksum")
     if not _license_fields(selected):
@@ -124,7 +134,7 @@ def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
             f"{_METADATA_ERROR}: нет корректной контрольной суммы SHA-256",
             reason="audioHubMetadata",
         )
-    return {
+    metadata = {
         "name": name,
         "version": version,
         "license_type": license_type,
@@ -135,6 +145,9 @@ def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
         "uuid": uid,
         "source": HUB + uid,
     }
+    if license_url is not None:
+        metadata["license_url"] = license_url.strip()
+    return metadata
 
 
 def catalog(value: str, *, cancel: Event | None = None) -> dict[str, Any]:

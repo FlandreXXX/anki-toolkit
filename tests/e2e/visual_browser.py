@@ -186,6 +186,15 @@ class Transport:
                     value = segmentation(args.get("reading"))
                 case "close" | "cancel" | "openDirectory" | "import" | "importDecision":
                     value = None
+                case "copyText":
+                    self.inputs["copiedText"] = args["text"]
+                    value = None
+                case "saveText":
+                    self.inputs["savedText"] = [args["name"], args["text"]]
+                    value = "license.txt"
+                case "openUrl":
+                    self.inputs["openedUrl"] = args["url"]
+                    value = None
                 case "install" | "update" | "check":
                     # Автономный стенд без сети воспроизводит настоящее сетевое
                     # сообщение продукта, не расширяя каталог ради теста.
@@ -292,16 +301,21 @@ def _audio_reply(scenario: str, action: str) -> dict:
     if (scenario, action) == ("speech-denied", "clear"):
         raise PermissionError
     if action == "hub":
-        return {
-            "hub": {
-                "name": "テスト音声",
-                "version": "1.1",
-                "uuid": _VOICE,
-                "license_type": "CC0",
-                "license_text": "CC0 1.0 Universal",
-                "fingerprint": "stub",
-            }
+        hub = {
+            "name": "テスト音声",
+            "version": "1.1",
+            "uuid": _VOICE,
+            "license_type": "CC0",
+            "license_text": (
+                "CC0 1.0 Universal\n\nNo Copyright - the person who associated a work "
+                "with this deed has dedicated the work to the public domain."
+            ),
+            "source": f"https://hub.aivis-project.com/aivm-models/{_VOICE}",
+            "fingerprint": "stub",
         }
+        if scenario == "speech-license-url":
+            hub["license_url"] = "https://example.org/license"
+        return {"hub": hub}
     if action == "add":
         return {"details": {}}
     if action == "status":
@@ -355,6 +369,8 @@ def _audio_reply(scenario: str, action: str) -> dict:
             "uuid": _VOICE,
             "version": "1.0",
             "architecture": "Style-Bert-VITS2",
+            "license": "CC-BY-4.0",
+            "source_url": f"https://hub.aivis-project.com/aivm-models/{_VOICE}",
             "loaded": True,
             "speakers": [
                 {
@@ -372,10 +388,16 @@ def _audio_reply(scenario: str, action: str) -> dict:
                 name="あかり",
                 loaded=False,
                 license="CC0",
+                source_url=f"https://hub.aivis-project.com/aivm-models/{_VOICE_OTHER}",
                 update_available=True,
                 latest_version="1.1",
             )
             return {"models": [voice, other]}
+        if scenario == "speech-long-license":
+            voice["license"] = (
+                "Custom Voice License\n\nAttribution is required; redistribution "
+                "must keep this notice."
+            )
         if scenario == "speech-ambiguous":
             other_speaker = dict(
                 voice["speakers"][0],

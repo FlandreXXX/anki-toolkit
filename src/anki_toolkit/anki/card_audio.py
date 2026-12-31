@@ -94,6 +94,8 @@ class Button:
         self.active = False
         if self.operation:
             self.operation.cancel()
+        if self.show is not None:
+            self.show.update(self, "cancelled")
 
     def title(self) -> str:
         locale = host_locale()
@@ -139,9 +141,14 @@ class Button:
             return f'<span data-atk-audio="{self.key}"></span>'
         title = escape(self.title())
         return (
-            f'<button type="button" class="atk-audio" data-atk-audio="{self.key}" '
+            f'<button type="button" class="replay-button atk-audio" data-atk-audio="{self.key}" '
             f'data-state="{self.state}" title="{title}" aria-label="{title}" '
-            'aria-disabled="true"></button>'
+            'aria-disabled="true">'
+            '<svg class="playImage" viewBox="0 0 64 64" version="1.1" width="40" '
+            'height="40" aria-hidden="true">'
+            '<circle cx="32" cy="32" r="29" fill="#fff" stroke="#414141"/>'
+            '<path d="M56.502,32.301l-37.502,20.101l0.329,-40.804l37.173,20.703Z" fill="#414141"/>'
+            "</svg></button>"
         )
 
 
@@ -297,8 +304,8 @@ class Show:
                 result.insert(index, button)
         return result
 
-    def update(self, button: Button, state: str) -> None:
-        if not button.active or button.state == state:
+    def update(self, button: Button, state: str, *, force: bool = False) -> None:
+        if button.state == state and not force:
             return
         button.state = state
         title = json.dumps(button.title())
@@ -762,7 +769,11 @@ class CardAudio:
         present: set[str],
         visible_keys: set[str],
     ) -> None:
-        if not button.active or button.confirmed:
+        if not button.active:
+            return
+        if button.confirmed:
+            if button.key in visible_keys:
+                show.update(button, button.state, force=True)
             return
         if button.key in visible_keys:
             button.confirmed = True
@@ -805,7 +816,10 @@ class CardAudio:
                 present.push(b.dataset.atkAudio);
                 if (!b.checkVisibility({{opacityProperty:true,visibilityProperty:true}})) continue;
                 if (b.matches('button.atk-audio')) {{
-                  b.onclick = () => pycmd('{_PREFIX}' + b.dataset.atkAudio);
+                  b.onclick = (event) => {{
+                    if (event.detail) b.blur();
+                    pycmd('{_PREFIX}' + b.dataset.atkAudio);
+                  }};
                 }}
                 visible.push(b.dataset.atkAudio);
               }}
@@ -817,7 +831,7 @@ class CardAudio:
     def start(self, show: Show, button: Button) -> None:
         button.error = ""
         button.operation = None
-        show.update(button, "waiting")
+        show.update(button, "waiting", force=True)
         assert show.config is not None
         button.task = self.session.worker.submit(self.session.submit, button, show.config)
         self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.poll(show, button))
@@ -864,7 +878,7 @@ class CardAudio:
             return
         if visible:
             button.recording = result
-            show.update(button, "ready")
+            show.update(button, "ready", force=True)
         else:
             button.cancel()
         if self.player.waiting is button:

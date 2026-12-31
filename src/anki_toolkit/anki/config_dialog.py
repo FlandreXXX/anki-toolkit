@@ -19,7 +19,7 @@ from tempfile import NamedTemporaryFile
 from threading import Event, Lock, current_thread, main_thread
 from time import monotonic
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from anki_toolkit import __version__
@@ -558,6 +558,9 @@ class ConfigDialog(_qt.QDialog):
                     "audio",
                     "audioFile",
                     "canPreview",
+                    "copyText",
+                    "saveText",
+                    "openUrl",
                     "openCache",
                     "noteTypes",
                     "saveConfig",
@@ -818,6 +821,40 @@ class ConfigDialog(_qt.QDialog):
                 if args.get("model") is True:
                     return _qt.QFileDialog.getOpenFileName(self, "AIVMX", "", "*.aivmx")[0]
                 return _qt.QFileDialog.getOpenFileName(self, "AivisSpeech Engine")[0]
+            case "copyText":
+                text = args.get("text")
+                if not isinstance(text, str) or len(text) > 200_000:
+                    raise ValueError("Недопустимый текст для копирования.")
+                _qt.QApplication.clipboard().setText(text)
+                return None
+            case "saveText":
+                text = args.get("text")
+                name = args.get("name", "license.txt")
+                if not isinstance(text, str) or len(text) > 200_000 or not isinstance(name, str):
+                    raise ValueError("Недопустимый текст для сохранения.")
+                default = Path(name).name or "license.txt"
+                path, _ = _qt.QFileDialog.getSaveFileName(
+                    self, "Сохранить текст", default, "Текстовый файл (*.txt)"
+                )
+                if not path:
+                    return None
+                target = Path(path)
+                if target.suffix.lower() != ".txt":
+                    target = target.with_name(target.name + ".txt")
+                target.write_text(text, encoding="utf-8")
+                return str(target)
+            case "openUrl":
+                url = args.get("url")
+                if (
+                    not isinstance(url, str)
+                    or len(url) > 2048
+                    or urlsplit(url).scheme != "https"
+                    or not urlsplit(url).netloc
+                ):
+                    raise ValueError("Недопустимая ссылка.")
+                if not _qt.QDesktopServices.openUrl(_qt.QUrl(url)):
+                    raise ValueError("Не удалось открыть ссылку.")
+                return None
             case "openCache":
                 if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(cache.directory()))):
                     raise ValueError("Не удалось открыть каталог кэша.")

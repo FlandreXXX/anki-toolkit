@@ -75,6 +75,49 @@ class _Window:
         return self.parent
 
 
+def test_local_clipboard_license_file_and_external_link(
+    dialog_module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = dialog_module
+    dialog = object.__new__(module.ConfigDialog)
+    clipboard = Mock()
+    monkeypatch.setattr(
+        module._qt, "QApplication", SimpleNamespace(clipboard=lambda: clipboard), raising=False
+    )
+    picker = Mock()
+    picker.getSaveFileName.return_value = (str(tmp_path / "license"), "Text (*.txt)")
+    monkeypatch.setattr(module._qt, "QFileDialog", picker, raising=False)
+    opened = []
+    monkeypatch.setattr(
+        module._qt,
+        "QDesktopServices",
+        SimpleNamespace(openUrl=lambda url: opened.append(url.toString()) or True),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        module._qt, "QUrl", lambda value: SimpleNamespace(toString=lambda: value), raising=False
+    )
+    assert dialog._local("copyText", {"text": "Лицензия"}) is None
+    clipboard.setText.assert_called_once_with("Лицензия")
+    assert dialog._local("saveText", {"text": "Лицензия", "name": "../terms"}) == str(
+        tmp_path / "license.txt"
+    )
+    assert (tmp_path / "license.txt").read_text(encoding="utf8") == "Лицензия"
+    picker.getSaveFileName.assert_called_once_with(
+        dialog, "Сохранить текст", "terms", "Текстовый файл (*.txt)"
+    )
+    assert dialog._local("openUrl", {"url": "https://hub.aivis-project.com/aivm-models/x"}) is None
+    assert opened == ["https://hub.aivis-project.com/aivm-models/x"]
+    for action, args in (
+        ("copyText", {"text": 1}),
+        ("saveText", {"text": "x", "name": 1}),
+        ("openUrl", {"url": "http://example.org"}),
+        ("openUrl", {"url": "javascript:alert(1)"}),
+    ):
+        with pytest.raises(ValueError):
+            dialog._local(action, args)
+
+
 def _top_level(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *windows: Any) -> None:
     monkeypatch.setattr(
         module._qt,

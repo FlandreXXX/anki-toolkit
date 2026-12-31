@@ -326,6 +326,77 @@ def test_card_scrolls_long_reading_inside_its_container(
     card.screenshot(path=tmp_path / "card-long.png")
 
 
+def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, _ = visual_page
+    from anki_toolkit.anki import card_audio
+
+    assets = resources_dir() / "card-pitch"
+    ready = card_audio.Button(("雨", "word"), False, 0, state="ready").html()
+    waiting = card_audio.Button(("雨", "word"), False, 1).html()
+    generated = card_audio.Button(("雨", "word"), False, 2, state="generating").html()
+    playing = card_audio.Button(("雨", "word"), False, 3, state="playing").html()
+    error = card_audio.Button(("雨", "word"), False, 4, state="error").html()
+    card = page.context.new_page()
+    card.set_content(
+        "<style>button{background:rgb(100,100,100);border:2px solid red;"
+        "padding:8px 10px;margin:1em .5em}</style>"
+        f'<main id="qa">{ready}{waiting}{generated}{playing}{error}</main>'
+    )
+    card.add_style_tag(path=assets / "card-pitch.css")
+    buttons = card.locator("#qa button.atk-audio")
+    expect(buttons).to_have_count(5)
+    assert buttons.nth(0).evaluate("b => b.matches('button.replay-button.atk-audio')")
+    assert buttons.nth(0).evaluate("b => b.className.includes('soundLink')") is False
+    assert buttons.nth(0).evaluate("b => Math.round(b.getBoundingClientRect().width)") == 40
+    assert buttons.nth(0).evaluate("b => Math.round(b.getBoundingClientRect().height)") == 40
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b.querySelector('svg')).width") == "40px"
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).backgroundColor") == "rgba(0, 0, 0, 0)"
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).borderTopWidth") == "0px"
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).paddingLeft") == "0px"
+    buttons.nth(0).hover()
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).backgroundColor") == "rgba(0, 0, 0, 0)"
+    assert (
+        buttons.nth(0).evaluate("b => getComputedStyle(b.querySelector('svg circle')).fill")
+        == "rgb(255, 255, 255)"
+    )
+    assert (
+        buttons.nth(0).evaluate("b => getComputedStyle(b.querySelector('svg path')).fill")
+        == "rgb(65, 65, 65)"
+    )
+    for index in (1, 2, 3, 4):
+        button = buttons.nth(index)
+        assert button.evaluate("b => getComputedStyle(b.querySelector('svg')).display") == "none"
+        assert button.evaluate("b => getComputedStyle(b, '::before').content") not in ("none", "")
+        assert button.evaluate("b => Math.round(b.getBoundingClientRect().width)") == 40
+        assert button.evaluate("b => getComputedStyle(b).cursor") != "progress"
+    assert (
+        buttons.nth(1).evaluate("b => getComputedStyle(b, '::before').borderTopStyle") == "dotted"
+    )
+    card.close()
+
+    custom = page.context.new_page()
+    custom.set_content(
+        "<style>.replay-button{width:48px;height:48px;background:rgb(10,20,30);"
+        "border-radius:12px}.replay-button svg{width:32px;height:32px}"
+        ".replay-button svg circle{fill:rgb(1,2,3)}</style>"
+        f'<main id="qa">{ready}</main>'
+    )
+    custom.add_style_tag(path=assets / "card-pitch.css")
+    button = custom.locator("#qa button.atk-audio")
+    assert button.evaluate("b => Math.round(b.getBoundingClientRect().width)") == 48
+    assert button.evaluate("b => Math.round(b.getBoundingClientRect().height)") == 48
+    assert button.evaluate("b => getComputedStyle(b).backgroundColor") == "rgb(10, 20, 30)"
+    assert button.evaluate("b => getComputedStyle(b).borderRadius") == "12px"
+    assert button.evaluate("b => getComputedStyle(b.querySelector('svg')).width") == "32px"
+    assert (
+        button.evaluate("b => getComputedStyle(b.querySelector('svg circle')).fill")
+        == "rgb(1, 2, 3)"
+    )
+    custom.close()
+
+
 def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     transport.inputs["scenario"] = "speech-ready"
@@ -373,15 +444,15 @@ def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
     page.get_by_role("spinbutton", name="Порог, точное значение").fill("-20")
     page.locator("[data-listen]").click()
     expect(page.locator(".speech svg line").first).to_be_attached()
-    page.get_by_role("button", name="Исходное", exact=True).click()
+    page.get_by_role("button", name="Исходная запись", exact=True).click()
     expect(page.locator(".speech")).to_contain_text("-24,0 LUFS")
     expect(page.locator('[data-track="source"]')).to_have_attribute("aria-pressed", "true")
     page.get_by_role("spinbutton", name="Порог, точное значение").fill("-19")
     expect(page.locator(".speech")).to_contain_text("Нужна повторная обработка")
     page.get_by_role("spinbutton", name="Порог, точное значение").fill("-20")
-    expect(page.locator(".speech")).to_contain_text("Пример актуален")
+    expect(page.locator(".speech")).to_contain_text("Запись актуальна")
     page.get_by_role("spinbutton", name="Скорость речи, точное значение").fill("1.2")
-    expect(page.locator(".speech")).to_contain_text("Пример устарел")
+    expect(page.locator(".speech")).to_contain_text("Запись устарела")
     expect(page.locator(".speech")).to_contain_text("Нужен новый синтез")
     page.evaluate("""() => {
         const send = window.ankiToolkitTransport;
@@ -688,9 +759,9 @@ def test_speech_preview_volume(visual_page: tuple[Page, Transport]) -> None:
     page.locator("[data-profile-name]").fill("A")
     page.locator("[data-profile-submit]").click()
     page.locator('[data-field="voice"]').select_option(index=1)
-    volume = page.get_by_role("spinbutton", name="Громкость предпросмотра, точное значение")
+    volume = page.get_by_role("spinbutton", name="Громкость предпрослушивания, точное значение")
     expect(volume).to_have_value("50")
-    slider = page.get_by_role("slider", name="Громкость предпросмотра")
+    slider = page.get_by_role("slider", name="Громкость предпрослушивания")
     slider.focus()
     slider.press("ArrowRight")
     expect(volume).to_have_value("51")
@@ -741,7 +812,7 @@ def test_speech_preview_stale_warning_and_first_screen_metrics(
     listen = page.locator("[data-listen]")
     listen.click()
     status = page.locator(".speech [role=status]")
-    expect(status).to_have_text("Пример актуален")
+    expect(status).to_have_text("Запись актуальна")
     metrics = page.locator("[data-metrics]")
     expect(metrics).to_be_in_viewport(ratio=1)
     assert page.locator("main").evaluate("main => main.scrollTop") == 0
@@ -750,9 +821,9 @@ def test_speech_preview_stale_warning_and_first_screen_metrics(
     expect(status).to_contain_text("Нужен новый синтез")
     expect(listen).to_be_enabled()
     page.locator('[data-track="source"]').click()
-    expect(status).to_contain_text("Пример устарел")
-    page.get_by_role("button", name="Обновить пример").click()
-    expect(status).to_have_text("Пример актуален")
+    expect(status).to_contain_text("Запись устарела")
+    page.get_by_role("button", name="Создать заново").click()
+    expect(status).to_have_text("Запись актуальна")
     page.locator('[data-band="db"]').first.fill("3")
     expect(status).to_contain_text("Нужна повторная обработка")
     page.set_viewport_size({"width": 430, "height": 390})
@@ -985,7 +1056,7 @@ def test_speech_refresh_forces_new_preview(
     listen.click()
     page.wait_for_function("() => window.previewForces?.length === 1")
     expect(listen).to_have_attribute("data-state", "idle")
-    page.get_by_role("button", name="Обновить пример").click()
+    page.get_by_role("button", name="Создать заново").click()
     page.wait_for_function("() => window.previewForces?.length === 2")
     expect(listen).to_have_attribute("data-state", "idle")
     assert page.evaluate("window.previewForces") == [False, True]
@@ -1006,9 +1077,123 @@ def test_speech_preview_error_keeps_problem_text(
     text.fill("もうすこし{もう少し}")
     page.locator("[data-listen]").click()
     expect(page.locator("[data-notice][role=alert]")).to_contain_text(
-        "Не удалось подготовить пример"
+        "Не удалось подготовить запись"
     )
     expect(text).to_have_value("もうすこし{もう少し}")
+
+
+def test_speech_number_controls_have_single_frame_and_show_error(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {"profiles": {"old": {"style_id": 7, "model": _VOICE}}})
+    page.locator('[data-audio-tab="profiles"]').click()
+    speed = page.get_by_role("spinbutton", name="Скорость речи, точное значение")
+    label = speed.locator("xpath=ancestor::label[contains(@class,'number-control')]")
+    expect(label).to_have_count(1)
+    assert label.evaluate("e => getComputedStyle(e).borderTopWidth") == "1px"
+    assert speed.evaluate("e => getComputedStyle(e).borderTopWidth") == "0px"
+    before = label.evaluate("e => getComputedStyle(e).borderTopColor")
+    speed.fill("999")
+    expect(speed).to_have_attribute("aria-invalid", "true")
+    expect(label).not_to_have_css("border-top-color", before)
+    expect(page.locator("#audio-speed-input-error")).to_be_visible()
+
+
+def test_saved_notice_is_fixed_auto_hides_and_ignores_stale_timer(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator(".speech .notice.toast").wait_for(state="hidden")
+    page.clock.install()
+    page.locator("[data-configure]").click()
+    heading = page.locator(".content h1").first
+    box = heading.bounding_box()
+    assert box is not None
+    top = box["y"]
+    page.locator('[data-field="port"]').fill("10102")
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    save.click()
+    toast = page.locator("main .content > .notice.toast[role=status]")
+    expect(toast).to_have_text("Настройки сохранены.")
+    expect(toast).to_have_css("position", "fixed")
+    page.evaluate("document.querySelector('main').scrollTop = 0")
+    moved = heading.bounding_box()
+    assert moved is not None
+    assert abs(moved["y"] - top) <= 1
+    page.clock.fast_forward(2500)
+    expect(toast).to_have_count(1)
+    page.locator('[data-field="port"]').fill("10103")
+    save.click()
+    expect(toast).to_have_text("Настройки сохранены.")
+    page.clock.fast_forward(1000)
+    expect(toast).to_have_count(1)
+    page.clock.fast_forward(2100)
+    expect(toast).to_have_count(0)
+
+
+def test_speech_hub_license_modal_actions(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator('[data-audio-tab="models"]').click()
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    form.locator("input").fill(_VOICE)
+    form.locator("[data-install-check]").click()
+    panel = form.locator("[data-license]")
+    expect(panel).to_contain_text("Лицензия · CC0")
+    expect(panel).not_to_contain_text("No Copyright")
+    panel.locator("[data-license-terms]").click()
+    dialog = page.get_by_role("alertdialog")
+    text = dialog.locator("[data-license-text]")
+    expect(text).to_contain_text("No Copyright")
+    dialog.locator("[data-license-copy]").click()
+    expect(dialog.locator("[data-license-note]")).to_have_text("Текст лицензии скопирован.")
+    copied = transport.inputs["copiedText"]
+    assert copied.startswith("CC0 1.0 Universal")
+    dialog.locator("[data-license-save]").click()
+    expect(dialog.locator("[data-license-note]")).to_have_text("Лицензия сохранена.")
+    assert transport.inputs["savedText"] == ["テスト音声.txt", copied]
+    dialog.locator("[data-license-source]").click()
+    assert transport.inputs["openedUrl"] == f"https://hub.aivis-project.com/aivm-models/{_VOICE}"
+    dialog.get_by_role("button", name="Закрыть", exact=True).click()
+    expect(dialog).to_have_count(0)
+    transport.inputs["scenario"] = "speech-license-url"
+    form.locator("input").fill("voice-2")
+    form.locator("[data-install-check]").click()
+    expect(form.locator("[data-license-url]")).to_be_visible()
+    form.locator("[data-license-url]").click()
+    assert transport.inputs["openedUrl"] == "https://example.org/license"
+
+
+def test_speech_model_license_summary_and_modal(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {"profiles": {"old": {"style_id": 7, "model": _VOICE}}})
+    page.locator('[data-audio-tab="models"]').click()
+    card = page.locator(f'[data-model="{_VOICE}"]')
+    card.locator("summary").click()
+    expect(card).to_contain_text("CC-BY-4.0")
+    expect(card.locator("[data-model-license]")).to_have_count(0)
+    card.locator("[data-model-source]").click()
+    assert transport.inputs["openedUrl"] == f"https://hub.aivis-project.com/aivm-models/{_VOICE}"
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"old": {"style_id": 7, "model": _VOICE}}},
+        scenario="speech-long-license",
+    )
+    page.locator('[data-audio-tab="models"]').click()
+    card.locator("summary").click()
+    expect(card).to_contain_text("Пользовательская лицензия")
+    expect(card).not_to_contain_text("Attribution is required")
+    card.locator("[data-model-license]").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog.locator("[data-license-text]")).to_contain_text("Attribution is required")
+    dialog.get_by_role("button", name="Закрыть", exact=True).click()
+    expect(dialog).to_have_count(0)
 
 
 def test_speech_late_hub_result_is_ignored_after_connection_change(

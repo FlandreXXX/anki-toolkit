@@ -14,20 +14,21 @@
   direction: ltr;
 }
 
-.atk-audio {
+button:where(.atk-audio) {
   appearance: none;
-  display: inline-grid;
-  place-items: center;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   box-sizing: border-box;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   min-width: 24px;
   min-height: 24px;
-  margin: 0 .12em;
+  margin: 3px;
   padding: 0;
   vertical-align: middle;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
+  border: 0;
   font: inherit;
   box-shadow: none;
   color: inherit;
@@ -35,24 +36,45 @@
   cursor: pointer;
 }
 
-.atk-audio::before {
-  content: "";
-  width: 46%;
-  height: 46%;
-  background: currentColor;
-  clip-path: polygon(18% 0, 100% 50%, 18% 100%);
+button:where(.atk-audio):hover,
+button:where(.atk-audio):active {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
-.atk-audio[aria-disabled=true] {
-  cursor: progress;
+.atk-audio svg {
+  display: block;
+}
+
+.atk-audio::before {
+  pointer-events: none;
+}
+
+.atk-audio:is([data-state=waiting], [data-state=generating], [data-state=playing], [data-state=error]) {
+  position: relative;
+}
+
+.atk-audio:is([data-state=waiting], [data-state=generating], [data-state=playing], [data-state=error]) svg {
+  display: none;
+}
+
+.atk-audio:is([data-state=waiting], [data-state=generating])::before,
+.atk-audio[data-state=playing]::before,
+.atk-audio[data-state=error]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
 }
 
 .atk-audio:is([data-state=waiting], [data-state=generating])::before {
+  width: 46%;
+  height: 46%;
   background: none;
   border: .12em solid;
   border-top-color: transparent;
   border-radius: 50%;
-  clip-path: none;
   animation: atk-spin .85s linear infinite;
 }
 
@@ -62,11 +84,21 @@
 }
 
 .atk-audio[data-state=playing]::before {
+  width: 46%;
+  height: 46%;
+  background: currentColor;
   clip-path: polygon(0 25%,20% 25%,20% 75%,0 75%,0 25%,40% 25%,40% 0,60% 0,60% 100%,40% 100%,40% 25%,80% 25%,80% 10%,100% 10%,100% 90%,80% 90%,80% 25%);
 }
 
 .atk-audio[data-state=error]::before {
+  width: 46%;
+  height: 46%;
+  background: currentColor;
   clip-path: polygon(36% 0,64% 0,60% 65%,40% 65%,40% 80%,60% 80%,60% 100%,40% 100%,40% 65%);
+}
+
+.atk-audio[data-state=cancelled] {
+  display: none;
 }
 
 .atk-audio:focus-visible {

@@ -151,6 +151,17 @@
   color: var(--destructive);
 }
 
+.notice.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 64px;
+  z-index: 40;
+  width: max-content;
+  max-width: min(42rem, calc(100vw - 2rem));
+  transform: translateX(-50%);
+  box-shadow: 0 8px 24px color-mix(in oklab, var(--foreground) 14%, transparent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0s !important;

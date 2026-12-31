@@ -148,11 +148,15 @@ def _preview(config: Config, args: dict[str, Any], cancel: Event) -> dict[str, A
 
 def _result(action: str, result: dict[str, Any]) -> dict[str, Any]:
     if action == "list":
-        return result
+        return {
+            "models": [
+                model | {"source_url": models.HUB + model["uuid"]} for model in result["models"]
+            ]
+        }
     if action == "hub":
         return {"hub": result | {"fingerprint": models.fingerprint(result)}}
     if action == "check":
-        return {"model": result}
+        return {"model": result | {"source_url": models.HUB + result["uuid"]}}
     return {"details": result}
 
 

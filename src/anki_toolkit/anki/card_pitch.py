@@ -59,6 +59,9 @@ _MAX_PART = 192
 # встроенные запросы _audio; фильтр audio:Field снимает ограничение.
 _MAX_INLINE_AUDIO_FIELD = 32768
 _AUDIO_FILTER = "audio:"
+_PITCH_GROUP = re.compile(r"\{[^{}<>]+\}")
+_PITCH_READING = "ぁ-ゖァ-ヺーゝゞヽヾｦ-ﾟ,*"
+_PITCH_READING_CHAR = re.compile(f"[{_PITCH_READING}]")
 
 
 def _check_size(field: str) -> None:
@@ -239,6 +242,74 @@ def _audio_fields(value: str, origin: str) -> str:
     return "".join(parts) + value[end:]
 
 
+def _pitch_spans(value: str, audio: list[tuple[int, int]]) -> list[tuple[int, int, str]]:
+    spans = []
+    for match in _PITCH_GROUP.finditer(value):
+        if value.startswith("_audio", match.end()):
+            continue
+        if any(match.start() < end and start < match.end() for start, end in audio):
+            continue
+        begin = match.start()
+        while begin > 0 and _PITCH_READING_CHAR.fullmatch(value[begin - 1]):
+            begin -= 1
+        for start in (begin, match.start()):
+            candidate = value[start : match.end()]
+            try:
+                _request(candidate)
+            except ValueError:
+                continue
+            spans.append((start, match.end(), candidate))
+            break
+    return spans
+
+
+def _mark_field(value: str, origin: str) -> str:
+    matches = list(card_audio.REQUEST.finditer(value))
+    if len(matches) > _MAX_REQUESTS_PER_FIELD:
+        return value
+    audio = [(match.start(), match.end()) for match in matches]
+    valid_audio = [card_audio.parse(match[0]) is not None for match in matches]
+    if not any(valid_audio):
+        return pending_field(value, value)
+    pitches = _pitch_spans(value, audio)
+    if len(pitches) > _MAX_REQUESTS_PER_FIELD:
+        return value
+    entries = [
+        (match.start(), match.end(), "audio", match[0], valid)
+        for match, valid in zip(matches, valid_audio, strict=True)
+    ]
+    entries.extend((start, end, "pitch", raw, True) for start, end, raw in pitches)
+    entries.sort(key=lambda entry: entry[0])
+    token = uuid4().hex
+    parts = []
+    starts = []
+    end = 0
+    length = 0
+    for start, finish, _kind, _raw, _valid in entries:
+        parts.append(value[end:start])
+        starts.append(length + start - end)
+        parts.append(token)
+        length += start - end + len(token)
+        end = finish
+    parts.append(value[end:])
+    positions = _Slots("".join(parts), token).positions
+    parts = []
+    end = 0
+    for (start, finish, kind, raw, valid), position in zip(entries, starts, strict=True):
+        parts.append(value[end:start])
+        if valid and position in positions:
+            parts.append(
+                f'<span data-atk-pitch-field="@{origin}">{escape(raw)}</span>'
+                if kind == "audio"
+                else pending_field(raw, raw)
+            )
+        else:
+            parts.append(raw)
+        end = finish
+    parts.append(value[end:])
+    return "".join(parts)
+
+
 def _slot_request(match: re.Match[str]) -> tuple[str, bool] | None:
     inner = (match[1] or match[2] or "").strip()
     audio = inner.startswith(_AUDIO_FILTER)
@@ -321,9 +392,7 @@ def _expand_slot(
     origin = "front" if match.start() in front_positions else "audio"
     if audio is not None:
         return _audio_slot(value, origin)
-    if "_audio" in value:
-        return _audio_fields(value, origin)
-    return pending_field(value, value)
+    return _mark_field(value, origin)
 
 
 def _strip_tokens(html: str, *tokens: str) -> str:

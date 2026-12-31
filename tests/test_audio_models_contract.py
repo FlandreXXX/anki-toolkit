@@ -133,6 +133,27 @@ def test_catalog_rejects_non_string_license_text(monkeypatch, license_text):
     assert error.value.kind == "model"
 
 
+def test_catalog_keeps_optional_https_license_url_in_fingerprint(monkeypatch):
+    metadata = catalog_metadata(license_url="https://example.org/license")
+    monkeypatch.setattr(models, "request", Mock(return_value={"model_files": [metadata]}))
+    result = models.catalog(models.HUB + UID)
+    assert result["license_url"] == "https://example.org/license"
+    plain = models._metadata(catalog_metadata(), UID)
+    assert "license_url" not in plain
+    assert models.fingerprint(result) != models.fingerprint(plain)
+    metadata.pop("license_url")
+    assert models._metadata(metadata, UID) == plain
+
+
+@pytest.mark.parametrize("license_url", ["http://example.org", "", 1, True, "javascript:alert(1)"])
+def test_catalog_rejects_invalid_license_url(monkeypatch, license_url):
+    metadata = catalog_metadata(license_url=license_url)
+    monkeypatch.setattr(models, "request", Mock(return_value={"model_files": [metadata]}))
+    with pytest.raises(AudioError) as error:
+        models.catalog(models.HUB + UID)
+    assert error.value.kind == "model"
+
+
 def test_onnx_manifest_skips_graph_and_checks_metadata_boundaries(tmp_path):
     path = tmp_path / "voice.aivmx"
     data = {"uuid": UID, "version": "1.0.0"}

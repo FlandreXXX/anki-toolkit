@@ -127,7 +127,7 @@ BROWSER_SCENARIOS = {
     "speech-sentence": "Предложение",
     "speech-playing": "Воспроизведение",
     "speech-waiting": "Ожидание синтеза",
-    "speech-failed": "Ошибка предпросмотра",
+    "speech-failed": "Ошибка подготовки записи",
     "speech-stale": "Изменённый текст",
     "speech-refreshed": "Обновлённый пример",
     "speech-processing": "Повторная обработка",

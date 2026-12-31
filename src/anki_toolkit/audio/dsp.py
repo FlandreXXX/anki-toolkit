@@ -18,6 +18,7 @@ from typing import Any
 
 from anki_toolkit.core.speech import Profile
 
+from . import runtime
 from .processes import kill_tree
 from .transport import CANCELLED_MESSAGE, AudioError
 
@@ -183,7 +184,12 @@ class Processor:
         if cancel is None:
             try:
                 run = subprocess.run(
-                    command, input=data, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False
+                    command,
+                    input=data,
+                    capture_output=True,
+                    timeout=FFMPEG_TIMEOUT,
+                    check=False,
+                    creationflags=runtime.FLAGS,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
@@ -205,6 +211,7 @@ class Processor:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                creationflags=runtime.FLAGS,
             )
         except OSError as exc:
             raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc

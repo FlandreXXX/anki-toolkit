@@ -2,6 +2,7 @@
   import { onMount, onDestroy, untrack } from 'svelte';
   import { AudioLines, Cpu, Trash2, Database, RefreshCw, SlidersHorizontal, Loader2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
+  import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '$lib/components/ui/alert-dialog/index.js';
   import { Switch } from '$lib/components/ui/switch';
   import { t, locale, unit } from '$lib/i18n';
   import { BridgeError, call, message, start, type AudioAction, type AudioResult, type Config, type Profile, type Voice } from './bridge';
@@ -37,6 +38,11 @@
   let job = 0;
   let error = $state('');
   let note = $state('');
+  let noteTimer: ReturnType<typeof setTimeout> | undefined;
+  type LicenseView = { title: string; type: string; text: string | null; source: string; url?: string | null; name: string };
+  let license = $state<LicenseView>();
+  let licenseNote = $state('');
+  const HUB = 'https://hub.aivis-project.com/aivm-models/';
   let configure = $state(false);
   let adding = $state(false);
   let source = $state('');
@@ -80,8 +86,63 @@
   function ask(action: 'add'|'update'|'delete'|'clear', value: string, title: string, expected?: string) {
     confirm = { action, value, title, expected, server: savedKey };
   }
+  function notify(text: string, duration = 4000) {
+    if (noteTimer) clearTimeout(noteTimer);
+    note = text;
+    noteTimer = setTimeout(() => { noteTimer = undefined; note = ''; }, duration);
+  }
+  function clearNote() {
+    if (noteTimer) clearTimeout(noteTimer);
+    noteTimer = undefined;
+    note = '';
+  }
+  function clearMessages() {
+    error = '';
+    clearNote();
+  }
+  function hubSource() {
+    return hub?.source || (hub ? HUB + hub.uuid : '');
+  }
+  function showLicense(view: LicenseView) {
+    license = view;
+    licenseNote = '';
+  }
+  function hubLicense() {
+    if (!hub) return;
+    showLicense({ title: `${hub.name} · ${hub.version}`, type: hub.license_type,
+      text: hub.license_text, source: hubSource(), url: hub.license_url, name: hub.name });
+  }
+  function modelLicense(model: Voice, type: string) {
+    showLicense({ title: model.name, type, text: model.license,
+      source: model.source_url || HUB + model.uuid, name: model.name });
+  }
+  function customLicense(value: string | null) {
+    if (!value) return false;
+    const trimmed = value.trim();
+    return trimmed.includes('\n') || trimmed.length > 80;
+  }
+  async function copyLicense() {
+    if (!license?.text) return;
+    try {
+      await call('copyText', { text: license.text });
+      licenseNote = t('spCopied');
+    } catch (reason) { licenseNote = message(reason); }
+  }
+  async function saveLicense() {
+    if (!license?.text) return;
+    try {
+      const path = await call('saveText', { text: license.text, name: `${license.name}.txt` });
+      if (path) licenseNote = t('spLicenseSaved');
+    } catch (reason) { licenseNote = message(reason); }
+  }
+  function openExternal(url: string, inModal = false) {
+    void call('openUrl', { url }).catch(reason => {
+      if (inModal) licenseNote = message(reason);
+      else error = message(reason);
+    });
+  }
   onMount(refresh);
-  onDestroy(() => { disposed = true; cancel(); });
+  onDestroy(() => { disposed = true; cancel(); if (noteTimer) clearTimeout(noteTimer); });
 
   function cancel() {
     if (job && cancellableOnClose(busy)) void call('cancel',{id:job});
@@ -102,7 +163,7 @@
   function change(next: SpeechTab) {
     tab = next;
     sample = undefined;
-    note = error = '';
+    clearMessages();
     if (next === 'cache' || !engine || (ready && !models) || engine.state === 'starting') refresh();
   }
   function used(id: string) {
@@ -137,7 +198,7 @@
   }
   async function run(action: AudioAction, value = '', expected?: string) {
     if (busy) return;
-    error = note = '';
+    clearMessages();
     const executable = audio.executable;
     const started = generation;
     try {
@@ -146,8 +207,8 @@
       if (disposed || started !== generation) return;
       if (result.cache) {
         cache = result.cache;
-        if (action !== 'stats') note = t('spRemoved') + ' · ' + cache.removed +
-          (cache.bytes > cache.limit ? ' · ' + t('spOver') : '');
+        if (action !== 'stats') notify(t('spRemoved') + ' · ' + cache.removed +
+          (cache.bytes > cache.limit ? ' · ' + t('spOver') : ''));
       } else if (result.hub) hub = result.hub;
       else if (result.engine) {
         support = false;
@@ -159,13 +220,13 @@
       else if (result.model) {
         const item = result.model;
         models = models?.map(m => m.uuid === item.uuid ? item : m);
-        note = item.name + ' · ' + t(item.update_available ? 'spAvailable' : 'spChecked');
+        notify(item.name + ' · ' + t(item.update_available ? 'spAvailable' : 'spChecked'));
       } else if (action === 'discover' && audio.executable === executable) audio.executable = result.details?.executable ?? null;
-      else if (action === 'verify') note = [result.details?.version,result.details?.executable].join(' · ');
+      else if (action === 'verify') notify([result.details?.version,result.details?.executable].join(' · '));
       else {
         closeInstall();
         if (action === 'add' || action === 'update' || action === 'delete')
-          note = t(action === 'add' ? 'spAdded' : action === 'update' ? 'spUpdated' : 'spDeleted');
+          notify(t(action === 'add' ? 'spAdded' : action === 'update' ? 'spUpdated' : 'spDeleted'));
         sample = undefined;
         await status();
       }
@@ -223,13 +284,13 @@
     {/each}
   </div>
   {#if busy}
-    <div role="status" class="row text-meta" {@attach busy === 'add' ? reveal : undefined}>{busy === 'start' || busy === 'restart' ? t('spStarting') : t('spWait')}
+    <div role="status" class="notice toast row wrap-anywhere">{busy === 'start' || busy === 'restart' ? t('spStarting') : t('spWait')}
       {#if cancellableManually(busy)}<Button size="sm" variant="ghost" onclick={cancel}>{t('stop')}</Button>{/if}
     </div>
   {/if}
   {#if error}<div class="notice error wrap-anywhere" role="alert" data-notice {@attach reveal}>{error}</div>{/if}
   {#if support && tab !== 'cache'}<div><Button size="sm" disabled={!!busy} onclick={() => run('support')}>{t('install')} psutil</Button></div>{/if}
-  {#if note}<div class="notice wrap-anywhere" role="status" data-notice {@attach reveal}>{note}</div>{/if}
+  {#if note}<div class="notice toast wrap-anywhere" role="status" data-notice>{note}</div>{/if}
   {#if tab !== 'cache' && pending}<p class="notice">{t('spPending')}</p>{/if}
   {#if (tab === 'settings' || tab === 'profiles') && missing.length}<p class="notice error">{t('spTools')} · {missing.join(', ')}</p>{/if}
   {#if tab === 'settings'}
@@ -352,8 +413,15 @@
         {#if hub}
           <div class="grid gap-1 wrap-anywhere" data-license>
             <strong>{hub.name} · {hub.version}</strong>
-            <p>{t('license')} · {hub.license_type}</p>
-            {#if hub.license_text}<p class="max-h-40 overflow-auto whitespace-pre-wrap">{hub.license_text}</p>{/if}
+            <p data-license-type>{t('license')} · {hub.license_type}</p>
+            <div class="row">
+              {#if hub.license_url}
+                <Button size="sm" variant="outline" data-license-url onclick={() => { const url = hub?.license_url; if (url) openExternal(url); }}>{t('spLicenseOpen')} ↗</Button>
+              {:else if hub.license_text}
+                <Button size="sm" variant="outline" data-license-terms onclick={hubLicense}>{t('spLicenseTerms')}</Button>
+              {/if}
+              <Button size="sm" variant="ghost" data-license-source onclick={() => openExternal(hubSource())}>AivisHub ↗</Button>
+            </div>
           </div>
         {/if}
         <div>
@@ -395,10 +463,21 @@
             <dl class="fields">
               {@render detail(t('spVersion'),model.version)}
               {@render detail(t('spArchitecture'),model.architecture)}
-              {@render detail(t('license'),model.license)}
+              {@render detail(t('license'),model.license ? customLicense(model.license) ? t('spLicenseCustom') : model.license : null)}
               {@render detail('UUID',model.uuid)}
               {#if model.update_available}{@render detail(t('spAvailable'),model.latest_version)}{/if}
             </dl>
+            {#if model.license || model.source_url}
+              <div class="row">
+                {#if customLicense(model.license)}
+                  <Button size="sm" variant="outline" data-model-license
+                    onclick={() => modelLicense(model, t('spLicenseCustom'))}>{t('spLicenseTerms')}</Button>
+                {/if}
+                {#if model.source_url}
+                  <Button size="sm" variant="ghost" data-model-source onclick={() => openExternal(model.source_url!)}>AivisHub ↗</Button>
+                {/if}
+              </div>
+            {/if}
             {#each model.speakers as speaker (speaker.uuid)}
               <dl class="fields">
                 {@render detail(t('spSpeaker'),speaker.name)}
@@ -443,6 +522,33 @@
     </section>
   {/if}
 </div>
+{#if license}
+  <AlertDialog open={true} onOpenChange={(next) => { if (!next) license = undefined; }}>
+    <AlertDialogContent class="max-w-2xl">
+      <AlertDialogHeader class="min-w-0">
+        <AlertDialogTitle class="wrap-anywhere">{license.title}</AlertDialogTitle>
+        <AlertDialogDescription>{t('license')} · {license.type}</AlertDialogDescription>
+      </AlertDialogHeader>
+      {#if license.text}
+        <pre class="bg-background border-border max-h-[50dvh] overflow-auto rounded-lg border p-3 text-[12.5px] whitespace-pre-wrap select-text" tabindex="0" data-license-text>{license.text}</pre>
+      {/if}
+      <div class="row">
+        {#if license.text}
+          <Button size="sm" variant="outline" data-license-copy onclick={copyLicense}>{t('spCopy')}</Button>
+          <Button size="sm" variant="outline" data-license-save onclick={saveLicense}>{t('spSaveLicense')}</Button>
+        {/if}
+        {#if license.url}
+          <Button size="sm" variant="outline" data-license-url onclick={() => license?.url && openExternal(license.url, true)}>{t('spLicenseOpen')} ↗</Button>
+        {/if}
+        <Button size="sm" variant="ghost" data-license-source onclick={() => openExternal(license!.source, true)}>AivisHub ↗</Button>
+      </div>
+      {#if licenseNote}<p class="text-meta wrap-anywhere" role="status" data-license-note>{licenseNote}</p>{/if}
+      <AlertDialogFooter class="shrink-0">
+        <Button size="sm" onclick={() => license = undefined}>{t('close')}</Button>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
+{/if}
 {#if confirm}
   {const affected = $derived(consequences(confirm.value))}
   <Confirm title={confirm.action === 'clear' ? confirm.title : t(confirm.action === 'delete' ? 'spDeleteTitle' : confirm.action === 'update' ? 'spUpdateTitle' : 'spAddTitle')} label={t(confirm.action === 'clear' ? 'clear' : confirm.action === 'add' ? 'install':confirm.action)}
@@ -474,7 +580,11 @@
   .speech :global(.row > input.flex-1), .speech :global(.row > select.flex-1) {flex-basis:160px}
   .speech :global(input::placeholder) { color:var(--muted-foreground) }
   .speech :global(.fields label) { display:grid; gap:5px; min-width:0 }
-  .speech :global(select), .speech :global(input) { min-width:0; max-width:100%; height:35px; border:1px solid var(--input); border-radius:8px; padding:0 9px; background:var(--background); text-overflow:ellipsis }
+  .speech :global(label:not(.number-control) > input),
+  .speech :global(label:not(.number-control) > select),
+  .speech :global(.row > input),
+  .speech :global(.row > select),
+  .speech :global(.sample-heading > select) { min-width:0; max-width:100%; height:35px; border:1px solid var(--input); border-radius:8px; padding:0 9px; background:var(--background); text-overflow:ellipsis }
   .speech :global(input[aria-invalid="true"]) { border-color: var(--destructive) }
   .speech :global(summary) { cursor:pointer; font-weight:500; color:var(--muted-foreground) }
   .speech :global(section > *) { min-width:0 }
