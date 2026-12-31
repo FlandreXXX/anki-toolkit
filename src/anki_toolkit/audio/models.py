@@ -36,6 +36,7 @@ MODEL_ACTION_TIMEOUT = 600.0
 Prepared = tuple[Path, dict[str, str], str]
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _METADATA_ERROR = "Некорректные метаданные модели в AivisHub"
+_HTTPS = "https://"
 
 
 def _meaningful(value: Any) -> bool:
@@ -101,7 +102,7 @@ def _license_fields(selected: dict[str, Any]) -> bool:
             license_url is None
             or (
                 isinstance(license_url, str)
-                and license_url.strip().startswith("https://")
+                and license_url.strip().startswith(_HTTPS)
                 and len(license_url) <= 2048
             )
         )
@@ -394,7 +395,7 @@ def manifest(path: Path) -> dict[str, str]:
 
 
 def _catalog_source(source: str, *, cancel: Event | None = None) -> dict[str, Any] | None:
-    if source.lower().startswith(HUB.lower()) or not source.lower().startswith("https://"):
+    if source.lower().startswith(HUB.lower()) or not source.lower().startswith(_HTTPS):
         return catalog(source, cancel=cancel)
     return None
 
@@ -438,7 +439,7 @@ def prepare(
     expected: str | None = None,
 ) -> Iterator[Prepared]:
     _check_cancel(cancel)
-    if not (source.lower().startswith("https://") or not source.lower().endswith(".aivmx")):
+    if not (source.lower().startswith(_HTTPS) or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
         with TemporaryDirectory() as temp:

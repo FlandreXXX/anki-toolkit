@@ -207,6 +207,12 @@ def _answer(pending: Future[bool], operation: Operation) -> bool:
     return pending.result()
 
 
+def _bounded_text(value: object, purpose: str) -> str:
+    if not isinstance(value, str) or len(value) > 200_000:
+        raise ValueError(f"Недопустимый текст для {purpose}.")
+    return value
+
+
 def _request(command: str, last_id: int) -> tuple[int, str, dict[str, Any]]:
     if len(command) > 256_000:
         raise ValueError("Запрос превышает допустимый размер.")
@@ -817,24 +823,38 @@ class ConfigDialog(_qt.QDialog):
                 return self.config.dictionaries.check_for_updates and self.claim_check()
             case "canPreview":
                 return import_module("aqt.sound").av_player.current_player is None
+            case "audioFile" | "copyText" | "saveText" | "openUrl" | "openCache" | "openDirectory":
+                return self._local_ui(action, args)
+            case "importDecision":
+                return self._confirm_import(args)
+            case "cancel":
+                return self._cancel_job(args)
+            case "close":
+                _qt.QTimer.singleShot(0, lambda: self.done(0) if self.alive else None)
+                return None
+            case _:
+                raise ValueError("Неизвестная операция.")
+
+    def _local_ui(self, action: str, args: dict[str, Any]) -> Any:
+        match action:
             case "audioFile":
                 if args.get("model") is True:
                     return _qt.QFileDialog.getOpenFileName(self, "AIVMX", "", "*.aivmx")[0]
                 return _qt.QFileDialog.getOpenFileName(self, "AivisSpeech Engine")[0]
             case "copyText":
-                text = args.get("text")
-                if not isinstance(text, str) or len(text) > 200_000:
-                    raise ValueError("Недопустимый текст для копирования.")
+                text = _bounded_text(args.get("text"), "копирования")
                 _qt.QApplication.clipboard().setText(text)
                 return None
             case "saveText":
-                text = args.get("text")
+                text = _bounded_text(args.get("text"), "сохранения")
                 name = args.get("name", "license.txt")
-                if not isinstance(text, str) or len(text) > 200_000 or not isinstance(name, str):
+                if not isinstance(name, str):
                     raise ValueError("Недопустимый текст для сохранения.")
-                default = Path(name).name or "license.txt"
                 path, _ = _qt.QFileDialog.getSaveFileName(
-                    self, "Сохранить текст", default, "Текстовый файл (*.txt)"
+                    self,
+                    "Сохранить текст",
+                    Path(name).name or "license.txt",
+                    "Текстовый файл (*.txt)",
                 )
                 if not path:
                     return None
@@ -845,12 +865,8 @@ class ConfigDialog(_qt.QDialog):
                 return str(target)
             case "openUrl":
                 url = args.get("url")
-                if (
-                    not isinstance(url, str)
-                    or len(url) > 2048
-                    or urlsplit(url).scheme != "https"
-                    or not urlsplit(url).netloc
-                ):
+                parts = urlsplit(url) if isinstance(url, str) and len(url) <= 2048 else None
+                if parts is None or parts.scheme != "https" or not parts.netloc:
                     raise ValueError("Недопустимая ссылка.")
                 if not _qt.QDesktopServices.openUrl(_qt.QUrl(url)):
                     raise ValueError("Не удалось открыть ссылку.")
@@ -864,13 +880,6 @@ class ConfigDialog(_qt.QDialog):
                     raise ValueError("Каталог появится после установки словаря.")
                 if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(self.path))):
                     raise ValueError("Не удалось открыть каталог словарей.")
-                return None
-            case "importDecision":
-                return self._confirm_import(args)
-            case "cancel":
-                return self._cancel_job(args)
-            case "close":
-                _qt.QTimer.singleShot(0, lambda: self.done(0) if self.alive else None)
                 return None
             case _:
                 raise ValueError("Неизвестная операция.")
