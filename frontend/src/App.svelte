@@ -72,6 +72,8 @@
   let analysisForm = $state<AnalysisForm>({ mode: 'auto', term: '', readings: '', raw: '' });
   let editor = $state<{ initial?: EntryView; previous: Entry | null; returnTo: Page } | null>(null);
   let editorDirty = $state(false);
+  let profileDraft = $state<boolean>();
+  let pendingLeave = $state<() => void>();
   let editorSaving = $state(false);
   let dictionaryRevision = $state(0);
   let frequencyRevision = $state(0);
@@ -169,6 +171,16 @@
   });
 
   function navigate(next: Page, focus = true) {
+    if (next === current) selectPage(next, focus);
+    else leaveProfile(() => selectPage(next, focus));
+  }
+
+  function leaveProfile(leave: () => void) {
+    if (profileDraft) pendingLeave = leave;
+    else leave();
+  }
+
+  function selectPage(next: Page, focus: boolean) {
     current = next;
     clearMessages();
     if (next === 'dictionaries') void reloadSources(true);
@@ -233,7 +245,7 @@
   function requestClose() {
     if (saving || editorSaving || closing) return;
     if (document.querySelector('[role="alertdialog"]')) return;
-    if (dirty || editorDirty || operation || Object.keys(review.drafts).length) confirmation = 'close';
+    if (dirty || profileDraft || editorDirty || operation || Object.keys(review.drafts).length) confirmation = 'close';
     else void call('close', {});
   }
 
@@ -489,7 +501,7 @@
             <Appearance {contourStyle} bind:config {dictionaryRevision} analysis={previewAnalysis}
               bind:choice={previewChoice} bind:custom={previewQuery} />
           {:else if current === 'speech'}
-            <Speech bind:audio={config.audio} defaults={initial.profile} saved={JSON.parse(saved).audio} />
+            <Speech {leaveProfile} onDraft={edited => profileDraft = edited} bind:audio={config.audio} defaults={initial.profile} saved={JSON.parse(saved).audio} />
           {:else if current === 'dictionaries'}
             <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)}
               checking={checking?.generation === sourceRequest ? checking.source : null}
@@ -572,17 +584,17 @@
         </span>
         <div class="footer-actions ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {#if dirty}
-            <Button variant="ghost" size="sm" disabled={saving}
+            <Button variant="ghost" size="sm" disabled={saving || profileDraft !== undefined}
               onclick={() => confirmation = 'reset'}>{t('defaults')}</Button>
-            <Button variant="outline" size="sm" disabled={saving}
+            <Button variant="outline" size="sm" disabled={saving || profileDraft !== undefined}
               aria-label={t('discard')} onclick={() => confirmation = 'discard-settings'}>
               <span class="discard-long">{t('discard')}</span><span class="discard-short">{t('discardShort')}</span>
             </Button>
-            <Button size="sm" disabled={!valid || saving} onclick={() => void save()}>
+            <Button size="sm" disabled={!valid || saving || profileDraft !== undefined} onclick={() => void save()}>
               {saving ? t('saving') : t('save')}
             </Button>
           {:else}
-            <Button variant="outline" size="sm" disabled={saving}
+            <Button variant="outline" size="sm" disabled={saving || profileDraft !== undefined}
               onclick={() => confirmation = 'reset'}>{t('defaults')}</Button>
           {/if}
           <Button variant="ghost" size="sm" disabled={saving || closing} onclick={requestClose}>{t('close')}</Button>
@@ -597,13 +609,20 @@
   </div>
 {/if}
 
-{#if confirmation === 'close'}
+{#if pendingLeave}
+  <Confirm title={t('spDiscardTitle')} description={t('spDiscardBody')} label={t('discard')}
+    onAnswer={yes => {
+      const leave = pendingLeave;
+      pendingLeave = undefined;
+      if (yes) leave?.();
+    }}/>
+{:else if confirmation === 'close'}
   <Confirm title={t('closeTitle')} label={t(operation ? 'close' : 'closeDiscard')} cancel={t('closeContinue')}
     description={operation
       ? operation.cancellable
         ? t('closePending')
         : t('closeBusy')
-      : closeDescription(Object.keys(review.drafts).length > 0, editorDirty, dirty)} onAnswer={handleConfirmation} />
+      : closeDescription(Object.keys(review.drafts).length > 0, editorDirty, dirty || !!profileDraft)} onAnswer={handleConfirmation} />
 {:else if confirmation === 'discard-settings'}
   <Confirm title={t('discardTitle')} label={t('discard')}
     description={t('discardBody')}

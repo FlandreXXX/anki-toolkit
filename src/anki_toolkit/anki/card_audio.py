@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from anki_toolkit.audio.executor import DaemonExecutor
-from anki_toolkit.audio.transport import AudioError
+from anki_toolkit.audio.transport import AUDIO_REASONS, AudioError
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.speech import AUDIO_TEXT_LIMIT
 from anki_toolkit.modules.pitch_accent.reading import parse_request
@@ -123,9 +123,13 @@ class Button:
                 "cache": "cache",
                 "full": "queue",
             }
-            reason = reasons.get(self.error, "failure")
+            reason = (
+                self.error
+                if self.error in AUDIO_REASONS
+                else _LABEL + reasons.get(self.error, "failure")
+            )
             return label("audio.errorTitle", locale).format(
-                reason=label(_LABEL + reason, locale).rstrip(".。"), text=text
+                reason=label(reason, locale).rstrip(".。"), text=text
             )
         if self.recording and self.request[1] == "word":
             automatic = self.recording.identity.get("automatic")
@@ -140,15 +144,23 @@ class Button:
         if hidden:
             return f'<span data-atk-audio="{self.key}"></span>'
         title = escape(self.title())
-        return (
-            f'<button type="button" class="replay-button atk-audio" data-atk-audio="{self.key}" '
-            f'data-state="{self.state}" title="{title}" aria-label="{title}" '
-            'aria-disabled="true">'
+        icon = (
             '<svg class="playImage" viewBox="0 0 64 64" version="1.1" width="40" '
             'height="40" aria-hidden="true">'
             '<circle cx="32" cy="32" r="29" fill="#fff" stroke="#414141"/>'
             '<path d="M56.502,32.301l-37.502,20.101l0.329,-40.804l37.173,20.703Z" fill="#414141"/>'
-            "</svg></button>"
+            "</svg>"
+        )
+        icon = (
+            f"<template>{icon}</template>"
+            if self.state != "ready"
+            else icon + "<template></template>"
+        )
+        return (
+            f'<button type="button" class="replay-button atk-audio" data-atk-audio="{self.key}" '
+            f'data-state="{self.state}" title="{title}" aria-label="{title}" '
+            f'aria-disabled="{str(self.state not in ("ready", "error")).lower()}">'
+            f"{icon}</button>"
         )
 
 
@@ -314,6 +326,15 @@ class Show:
               const b = document.querySelector('[data-atk-audio="{button.key}"]');
               if (!b) return;
               b.dataset.state = '{state}';
+              if (b.dataset.state === 'cancelled') {{
+                b.remove();
+                return;
+              }}
+              const slot = b.querySelector('template');
+              if (slot) {{
+                const icon = b.querySelector('svg.playImage') || slot.content.firstElementChild;
+                if (icon) (b.dataset.state === 'ready' ? b : slot.content).append(icon);
+              }}
               b.title = {title};
               b.setAttribute('aria-label', b.title);
               b.setAttribute('aria-disabled', String(!['ready','error'].includes(b.dataset.state)));
@@ -809,18 +830,15 @@ class CardAudio:
         show.web.evalWithCallback(
             f"""(() => {{
               if (!document.querySelector('{selector}')) return null;
+              const qa = document.getElementById('qa');
+              const visibility = {{opacityProperty:true,visibilityProperty:true}};
+              if (qa && !qa.checkVisibility(visibility)) return null;
               const present = [];
               const visible = [];
               for (const b of document.querySelectorAll('[data-atk-audio]')) {{
                 if (!b.dataset.atkAudio) continue;
                 present.push(b.dataset.atkAudio);
-                if (!b.checkVisibility({{opacityProperty:true,visibilityProperty:true}})) continue;
-                if (b.matches('button.atk-audio')) {{
-                  b.onclick = (event) => {{
-                    if (event.detail) b.blur();
-                    pycmd('{_PREFIX}' + b.dataset.atkAudio);
-                  }};
-                }}
+                if (!b.checkVisibility(visibility)) continue;
                 visible.push(b.dataset.atkAudio);
               }}
               return {{present, visible}};
@@ -849,9 +867,10 @@ class CardAudio:
             if button.operation and button.operation.state == "running":
                 show.update(button, "generating")
         except Exception as exc:
-            button.error = (
-                "psutil" if isinstance(exc, ImportError) else getattr(exc, "kind", "generation")
-            )
+            if isinstance(exc, AudioError):
+                button.error = exc.reason or exc.kind
+            else:
+                button.error = "psutil" if isinstance(exc, ImportError) else "generation"
             _LOG.warning("Ошибка озвучивания карточки (%s): %s", button.error, exc, exc_info=True)
             show.update(button, "error")
             if self.player.waiting is button:

@@ -773,7 +773,8 @@ def _audio_fixture(
         surface.wait("!!document.querySelector('#qa button.atk-audio[data-state=error]')")
         locale = host_locale()
         expected = label("audio.errorTitle", locale).format(
-            reason=label("audio.voice", locale).rstrip(".。"), text=label("audio.error", locale)
+            reason=label("audioStyleMissing", locale).rstrip(".。"),
+            text=label("audio.error", locale),
         )
         assert surface.evaluate(
             f"""Array.from(document.querySelectorAll('#qa button.atk-audio')).every(b => {{
@@ -781,9 +782,10 @@ def _audio_fixture(
                 return b.dataset.state === 'error' && b.title === {json.dumps(expected)}
                     && b.getAttribute('aria-label') === b.title
                     && b.matches('button.replay-button.atk-audio')
-                    && !!b.querySelector('svg.playImage circle')
-                    && !!b.querySelector('svg.playImage path')
-                    && getComputedStyle(b.querySelector('svg')).display === 'none'
+                    && !b.querySelector('svg')
+                    && !!b.querySelector('template').content.querySelector('svg.playImage circle')
+                    && !!b.querySelector('template').content.querySelector('svg.playImage path')
+                    && getComputedStyle(b,'::before').content !== 'none'
                     && getComputedStyle(b).cursor !== 'progress'
                     && Math.round(box.width) === 40 && Math.round(box.height) === 40;
             }})"""
@@ -803,9 +805,10 @@ def _audio_fixture(
                 return b.dataset.state === 'error' && b.title === {json.dumps(expected)}
                     && b.getAttribute('aria-label') === b.title
                     && b.matches('button.replay-button.atk-audio')
-                    && !!b.querySelector('svg.playImage circle')
-                    && !!b.querySelector('svg.playImage path')
-                    && getComputedStyle(b.querySelector('svg')).display === 'none'
+                    && !b.querySelector('svg')
+                    && !!b.querySelector('template').content.querySelector('svg.playImage circle')
+                    && !!b.querySelector('template').content.querySelector('svg.playImage path')
+                    && getComputedStyle(b,'::before').content !== 'none'
                     && getComputedStyle(b).cursor !== 'progress'
                     && Math.round(box.width) === 40 && Math.round(box.height) === 40;
             }})"""

@@ -4,17 +4,19 @@
   import { t } from '$lib/i18n';
   import type { Config, Profile, Voice } from './bridge';
   import { profileModel, profileVoice } from './audio-models';
+  import { validProfile } from './audio-validation';
   import Confirm from './Confirm.svelte';
   import Sample from './Sample.svelte';
   import Effects from './Effects.svelte';
 
-  let {audio = $bindable(),models,defaults,onModels}: {
-    audio:Config['audio']; models?:Voice[]; defaults:Profile; onModels:()=>void;
+  let {audio = $bindable(),models,defaults,onModels,onDraft}: {
+    audio:Config['audio']; models?:Voice[]; defaults:Profile; onModels:()=>void; onDraft:(edited?:boolean)=>void;
   } = $props();
   let selected = $state('');
   let names = $derived(Object.keys(audio.profiles ?? {}));
   let name = $derived(names.includes(selected) ? selected : names[0]);
-  let profile = $derived(audio.profiles?.[name]);
+  let creation = $state<Profile>();
+  let profile = $derived(creation ?? audio.profiles?.[name]);
   const actions = [
     {key:'spCopy',icon:Copy},{key:'spRename',icon:Pencil},
     {key:'spRestore',icon:RotateCcw},{key:'delete',icon:Trash2},
@@ -22,6 +24,19 @@
   let action = $state<'spNew'|typeof actions[number]['key']>();
   let draft = $state('');
   let target = $state('');
+  let duplicate = $derived(names.includes(draft.trim()));
+  let nameError = $derived(duplicate && (action !== 'spRename' || draft !== target));
+  let invalid = $derived(!draft.trim() || duplicate || (!!creation && !validProfile(creation)));
+  $effect(() => {
+    if (creation) onDraft(!!draft || JSON.stringify(creation) !== JSON.stringify(defaults));
+    return () => onDraft();
+  });
+  function cancel() {
+    creation = undefined;
+    action = undefined;
+    draft = '';
+    target = '';
+  }
   let model = $derived(profileModel(models, profile));
   let voice = $derived(profileVoice(models, profile));
   let voiceUnavailable = $derived(
@@ -36,6 +51,7 @@
     profile.style_id = models?.find(v=>v.uuid===id)?.speakers.flatMap(s=>s.styles).find(s=>s.type==='talk')?.id ?? null;
   }
   function apply() {
+    if (action !== 'delete' && action !== 'spRestore' && invalid) return;
     const next = draft.trim();
     const profiles = {...audio.profiles};
     const source = profiles[target];
@@ -49,18 +65,17 @@
     else {
       const value = action === 'spRestore' && source
         ? {...defaults, model: source.model ?? null, style_id: source.style_id ?? null}
-        : action === 'spRestore' || action === 'spNew' ? defaults : source;
+        : creation ?? source;
       if (!value) return;
       const result = action === 'spRestore' ? target : next;
       audio.profiles = {...profiles,[result]:$state.snapshot(value)};
       selected = result;
     }
-    action = undefined;
-    target = '';
-    draft = '';
+    cancel();
   }
 </script>
 
+{#if !creation}
 <div class="row">
   {#if profile}
     <select title={name} class="flex-1" aria-label={t('spName')} value={name} data-profile-select onchange={e=>selected=e.currentTarget.value}>
@@ -68,7 +83,7 @@
     </select>
   {/if}
   <div class="flex items-center gap-1">
-    <Button size="sm" variant="outline" data-profile="spNew" onclick={()=>{target=''; action='spNew'; draft=''}}>{t('spNew')}</Button>
+    <Button size="sm" variant="outline" data-profile="spNew" onclick={()=>{cancel(); creation=$state.snapshot(defaults); action='spNew'}}>{t('spNew')}</Button>
     {#if profile}
       {#each actions as item (item.key)}
         {#if item.key === 'spRestore'}<span class="bg-border mx-1 h-5 w-px"></span>{/if}
@@ -80,19 +95,21 @@
     {/if}
   </div>
 </div>
+{/if}
 {#if action === 'delete' || action === 'spRestore'}
   <Confirm title={action === 'spRestore' ? t('spRestoreTitle') : target}
     description={action === 'spRestore' ? target : t('spRemove')} label={t(action)}
     onAnswer={yes=>{if(yes) apply();else action=undefined}}/>
 {:else if action}
   <form class="row" onsubmit={e=>{e.preventDefault();apply()}}>
-    <input class="flex-1" aria-label={t('spName')} placeholder={t('spName')} bind:value={draft} data-profile-name/>
-    <Button size="sm" type="submit" data-profile-submit disabled={!draft.trim() || names.includes(draft.trim())}>{t(action)}</Button>
-    <Button size="sm" type="button" variant="ghost" onclick={()=>action=undefined}>{t('cancel')}</Button>
+    <input class="flex-1" aria-label={t('spName')} placeholder={t('spName')} bind:value={draft} aria-invalid={nameError} data-profile-name/>
+    <Button size="sm" type="submit" data-profile-submit disabled={invalid}>{t(action)}</Button>
+    <Button size="sm" type="button" variant="ghost" onclick={cancel}>{t('cancel')}</Button>
   </form>
+  {#if nameError}<p class="notice error" role="alert">{t('spDuplicate')}</p>{/if}
 {/if}
 {#if profile}
-  {#key name}
+  {#key creation ?? name}
     <section>
       <div class="fields">
         <label>{t('spVoice')}
@@ -117,8 +134,8 @@
       </div>
       {#if !models?.length}<div><Button size="sm" variant="outline" onclick={onModels}>{t('spModels')}</Button></div>{/if}
       {#if voiceUnavailable}<p class="notice error" data-voice-warning>{t('spVoiceUnavailable')}</p>{/if}
-      <Sample {profile} available={!voiceUnavailable}/>
+      <Sample {profile} available={!voiceUnavailable && validProfile(profile)}/>
     </section>
-    <Effects bind:profile={audio.profiles![name]} {defaults}/>
+    <Effects bind:profile {defaults}/>
   {/key}
 {/if}

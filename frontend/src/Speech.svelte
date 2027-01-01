@@ -14,7 +14,10 @@
 
   type Audio = Config['audio'];
   type SpeechTab = 'settings'|'profiles'|'models'|'cache';
-  let { audio = $bindable(), saved, defaults }: {audio: Audio; saved: Audio; defaults: Profile} = $props();
+  let { audio = $bindable(), saved, defaults, onDraft, leaveProfile }: {
+    audio: Audio; saved: Audio; defaults: Profile;
+    onDraft: (edited?:boolean)=>void; leaveProfile: (leave:()=>void)=>void;
+  } = $props();
   const tabs: {id: SpeechTab; label: Parameters<typeof t>[0]}[] = [
     {id:'settings', label:'spSettings'}, {id:'profiles', label:'spProfiles'},
     {id:'models', label:'spModels'}, {id:'cache', label:'spCache'},
@@ -161,6 +164,9 @@
     else void run(tab === 'cache' ? 'stats' : 'status');
   }
   function change(next: SpeechTab) {
+    if (next !== tab) leaveProfile(() => selectTab(next));
+  }
+  function selectTab(next: SpeechTab) {
     tab = next;
     sample = undefined;
     clearMessages();
@@ -381,7 +387,7 @@
     </section>
   {:else if tab === 'profiles'}
     {#key connection(saved)}
-      <Profiles bind:audio {models} {defaults} onModels={() => change('models')}/>
+      <Profiles {onDraft} bind:audio {models} {defaults} onModels={() => change('models')}/>
     {/key}
   {:else if tab === 'models'}
     <div class="row">

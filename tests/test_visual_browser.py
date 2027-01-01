@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from io import BytesIO
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -326,6 +328,37 @@ def test_card_scrolls_long_reading_inside_its_container(
     card.screenshot(path=tmp_path / "card-long.png")
 
 
+def test_audio_waits_for_card_fade_before_deciding_visibility(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    from anki_toolkit.anki import card_audio
+
+    page, _ = visual_page
+    card = page.context.new_page()
+    front = card_audio.Button(("雨", "word"), True, 0)
+    hidden = card_audio.Button(("雪", "word"), False, 0)
+    card.set_content(
+        f'<main id="qa" style="opacity:0">{front.html()}<div hidden>{hidden.html()}</div></main>'
+    )
+    timer = Mock()
+    audio = card_audio.CardAudio(tmp_path, Mock(), timer)
+    web = SimpleNamespace(
+        eval=card.evaluate,
+        evalWithCallback=lambda script, callback: callback(card.evaluate(script)),
+    )
+    show = card_audio.Show(None, True, web, [front, hidden])
+    audio.shows[None] = show
+    audio.start = Mock()
+    audio.inspect(show, 1)
+    assert front.active and hidden.active
+    audio.start.assert_not_called()
+    card.locator("#qa").evaluate("qa => qa.style.opacity = '1'")
+    timer.singleShot.call_args.args[1]()
+    audio.start.assert_called_once_with(show, front)
+    assert show.visible == [front] and not hidden.active
+    card.close()
+
+
 def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
     visual_page: tuple[Page, Transport],
 ) -> None:
@@ -333,7 +366,8 @@ def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
     from anki_toolkit.anki import card_audio
 
     assets = resources_dir() / "card-pitch"
-    ready = card_audio.Button(("雨", "word"), False, 0, state="ready").html()
+    replay = card_audio.Button(("雨", "word"), False, 0, state="ready")
+    ready = replay.html()
     waiting = card_audio.Button(("雨", "word"), False, 1).html()
     generated = card_audio.Button(("雨", "word"), False, 2, state="generating").html()
     playing = card_audio.Button(("雨", "word"), False, 3, state="playing").html()
@@ -367,7 +401,7 @@ def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
     )
     for index in (1, 2, 3, 4):
         button = buttons.nth(index)
-        assert button.evaluate("b => getComputedStyle(b.querySelector('svg')).display") == "none"
+        expect(button.locator("svg")).to_have_count(0)
         assert button.evaluate("b => getComputedStyle(b, '::before').content") not in ("none", "")
         assert button.evaluate("b => Math.round(b.getBoundingClientRect().width)") == 40
         assert button.evaluate("b => getComputedStyle(b).cursor") != "progress"
@@ -394,6 +428,38 @@ def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
         button.evaluate("b => getComputedStyle(b.querySelector('svg circle')).fill")
         == "rgb(1, 2, 3)"
     )
+    custom.add_style_tag(content=".vocab-front .audio-row .replay-button svg{display:block}")
+    custom.evaluate("() => {window.commands = []; window.pycmd = value => commands.push(value)}")
+    custom.add_script_tag(path=assets / "card-pitch.js")
+    custom.locator("#qa").evaluate(
+        """(qa, states) => {
+            qa.className = 'vocab-front';
+            const row = document.createElement('div');
+            row.className = 'audio-row';
+            row.innerHTML = qa.innerHTML + states;
+            qa.replaceChildren(row);
+        }""",
+        waiting + generated + playing + error,
+    )
+    for index in range(5):
+        current = button.nth(index)
+        expect(current.locator("svg")).to_have_count(int(index == 0))
+        assert current.evaluate("b => getComputedStyle(b,'::before').content !== 'none'") == (
+            index != 0
+        )
+    custom.locator(".audio-row").evaluate("row => {row.innerHTML = row.innerHTML}")
+    button.first.locator("svg").click()
+    key = button.first.get_attribute("data-atk-audio")
+    assert custom.evaluate("window.commands") == [f"atk-audio:{key}"]
+    show = card_audio.Show(None, True, SimpleNamespace(eval=custom.evaluate), [replay])
+    for state in ("playing", "ready", "error", "waiting", "generating", "ready"):
+        show.update(replay, state)
+        expect(button.first.locator("svg.playImage")).to_have_count(int(state == "ready"))
+        assert button.first.evaluate("b => getComputedStyle(b,'::before').content !== 'none'") == (
+            state != "ready"
+        )
+    show.update(replay, "cancelled")
+    expect(custom.locator(f'[data-atk-audio="{key}"]')).to_be_hidden()
     custom.close()
 
 
@@ -843,6 +909,82 @@ def open_speech_config(
     page.reload(wait_until="domcontentloaded")
     page.wait_for_selector("[data-ready]")
     page.locator('[data-section="speech"]').click()
+
+
+def test_new_profile_is_independent_until_confirmed(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    page.set_viewport_size({"width": 1100, "height": 760})
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"А": {"style_id": 7, "speed": 1.4}}, "word_profile": "А"},
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    new = page.locator('[data-profile="spNew"]')
+    name = page.locator("[data-profile-name]")
+    submit = page.locator("[data-profile-submit]")
+    speed = page.get_by_role("spinbutton", name="Скорость речи, точное значение")
+    voice = page.locator('[data-field="voice"]')
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    new.click()
+    expect(page.locator("[data-profile-select]")).to_have_count(0)
+    expect(new).to_have_count(0)
+    expect(speed).to_have_value("1")
+    expect(voice).to_have_value("")
+    expect(submit).to_be_disabled()
+    name.fill(" А ")
+    expect(submit).to_be_disabled()
+    speed.fill("1.2")
+    voice.select_option(_VOICE)
+    expect(save).to_have_count(0)
+    page.locator('[data-section="appearance"]').click()
+    page.locator("[data-confirm-cancel]").click()
+    expect(speed).to_have_value("1.2")
+    page.evaluate("window.dispatchEvent(new Event('anki-toolkit:closeRequested'))")
+    page.locator("[data-confirm-cancel]").click()
+    expect(speed).to_have_value("1.2")
+    page.locator(".speech form button[type=button]").click()
+    expect(speed).to_have_value("1.4")
+    speed.fill("1.3")
+    new.click()
+    expect(save).to_be_disabled()
+    expect(speed).to_have_value("1")
+    expect(voice).to_have_value("")
+    name.fill(" Б ")
+    voice.select_option(_VOICE)
+    speed.fill("0.8")
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-19")
+    page.locator('[data-field="format"]').select_option("wav")
+    page.locator("[data-listen]").click()
+    expect(page.locator("[data-wave] svg")).to_be_visible()
+    submit.click()
+    expect(page.locator("[data-profile-select]")).to_have_value("Б")
+    expect(page.locator("[data-listen]")).to_be_enabled()
+    page.locator('[data-audio-tab="settings"]').click()
+    page.locator('[data-field="sentence_profile"]').select_option("Б")
+    save.click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    audio = transport.config.audio
+    first, second = audio.profile("word"), audio.profile("sentence")
+    assert first.speed == 1.3 and first.model is None
+    assert second.speed == 0.8 and second.model == _VOICE and second.style_id == 7
+    assert second.format == "wav"
+    assert first.compressor and second.compressor
+    assert first.compressor.threshold != second.compressor.threshold
+    page.reload()
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator("[data-profile-select]").select_option("Б")
+    expect(speed).to_have_value("0.8")
+    expect(voice).to_have_value(_VOICE)
+    new.click()
+    name.fill("В")
+    page.locator('[data-audio-tab="settings"]').click()
+    page.locator("[data-confirm-confirm]").click()
+    expect(page.locator('[data-field="sentence_profile"]')).to_have_value("Б")
+    page.locator('[data-audio-tab="profiles"]').click()
+    expect(name).to_have_count(0)
+    expect(save).to_have_count(0)
 
 
 def test_speech_style_only_profile_resolves_voice(

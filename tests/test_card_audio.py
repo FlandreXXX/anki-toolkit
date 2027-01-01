@@ -330,6 +330,25 @@ def test_native_playback_and_stale_results(host, tmp_path):
     assert timer.isActive()
 
 
+@pytest.mark.parametrize("reason", ["audioStyleMissing", "audioVoiceUnavailable"])
+def test_card_reports_known_reason_and_clears_it_on_retry(host, tmp_path, monkeypatch, reason):
+    player, reviewer, timer = host
+    _, show, _ = render(host, tmp_path, True)
+    first = show.buttons[0]
+    player.session.submit = Mock(side_effect=AudioError("voice", "private/path", reason))
+    reviewer.web.evalWithCallback.call_args.args[1](
+        {"present": [first.key], "visible": [first.key]}
+    )
+    assert first.task.exception(2)
+    timer.run(50)
+    for locale in ("ru", "en", "zh-Hans"):
+        monkeypatch.setattr(audio, "host_locale", lambda lang=locale: lang)
+        assert audio.label(reason, locale) in first.title()
+        assert "private/path" not in first.html()
+    player.message((False, None), "atk-audio:" + first.key, reviewer)
+    assert first.title() == audio.label("audio.waiting", "zh-Hans")
+
+
 def test_manual_only_error_retry_and_replay(host, tmp_path):
     player, reviewer, timer = host
     card = reviewer.card

@@ -51,14 +51,6 @@ button:where(.atk-audio):active {
   pointer-events: none;
 }
 
-.atk-audio:is([data-state=waiting], [data-state=generating], [data-state=playing], [data-state=error]) {
-  position: relative;
-}
-
-.atk-audio:is([data-state=waiting], [data-state=generating], [data-state=playing], [data-state=error]) svg {
-  display: none;
-}
-
 .atk-audio:is([data-state=waiting], [data-state=generating])::before,
 .atk-audio[data-state=playing]::before,
 .atk-audio[data-state=error]::before {
