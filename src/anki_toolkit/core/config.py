@@ -47,6 +47,14 @@ DISPLAY_RANGES = MappingProxyType(
         "font_scale": (0.5, 3.0),
     }
 )
+AUDIO_RANGES = MappingProxyType(
+    {
+        "port": (1, 65535),
+        "threads": (0, 1024),
+        "timeout": (1, 3600),
+        "cache_mib": (1, 1048576),
+    }
+)
 
 # Единственный владелец схемы: состав ключей и значения по умолчанию заданы здесь один раз,
 # поэтому проверка неизвестных ключей и слияние опираются на эту же структуру. Вложенные
@@ -69,6 +77,7 @@ DEFAULT_MAPPING: Mapping[str, Any] = MappingProxyType(
         "frequency": MappingProxyType({"rules": (), "overwrite": False}),
         "audio": MappingProxyType(
             {
+                "enabled": True,
                 "endpoint": None,
                 "executable": None,
                 "port": 10101,
@@ -250,6 +259,7 @@ class AudioConfig:
     word_profile: str | None = None
     sentence_profile: str | None = None
     cache_mib: int = 512
+    enabled: bool = True
 
     def to_mapping(self) -> dict[str, Any]:
         data = asdict(self)
@@ -301,12 +311,7 @@ def _reject_unknown_fields(value: Any, allowed: frozenset[str], parameter: str) 
 
 
 def _audio(data: Mapping[str, Any]) -> AudioConfig:
-    for key, low, high in (
-        ("port", 1, 65535),
-        ("threads", 0, 1024),
-        ("timeout", 1, 3600),
-        ("cache_mib", 1, 1048576),
-    ):
+    for key, (low, high) in AUDIO_RANGES.items():
         value = data[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigValueError(
@@ -314,6 +319,7 @@ def _audio(data: Mapping[str, Any]) -> AudioConfig:
             )
     if data["device"] not in ("cpu", "gpu"):
         raise ConfigValueError("ожидается cpu или gpu", parameter="audio.device")
+    _bool(data["enabled"], "audio.enabled")
     endpoint = _endpoint(data["endpoint"])
     _data_dir(data["executable"], "audio.executable")
     try:

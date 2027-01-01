@@ -1,5 +1,6 @@
 """Контракты локализации на границе Anki."""
 
+import ast
 import json
 import re
 import shutil
@@ -13,6 +14,7 @@ import pytest
 
 from anki_toolkit.anki import localization
 from anki_toolkit.anki.localization import MESSAGES, label, locale_for, localize, translate
+from anki_toolkit.audio.transport import AUDIO_REASONS
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.errors import ConfigValueError, Message
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
@@ -268,3 +270,82 @@ def test_composite_user_diagnostic_keeps_its_reason(tmp_path: Path) -> None:
         message = localize({"ok": False, "error": error}, locale)["error"]["message"]
         assert "客 — きャく" in message
         assert reason in message
+
+
+def _audio_error_calls() -> list[tuple[Path, int, ast.Call]]:
+    root = Path(__file__).resolve().parents[1] / "src" / "anki_toolkit"
+    files = [*list((root / "audio").glob("*.py")), root / "anki" / "audio_ui.py"]
+    calls = []
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if (isinstance(node.func, ast.Name) and node.func.id == "AudioError") or (
+                isinstance(node.func, ast.Attribute) and node.func.attr == "AudioError"
+            ):
+                calls.append((path, node.lineno, node))
+    return calls
+
+
+def _audio_error_argument(path: Path, line: int, call: ast.Call, name: str) -> str:
+    argument = (
+        call.args[0]
+        if name == "kind" and call.args
+        else next((item.value for item in call.keywords if item.arg == name), None)
+    )
+    if not isinstance(argument, ast.Constant) or not isinstance(argument.value, str):
+        raise AssertionError(f"AudioError {name} должен быть строковым литералом: {path}:{line}")
+    return argument.value
+
+
+def test_audio_error_kinds_have_localized_messages() -> None:
+    kinds = set()
+    reasons = set()
+    for path, line, call in _audio_error_calls():
+        kinds.add(_audio_error_argument(path, line, call, "kind"))
+        if any(
+            item.arg == "reason"
+            and isinstance(item.value, ast.Constant)
+            and isinstance(item.value.value, str)
+            for item in call.keywords
+        ):
+            reasons.add(_audio_error_argument(path, line, call, "reason"))
+    assert "model" in kinds
+    assert "busy" in kinds
+    assert "closed" in kinds
+    assert reasons <= AUDIO_REASONS
+    aliases = {"audio.accent": "audio.errorAccent", "audio.reading": "audio.errorReading"}
+    for kind in kinds:
+        key = aliases.get(f"audio.{kind}", f"audio.{kind}")
+        assert key in MESSAGES, kind
+        for locale in ("en", "zh-Hans"):
+            assert MESSAGES[key].get(locale), (key, locale)
+
+
+def test_audio_error_reasons_match_catalog() -> None:
+    assert AUDIO_REASONS
+    for reason in AUDIO_REASONS:
+        assert reason in MESSAGES, reason
+        for locale in ("en", "zh-Hans"):
+            assert MESSAGES[reason].get(locale), (reason, locale)
+
+
+@pytest.mark.parametrize("reason", sorted(AUDIO_REASONS))
+@pytest.mark.parametrize("locale", ["en", "zh-Hans"])
+def test_audio_error_reason_gives_specific_translation(reason: str, locale: str) -> None:
+    original = {"kind": "audio.model", "message": "Исходная диагностика", "reason": reason}
+    error = localize({"ok": False, "error": original}, locale)["error"]
+    assert error["message"] == MESSAGES[reason][locale]
+    assert error["message"] != MESSAGES["audio.model"][locale]
+    assert error["reason"] == reason
+
+
+@pytest.mark.parametrize("kind", ["audio.model", "audio.integrity", "audio.running", "audio.http"])
+@pytest.mark.parametrize("locale", ["en", "zh-Hans"])
+def test_audio_error_category_survives_localization(kind: str, locale: str) -> None:
+    original = {"kind": kind, "message": "Исходная диагностика"}
+    error = localize({"ok": False, "error": deepcopy(original)}, locale)["error"]
+    assert error["kind"] == kind
+    assert error["message"] == MESSAGES[kind][locale]
+    assert error["message"] != MESSAGES["audio.uiFailure"][locale]

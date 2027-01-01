@@ -12,14 +12,14 @@ from concurrent.futures import Future
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from html import escape, unescape
-from importlib import import_module
+from importlib import import_module, invalidate_caches
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from anki_toolkit.audio.executor import DaemonExecutor
-from anki_toolkit.audio.transport import AudioError
+from anki_toolkit.audio.transport import AUDIO_REASONS, AudioError
 from anki_toolkit.core.config import Config
 from anki_toolkit.core.speech import AUDIO_TEXT_LIMIT
 from anki_toolkit.modules.pitch_accent.reading import parse_request
@@ -52,6 +52,12 @@ _VISIBILITY_WAIT_MS = 2000
 _BUTTON_POLL_MS = 50
 _DISCOVERY_ATTEMPTS = _VISIBILITY_WAIT_MS // _BUTTON_POLL_MS
 _SESSION_CLOSE_TIMEOUT = 8.0
+
+
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, AudioError):
+        return exc.reason or exc.kind
+    return "psutil" if isinstance(exc, ImportError) else "generation"
 
 
 def parse(raw: str) -> tuple[str, str] | None:
@@ -94,6 +100,8 @@ class Button:
         self.active = False
         if self.operation:
             self.operation.cancel()
+        if self.show is not None:
+            self.show.update(self, "cancelled")
 
     def title(self) -> str:
         locale = host_locale()
@@ -121,9 +129,13 @@ class Button:
                 "cache": "cache",
                 "full": "queue",
             }
-            reason = reasons.get(self.error, "failure")
+            reason = (
+                self.error
+                if self.error in AUDIO_REASONS
+                else _LABEL + reasons.get(self.error, "failure")
+            )
             return label("audio.errorTitle", locale).format(
-                reason=label(_LABEL + reason, locale), text=text
+                reason=label(reason, locale).rstrip(".。"), text=text
             )
         if self.recording and self.request[1] == "word":
             automatic = self.recording.identity.get("automatic")
@@ -138,10 +150,23 @@ class Button:
         if hidden:
             return f'<span data-atk-audio="{self.key}"></span>'
         title = escape(self.title())
+        icon = (
+            '<svg class="playImage" viewBox="0 0 64 64" version="1.1" width="40" '
+            'height="40" aria-hidden="true">'
+            '<circle cx="32" cy="32" r="29" fill="#fff" stroke="#414141"/>'
+            '<path d="M56.502,32.301l-37.502,20.101l0.329,-40.804l37.173,20.703Z" fill="#414141"/>'
+            "</svg>"
+        )
+        icon = (
+            f"<template>{icon}</template>"
+            if self.state != "ready"
+            else icon + "<template></template>"
+        )
         return (
-            f'<button type="button" class="atk-audio" data-atk-audio="{self.key}" '
+            f'<button type="button" class="replay-button atk-audio" data-atk-audio="{self.key}" '
             f'data-state="{self.state}" title="{title}" aria-label="{title}" '
-            'aria-disabled="true"></button>'
+            f'aria-disabled="{str(self.state not in ("ready", "error")).lower()}">'
+            f"{icon}</button>"
         )
 
 
@@ -159,6 +184,23 @@ def positions(marked: str, answer: bool) -> list[Button]:
         buttons.append(Button(request, front, before["a" if answer and not front else "q"]))
         start = match.end()
     return buttons
+
+
+def load_psutil(packages: Path) -> None:
+    vendor = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(packages), str(vendor)]
+    try:
+        invalidate_caches()
+        import_module("psutil")
+    finally:
+        sys.path.remove(str(packages))
+        sys.path.remove(str(vendor))
+
+
+def _shutdown_audio_stops() -> None:
+    generation = sys.modules.get("anki_toolkit.audio.generation")
+    if generation is not None and not generation.shutdown_stops(_SESSION_CLOSE_TIMEOUT):
+        _LOG.error("Не удалось дождаться остановки движка перед выходом.")
 
 
 class Session:
@@ -182,13 +224,7 @@ class Session:
             self.cancel_event = Event()
             if not self.stack.enter_context(lifetime.use(self.cancel_event)):
                 return
-            vendor = Path(__file__).resolve().parents[2]
-            sys.path[:0] = [str(self.packages), str(vendor)]
-            try:
-                import_module("psutil")
-            finally:
-                sys.path.remove(str(self.packages))
-                sys.path.remove(str(vendor))
+            load_psutil(self.packages)
         from anki_toolkit.audio.generation import GenerationQueue, Request
 
         queue = next((q for q in self.queues if q.config == config), None)
@@ -204,7 +240,7 @@ class Session:
     def _stop_engines(self, deadline: float | None = None) -> Exception | None:
         if not self.engines or self.engine_config is None:
             return None
-        from anki_toolkit.audio.service import execute
+        from anki_toolkit.audio.generation import stop_engines
 
         if deadline is None:
             remaining = None
@@ -213,7 +249,7 @@ class Session:
             if remaining <= 0.0:
                 return AudioError("busy", "Не удалось остановить движок вовремя")
         try:
-            execute(self.engine_config, "stop", engines=self.engines, timeout=remaining)
+            stop_engines(self.engine_config, self.engines, timeout=remaining)
         except Exception as exc:
             return exc
         self.engines.clear()
@@ -286,8 +322,8 @@ class Show:
                 result.insert(index, button)
         return result
 
-    def update(self, button: Button, state: str) -> None:
-        if not button.active or button.state == state:
+    def update(self, button: Button, state: str, *, force: bool = False) -> None:
+        if button.state == state and not force:
             return
         button.state = state
         title = json.dumps(button.title())
@@ -296,6 +332,15 @@ class Show:
               const b = document.querySelector('[data-atk-audio="{button.key}"]');
               if (!b) return;
               b.dataset.state = '{state}';
+              if (b.dataset.state === 'cancelled') {{
+                b.remove();
+                return;
+              }}
+              const slot = b.querySelector('template');
+              if (slot) {{
+                const icon = b.querySelector('svg.playImage') || slot.content.firstElementChild;
+                if (icon) (b.dataset.state === 'ready' ? b : slot.content).append(icon);
+              }}
               b.title = {title};
               b.setAttribute('aria-label', b.title);
               b.setAttribute('aria-disabled', String(!['ready','error'].includes(b.dataset.state)));
@@ -392,6 +437,7 @@ class CardAudio:
         self.idle = timer()
         self.idle.setSingleShot(True)
         self.idle.timeout.connect(self.release)
+        self.enabled: Callable[[], bool] = lambda: True
         self.shows: dict[Any, Show] = {}
         self.layouts: set[Any] = set()
         self.reviewer: Any = None
@@ -581,6 +627,7 @@ class CardAudio:
             _LOG.exception("Не удалось завершить закрытие озвучивания.")
         finally:
             self._stop_worker()
+            _shutdown_audio_stops()
 
     def begin(self, host: Any, card: Any, answer: bool, web: Any) -> Show:
         self.idle.stop()
@@ -591,7 +638,8 @@ class CardAudio:
             self.history[host] = old
         self.clear(host)
         marked = getattr(card, "_atk_fields", {}).get(answer, ("", ""))[1]
-        show = Show(card, answer, web, positions(marked, answer), host=host)
+        buttons = positions(marked, answer) if self.enabled() else []
+        show = Show(card, answer, web, buttons, host=host)
         for button in show.buttons:
             button.show = show
         if old and old.card is card and old.answer == answer:
@@ -713,7 +761,7 @@ class CardAudio:
         show = self.shows.get(host)
         if not show or not show.buttons:
             return _MARK.sub(lambda m: unescape(m[2]), marked)
-        if not self._show_current(show):
+        if not config.audio.enabled or not self._show_current(show):
             self._invalidate(show)
             return _MARK.sub(lambda m: unescape(m[2]), marked)
         show.config = replace(config, dictionaries=replace(config.dictionaries, data_dir=str(path)))
@@ -748,7 +796,11 @@ class CardAudio:
         present: set[str],
         visible_keys: set[str],
     ) -> None:
-        if not button.active or button.confirmed:
+        if not button.active:
+            return
+        if button.confirmed:
+            if button.key in visible_keys:
+                show.update(button, button.state, force=True)
             return
         if button.key in visible_keys:
             button.confirmed = True
@@ -784,15 +836,15 @@ class CardAudio:
         show.web.evalWithCallback(
             f"""(() => {{
               if (!document.querySelector('{selector}')) return null;
+              const qa = document.getElementById('qa');
+              const visibility = {{opacityProperty:true,visibilityProperty:true}};
+              if (qa && !qa.checkVisibility(visibility)) return null;
               const present = [];
               const visible = [];
               for (const b of document.querySelectorAll('[data-atk-audio]')) {{
                 if (!b.dataset.atkAudio) continue;
                 present.push(b.dataset.atkAudio);
-                if (!b.checkVisibility({{opacityProperty:true,visibilityProperty:true}})) continue;
-                if (b.matches('button.atk-audio')) {{
-                  b.onclick = () => pycmd('{_PREFIX}' + b.dataset.atkAudio);
-                }}
+                if (!b.checkVisibility(visibility)) continue;
                 visible.push(b.dataset.atkAudio);
               }}
               return {{present, visible}};
@@ -803,7 +855,7 @@ class CardAudio:
     def start(self, show: Show, button: Button) -> None:
         button.error = ""
         button.operation = None
-        show.update(button, "waiting")
+        show.update(button, "waiting", force=True)
         assert show.config is not None
         button.task = self.session.worker.submit(self.session.submit, button, show.config)
         self.timer.singleShot(_BUTTON_POLL_MS, lambda: self.poll(show, button))
@@ -821,9 +873,7 @@ class CardAudio:
             if button.operation and button.operation.state == "running":
                 show.update(button, "generating")
         except Exception as exc:
-            button.error = (
-                "psutil" if isinstance(exc, ImportError) else getattr(exc, "kind", "generation")
-            )
+            button.error = _error_code(exc)
             _LOG.warning("Ошибка озвучивания карточки (%s): %s", button.error, exc, exc_info=True)
             show.update(button, "error")
             if self.player.waiting is button:
@@ -850,7 +900,7 @@ class CardAudio:
             return
         if visible:
             button.recording = result
-            show.update(button, "ready")
+            show.update(button, "ready", force=True)
         else:
             button.cancel()
         if self.player.waiting is button:
@@ -891,7 +941,7 @@ class CardAudio:
         if not message.startswith(_PREFIX):
             return handled
         show = next((s for h, s in self.shows.items() if h is host), None)
-        if not show or lifetime.stopped.is_set():
+        if not show or lifetime.stopped.is_set() or not self.enabled():
             return True, None
         if not self._show_current(show):
             self._invalidate(show)
@@ -939,6 +989,9 @@ class CardAudio:
         return bool(show.buttons) or visible
 
     def replay(self, original: Callable, card: Any, question: bool) -> None:
+        if not self.enabled():
+            original(card, question)
+            return
         for host, show in self.shows.copy().items():
             if show.card is not card or show.answer == question:
                 continue

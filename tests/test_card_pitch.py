@@ -106,6 +106,21 @@ def test_modes_order_and_fallbacks(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
 
 
+def test_composite_audio_pitch_field_renders_contour_and_respects_disabled(tmp_path: Path) -> None:
+    data = tmp_path / "dict"
+    DictionaryService(data).save_user_entry("文句", "もんく", (1,))
+    renderer = card_pitch.CardPitch()
+    value = "もんく{文句}_audio\n{文句}"
+    marked = card_pitch._mark_field(value, "audio")
+    html = renderer.show(marked, default_config(), data)
+    assert len(_payloads(html)) == 1
+    assert "もんく{文句}_audio" in html
+    assert "<span data-atk-pitch-field" not in html
+    disabled = default_config().to_mapping()
+    disabled["pitch_accent"]["enabled"] = False
+    assert renderer.show(marked, Config.from_mapping(disabled), data) == value
+
+
 def test_lookalikes_inside_template_code_and_comments_are_untouched(tmp_path: Path) -> None:
     data = tmp_path / "dict"
     DictionaryService(data).save_user_entry("文句", "もんく", (1,))

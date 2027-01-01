@@ -1,19 +1,21 @@
 """Каталог AivisHub и штатное хранилище движка."""
 
+import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
 
 from . import cache
 from .transport import (
+    CANCELLED_MESSAGE,
     CHUNK,
     MODEL_LIMIT,
     AudioError,
@@ -34,10 +36,22 @@ MODEL_ACTION_TIMEOUT = 600.0
 Prepared = tuple[Path, dict[str, str], str]
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _METADATA_ERROR = "Некорректные метаданные модели в AivisHub"
+_HTTPS = "https://"
 
 
 def _meaningful(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _check_cancel(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
+
+
+def fingerprint(metadata: Mapping[str, Any]) -> str:
+    """Отпечаток метаданных AivisHub, показанных пользователю до установки."""
+    payload = json.dumps(metadata, sort_keys=True, ensure_ascii=False).encode()
+    return hashlib.sha256(payload).hexdigest()
 
 
 def identifier(value: str) -> str:
@@ -64,11 +78,13 @@ def _compatible_file(file: Any, uid: str) -> bool:
 
 def _selected_file(data: Any, uid: str) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("model_files"), list):
-        raise AudioError("model", "Некорректный ответ каталога AivisHub")
+        raise AudioError(
+            "model", "Некорректный ответ каталога AivisHub", reason="audioCatalogInvalid"
+        )
     for file in data["model_files"]:
         if _compatible_file(file, uid):
             return file
-    raise AudioError("model", "В AivisHub нет совместимого AIVMX")
+    raise AudioError("model", "В AivisHub нет совместимого AIVMX", reason="audioCatalogMissing")
 
 
 def _license_fields(selected: dict[str, Any]) -> bool:
@@ -76,11 +92,20 @@ def _license_fields(selected: dict[str, Any]) -> bool:
     version = selected.get("version")
     license_type = selected.get("license_type")
     license_text = selected.get("license_text")
+    license_url = selected.get("license_url")
     return (
         _meaningful(name)
         and _meaningful(version)
         and _meaningful(license_type)
         and (license_text is None or isinstance(license_text, str))
+        and (
+            license_url is None
+            or (
+                isinstance(license_url, str)
+                and license_url.strip().startswith(_HTTPS)
+                and len(license_url) <= 2048
+            )
+        )
     )
 
 
@@ -89,15 +114,28 @@ def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
     version = selected.get("version")
     license_type = selected.get("license_type")
     license_text = selected.get("license_text")
+    license_url = selected.get("license_url")
     file_size = selected.get("file_size")
     checksum = selected.get("checksum")
     if not _license_fields(selected):
-        raise AudioError("model", f"{_METADATA_ERROR}: имя, версия или лицензия")
+        raise AudioError(
+            "model",
+            f"{_METADATA_ERROR}: имя, версия или лицензия",
+            reason="audioHubMetadata",
+        )
     if type(file_size) is not int or not 0 < file_size <= MODEL_LIMIT:
-        raise AudioError("model", f"{_METADATA_ERROR}: недопустимый размер файла")
+        raise AudioError(
+            "model",
+            f"{_METADATA_ERROR}: недопустимый размер файла",
+            reason="audioHubMetadata",
+        )
     if not isinstance(checksum, str) or not _SHA256_HEX.fullmatch(checksum):
-        raise AudioError("model", f"{_METADATA_ERROR}: нет корректной контрольной суммы SHA-256")
-    return {
+        raise AudioError(
+            "model",
+            f"{_METADATA_ERROR}: нет корректной контрольной суммы SHA-256",
+            reason="audioHubMetadata",
+        )
+    metadata = {
         "name": name,
         "version": version,
         "license_type": license_type,
@@ -108,11 +146,14 @@ def _metadata(selected: dict[str, Any], uid: str) -> dict[str, Any]:
         "uuid": uid,
         "source": HUB + uid,
     }
+    if license_url is not None:
+        metadata["license_url"] = license_url.strip()
+    return metadata
 
 
-def catalog(value: str) -> dict[str, Any]:
+def catalog(value: str, *, cancel: Event | None = None) -> dict[str, Any]:
     uid = identifier(value)
-    data = request(API + uid, public=True, operation="hub")
+    data = request(API + uid, public=True, operation="hub", cancel=cancel)
     return _metadata(_selected_file(data, uid), uid)
 
 
@@ -252,36 +293,123 @@ def installed(endpoint: str, *, cancel: Event | None = None) -> dict[str, Model]
     return catalog
 
 
+def _varint(stream: BinaryIO) -> int:
+    value = 0
+    for shift in range(0, 64, 7):
+        byte = stream.read(1)
+        if not byte:
+            raise ValueError
+        value |= (byte[0] & 127) << shift
+        if byte[0] < 128:
+            return value
+    raise ValueError
+
+
+def _length_field(stream: BinaryIO, end: int) -> tuple[int, int]:
+    size = _varint(stream)
+    boundary = stream.tell() + size
+    if boundary > end:
+        raise ValueError
+    return size, boundary
+
+
+def _skip_fixed(stream: BinaryIO, wire: int, end: int) -> None:
+    width = 8 if wire == 1 else 4
+    if stream.tell() + width > end:
+        raise ValueError
+    stream.seek(width, 1)
+
+
+def _fields(stream: BinaryIO, end: int) -> Iterator[tuple[int, int]]:
+    # В ModelProto и StringStringEntryProto нужны только поля с длиной;
+    # неизвестные целые и фиксированные поля пропускаются по правилам protobuf.
+    # Ограничиваем и число полей, чтобы короткие записи не занимали поток надолго.
+    for _ in range(65536):
+        if stream.tell() == end:
+            return
+        number, wire = divmod(_varint(stream), 8)
+        if not number or wire not in (0, 1, 2, 5) or stream.tell() > end:
+            raise ValueError
+        if wire == 2:
+            size, boundary = _length_field(stream, end)
+            yield number, size
+            stream.seek(boundary)
+        elif wire == 0:
+            _varint(stream)
+        else:
+            _skip_fixed(stream, wire, end)
+    raise ValueError
+
+
+def _metadata_entry(stream: BinaryIO, size: int) -> dict[int, bytes]:
+    entry = {}
+    for key, length in _fields(stream, stream.tell() + size):
+        if key not in (1, 2) or key in entry:
+            raise ValueError
+        entry[key] = stream.read(length)
+    return entry
+
+
+def _onnx_manifest(stream: BinaryIO) -> bytes:
+    # Поле 14 — metadata_props. Граф и веса пропускаются без загрузки в память.
+    end = os.fstat(stream.fileno()).st_size
+    if end > MODEL_LIMIT:
+        raise ValueError
+    found = None
+    for number, size in _fields(stream, end):
+        if number != 14:
+            continue
+        if size > AIVMX_HEADER_LIMIT:
+            raise ValueError
+        entry = _metadata_entry(stream, size)
+        if entry.get(1) == b"aivm_manifest":
+            if found is not None:
+                raise ValueError
+            found = entry[2]
+    if found is None:
+        raise ValueError
+    return found
+
+
 def manifest(path: Path) -> dict[str, str]:
-    """UUID и версия из заголовка safetensors-файла AIVMX."""
+    """UUID и версия из метаданных ONNX или заголовка safetensors."""
     try:
         with path.open("rb") as stream:
             size = int.from_bytes(stream.read(8), "little")
-            if not 0 < size <= AIVMX_HEADER_LIMIT:
-                raise ValueError
-            header = json.loads(stream.read(size).decode("utf8"))
-        data = json.loads(header["__metadata__"]["aivm_manifest"])
+            if 0 < size <= AIVMX_HEADER_LIMIT:
+                header = json.loads(stream.read(size).decode("utf8"))
+                payload = header["__metadata__"]["aivm_manifest"]
+            else:
+                stream.seek(0)
+                payload = _onnx_manifest(stream)
+        data = json.loads(payload)
         uid = identifier(data["uuid"])
         version = data["version"]
         if not _meaningful(version):
             raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
-        raise AudioError("model", "Не удалось прочитать манифест AIVMX") from exc
+        raise AudioError(
+            "model", "Не удалось прочитать манифест AIVMX", reason="audioManifestInvalid"
+        ) from exc
     return {"uuid": uid, "version": version}
 
 
-def _catalog_source(source: str) -> dict[str, Any] | None:
-    if source.lower().startswith(HUB.lower()) or not source.lower().startswith("https://"):
-        return catalog(source)
+def _catalog_source(source: str, *, cancel: Event | None = None) -> dict[str, Any] | None:
+    if source.lower().startswith(HUB.lower()) or not source.lower().startswith(_HTTPS):
+        return catalog(source, cancel=cancel)
     return None
 
 
 def _download_source(
-    url: str, listed: dict[str, Any] | None, notify: Notify, temp: str
+    url: str,
+    listed: dict[str, Any] | None,
+    notify: Notify,
+    temp: str,
+    cancel: Event | None = None,
 ) -> tuple[Path, dict[str, str]]:
     path = Path(temp) / "download.aivmx"
     if listed is None:
-        download(url, path, notify)
+        download(url, path, notify, cancel=cancel)
     else:
         digest = listed.get("checksum")
         size = listed.get("file_size")
@@ -291,43 +419,62 @@ def _download_source(
             or type(size) is not int
             or not 0 < size <= MODEL_LIMIT
         ):
-            raise AudioError("model", _METADATA_ERROR)
-        download(url, path, notify, digest=digest, size=size)
+            raise AudioError("model", _METADATA_ERROR, reason="audioHubMetadata")
+        download(url, path, notify, digest=digest, size=size, cancel=cancel)
+    _check_cancel(cancel)
     info = manifest(path)
     if listed and (info["uuid"] != listed["uuid"] or info["version"] != listed["version"]):
-        raise AudioError("model", "Манифест модели не совпадает с AivisHub")
+        raise AudioError(
+            "model", "Манифест модели не совпадает с AivisHub", reason="audioManifestMismatch"
+        )
     return path, info
 
 
 @contextmanager
-def prepare(source: str, notify: Notify) -> Iterator[Prepared]:
-    if not (source.lower().startswith("https://") or not source.lower().endswith(".aivmx")):
+def prepare(
+    source: str,
+    notify: Notify,
+    *,
+    cancel: Event | None = None,
+    expected: str | None = None,
+) -> Iterator[Prepared]:
+    _check_cancel(cancel)
+    if not (source.lower().startswith(_HTTPS) or not source.lower().endswith(".aivmx")):
         path = Path(source)
         info = manifest(path)
         with TemporaryDirectory() as temp:
             snapshot = Path(temp) / "source.aivmx"
-            _snapshot_local(path, snapshot)
+            _snapshot_local(path, snapshot, cancel)
             if manifest(snapshot) != info:
                 raise AudioError("model", "Файл модели изменился при подготовке")
+            _check_cancel(cancel)
             yield snapshot, info, source
         return
-    listed = _catalog_source(source)
+    listed = _catalog_source(source, cancel=cancel)
     if listed is not None:
+        if expected is not None and fingerprint(listed) != expected:
+            raise AudioError(
+                "model",
+                "Данные модели в AivisHub изменились. Проверьте её снова",
+                reason="audioHubChanged",
+            )
         url = API + listed["uuid"] + "/download?model_type=AIVMX"
         label = listed["source"]
     else:
         url = source
         label = source.split("?")[0]
     with TemporaryDirectory() as temp:
-        path, info = _download_source(url, listed, notify, temp)
+        path, info = _download_source(url, listed, notify, temp, cancel)
+        _check_cancel(cancel)
         yield path, info, label
 
 
-def _snapshot_local(path: Path, snapshot: Path) -> None:
+def _snapshot_local(path: Path, snapshot: Path, cancel: Event | None = None) -> None:
     size = 0
     with path.open("rb") as source, snapshot.open("xb") as destination:
         before = os.fstat(source.fileno())
         while chunk := source.read(CHUNK):
+            _check_cancel(cancel)
             size += len(chunk)
             if size > MODEL_LIMIT:
                 raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
@@ -361,17 +508,23 @@ def install_prepared(
     check_engine: Callable[[], object] | None = None,
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
+    request_started: Callable[[], None] | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
+    _check_cancel(cancel)
     if check_engine is not None:
         check_engine()
-    before = installed(endpoint)
+    _check_cancel(cancel)
+    before = installed(endpoint, cancel=cancel)
+    _check_cancel(cancel)
     cache.invalidate(endpoint, info["uuid"])
     _run_callback(before_mutation)
-    upload(endpoint, path, notify)
+    _check_cancel(cancel)
+    upload(endpoint, path, notify, cancel=cancel, on_start=request_started)
     _run_callback(after_mutation)
     cache.invalidate(endpoint, info["uuid"])
-    after = installed(endpoint)
+    after = installed(endpoint, cancel=cancel)
     installed_model = after.get(info["uuid"])
     if installed_model is None or installed_model.version != info["version"]:
         raise AudioError("model", "Движок не подтвердил установку модели")
@@ -387,10 +540,21 @@ def _request_model_action(
     action: str,
     before_mutation: Callable[[], None] | None,
     after_mutation: Callable[[], None] | None,
+    cancel: Event | None = None,
+    request_started: Callable[[], None] | None = None,
 ) -> None:
+    _check_cancel(cancel)
     if action == "update":
         _run_callback(before_mutation)
-    request(url + "/" + action, "POST", timeout=MODEL_ACTION_TIMEOUT, operation=action)
+        _check_cancel(cancel)
+    request(
+        url + "/" + action,
+        "POST",
+        timeout=MODEL_ACTION_TIMEOUT,
+        operation=action,
+        cancel=cancel,
+        on_start=request_started,
+    )
     if action == "update":
         _run_callback(after_mutation)
 
@@ -405,10 +569,13 @@ def manage(
     prepared: Prepared | None = None,
     before_mutation: Callable[[], None] | None = None,
     after_mutation: Callable[[], None] | None = None,
+    request_started: Callable[[], None] | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
+    _check_cancel(cancel)
     if action == "list":
-        return {"models": [asdict(m) for m in installed(endpoint).values()]}
+        return {"models": [asdict(m) for m in installed(endpoint, cancel=cancel).values()]}
     if action == "add":
         if prepared is None:
             raise AudioError("model", "Модель не подготовлена к установке")
@@ -422,19 +589,30 @@ def manage(
             check_engine=check_engine,
             before_mutation=before_mutation,
             after_mutation=after_mutation,
+            request_started=request_started,
+            cancel=cancel,
         )
     uid = identifier(value)
     url = endpoint + "/aivm_models/" + uid
-    current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
-    cache.observe_models(endpoint, {uid: current}, complete=False)
+    current = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info", cancel=cancel), uid)
+    cache.observe_models(endpoint, {uid: current}, complete=False, cancel=cancel)
     if action in ("info", "check"):
         return asdict(current)
     if action == "delete":
         cache.invalidate(endpoint, uid)
+        _check_cancel(cancel)
         _run_callback(before_mutation)
-        request(url + "/uninstall", "DELETE", timeout=MODEL_INFO_TIMEOUT, operation="delete")
+        _check_cancel(cancel)
+        request(
+            url + "/uninstall",
+            "DELETE",
+            timeout=MODEL_INFO_TIMEOUT,
+            operation="delete",
+            cancel=cancel,
+            on_start=request_started,
+        )
         _run_callback(after_mutation)
-        if uid in installed(endpoint):
+        if uid in installed(endpoint, cancel=cancel):
             raise AudioError("model", "Удаление модели не подтверждено")
         return {"removed": uid}
     if action not in ("load", "unload", "update"):
@@ -442,9 +620,9 @@ def manage(
     notify(Progress("Ожидание ответа движка"))
     if action == "update":
         cache.invalidate(endpoint, uid)
-    _request_model_action(url, action, before_mutation, after_mutation)
-    result = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info"), uid)
-    cache.observe_models(endpoint, {uid: result}, complete=False)
+    _request_model_action(url, action, before_mutation, after_mutation, cancel, request_started)
+    result = model(request(url, timeout=MODEL_INFO_TIMEOUT, operation="info", cancel=cancel), uid)
+    cache.observe_models(endpoint, {uid: result}, complete=False, cancel=cancel)
     if (action == "update" and result.version == current.version) or (
         action != "update" and result.loaded != (action == "load")
     ):

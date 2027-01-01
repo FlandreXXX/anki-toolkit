@@ -44,5 +44,15 @@ function mountReading(root: HTMLElement) {
   };
 }
 
+// Шаблон может пересоздать HTML вопроса на ответе уже после обнаружения кнопок.
+document.addEventListener('click', event => {
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest<HTMLButtonElement>('button.atk-audio[data-atk-audio]');
+  if (!button?.checkVisibility({opacityProperty:true, visibilityProperty:true})) return;
+  if (event.detail) button.blur();
+  const host = window as Window & { pycmd?: (command: string) => void };
+  host.pycmd?.('atk-audio:' + button.dataset.atkAudio);
+});
+
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => start(mountReading), { once: true });
 else start(mountReading);

@@ -18,6 +18,7 @@ from typing import Any
 
 from anki_toolkit.core.speech import Profile
 
+from . import runtime
 from .processes import kill_tree
 from .transport import CANCELLED_MESSAGE, AudioError
 
@@ -29,6 +30,7 @@ MAX_BINS = 4096
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 # Предел времени одной команды FFmpeg/FFprobe, независимый от бездействия движка.
 FFMPEG_TIMEOUT = 90
+PIPE_INPUT = "pipe:0"
 
 
 def check_source_size(size: int) -> None:
@@ -182,7 +184,12 @@ class Processor:
         if cancel is None:
             try:
                 run = subprocess.run(
-                    command, input=data, capture_output=True, timeout=FFMPEG_TIMEOUT, check=False
+                    command,
+                    input=data,
+                    capture_output=True,
+                    timeout=FFMPEG_TIMEOUT,
+                    check=False,
+                    creationflags=runtime.FLAGS,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
@@ -204,6 +211,7 @@ class Processor:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                creationflags=runtime.FLAGS,
             )
         except OSError as exc:
             raise AudioError("tool", f"Ошибка запуска или тайм-аут {tool}") from exc
@@ -262,6 +270,12 @@ class Processor:
     def measure(
         self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
     ) -> Track:
+        return self.decoded(path, bins, cancel=cancel)[0]
+
+    def decoded(
+        self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
+    ) -> tuple[Track, bytes]:
+        """Возвращает измерения дорожки и декодированный сигнал PCM float32 LE."""
         with tempfile.TemporaryDirectory() as folder:
             snapshot = Path(folder) / "track"
             total = 0
@@ -309,7 +323,38 @@ class Processor:
             )
             if len(raw) > MAX_SECONDS * rate * channels * 4:
                 raise AudioError("duration", f"Дорожка длиннее {MAX_SECONDS} с")
-            return _track(fmt, rate, channels, raw, _levels(log, "final"), bins)
+            return _track(fmt, rate, channels, raw, _levels(log, "final"), bins), raw
+
+    def listenable(
+        self, path: Path, bins: int = DEFAULT_BINS, *, cancel: Event | None = None
+    ) -> tuple[Track, bytes]:
+        """Измерения дорожки и сжатый MP3 для передачи в WebView."""
+        track, raw = self.decoded(path, bins, cancel=cancel)
+        encoded, _ = self._run(
+            self.ffmpeg,
+            [
+                "-v",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                str(track.rate),
+                "-ac",
+                str(track.channels),
+                "-i",
+                PIPE_INPUT,
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                "-f",
+                "mp3",
+                "pipe:1",
+            ],
+            raw,
+            cancel,
+        )
+        return track, encoded
 
     def process(
         self,
@@ -331,7 +376,7 @@ class Processor:
             + ",asplit[out][mix];"
             + _meter("mix")
         )
-        audio, log = self._decode(["-f", "wav", "-i", "pipe:0"], graph, data, cancel)
+        audio, log = self._decode(["-f", "wav", "-i", PIPE_INPUT], graph, data, cancel)
         source = _track("wav-source", rate, channels, samples, _levels(log, "src"), bins)
         loudness, peak = _levels(log, "mix")
         gain = min(p.lufs - loudness, p.peak_dbtp - peak) if p.normalize else 0
@@ -356,7 +401,7 @@ class Processor:
                         "-ac",
                         str(p.channels),
                         "-i",
-                        "pipe:0",
+                        PIPE_INPUT,
                         "-af",
                         f"volume={gain}dB",
                         *codec,

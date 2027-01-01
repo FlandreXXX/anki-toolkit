@@ -7,13 +7,14 @@
     ExternalLink,
     FolderOpen,
     Loader2,
-    Palette,
+    Palette, AudioLines,
     RotateCcw,
     Search,
     Waves, Wrench,
   } from '@lucide/svelte';
   import AnalysisPanel, { type AnalysisForm } from './Analysis.svelte';
   import { AnalysisQuery } from './analysis-query.svelte';
+  import Speech from './Speech.svelte';
   import Appearance from './Appearance.svelte';
   import Confirm from './Confirm.svelte';
   import Dictionaries from './Dictionaries.svelte';
@@ -28,12 +29,14 @@
   } from './bridge';
   import { Button } from '$lib/components/ui/button/index.js';
   import { cn, validHex } from '$lib/utils';
+  import { validAudio } from './audio-validation';
 
-  type Page = 'appearance' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
+  type Page = 'appearance' | 'speech' | 'dictionaries' | 'words' | 'analysis' | 'tools' | 'about';
   type SourceAction = 'install' | 'verify' | 'rebuild' | 'update' | 'removeSource';
 
   const pages = [
     { id: 'appearance', title: t('appearance'), icon: Palette },
+    { id: 'speech', title: t('speech'), icon: AudioLines },
     { id: 'dictionaries', title: t('dictionaries'), icon: BookOpen },
     { id: 'words', title: t('words'), icon: Waves },
     { id: 'analysis', title: t('analysis'), icon: Search },
@@ -51,6 +54,7 @@
   let saved = $state('');
   let error = $state('');
   let notice = $state('');
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let saving = $state(false);
   let confirmation = $state<'close' | 'discard-settings' | 'reset' | null>(null);
   type ImportPrompt = { id: number; source: string; origin: boolean };
@@ -68,6 +72,8 @@
   let analysisForm = $state<AnalysisForm>({ mode: 'auto', term: '', readings: '', raw: '' });
   let editor = $state<{ initial?: EntryView; previous: Entry | null; returnTo: Page } | null>(null);
   let editorDirty = $state(false);
+  let profileDraft = $state<boolean>();
+  let pendingLeave = $state<() => void>();
   let editorSaving = $state(false);
   let dictionaryRevision = $state(0);
   let frequencyRevision = $state(0);
@@ -78,6 +84,23 @@
   const analysis = new AnalysisQuery(() => dictionaryRevision);
   const previewAnalysis = new AnalysisQuery(() => dictionaryRevision);
 
+  function showNotice(text: string, duration = 4000) {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    notice = text;
+    noticeTimer = setTimeout(() => { noticeTimer = undefined; notice = ''; }, duration);
+  }
+
+  function clearNotice() {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    notice = '';
+  }
+
+  function clearMessages() {
+    error = '';
+    clearNotice();
+  }
+
   const contourStyle = $derived(config && {
     highColor: config.display.high_tone_color,
     lowColor: config.display.low_tone_color,
@@ -87,8 +110,11 @@
     fontScale: config.display.font_scale,
   });
   const dirty = $derived(config !== null && JSON.stringify(config) !== saved);
-  const valid = $derived(config !== null && Object.values(config.display).every((value) =>
-    typeof value === 'string' ? validHex(value) : Number.isFinite(value)));
+  const displayValid = $derived(config !== null
+    && Object.values(config.display).every((value) =>
+      typeof value === 'string' ? validHex(value) : Number.isFinite(value)));
+  const audioValid = $derived(config !== null && validAudio(config.audio));
+  const valid = $derived(displayValid && audioValid);
   const immediate = $derived(current === 'words' || current === 'dictionaries' || Boolean(editor));
 
   $effect(() => {
@@ -140,12 +166,23 @@
       window.removeEventListener('anki-toolkit:closeRequested', requestClose);
       window.removeEventListener('anki-toolkit:progress', onProgress);
       window.removeEventListener('anki-toolkit:confirmImport', onImportPrompt);
+      clearNotice();
     };
   });
 
   function navigate(next: Page, focus = true) {
+    if (next === current) selectPage(next, focus);
+    else leaveProfile(() => selectPage(next, focus));
+  }
+
+  function leaveProfile(leave: () => void) {
+    if (profileDraft) pendingLeave = leave;
+    else leave();
+  }
+
+  function selectPage(next: Page, focus: boolean) {
     current = next;
-    error = notice = '';
+    clearMessages();
     if (next === 'dictionaries') void reloadSources(true);
     if (focus) void tick().then(() => { if (content) { content.scrollTop = 0; content.focus(); } });
   }
@@ -170,7 +207,7 @@
   async function save() {
     if (!config || saving) return;
     saving = true;
-    error = notice = '';
+    clearMessages();
     try {
       const requested = $state.snapshot(config);
       const stored = await call('saveConfig', { config: requested });
@@ -181,7 +218,7 @@
       }
       saved = JSON.stringify(stored);
       if (JSON.stringify(config) === JSON.stringify(requested)) config = stored;
-      notice = t('saved');
+      showNotice(t('saved'), 3000);
     } catch (reason) {
       error = message(reason);
     } finally {
@@ -191,6 +228,10 @@
 
   function reset() {
     if (!initial || !config) return;
+    if (current === 'speech') {
+      config.audio = $state.snapshot(initial.defaults.audio);
+      return;
+    }
     config = {
       ...$state.snapshot(initial.defaults),
       appearance: config.appearance,
@@ -198,13 +239,13 @@
       frequency: config.frequency,
       dictionaries: { ...initial.defaults.dictionaries, data_dir: config.dictionaries.data_dir },
     };
-    error = notice = '';
+    clearMessages();
   }
 
   function requestClose() {
     if (saving || editorSaving || closing) return;
     if (document.querySelector('[role="alertdialog"]')) return;
-    if (dirty || editorDirty || operation || Object.keys(review.drafts).length) confirmation = 'close';
+    if (dirty || profileDraft || editorDirty || operation || Object.keys(review.drafts).length) confirmation = 'close';
     else void call('close', {});
   }
 
@@ -226,11 +267,11 @@
     if (action === 'discard-settings') {
       config = JSON.parse(saved) as Config;
       error = '';
-      notice = t('discarded');
+      showNotice(t('discarded'), 3000);
     }
     if (action === 'reset') {
       reset();
-      notice = t('resetDone');
+      showNotice(t('resetDone'), 3000);
     }
   }
 
@@ -280,17 +321,17 @@
     sourceRequest++;
     operation = { id: task.id, label, cancellable };
     progress = null;
-    error = notice = '';
+    clearMessages();
     try {
       const result = success(await task.result);
       if (operation) operation.cancellable = false;
       if (result !== null) {
-        notice = result;
+        showNotice(result);
         dictionaryChanged();
       }
       if (!closing) await reloadSources();
     } catch (reason) {
-      if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') notice = t('cancelled');
+      if (reason instanceof BridgeError && reason.diagnostic.kind === 'cancelled') showNotice(t('cancelled'));
       else error = message(reason);
       finishOperation(task.id);
       if (!closing) await reloadSources(true, true);
@@ -318,8 +359,7 @@
         }
         updates[id] = value.check;
         if (value.check.error) throw new BridgeError(value.check.error);
-        notice = t('noUpdate');
-        return null;
+        return t('noUpdate');
       });
       return;
     }
@@ -351,7 +391,7 @@
   }
 
   function openEditor(item?: EntryView, existing = Boolean(item)) {
-    error = notice = '';
+    clearMessages();
     editorDirty = false;
     editor = { initial: item, previous: existing ? item?.entry ?? null : null, returnTo: current };
     void tick().then(() => { if (content) content.scrollTop = 0; });
@@ -363,7 +403,7 @@
     editorDirty = false;
     if (written) dictionaryChanged();
     navigate(returnTo);
-    if (written) notice = t('entrySaved');
+    if (written) showNotice(t('entrySaved'));
   }
 </script>
 
@@ -426,7 +466,7 @@
       <main bind:this={content} tabindex="-1">
         <div class="content">
           {#if error}<p class="notice error mb-3.5" role="alert">{error}</p>{/if}
-          {#if notice}<p class="notice mb-3.5" role="status">{notice}</p>{/if}
+          {#if notice}<p class="notice toast" role="status" data-notice>{notice}</p>{/if}
           {#if operation}
             <div class="notice operation mb-3.5 flex items-center justify-between gap-3" role="status">
               <div class="min-w-0">
@@ -460,6 +500,8 @@
           {:else if current === 'appearance'}
             <Appearance {contourStyle} bind:config {dictionaryRevision} analysis={previewAnalysis}
               bind:choice={previewChoice} bind:custom={previewQuery} />
+          {:else if current === 'speech'}
+            <Speech {leaveProfile} onDraft={edited => profileDraft = edited} bind:audio={config.audio} defaults={initial.profile} saved={JSON.parse(saved).audio} />
           {:else if current === 'dictionaries'}
             <Dictionaries bind:config data={sourceData} {updates} busy={Boolean(operation)}
               checking={checking?.generation === sourceRequest ? checking.source : null}
@@ -472,8 +514,7 @@
                 if (!operation) void runMutation(t('importing'), start('import', id ? { id } : {}),
                   true, (value) => {
                     if (value) { updates = {}; return t('imported'); }
-                    notice = t('importCancelled');
-                    return null;
+                    return t('importCancelled');
                   });
               }}
               onWords={() => navigate('words')} />
@@ -536,23 +577,24 @@
     {#if !editor}
       <footer class="border-border bg-background action-bar flex min-h-[52px] flex-none items-center gap-2 border-t px-4 py-1.5">
         <span class="footer-note text-meta flex min-w-0 items-center gap-1.5 truncate" aria-live="polite">
-          {#if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> {t('dirty')}
+          {#if dirty && !valid}<span class="text-destructive" role="alert">{t(!displayValid && !audioValid ? 'settingsInvalid' : !displayValid ? 'displaySettingsInvalid' : 'audioSettingsInvalid')}</span>
+          {:else if dirty}<RotateCcw size={13} class="flex-none" aria-hidden="true" /> {t('dirty')}
           {:else if immediate}{t('immediate')}
           {:else}{t('clean')}{/if}
         </span>
         <div class="footer-actions ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {#if dirty}
-            <Button variant="ghost" size="sm" disabled={saving}
+            <Button variant="ghost" size="sm" disabled={saving || profileDraft !== undefined}
               onclick={() => confirmation = 'reset'}>{t('defaults')}</Button>
-            <Button variant="outline" size="sm" disabled={saving}
+            <Button variant="outline" size="sm" disabled={saving || profileDraft !== undefined}
               aria-label={t('discard')} onclick={() => confirmation = 'discard-settings'}>
               <span class="discard-long">{t('discard')}</span><span class="discard-short">{t('discardShort')}</span>
             </Button>
-            <Button size="sm" disabled={!valid || saving} onclick={() => void save()}>
+            <Button size="sm" disabled={!valid || saving || profileDraft !== undefined} onclick={() => void save()}>
               {saving ? t('saving') : t('save')}
             </Button>
           {:else}
-            <Button variant="outline" size="sm" disabled={saving}
+            <Button variant="outline" size="sm" disabled={saving || profileDraft !== undefined}
               onclick={() => confirmation = 'reset'}>{t('defaults')}</Button>
           {/if}
           <Button variant="ghost" size="sm" disabled={saving || closing} onclick={requestClose}>{t('close')}</Button>
@@ -567,20 +609,27 @@
   </div>
 {/if}
 
-{#if confirmation === 'close'}
+{#if pendingLeave}
+  <Confirm title={t('spDiscardTitle')} description={t('spDiscardBody')} label={t('discard')}
+    onAnswer={yes => {
+      const leave = pendingLeave;
+      pendingLeave = undefined;
+      if (yes) leave?.();
+    }}/>
+{:else if confirmation === 'close'}
   <Confirm title={t('closeTitle')} label={t(operation ? 'close' : 'closeDiscard')} cancel={t('closeContinue')}
     description={operation
       ? operation.cancellable
         ? t('closePending')
         : t('closeBusy')
-      : closeDescription(Object.keys(review.drafts).length > 0, editorDirty, dirty)} onAnswer={handleConfirmation} />
+      : closeDescription(Object.keys(review.drafts).length > 0, editorDirty, dirty || !!profileDraft)} onAnswer={handleConfirmation} />
 {:else if confirmation === 'discard-settings'}
   <Confirm title={t('discardTitle')} label={t('discard')}
     description={t('discardBody')}
     onAnswer={handleConfirmation} />
 {:else if confirmation === 'reset'}
   <Confirm title={t('resetTitle')} label={t('defaults')}
-    description={t('resetBody')}
+    description={current === 'speech' ? t('speechReset') : t('resetBody')}
     onAnswer={handleConfirmation} />
 {:else if importPrompt}
   {#key importPrompt}
@@ -708,6 +757,11 @@
     .content {
       padding: 14px 12px 18px;
     }
+  }
+
+  @media (max-height: 440px) {
+    nav { overflow-y: auto; padding-block: 4px; gap: 1px; }
+    nav button { min-height: 30px; padding-block: 4px; }
   }
 
   @media (max-height: 580px) {

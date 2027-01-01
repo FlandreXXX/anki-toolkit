@@ -8,6 +8,31 @@ from uuid import UUID
 # валидации подготовки речи и сообщения об ошибке.
 AUDIO_TEXT_LIMIT = 300
 
+BAND_RANGES = {"hz": (20, 20000), "db": (-24, 24), "q": (0.1, 30)}
+COMPRESSOR_RANGES = {
+    "threshold": (1 / 1024, 1),
+    "ratio": (1, 20),
+    "attack_ms": (0.01, 2000),
+    "release_ms": (0.01, 9000),
+    "knee": (1, 8),
+    "makeup": (1, 64),
+}
+PROFILE_RANGES = {
+    "speed": (0.5, 2),
+    "tempo": (0, 2),
+    "expression": (0, 2),
+    "pitch": (-0.15, 0.15),
+    "volume": (0, 2),
+    "before": (0, 5),
+    "after": (0, 5),
+    "lufs": (-70, -5),
+    "peak_dbtp": (-9, 0),
+}
+SAMPLE_RATES = (32000, 44100, 48000)
+SAMPLE_CHANNELS = (1, 2)
+BITRATES = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+FORMATS = ("mp3", "wav")
+
 SYNTHESIS_FIELDS = (
     "style_id",
     "speed",
@@ -34,9 +59,8 @@ class Band:
     q: float
 
     def __post_init__(self) -> None:
-        _range("hz", self.hz, 20, 20000)
-        _range("db", self.db, -24, 24)
-        _range("q", self.q, 0.1, 30)
+        for name, (low, high) in BAND_RANGES.items():
+            _range(name, getattr(self, name), low, high)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,12 +73,8 @@ class Compressor:
     makeup: float = 1
 
     def __post_init__(self) -> None:
-        _range("threshold", self.threshold, 1 / 1024, 1)
-        _range("ratio", self.ratio, 1, 20)
-        _range("attack_ms", self.attack_ms, 0.01, 2000)
-        _range("release_ms", self.release_ms, 0.01, 9000)
-        _range("knee", self.knee, 1, 8)
-        _range("makeup", self.makeup, 1, 64)
+        for name, (low, high) in COMPRESSOR_RANGES.items():
+            _range(name, getattr(self, name), low, high)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,42 +109,20 @@ class Profile:
                 raise ValueError("Укажите канонический UUID модели") from exc
         if self.style_id is not None and (type(self.style_id) is not int or self.style_id < 0):
             raise ValueError("Укажите целый идентификатор стиля")
-        _range("speed", self.speed, 0.5, 2)
-        _range("tempo", self.tempo, 0, 2)
-        _range("expression", self.expression, 0, 2)
-        _range("pitch", self.pitch, -0.15, 0.15)
-        _range("volume", self.volume, 0, 2)
-        _range("before", self.before, 0, 5)
-        _range("after", self.after, 0, 5)
-        _range("lufs", self.lufs, -70, -5)
-        _range("peak_dbtp", self.peak_dbtp, -9, 0)
+        for name, (low, high) in PROFILE_RANGES.items():
+            _range(name, getattr(self, name), low, high)
         self._validate_output()
 
     def _validate_output(self) -> None:
-        if self.format not in ("mp3", "wav") or type(self.normalize) is not bool:
+        if self.format not in FORMATS or type(self.normalize) is not bool:
             raise ValueError("Ожидаются format mp3/wav и логический normalize")
         for value in (self.channels, self.source_channels):
-            if type(value) is not int or value not in (1, 2):
+            if type(value) is not int or value not in SAMPLE_CHANNELS:
                 raise ValueError("Поддерживаются один или два канала")
         for rate in (self.rate, self.source_rate):
-            if type(rate) is not int or rate not in (32000, 44100, 48000):
+            if type(rate) is not int or rate not in SAMPLE_RATES:
                 raise ValueError("Частота должна быть 32000, 44100 или 48000 Гц")
-        if type(self.kbps) is not int or self.kbps not in (
-            32,
-            40,
-            48,
-            56,
-            64,
-            80,
-            96,
-            112,
-            128,
-            160,
-            192,
-            224,
-            256,
-            320,
-        ):
+        if type(self.kbps) is not int or self.kbps not in BITRATES:
             raise ValueError("Недопустимый битрейт MPEG-1 Layer III")
         if any(b.hz >= min(self.source_rate, self.rate) / 2 for b in self.eq):
             raise ValueError("Полоса EQ достигает частоты Найквиста")

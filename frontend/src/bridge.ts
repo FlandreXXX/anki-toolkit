@@ -16,12 +16,49 @@ export type Frequency = {
   evidence: { source: string; status: string; count: number | null; tokens: number | null }[];
   revisions: Record<string, [string,string]>;
 };
+export type Band = { hz: number; db: number; q: number };
+export type Compressor = { threshold: number; ratio: number; attack_ms: number; release_ms: number; knee: number; makeup: number };
+export type Profile = {
+  model: string | null; style_id: number | null;
+  speed: number; tempo: number; pitch: number; expression: number; volume: number;
+  before: number; after: number; source_rate: number; source_channels: number;
+  normalize: boolean; lufs: number; peak_dbtp: number; eq: Band[]; compressor: Compressor | null;
+  format: 'wav' | 'mp3'; rate: number; channels: number; kbps: number;
+};
+export type Voice = {
+  uuid: string; name: string; version: string; architecture: string; license: string | null;
+  source_url?: string | null;
+  loaded: boolean; update_available: boolean; latest_version: string | null;
+  speakers: { uuid: string; name: string; languages: string[] | null;
+    styles: { id: number; name: string; type?: string }[] }[];
+};
+export type Track = { media: string; rate: number; channels: number; seconds: number;
+  lufs: number; peak_dbtp: number; envelope: [number, number][] };
+export type Engine = { state: 'missing' | 'ready' | 'starting' | 'stopped' | 'external' | 'unresponsive';
+  version?: string; device?: string; endpoint?: string; executable?: string;
+  devices?: Record<string,boolean>; installation?: string; restart_required?: boolean };
+export type AudioResult = {
+  engine?: Engine; missing?: string[]; models?: Voice[]; model?: Voice;
+  hub?: { uuid: string; name: string; version: string; license_type: string; license_text: string | null;
+    license_url?: string | null; source: string; fingerprint: string };
+  details?: { executable?: string; version?: string };
+  cache?: { entries: number; bytes: number; sources: number; source_bytes: number; limit: number; removed: number };
+  source?: Track; output?: Track;
+};
+export type AudioAction = 'support' | 'status' | 'start' | 'stop' | 'restart' | 'install' | 'update-engine'
+  | 'discover' | 'verify' | 'list' | 'hub' | 'add' | 'check' | 'load' | 'unload' | 'update'
+  | 'delete' | 'stats' | 'prune' | 'clear' | 'preview';
 export type Config = {
   frequency: { rules: Rule[]; overwrite: boolean };
   schema_version: number;
   pitch_accent: { enabled: boolean };
   appearance: { theme: Theme };
   audio: {
+    enabled: boolean;
+    profiles: Record<string, Profile> | null;
+    word_profile: string | null;
+    sentence_profile: string | null;
+    cache_mib: number;
     endpoint: string | null;
     executable: string | null;
     port: number;
@@ -46,7 +83,7 @@ export type EntryPage = {
   entries: EntryView[]; total: number; matched: number; page: number; page_size: number;
 };
 export type Initial = {
-  config: Config; defaults: Config; dark: boolean;
+  config: Config; defaults: Config; dark: boolean; profile: Profile;
   version: string; directory: string;
 };
 export type Diagnostic = {
@@ -119,6 +156,13 @@ export type BatchPage = Batch & {
   rows: BatchNoteResult[];
 };
 type Contract = {
+  audio: [{ operation: AudioAction; value?: string; expected?: string; mode?: 'word' | 'sentence'; text?: string; profile?: Profile; force?: boolean }, AudioResult];
+  audioFile: [{ model: boolean }, string];
+  copyText: [{ text: string }, null];
+  saveText: [{ text: string; name: string }, string | null];
+  openUrl: [{ url: string }, null];
+  openCache: [NoArgs, null];
+  canPreview: [NoArgs, boolean];
   reviewPage: [{id:string; after:number; category:string}, {summary:Batch; cases:Conflict[]; matched:number; jmdict:boolean; stale:number[]; next:number|null}];
   reviewEdit: [{id:string; note:number}, null];
   reviewApply: [{id:string; confirmed:true; actions:Decision<FrequencyAction>[]},

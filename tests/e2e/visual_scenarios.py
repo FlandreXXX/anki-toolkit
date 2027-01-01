@@ -15,6 +15,7 @@ from anki_toolkit.dictionaries.storage import ARCHIVES_NAME, INDEX_NAME
 # каталога: иначе неверный перевод подтверждал бы сам себя.
 EXPECTED = {
     "ru": {
+        "speech": "Озвучка",
         "appearance": "Оформление",
         "dictionaries": "Словари",
         "tools": "Инструменты",
@@ -30,6 +31,7 @@ EXPECTED = {
         "toneUnknown": "неизвестен",
     },
     "en": {
+        "speech": "Speech",
         "appearance": "Appearance",
         "dictionaries": "Dictionaries",
         "tools": "Tools",
@@ -45,6 +47,7 @@ EXPECTED = {
         "toneUnknown": "unknown",
     },
     "zh-Hans": {
+        "speech": "语音",
         "appearance": "外观",
         "dictionaries": "词典",
         "tools": "工具",
@@ -70,6 +73,10 @@ ISOLATED_SCENARIOS = {
 }
 
 SCENARIOS = {
+    "speech": "Озвучка без настроек",
+    "speech-new": "Новый профиль",
+    "speech-offline": "Каталог при остановленном движке",
+    "speech-storage": "Кэш без синтеза",
     "appearance": "Оформление",
     "appearance-disabled": "Отключённый модуль и длинное чтение",
     "appearance-custom": "Цвета и крайние значения",
@@ -107,7 +114,62 @@ SCENARIOS = {
     **ISOLATED_SCENARIOS,
 }
 REPORT_SCENARIOS = {"report-viewer": "Обозреватель отчёта"}
-BROWSER_SCENARIOS = {"progress": "Загрузка словаря с известным объёмом"}
+BROWSER_SCENARIOS = {
+    "speech-stopped": "Остановленный движок",
+    "speech-starting": "Запуск движка",
+    "speech-unresponsive": "Движок не отвечает",
+    "speech-external-long": "Редактирование длинного адреса",
+    "speech-external-invalid": "Ошибочный адрес",
+    "speech-external": "Внешнее подключение",
+    "speech-error": "Ошибка подключения",
+    "speech-diagnostics": "Диагностика и перезапуск",
+    "speech-focus": "Клавиатурный фокус и наведение",
+    "speech-sentence": "Предложение",
+    "speech-playing": "Воспроизведение",
+    "speech-waiting": "Ожидание синтеза",
+    "speech-failed": "Ошибка подготовки записи",
+    "speech-stale": "Изменённый текст",
+    "speech-refreshed": "Обновлённый пример",
+    "speech-processing": "Повторная обработка",
+    "speech-rename": "Переименование профиля",
+    "speech-signal": "Паузы и исходный сигнал",
+    "speech-limits": "Граничные полосы",
+    "speech-bypass": "Эквалайзер выключен",
+    "speech-wav": "Выход WAV",
+    "speech-catalog": "Несколько моделей",
+    "speech-unused": "Удаление свободной модели",
+    "speech-hub": "Лицензия AivisHub",
+    "speech-file": "Локальный файл AIVMX",
+    "speech-https": "Прямая ссылка",
+    "speech-install": "Установка модели",
+    "speech-installed": "Модель установлена",
+    "speech-rejected": "Ошибка установки",
+    "speech-cleared": "Кэш после очистки",
+    "speech-pinned": "Занятые файлы сверх лимита",
+    "speech-pruned": "Очистка до лимита",
+    "speech-denied": "Ошибка очистки",
+    "speech-ready": "Настроенный движок",
+    "speech-settings": "Параметры подключения",
+    "speech-path": "Путь к локальному движку в черновике",
+    "speech-replace": "Подтверждение замены модели",
+    "speech-restore": "Восстановление параметров профиля",
+    "speech-metrics": "Измерения обработанного сигнала",
+    "speech-budget": "Лимит и действия с кэшем",
+    "speech-profile": "Обработанный сигнал",
+    "speech-original": "Исходный сигнал",
+    "speech-dsp": "Обработка и эквалайзер",
+    "speech-output": "Компрессия и выходной формат",
+    "speech-models": "Установленная модель",
+    "speech-empty": "Нет моделей",
+    "speech-add": "Добавление модели",
+    "speech-delete-many": "Подтверждение удаления с несколькими профилями",
+    "speech-delete-end": "Последние строки подтверждения удаления",
+    "speech-delete": "Удаление модели",
+    "speech-cache": "Постоянный кэш",
+    "speech-clear": "Очистка кэша",
+    "speech-draft": "Переход с черновиком",
+    "progress": "Загрузка словаря с известным объёмом",
+}
 NATIVE_SCENARIOS = {
     "card-front": "Лицевая сторона исходной карточки",
     "card-back": "Оборотная сторона исходной карточки",
@@ -569,6 +631,22 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
 
     preview = '[data-testid="appearance-preview"] .atk-contour'
     match scenario:
+        case "speech" | "speech-new" | "speech-offline" | "speech-storage":
+            section(surface, "speech")
+            shown(surface, "[data-configure]")
+            surface.wait("!document.querySelector('.speech [role=status]')")
+            if scenario == "speech-new":
+                surface.click('[data-audio-tab="profiles"]')
+                surface.click('[data-profile="spNew"]')
+                surface.fill(".speech form input", "日本語")
+                surface.click(".speech form button[type=submit]")
+                shown(surface, "[data-listen]")
+            elif scenario == "speech-offline":
+                surface.click('[data-audio-tab="models"]')
+                shown(surface, "[data-add]:disabled")
+            elif scenario == "speech-storage":
+                surface.click('[data-audio-tab="cache"]')
+                shown(surface, ".speech section strong")
         case "appearance-disabled":
             sample("国際空港")
             surface.click('main button[role="switch"]')
@@ -715,7 +793,7 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             shown(surface, '[role="alertdialog"]')
             surface.wait("""(() => {
                 const dialog = document.querySelector('[role=alertdialog]');
-                const text = dialog.querySelector('[data-slot=alert-dialog-header]');
+                const text = dialog.querySelector('[data-confirm-body]');
                 const buttons = [...dialog.querySelectorAll('button')];
                 return text.scrollHeight > text.clientHeight && buttons.every(button => {
                         const box = button.getBoundingClientRect();

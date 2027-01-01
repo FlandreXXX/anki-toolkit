@@ -22,7 +22,7 @@ from anki_toolkit.dictionaries import DictionaryService
 
 
 def marked(value, origin="audio"):
-    return pitch._audio_fields(value, origin)
+    return pitch._mark_field(value, origin)
 
 
 def test_audio_in_text_only():
@@ -56,7 +56,6 @@ def test_audio_in_text_only():
     "value",
     [
         "{}",
-        "{雨}",
         "[sound:a.mp3]_audio",
         "[anki:play:q:1]_audio",
         "あめ,あま{雨}_audio",
@@ -253,6 +252,21 @@ def render(host, path, answer=False):
     return tags, show, result
 
 
+def test_disabled_audio_keeps_native_tags(host, tmp_path):
+    player, reviewer, _ = host
+    player.enabled = lambda: False
+    card = reviewer.card
+    tags = card.question_av_tags()
+    player.autoplay(tags, "question", reviewer)
+    show = player.shows[reviewer]
+    config = replace(default_config(), audio=replace(default_config().audio, enabled=False))
+    result = player.buttons(card, "reviewQuestion", card._atk_fields[False][1], config, tmp_path)
+    assert tags == reviewer.card.question_av_tags() == ["q"]
+    assert not show.buttons
+    assert "atk-audio" not in result
+    assert "まゆげ{眉毛}_audio" in result
+
+
 def test_native_playback_and_stale_results(host, tmp_path):
     player, reviewer, timer = host
     tags, show, result = render(host, tmp_path)
@@ -316,6 +330,25 @@ def test_native_playback_and_stale_results(host, tmp_path):
     assert timer.isActive()
 
 
+@pytest.mark.parametrize("reason", ["audioStyleMissing", "audioVoiceUnavailable"])
+def test_card_reports_known_reason_and_clears_it_on_retry(host, tmp_path, monkeypatch, reason):
+    player, reviewer, timer = host
+    _, show, _ = render(host, tmp_path, True)
+    first = show.buttons[0]
+    player.session.submit = Mock(side_effect=AudioError("voice", "private/path", reason))
+    reviewer.web.evalWithCallback.call_args.args[1](
+        {"present": [first.key], "visible": [first.key]}
+    )
+    assert first.task.exception(2)
+    timer.run(50)
+    for locale in ("ru", "en", "zh-Hans"):
+        monkeypatch.setattr(audio, "host_locale", lambda lang=locale: lang)
+        assert audio.label(reason, locale) in first.title()
+        assert "private/path" not in first.html()
+    player.message((False, None), "atk-audio:" + first.key, reviewer)
+    assert first.title() == audio.label("audio.waiting", "zh-Hans")
+
+
 def test_manual_only_error_retry_and_replay(host, tmp_path):
     player, reviewer, timer = host
     card = reviewer.card
@@ -366,6 +399,31 @@ def test_close_or_unconfirmed_never_plays(host, tmp_path):
     assert player.player.rank_for_tag(tags[0]) == 0
     player.player.stop()
     done.assert_called_once()
+
+
+def test_cancel_clears_waiting_dom_and_confirmed_button_resyncs(host, tmp_path):
+    player, reviewer, _timer = host
+    _tags, show, _html = render(host, tmp_path)
+    first, hidden = show.buttons
+    hidden.cancel()
+    cancelled = reviewer.web.eval.call_args.args[0]
+    assert hidden.key in cancelled
+    assert "b.dataset.state = 'cancelled'" in cancelled
+    assert hidden.active is False
+    reviewer.web.eval.reset_mock()
+    show.update(first, "waiting", force=True)
+    assert first.key in reviewer.web.eval.call_args.args[0]
+    assert "b.dataset.state = 'waiting'" in reviewer.web.eval.call_args.args[0]
+    first.confirmed = True
+    first.state = "ready"
+    first.recording = SimpleNamespace(path=tmp_path / "ready.wav", identity={})
+    show.visible = [first]
+    reviewer.web.eval.reset_mock()
+    player._visible(show, 1, {"present": [first.key], "visible": [first.key]})
+    synced = reviewer.web.eval.call_args.args[0]
+    assert first.key in synced
+    assert "b.dataset.state = 'ready'" in synced
+    assert first.task is None
 
 
 def test_cancelled_playback_chain_does_not_overflow_stack():
@@ -1147,9 +1205,12 @@ def test_button_error_reasons_are_localized(monkeypatch, error, key):
     for locale in ("ru", "en", "zh-Hans"):
         monkeypatch.setattr(audio, "host_locale", lambda locale=locale: locale)
         button = audio.Button(("雨", "word"), False, 0, state="error", error=error)
-        assert button.title() == audio.label("audio.errorTitle", locale).format(
-            reason=audio.label(key, locale), text=audio.label("audio.error", locale)
+        title = button.title()
+        assert title == audio.label("audio.errorTitle", locale).format(
+            reason=audio.label(key, locale).rstrip(".。"), text=audio.label("audio.error", locale)
         )
+        assert ".." not in title
+        assert "。。" not in title
 
 
 def test_button_automatic_unknown_and_known_origin(monkeypatch):
@@ -1243,7 +1304,7 @@ def test_inline_audio_field_limit_is_named_boundary():
     assert pitch._is_audio_field("Поле", allowed, set())
     assert not pitch._is_audio_field("Поле", too_long, set())
     assert pitch._is_audio_field("Поле", too_long, {"Поле"})
-    marked = pitch._audio_fields(allowed, "audio")
+    marked = pitch._mark_field(allowed, "audio")
     assert marked.startswith('<span data-atk-pitch-field="@audio">')
     assert marked.endswith(" ")
     assert len(audio.positions(marked, False)) == 1
@@ -1254,16 +1315,68 @@ def test_inline_audio_field_limit_is_named_boundary():
 def test_composite_card_limits_are_independent():
     request = "{雨}_audio"
     requests = " ".join([request] * 16)
-    assert pitch._audio_fields(requests, "audio").count('data-atk-pitch-field="@audio"') == 16
+    assert pitch._mark_field(requests, "audio").count('data-atk-pitch-field="@audio"') == 16
     over = " ".join([request] * 17)
-    assert pitch._audio_fields(over, "audio") == over
+    assert pitch._mark_field(over, "audio") == over
     fields = {f"Поле{index}": " ".join([request] * 4) for index in range(5)}
     assert pitch._requests(fields) == set(fields)
-    marked = "".join(pitch._audio_fields(value, "audio") for value in fields.values())
+    marked = "".join(pitch._mark_field(value, "audio") for value in fields.values())
     assert len(audio.positions(marked, False)) == 20
     assert pitch._requests({f"Поле{index}": request for index in range(17)}) == set()
     assert pitch._slot_outcome([34]) == "limit"
     assert pitch._slot_outcome([32]) == "detected"
+
+
+def test_composite_field_marks_audio_and_pitch_independently():
+    value = "{お父さん}_audio\n{お父さん}"
+    assert pitch._mark_field(value, "audio") == (
+        '<span data-atk-pitch-field="@audio">{お父さん}_audio</span>\n'
+        '<span data-atk-pitch-field="{お父さん}">{お父さん}</span>'
+    )
+    reversed_value = "{お父さん}\n{お父さん}_audio"
+    assert pitch._mark_field(reversed_value, "audio") == (
+        '<span data-atk-pitch-field="{お父さん}">{お父さん}</span>\n'
+        '<span data-atk-pitch-field="@audio">{お父さん}_audio</span>'
+    )
+    with_reading = "{お父さん}_audio\nおとうさん{お父さん}"
+    assert pitch._mark_field(with_reading, "front") == (
+        '<span data-atk-pitch-field="@front">{お父さん}_audio</span>\n'
+        '<span data-atk-pitch-field="おとうさん{お父さん}">おとうさん{お父さん}</span>'
+    )
+    repeated = "{雨}_audio {雨}_audio {雨} {雨} [sound:sample.wav]"
+    marked = pitch._mark_field(repeated, "audio")
+    assert marked.count('data-atk-pitch-field="@audio"') == 2
+    assert marked.count('data-atk-pitch-field="{雨}"') == 2
+    assert "[sound:sample.wav]" in marked
+    assert [button.request for button in audio.positions(marked, False)] == [
+        ("{雨}", "word"),
+        ("{雨}", "word"),
+    ]
+
+
+def test_composite_field_ignores_hidden_pitch_and_enforces_limit():
+    value = '<span title="{雨}">{雨}_audio</span><script>{雨}</script>{雨}'
+    marked = pitch._mark_field(value, "audio")
+    assert 'title="{雨}"' in marked
+    assert "<script>{雨}</script>" in marked
+    assert marked.count('data-atk-pitch-field="{雨}"') == 1
+    assert marked.startswith(
+        '<span title="{雨}"><span data-atk-pitch-field="@audio">{雨}_audio</span>'
+    )
+    over = "{雨}_audio " + " ".join(["{雨}"] * 17)
+    limited = pitch._mark_field(over, "audio")
+    assert limited.count('data-atk-pitch-field="@audio"') == 1
+    assert 'data-atk-pitch-field="{雨}"' not in limited
+    assert limited.count("{雨}") == 18
+    over_audio = " ".join(["{雨}_audio"] * 17) + " {雨}"
+    limited_audio = pitch._mark_field(over_audio, "audio")
+    assert 'data-atk-pitch-field="@audio"' not in limited_audio
+    assert limited_audio.count('data-atk-pitch-field="{雨}"') == 1
+    invalid_audio = "{雨} {雨!}_audio"
+    recovered = pitch._mark_field(invalid_audio, "audio")
+    assert recovered.count('data-atk-pitch-field="{雨}"') == 1
+    assert "{雨!}_audio" in recovered
+    assert pitch._mark_field("текст {雨}", "audio") == "текст {雨}"
 
 
 def test_card_uses_effective_personal_dictionary_when_visual_accent_disabled(host, tmp_path):

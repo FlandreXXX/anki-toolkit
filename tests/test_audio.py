@@ -34,7 +34,7 @@ from anki_toolkit.core.errors import ConfigError
 from .audio_http import CERTS
 from .audio_http import Handler as LabHandler
 from .audio_http import Server as LabServer
-from .audio_server import UID, Server, aivmx, parse_aivmx
+from .audio_server import UID, Server, aivmx, make_entry, parse_aivmx
 from .audio_server import Handler as StandHandler
 
 CONFIG = default_config().audio
@@ -377,7 +377,7 @@ def test_stale_pid_and_busy_port(config):
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         busy = replace(CONFIG, port=sock.getsockname()[1])
-        with pytest.raises(AudioError, match=r"audio\.port"):
+        with pytest.raises(AudioError, match="Измените порт"):
             execute(busy, "status")
 
 
@@ -483,11 +483,21 @@ class Response(io.BytesIO):
 
 
 def test_download(monkeypatch, tmp_path):
-    monkeypatch.setattr(transport, "_open", lambda *args: Response(b"data"))
+    seen = {}
+
+    def open_download(request, timeout, public, deadline=None, cancel=None):
+        seen["cancel"] = cancel
+        return Response(b"data")
+
+    monkeypatch.setattr(transport, "_open", open_download)
     url = "https://example.org/model"
     target = tmp_path / "file"
-    transport.download(url, target, Mock(), digest=hashlib.sha256(b"data").hexdigest())
+    cancel = Event()
+    transport.download(
+        url, target, Mock(), digest=hashlib.sha256(b"data").hexdigest(), cancel=cancel
+    )
     assert target.read_bytes() == b"data"
+    assert seen["cancel"] is cancel
     upper = tmp_path / "upper"
     transport.download(
         "HTTPS://example.org/model", upper, Mock(), digest=hashlib.sha256(b"data").hexdigest()
@@ -502,6 +512,29 @@ def test_download(monkeypatch, tmp_path):
         transport.download(url, tmp_path / "large", Mock(), limit=3)
     with pytest.raises(AudioError, match="HTTPS"):
         transport.download("file:///data", tmp_path / "local", Mock())
+    cancel.set()
+    with pytest.raises(AudioError) as error:
+        transport.download(url, tmp_path / "cancelled", Mock(), cancel=cancel)
+    assert error.value.kind == "closed"
+    assert not (tmp_path / "cancelled").exists()
+
+
+def test_download_read_failure_has_download_reason(monkeypatch, tmp_path):
+    class BrokenResponse(Response):
+        def read1(self, size: int | None = -1) -> bytes:
+            raise OSError("read failed")
+
+    monkeypatch.setattr(transport, "_open", lambda *args, **kwargs: BrokenResponse(b""))
+    with pytest.raises(AudioError) as error:
+        transport.download("https://example.org/model", tmp_path / "broken", Mock())
+    assert error.value.kind == "unavailable"
+    assert error.value.reason == "audioDownloadUnavailable"
+    assert not (tmp_path / "broken").exists()
+
+
+def test_audio_error_rejects_unregistered_reason():
+    with pytest.raises(ValueError):
+        AudioError("model", "Сбой", reason="unknownReason")
 
 
 def _metadata(payload: bytes, **changes):
@@ -578,6 +611,35 @@ def test_aivis_hub_metadata_is_validated_before_download(monkeypatch, changes):
     download.assert_not_called()
 
 
+def test_model_errors_keep_concrete_reasons(monkeypatch, tmp_path):
+    def catalog_reason(response):
+        monkeypatch.setattr(models, "request", Mock(return_value=response))
+        with pytest.raises(AudioError) as error:
+            models.catalog(models.HUB + UID)
+        return error.value.reason
+
+    assert catalog_reason({"model_files": "bad"}) == "audioCatalogInvalid"
+    assert catalog_reason({"model_files": []}) == "audioCatalogMissing"
+    metadata = _metadata(aivmx(), checksum=None)
+    assert catalog_reason({"model_files": [metadata]}) == "audioHubMetadata"
+    bad_manifest = tmp_path / "bad.aivmx"
+    bad_manifest.write_bytes(b"not a model")
+    with pytest.raises(AudioError) as error:
+        models.manifest(bad_manifest)
+    assert error.value.reason == "audioManifestInvalid"
+    monkeypatch.setattr(
+        models, "catalog", lambda source, cancel=None: {"uuid": UID, "source": source}
+    )
+
+    def prepare_changed():
+        with models.prepare(models.HUB + UID, Mock(), expected="old"):
+            pass
+
+    with pytest.raises(AudioError) as error:
+        prepare_changed()
+    assert error.value.reason == "audioHubChanged"
+
+
 def test_aivis_hub_early_refusal_does_not_touch_engine_or_downloader(
     external, trusted_tls, monkeypatch
 ):
@@ -599,16 +661,16 @@ def test_aivis_hub_early_refusal_does_not_touch_engine_or_downloader(
 
 
 @pytest.mark.parametrize(
-    ("case", "match"),
+    ("case", "match", "reason"),
     [
-        ("checksum", "SHA-256"),
-        ("size", "полностью"),
-        ("uuid", "не совпадает с AivisHub"),
-        ("version", "не совпадает с AivisHub"),
+        ("checksum", "SHA-256", None),
+        ("size", "полностью", None),
+        ("uuid", "не совпадает с AivisHub", "audioManifestMismatch"),
+        ("version", "не совпадает с AivisHub", "audioManifestMismatch"),
     ],
 )
 def test_download_integrity_failures_do_not_reach_engine(
-    external, trusted_tls, monkeypatch, case, match
+    external, trusted_tls, monkeypatch, case, match, reason
 ):
     good = aivmx(content=b"payload", version="1.0.0")
     served = good
@@ -631,8 +693,9 @@ def test_download_integrity_failures_do_not_reach_engine(
             prefix + "/download?model_type=AIVMX": lambda h: LabHandler.send(h, 200, served),
         }
         monkeypatch.setattr(models, "API", f"https://127.0.0.1:{lab.port}/v1/aivm-models/")
-        with pytest.raises(AudioError, match=match):
+        with pytest.raises(AudioError, match=match) as error:
             execute(external, "add", UID)
+        assert error.value.reason == reason
         assert external_server(external).requests == []
         assert execute(external, "list") == {"models": []}
 
@@ -747,7 +810,7 @@ def test_bad_engine(config, monkeypatch):
     monkeypatch.setattr(service, "request", Mock(side_effect=["1.3.1", {"uuid": UID}, {}]))
     with pytest.raises(AudioError, match="API"):
         execute(replace(CONFIG, endpoint="http://localhost:10102"), "status")
-    with pytest.raises(AudioError, match="Сначала"):
+    with pytest.raises(AudioError, match="Запустите движок"):
         execute(config, "list")
 
 
@@ -1225,6 +1288,39 @@ def test_execute_timeout_cancels_pending_preflight(config, monkeypatch):
     assert time.monotonic() - started < 1.0
 
 
+def test_dangerous_voice_cancel_interrupts_control_lock_wait(external, monkeypatch):
+    runtime.root().mkdir(parents=True, exist_ok=True)
+    cancel = Event()
+    called = Event()
+    monkeypatch.setattr(service, "_run_voice", lambda *args, **kwargs: called.set() or {})
+    lock = sqlite3.connect(runtime.root() / service.CONTROL_DB, timeout=0)
+    lock.execute("BEGIN IMMEDIATE")
+    errors = []
+
+    def run():
+        try:
+            execute(external, "delete", UID, cancel=cancel)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=run)
+    try:
+        worker.start()
+        time.sleep(0.15)
+        cancel.set()
+        worker.join(2)
+    finally:
+        lock.rollback()
+        lock.close()
+        cancel.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], AudioError)
+    assert errors[0].kind == "closed"
+    assert not called.is_set()
+
+
 def test_deadline_event_wait_reports_deadline():
     expired = service._DeadlineEvent(time.monotonic() + 0.01, None)
     assert expired.wait(1)
@@ -1240,7 +1336,7 @@ def test_install_requires_confirmed_model_version(external, monkeypatch, tmp_pat
     other = "11111111-1111-4111-8111-111111111111"
     second = tmp_path / "other.aivmx"
     second.write_bytes(aivmx(content=b"payload", uid=other))
-    monkeypatch.setattr(models, "upload", lambda *args: None)
+    monkeypatch.setattr(models, "upload", lambda *args, **kwargs: None)
     with pytest.raises(AudioError, match="не подтвердил"):
         execute(external, "add", str(second))
     mismatched = tmp_path / "mismatched.aivmx"
@@ -1588,6 +1684,17 @@ def test_status_typed_contract_and_validation(config, external, monkeypatch, cap
     assert capsys.readouterr().out == ""
 
 
+def test_status_reports_unresponsive_live_engine(config, monkeypatch):
+    run = SimpleNamespace(pid=123, process=lambda: object())
+    monkeypatch.setattr(service, "_snapshot", lambda: run)
+
+    def fail(*args, **kwargs):
+        raise AudioError("unavailable", "Движок не отвечает")
+
+    monkeypatch.setattr(service, "_live", fail)
+    assert service.status(config) == {"state": "unresponsive"}
+
+
 def test_pause_before_spawn_model_command_does_not_delete_pending_record(tmp_path):
     port = free_port()
     pause = tmp_path / "pause"
@@ -1839,6 +1946,29 @@ def _journal_operation(action: str) -> service.ModelOperation:
     if action == "update":
         return service.ModelOperation("update", UID, endpoint, run, baseline="1.0.0")
     return service.ModelOperation("delete", UID, endpoint, run)
+
+
+def _owned_run() -> service.Running:
+    return service.Running(
+        os.getpid(),
+        1.0,
+        "token",
+        str(Path(sys.executable).resolve()),
+        10101,
+        "cpu",
+        0,
+    )
+
+
+def _cancel_on_journal_save(monkeypatch, cancel: Event) -> None:
+    original = service._journal_save
+
+    def save_then_cancel(entries):
+        original(entries)
+        if entries:
+            cancel.set()
+
+    monkeypatch.setattr(service, "_journal_save", save_then_cancel)
 
 
 def test_pending_add_survives_client_timeout_and_blocks_lifecycle(tmp_path):
@@ -2948,7 +3078,7 @@ def test_pre_mutation_failures_do_not_leave_journal(tmp_path, monkeypatch):
         assert not _journal_file().exists()
         original_installed = models.installed
 
-        def broken_installed(_endpoint):
+        def broken_installed(_endpoint, *, cancel=None):
             raise AudioError("unavailable", "Сбой списка моделей")
 
         monkeypatch.setattr(models, "installed", broken_installed)
@@ -3036,6 +3166,9 @@ def test_mutation_transport_failures_clear_or_keep_journal(tmp_path, monkeypatch
 
         def network_break(url, method="GET", **kwargs):
             if method == "POST" and url.endswith("/update"):
+                started = kwargs.get("on_start")
+                if started is not None:
+                    started()
                 raise AudioError("unavailable", transport.UNREACHABLE)
             return original_request(url, method, **kwargs)
 
@@ -3060,6 +3193,163 @@ def test_mutation_transport_failures_clear_or_keep_journal(tmp_path, monkeypatch
     finally:
         kill_pid(pid)
         execute(replace(CONFIG, port=port), "stop")
+
+
+def test_cancelled_add_before_upload_clears_pending_journal(tmp_path, monkeypatch):
+    runtime.root().mkdir(parents=True)
+    endpoint = "http://127.0.0.1:10101"
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    cancel = Event()
+    _cancel_on_journal_save(monkeypatch, cancel)
+    upload = Mock(side_effect=AssertionError("Файл не должен передаваться"))
+    monkeypatch.setattr(models, "upload", upload)
+    monkeypatch.setattr(models, "installed", lambda endpoint, *, cancel=None: {})
+    monkeypatch.setattr(service, "_model_state", lambda *args, **kwargs: {})
+    run = _owned_run()
+
+    def notify(_):
+        return None
+
+    source_text = str(source)
+    prepared = (source, {"uuid": UID, "version": "1.0.0"}, source_text)
+
+    def profile():
+        return {}
+
+    with pytest.raises(AudioError) as error:
+        service._guarded_add(
+            run,
+            source_text,
+            notify,
+            endpoint,
+            prepared,
+            profile,
+            1.0,
+            cancel=cancel,
+        )
+    assert error.value.kind == "closed"
+    assert not _journal_file().exists()
+    assert service._journal_read() == []
+    upload.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["update", "delete"])
+def test_cancelled_mutation_before_request_clears_pending_journal(tmp_path, monkeypatch, action):
+    runtime.root().mkdir(parents=True)
+    endpoint = "http://127.0.0.1:10101"
+    cancel = Event()
+    _cancel_on_journal_save(monkeypatch, cancel)
+    calls = []
+
+    def fake_request(url, method="GET", **kwargs):
+        calls.append((method, url))
+        return make_entry(UID, "1.0.0")
+
+    monkeypatch.setattr(models, "request", fake_request)
+    run = _owned_run()
+
+    def notify(_):
+        return None
+
+    with pytest.raises(AudioError) as error:
+        service._guarded_mutation(
+            run,
+            action,
+            UID,
+            notify,
+            endpoint,
+            cancel=cancel,
+        )
+    assert error.value.kind == "closed"
+    assert len(calls) == (2 if action == "update" else 1)
+    assert calls == [("GET", f"{endpoint}/aivm_models/{UID}")] * len(calls)
+    assert not _journal_file().exists()
+    assert service._journal_read() == []
+
+
+@pytest.mark.parametrize("action", ["add", "update", "delete"])
+def test_cancel_during_started_mutation_keeps_pending_journal(tmp_path, monkeypatch, action):
+    runtime.root().mkdir(parents=True)
+    endpoint = "http://127.0.0.1:10101"
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    cancel = Event()
+    monkeypatch.setattr(service, "_confirmed_pending", lambda *args, **kwargs: False)
+    monkeypatch.setattr(models, "installed", lambda endpoint, *, cancel=None: {})
+    monkeypatch.setattr(service, "_model_state", lambda *args, **kwargs: {})
+
+    def fake_request(url, method="GET", **kwargs):
+        if method == "GET":
+            return make_entry(UID, "1.0.0")
+        started = kwargs.get("on_start")
+        if started is not None:
+            started()
+        cancel.set()
+        raise AudioError("closed", service.CANCELLED_MESSAGE)
+
+    def fake_upload(*args, **kwargs):
+        started = kwargs.get("on_start")
+        if started is not None:
+            started()
+        cancel.set()
+        raise AudioError("closed", service.CANCELLED_MESSAGE)
+
+    monkeypatch.setattr(models, "request", fake_request)
+    monkeypatch.setattr(models, "upload", fake_upload)
+    run = _owned_run()
+
+    def notify(_):
+        return None
+
+    if action == "add":
+        source_text = str(source)
+        prepared = (source, {"uuid": UID, "version": "1.0.0"}, source_text)
+
+        def profile():
+            return {}
+
+        def operation():
+            return service._guarded_add(
+                run, source_text, notify, endpoint, prepared, profile, 1.0, cancel=cancel
+            )
+
+    else:
+
+        def operation():
+            return service._guarded_mutation(run, action, UID, notify, endpoint, cancel=cancel)
+
+    with pytest.raises(AudioError) as error:
+        operation()
+    assert error.value.kind == "closed"
+    assert [(entry.action, entry.uuid) for entry in service._journal_read()] == [(action, UID)]
+    assert _journal_file().exists()
+
+
+def test_hub_read_passes_cancel_to_catalog(config, monkeypatch):
+    cancel = Event()
+    catalog = Mock(return_value={"uuid": UID})
+    monkeypatch.setattr(models, "catalog", catalog)
+    assert service._execute_unlocked(config, "hub", models.HUB + UID, cancel) == {"uuid": UID}
+    catalog.assert_called_once_with(models.HUB + UID, cancel=cancel)
+
+
+def test_run_voice_passes_cancel_to_canonical_endpoint(config, monkeypatch):
+    cancel = Event()
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    manage = Mock(return_value={"models": []})
+    monkeypatch.setattr(service, "canonical_endpoint", canonical)
+    monkeypatch.setattr(service, "probe", Mock(return_value={"state": "ready"}))
+    monkeypatch.setattr(models, "manage", manage)
+    assert service._run_voice(
+        config,
+        "list",
+        "",
+        lambda _: None,
+        "http://localhost:10101",
+        cancel=cancel,
+    ) == {"models": []}
+    canonical.assert_called_once_with("http://localhost:10101", cancel=cancel)
 
 
 def test_independent_external_mutation_does_not_block_local_lifecycle(tmp_path, monkeypatch):
@@ -3289,10 +3579,10 @@ def test_slow_model_download_does_not_hold_voice_or_control_locks(external, tmp_
     original_prepare = models.prepare
 
     @contextmanager
-    def slow_prepare(source, notify):
+    def slow_prepare(source, notify, **kwargs):
         started.set()
         assert release.wait(5)
-        with original_prepare(source, notify) as prepared:
+        with original_prepare(source, notify, **kwargs) as prepared:
             yield prepared
 
     monkeypatch.setattr(models, "prepare", slow_prepare)
@@ -3350,6 +3640,75 @@ def test_ownership_does_not_include_other_loopback_hosts(config):
     assert not service._endpoint_is_own(f"http://[::1]:{config.port}", run)
 
 
+def test_pending_model_operation_has_concrete_reason(monkeypatch):
+    monkeypatch.setattr(service, "_settle_pending", lambda **kwargs: True)
+    with pytest.raises(AudioError) as error:
+        service._ensure_no_pending()
+    assert error.value.kind == "busy"
+    assert error.value.reason == "audioPendingModel"
+
+
+def test_required_baseline_stat_propagates_cancellation(monkeypatch):
+    cancel = Event()
+    cancel.set()
+
+    def request(url, **kwargs):
+        assert kwargs.get("cancel") is cancel
+        raise AudioError("closed", transport.CANCELLED_MESSAGE)
+
+    monkeypatch.setattr(service, "request", request)
+    with pytest.raises(AudioError) as error:
+        service._required_baseline_stat("http://127.0.0.1:10101", UID, "1.0.0", cancel=cancel)
+    assert error.value.kind == "closed"
+
+
+def test_dispatch_endpoint_voice_passes_cancel_to_peer(config, monkeypatch):
+    cancel = Event()
+    seen = []
+
+    def peer(endpoint, *, cancel=None):
+        seen.append(cancel)
+        return None
+
+    monkeypatch.setattr(service, "_endpoint_peer", peer)
+    monkeypatch.setattr(service, "_run_voice", lambda *args, **kwargs: {"ok": True})
+    dispatch = replace(config, endpoint="http://127.0.0.1:1")
+    result = service._dispatch_endpoint_voice(
+        dispatch,
+        dispatch.endpoint,
+        "update",
+        UID,
+        lambda _: None,
+        None,
+        cancel=cancel,
+    )
+    assert result == {"ok": True}
+    assert seen == [cancel]
+
+
+def test_voice_lock_passes_cancel_to_peer(config, monkeypatch):
+    cancel = Event()
+    seen = []
+
+    def peer(endpoint, *, cancel=None):
+        seen.append(cancel)
+        return None
+
+    monkeypatch.setattr(service, "_endpoint_peer", peer)
+    monkeypatch.setattr(service, "_dispatch_voice", lambda *args, **kwargs: {"ok": True})
+    result = service._voices_locked(
+        replace(config, endpoint="http://127.0.0.1:1"),
+        "update",
+        UID,
+        lambda _: None,
+        None,
+        None,
+        cancel=cancel,
+    )
+    assert result == {"ok": True}
+    assert seen == [cancel]
+
+
 def test_prepared_local_source_is_snapshotted_before_lock_wait(external, tmp_path, monkeypatch):
     source = tmp_path / "voice.aivmx"
     original = aivmx(content=b"payload")
@@ -3358,8 +3717,8 @@ def test_prepared_local_source_is_snapshotted_before_lock_wait(external, tmp_pat
     original_prepare = models.prepare
 
     @contextmanager
-    def observing_prepare(value, notify):
-        with original_prepare(value, notify) as item:
+    def observing_prepare(value, notify, **kwargs):
+        with original_prepare(value, notify, **kwargs) as item:
             prepared.set()
             yield item
 
@@ -3393,10 +3752,10 @@ def test_snapshot_hashing_does_not_hold_locks(external, tmp_path, monkeypatch):
     release = Event()
     original = service._snapshot_confirmation
 
-    def slow_snapshot(path):
+    def slow_snapshot(path, cancel=None):
         started.set()
         assert release.wait(10)
-        return original(path)
+        return original(path, cancel)
 
     monkeypatch.setattr(service, "_snapshot_confirmation", slow_snapshot)
     result: dict[str, object] = {}
@@ -3509,6 +3868,88 @@ def test_transport_rejects_api_redirect_loop_and_http_downgrade(trusted_tls):
         with pytest.raises(AudioError) as error:
             transport.request(base + "/downgrade", timeout=1.0, public=True)
         assert error.value.kind == "redirect"
+
+
+def test_public_transport_errors_keep_source_reasons(lab, trusted_tls, tmp_path):
+    lab.routes = {
+        "/missing": lambda h: LabHandler.send(h, 404, b""),
+        "/broken": lambda h: LabHandler.send(h, 500, b""),
+    }
+    base = f"http://127.0.0.1:{lab.port}"
+    cases = [
+        ("hub", "/missing", "audioCatalogMissing"),
+        ("hub", "/broken", "audioHubHttp"),
+        ("download", "/missing", "audioDownloadHttp"),
+        ("download", "/broken", "audioDownloadHttp"),
+    ]
+    for operation, route, reason in cases:
+        with pytest.raises(AudioError) as error:
+            transport.request(base + route, public=True, operation=operation, timeout=1)
+        assert error.value.kind == "http"
+        assert error.value.reason == reason
+    with pytest.raises(AudioError) as error:
+        transport.request(base + "/missing", public=False, operation="list", timeout=1)
+    assert error.value.reason is None
+    port = free_port()
+    with pytest.raises(AudioError) as error:
+        transport.request(f"http://127.0.0.1:{port}/", public=True, operation="hub", timeout=1)
+    assert error.value.kind == "unavailable"
+    assert error.value.reason == "audioHubUnavailable"
+    with (
+        LabServer({"/missing": lambda h: LabHandler.send(h, 404, b"")}, tls=True) as lab_tls,
+        pytest.raises(AudioError) as error,
+    ):
+        transport.download(
+            f"https://127.0.0.1:{lab_tls.port}/missing", tmp_path / "missing", Mock()
+        )
+    assert error.value.kind == "http"
+    assert error.value.reason == "audioDownloadHttp"
+    port = free_port()
+    with pytest.raises(AudioError) as error:
+        transport.download(f"https://127.0.0.1:{port}/model", tmp_path / "offline", Mock())
+    assert error.value.kind == "unavailable"
+    assert error.value.reason == "audioDownloadUnavailable"
+
+
+def test_public_transport_enriches_lookup_and_invalid_json_reasons(
+    lab, trusted_tls, monkeypatch, tmp_path
+):
+    lab.routes = {
+        "/invalid": lambda h: LabHandler.send(
+            h, 200, b"not json", {"Content-Type": "application/json"}
+        )
+    }
+    base = f"http://127.0.0.1:{lab.port}"
+    with pytest.raises(AudioError) as error:
+        transport.request(base + "/invalid", public=True, operation="hub", timeout=1)
+    assert error.value.kind == "incompatible"
+    assert error.value.reason == "audioCatalogInvalid"
+    with pytest.raises(AudioError) as error:
+        transport.request(base + "/invalid", public=False, operation="list", timeout=1)
+    assert error.value.reason is None
+
+    def fail_lookup(host, port, state):
+        raise OSError("DNS lookup failed")
+
+    monkeypatch.setattr(transport, "_resolve_addresses", fail_lookup)
+    with pytest.raises(AudioError) as error:
+        transport.request(
+            "https://hub.aivis-project.com/aivm-models/" + UID,
+            public=True,
+            operation="hub",
+            timeout=1,
+        )
+    assert error.value.kind == "unavailable"
+    assert error.value.reason == "audioHubUnavailable"
+    with pytest.raises(AudioError) as error:
+        transport.request(
+            "https://127.0.0.1/aivm_models", public=False, operation="list", timeout=1
+        )
+    assert error.value.reason is None
+    with pytest.raises(AudioError) as error:
+        transport.download("https://example.org/model.aivmx", tmp_path / "lookup", Mock())
+    assert error.value.kind == "unavailable"
+    assert error.value.reason == "audioDownloadUnavailable"
 
 
 def test_transport_errors_have_russian_primary_and_bounded_server_detail(lab):
@@ -3636,7 +4077,11 @@ def test_transport_overall_deadline_headers_body_and_resource_release(
     }
     with LabServer(routes, tls=True) as lab:
         base = f"https://127.0.0.1:{lab.port}"
-        assert transport.request(base + "/json", timeout=1.0) == {"ok": True}
+        started: list[bool] = []
+        assert transport.request(
+            base + "/json", timeout=1.0, on_start=lambda: started.append(True)
+        ) == {"ok": True}
+        assert started == [True]
         before = time.monotonic()
         with pytest.raises(AudioError) as error:
             transport.request(base + "/slow_headers", timeout=0.25)
@@ -3752,6 +4197,28 @@ def test_upload_deadline_releases_file_and_connection(tmp_path, monkeypatch):
         renamed = tmp_path / "released.aivmx"
         large.rename(renamed)
         assert renamed.exists()
+
+
+def test_upload_cancel_stops_streaming(tmp_path, monkeypatch):
+    source = tmp_path / "voice.aivmx"
+    source.write_bytes(aivmx())
+    cancel = Event()
+    endpoint = "http://127.0.0.1:10101"
+
+    def notify(_):
+        return None
+
+    def fake_request(url, method="GET", *, body=None, timeout=10, **kwargs):
+        assert kwargs["cancel"] is cancel
+        assert body is not None
+        assert next(body)
+        cancel.set()
+        next(body)
+
+    monkeypatch.setattr(transport, "request", fake_request)
+    with pytest.raises(AudioError) as error:
+        transport.upload(endpoint, source, notify, cancel=cancel)
+    assert error.value.kind == "closed"
 
 
 def test_transport_deadline_covers_multipart_api_and_204(lab, monkeypatch):

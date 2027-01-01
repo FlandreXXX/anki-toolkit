@@ -85,12 +85,40 @@ _ACTION_LABELS = {
     "synthesis": "синтез речи",
     "api": "запрос API",
 }
+AUDIO_REASONS = frozenset(
+    {
+        "audioHubChanged",
+        "audioHubMetadata",
+        "audioCatalogMissing",
+        "audioCatalogInvalid",
+        "audioHubUnavailable",
+        "audioHubHttp",
+        "audioDownloadUnavailable",
+        "audioDownloadHttp",
+        "audioManifestMismatch",
+        "audioManifestInvalid",
+        "audioPendingModel",
+        "audioStyleMissing",
+        "audioVoiceUnavailable",
+    }
+)
 
 
 class AudioError(Exception):
-    def __init__(self, kind: str, message: str):
+    def __init__(self, kind: str, message: str, reason: str | None = None):
         super().__init__(message)
         self.kind = kind
+        self.reason = reason
+
+    @property
+    def reason(self) -> str | None:
+        return self._reason
+
+    @reason.setter
+    def reason(self, value: str | None) -> None:
+        if value is not None and value not in AUDIO_REASONS:
+            raise ValueError(f"Неизвестная причина аудиоошибки: {value}")
+        self._reason = value
 
 
 @dataclass(frozen=True)
@@ -211,11 +239,18 @@ def _check_cancelled(cancel: Event | None) -> None:
 
 
 class _DeadlineState:
-    __slots__ = ("cancel", "value")
+    __slots__ = ("_started", "cancel", "on_start", "value")
 
-    def __init__(self, value: float, cancel: Event | None = None):
+    def __init__(
+        self,
+        value: float,
+        cancel: Event | None = None,
+        on_start: Callable[[], None] | None = None,
+    ):
         self.value = value
         self.cancel = cancel
+        self.on_start = on_start
+        self._started = False
 
     def remaining(self) -> float:
         _check_cancelled(self.cancel)
@@ -223,6 +258,13 @@ class _DeadlineState:
         if left <= 0:
             raise _Deadline("Истёк срок операции")
         return left
+
+    def started(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        if self.on_start is not None:
+            self.on_start()
 
 
 def _dns_worker() -> None:
@@ -412,6 +454,10 @@ def _wrap_tls(
 class _HTTPConnection(HTTPConnection):
     _deadline_state: _DeadlineState
 
+    def send(self, data: Any) -> None:
+        super().send(data)
+        self._deadline_state.started()
+
     def connect(self) -> None:
         self.sock = _connect_socket(self.host, self.port, self._deadline_state)
         with contextlib.suppress(OSError):
@@ -423,6 +469,10 @@ class _HTTPConnection(HTTPConnection):
 
 class _HTTPSConnection(HTTPSConnection):
     _deadline_state: _DeadlineState
+
+    def send(self, data: Any) -> None:
+        super().send(data)
+        self._deadline_state.started()
 
     def connect(self) -> None:
         raw = _connect_socket(self.host, self.port, self._deadline_state)
@@ -655,14 +705,51 @@ def _http_message(code: int, operation: str, public: bool, detail: str) -> str:
     return primary
 
 
+def _network_reason(operation: str, public: bool) -> str | None:
+    if not public:
+        return None
+    return {
+        "hub": "audioHubUnavailable",
+        "download": "audioDownloadUnavailable",
+    }.get(operation)
+
+
+def _http_reason(operation: str, public: bool, code: int) -> str | None:
+    if not public:
+        return None
+    if operation == "hub":
+        return "audioCatalogMissing" if code == 404 else "audioHubHttp"
+    if operation == "download":
+        return "audioDownloadHttp"
+    return None
+
+
+def _incompatible_reason(operation: str, public: bool) -> str | None:
+    return "audioCatalogInvalid" if public and operation == "hub" else None
+
+
+def _enrich_reason(error: AudioError, operation: str, public: bool) -> None:
+    if error.reason is not None:
+        return
+    if error.kind == "unavailable":
+        error.reason = _network_reason(operation, public)
+    elif error.kind == "incompatible":
+        error.reason = _incompatible_reason(operation, public)
+
+
 def _open(
     request: Request,
     timeout: float,
     public: bool,
     deadline: float | None = None,
     cancel: Event | None = None,
+    on_start: Callable[[], None] | None = None,
 ):
-    state = _DeadlineState(deadline if deadline is not None else time.monotonic() + timeout, cancel)
+    state = _DeadlineState(
+        deadline if deadline is not None else time.monotonic() + timeout,
+        cancel,
+        on_start,
+    )
     operation = str(getattr(request, "operation", "api"))
     handlers = [
         _Proxy(None if public else {}),
@@ -682,15 +769,26 @@ def _open(
                 except (OSError, HTTPException):
                     raw = b""
             if time.monotonic() >= state.value:
-                raise AudioError("unavailable", UNREACHABLE) from exc
+                raise AudioError(
+                    "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+                ) from exc
             detail = _sanitize_detail(raw)
-            raise AudioError("http", _http_message(exc.code, operation, public, detail)) from exc
-    except AudioError:
+            raise AudioError(
+                "http",
+                _http_message(exc.code, operation, public, detail),
+                reason=_http_reason(operation, public, exc.code),
+            ) from exc
+    except AudioError as exc:
+        _enrich_reason(exc, operation, public)
         raise
     except _Deadline as exc:
-        raise AudioError("unavailable", UNREACHABLE) from exc
+        raise AudioError(
+            "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+        ) from exc
     except (OSError, HTTPException) as exc:
-        raise AudioError("unavailable", UNREACHABLE) from exc
+        raise AudioError(
+            "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+        ) from exc
 
 
 def request(
@@ -704,6 +802,7 @@ def request(
     headers: dict[str, str] | None = None,
     operation: str = "api",
     cancel: Event | None = None,
+    on_start: Callable[[], None] | None = None,
 ) -> Any:
     _check_cancelled(cancel)
     deadline = time.monotonic() + timeout
@@ -711,34 +810,42 @@ def request(
     req_any.operation = operation
     req = cast(Request, req_any)
     try:
-        with _open(req, timeout, public, deadline, cancel) as response:
+        with _open(req, timeout, public, deadline, cancel, on_start) as response:
             if response.status == 204:
                 _check_cancelled(cancel)
                 if time.monotonic() >= deadline:
-                    raise AudioError("unavailable", UNREACHABLE)
+                    raise AudioError(
+                        "unavailable", UNREACHABLE, reason=_network_reason(operation, public)
+                    )
                 return None
-            raw = _read_api(response, deadline, cancel)
+            try:
+                raw = _read_api(response, deadline, cancel)
+            except AudioError as exc:
+                _enrich_reason(exc, operation, public)
+                raise
     finally:
         close = getattr(body, "close", None)
         if callable(close):
             close()
     _check_cancelled(cancel)
     if time.monotonic() >= deadline:
-        raise AudioError("unavailable", UNREACHABLE)
+        raise AudioError("unavailable", UNREACHABLE, reason=_network_reason(operation, public))
     if binary:
         return raw
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError) as exc:
-        raise AudioError("incompatible", API_ERROR) from exc
+        error = AudioError("incompatible", API_ERROR)
+        _enrich_reason(error, operation, public)
+        raise error from exc
     if time.monotonic() >= deadline:
-        raise AudioError("unavailable", UNREACHABLE)
+        raise AudioError("unavailable", UNREACHABLE, reason=_network_reason(operation, public))
     return data
 
 
-def _download_open(req: Request, deadline: float) -> Any:
+def _download_open(req: Request, deadline: float, cancel: Event | None = None) -> Any:
     try:
-        return _open(req, DOWNLOAD_BUDGET, True, deadline)
+        return _open(req, DOWNLOAD_BUDGET, True, deadline, cancel)
     except AudioError as exc:
         if exc.kind == "unavailable" and time.monotonic() >= deadline:
             raise _limit() from exc
@@ -766,9 +873,10 @@ def _read_download(
     deadline: float,
     limit: int,
     actual: Any,
+    cancel: Event | None = None,
 ) -> int:
     count = 0
-    while chunk := _read_chunk(response, deadline):
+    while chunk := _read_chunk(response, deadline, cancel):
         count += len(chunk)
         if count > limit:
             raise _limit()
@@ -805,7 +913,9 @@ def download(
     digest: str | None = None,
     size: int | None = None,
     limit: int = MODEL_LIMIT,
+    cancel: Event | None = None,
 ) -> None:
+    _check_cancelled(cancel)
     parsed = urlsplit(url)
     if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username is not None:
         raise AudioError("source", "Нужна прямая ссылка HTTPS")
@@ -820,17 +930,19 @@ def download(
     req_any.operation = "download"
     req = cast(Request, req_any)
     try:
-        response = _download_open(req, deadline)
+        response = _download_open(req, deadline, cancel)
         with response, target.open("xb") as out:
             created = True
             total = _download_total(response, size, limit)
-            count = _read_download(response, out, total, notify, deadline, limit, actual)
+            count = _read_download(response, out, total, notify, deadline, limit, actual, cancel)
         if time.monotonic() >= deadline:
             raise _limit()
         _confirm_download(count, size, total, digest, actual)
-    except BaseException:
+    except BaseException as exc:
         if created:
             target.unlink(missing_ok=True)
+        if isinstance(exc, AudioError):
+            _enrich_reason(exc, "download", True)
         raise
 
 
@@ -845,7 +957,8 @@ def _limit() -> AudioError:
     return AudioError("limit", LIMIT_ERROR)
 
 
-def _read_chunk(response: Any, deadline: float) -> bytes:
+def _read_chunk(response: Any, deadline: float, cancel: Event | None = None) -> bytes:
+    _check_cancelled(cancel)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise _limit()
@@ -955,7 +1068,14 @@ def _read_api(response: Any, deadline: float, cancel: Event | None = None) -> by
     return bytes(data)
 
 
-def upload(endpoint: str, file: Path, notify: Notify) -> None:
+def upload(
+    endpoint: str,
+    file: Path,
+    notify: Notify,
+    *,
+    cancel: Event | None = None,
+    on_start: Callable[[], None] | None = None,
+) -> None:
     boundary = uuid4().hex
     start = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
@@ -967,10 +1087,12 @@ def upload(endpoint: str, file: Path, notify: Notify) -> None:
         raise AudioError("model", "Нужен непустой файл .aivmx до 2 ГиБ")
 
     def chunks() -> Iterator[bytes]:
+        _check_cancelled(cancel)
         yield start
         sent = 0
         with file.open("rb") as stream:
             while chunk := stream.read(CHUNK):
+                _check_cancelled(cancel)
                 sent += len(chunk)
                 if sent > size:
                     raise AudioError("model", "Размер модели изменился при чтении")
@@ -990,4 +1112,6 @@ def upload(endpoint: str, file: Path, notify: Notify) -> None:
             "Content-Length": str(len(start) + size + len(end)),
         },
         operation="install",
+        cancel=cancel,
+        on_start=on_start,
     )

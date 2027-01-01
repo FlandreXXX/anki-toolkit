@@ -1,17 +1,18 @@
 """Асинхронное получение дорожек для нескольких потребителей одного процесса."""
 
 import hashlib
+import logging
 import threading
 from concurrent.futures import Future
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any
 from uuid import uuid4
 
-from anki_toolkit.core.config import Config
+from anki_toolkit.core.config import AudioConfig, Config
 from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService
 
@@ -20,12 +21,121 @@ from .cache import digest
 from .executor import DaemonExecutor
 from .transport import AudioError, canonical_endpoint
 
-_SYNTHESIS = threading.Lock()
+_SYNTHESIS_CONDITION = threading.Condition()
+_SYNTHESIS_ACTIVE = False
+_STOP_CONDITION = threading.Condition()
+_STOP_WORKER: threading.Thread | None = None
+_STOP_SHUTDOWN = False
+_PENDING_STOPS: list[tuple[AudioConfig, set[str]]] = []
+_DEFERRED_STOP_TIMEOUT = 5.0
 _SYNTHESIS_KEY_VERSION = 1
 _PROCESSING_KEY_VERSION = 1
 _DICTIONARY_STAMP_VERSION = 1
 _PRONUNCIATION_RULES_VERSION = 2
 _CLOSED = "Очередь закрыта"
+_LOG = logging.getLogger(__name__)
+
+
+def _try_acquire_synthesis() -> bool:
+    global _SYNTHESIS_ACTIVE
+    with _SYNTHESIS_CONDITION:
+        if _SYNTHESIS_ACTIVE:
+            _SYNTHESIS_CONDITION.wait(0.05)
+            return False
+        _SYNTHESIS_ACTIVE = True
+        return True
+
+
+def _release_synthesis() -> None:
+    global _SYNTHESIS_ACTIVE
+    with _SYNTHESIS_CONDITION:
+        _SYNTHESIS_ACTIVE = False
+        _SYNTHESIS_CONDITION.notify_all()
+
+
+def _schedule_stop(audio: AudioConfig, engines: set[str]) -> None:
+    global _STOP_SHUTDOWN, _STOP_WORKER
+    with _STOP_CONDITION:
+        _PENDING_STOPS.append((audio, engines))
+        if _STOP_WORKER is None:
+            _STOP_SHUTDOWN = False
+            _STOP_WORKER = threading.Thread(
+                target=_run_stop_worker, daemon=True, name="anki-toolkit-engine-stop"
+            )
+            _STOP_WORKER.start()
+        _STOP_CONDITION.notify_all()
+
+
+def _run_stop_worker() -> None:
+    global _STOP_WORKER
+    while True:
+        with _STOP_CONDITION:
+            while not _PENDING_STOPS and not _STOP_SHUTDOWN:
+                _STOP_CONDITION.wait()
+            if not _PENDING_STOPS:
+                _STOP_WORKER = None
+                _STOP_CONDITION.notify_all()
+                return
+            audio, engines = _PENDING_STOPS[0]
+        try:
+            stop_engines(audio, engines, timeout=_DEFERRED_STOP_TIMEOUT)
+        except Exception:
+            _LOG.exception("Не удалось остановить движок после синтеза; повторяю попытку.")
+            sleep(1.0)
+        else:
+            with _STOP_CONDITION:
+                _PENDING_STOPS.pop(0)
+                _STOP_CONDITION.notify_all()
+
+
+def shutdown_stops(timeout: float) -> bool:
+    """Дожидается остановки движков и завершает фоновый обработчик."""
+    global _STOP_SHUTDOWN
+    deadline = perf_counter() + max(0.0, timeout)
+    with _STOP_CONDITION:
+        while _PENDING_STOPS:
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                return False
+            _STOP_CONDITION.wait(remaining)
+        _STOP_SHUTDOWN = True
+        _STOP_CONDITION.notify_all()
+        worker = _STOP_WORKER
+    if worker is not None:
+        worker.join(max(0.0, deadline - perf_counter()))
+    return worker is None or not worker.is_alive()
+
+
+def stop_engines(
+    audio: AudioConfig,
+    engines: set[str],
+    *,
+    timeout: float | None = None,
+    cancel: Event | None = None,
+) -> dict[str, Any]:
+    """Останавливает движки после завершения текущего синтеза."""
+    global _SYNTHESIS_ACTIVE
+    deadline = None if timeout is None else perf_counter() + max(0.0, timeout)
+    while True:
+        with _SYNTHESIS_CONDITION:
+            if not _SYNTHESIS_ACTIVE:
+                _SYNTHESIS_ACTIVE = True
+                break
+            if cancel is not None and cancel.is_set():
+                _schedule_stop(audio, engines)
+                return {"state": "unowned"}
+            if deadline is None:
+                _SYNTHESIS_CONDITION.wait(0.05)
+                continue
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                raise AudioError("busy", "Движок ещё используется синтезом")
+            _SYNTHESIS_CONDITION.wait(remaining)
+    try:
+        remaining = None if deadline is None else max(0.0, deadline - perf_counter())
+        return service.execute(audio, "stop", engines=engines, timeout=remaining)
+    finally:
+        _release_synthesis()
 
 
 @dataclass(frozen=True)
@@ -224,7 +334,7 @@ class _Job:
         return identity, data
 
     def generate(self, config: Config, owner: str, processor: dsp.Processor) -> Recording:
-        while not _SYNTHESIS.acquire(timeout=0.05):
+        while not _try_acquire_synthesis():
             self.check()
         try:
             self.check()
@@ -253,7 +363,7 @@ class _Job:
                 path, key, source, "source" if found else "generated", identity, details, self.times
             )
         finally:
-            _SYNTHESIS.release()
+            _release_synthesis()
 
 
 def _automatic(request: Request, pronunciation: speech.Pronunciation) -> str:
@@ -389,7 +499,11 @@ class GenerationQueue(AbstractContextManager):
     def _check(self, job: _Job) -> Recording | None:
         job.check()
         if job.profile.style_id is None:
-            raise AudioError("voice", "Укажите style_id из audio list")
+            raise AudioError(
+                "voice",
+                "Выберите стиль голоса в настройках профиля",
+                reason="audioStyleMissing",
+            )
         job.key, job.effects = _keys(self.config, job.request, job.profile)
         job.stamp = _stamp(self.config, job.request.mode)
         job.check()

@@ -159,6 +159,69 @@ def test_states(workspace: Path) -> None:
     assert str(p) not in html
 
 
+@pytest.mark.parametrize("damage", ["", "format", "missing"])
+def test_jpeg_keeps_original_hashes_and_pixel_metrics(workspace: Path, damage: str) -> None:
+    before = capture(workspace, OLD)
+    after = capture(workspace, NEW, pixel=2)
+    folder = report(workspace, "--image-format", "jpeg", "--before", before, "--after", after)
+    manifest = visual_report.verify(folder)
+    row = manifest["rows"][0]
+    assert manifest["complete"] is True
+    assert row["metrics"]["changed_pixels"] == 2
+    assert row["metrics"]["bounds"] == [0, 2, 3, 3]
+    assert set(manifest["sha256"]) == {
+        row["before"]["path"],
+        row["after"]["path"],
+        row["diff"],
+        row["pair"],
+    }
+    for name, digest in manifest["sha256"].items():
+        assert name.endswith(".jpg")
+        image_path = folder / name
+        assert sha256(image_path.read_bytes()).hexdigest() == digest
+        with Image.open(image_path) as image:
+            assert image.format == "JPEG"
+            assert image.size == ((20, 8) if name == row["pair"] else (10, 8))
+            image.load()
+    frame = row["before"]
+    original = Path(before).with_name("кадр.png").read_bytes()
+    assert frame["sha256"] == sha256(original).hexdigest()
+    assert frame["export_sha256"] == manifest["sha256"][frame["path"]]
+    assert frame["sha256"] != frame["export_sha256"]
+    assert "метрики из PNG, показ в JPEG" in (folder / "index.html").read_text("utf-8")
+    if damage == "missing":
+        (folder / row["diff"]).unlink()
+        with pytest.raises(ValueError, match="Нарушена целостность"):
+            visual_report.verify(folder)
+    elif damage == "format":
+        path = folder / row["pair"]
+        Image.new("RGB", (20, 8)).save(path, "PNG")
+        manifest["sha256"][row["pair"]] = sha256(path.read_bytes()).hexdigest()
+        (folder / "manifest.json").write_text(visual_report.encoded(manifest), "utf-8")
+        (folder / "index.html").write_bytes(visual_report.page(manifest).encode())
+        with pytest.raises(OSError):
+            visual_report.verify(folder)
+
+
+def test_targeted_variants_keep_all_runs(workspace: Path) -> None:
+    folder = report(
+        workspace,
+        "--variant",
+        "appearance@800x600/96",
+        "--before",
+        capture(workspace, OLD),
+        "--after",
+        capture(workspace, NEW),
+        "--after",
+        capture(workspace, NEW, viewport=640),
+    )
+    manifest = visual_report.verify(folder)
+    assert manifest["complete"]
+    assert len(manifest["rows"]) == 1
+    assert len(manifest["runs"]) == 3
+    assert manifest["runs"][-1]["frames"][0]["included"] is False
+
+
 @pytest.mark.parametrize(
     ("profile", "languages"),
     [("full", ["ru_RU", "en_US", "zh_CN"]), ("custom", ["en_US", "zh_CN"])],

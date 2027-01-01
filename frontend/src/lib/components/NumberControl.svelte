@@ -53,7 +53,7 @@
       }}
     />
   </div>
-  <label class="border-input bg-background focus-within:ring-ring/40 flex h-9 flex-none items-center rounded-lg border px-2 focus-within:ring-2">
+  <label class={['number-control bg-background focus-within:ring-ring/40 flex h-9 flex-none items-center rounded-lg border px-2 focus-within:ring-2', invalid ? 'border-destructive' : 'border-input']}>
     <span class="sr-only">{t('exact', { label })}</span>
     <input
       class="w-16 border-0 bg-transparent p-0 text-right text-[13px] tabular-nums outline-none"

@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+from threading import Event
 from typing import Any
 from unittest.mock import Mock
 
@@ -132,6 +133,59 @@ def test_catalog_rejects_non_string_license_text(monkeypatch, license_text):
     assert error.value.kind == "model"
 
 
+def test_catalog_keeps_optional_https_license_url_in_fingerprint(monkeypatch):
+    metadata = catalog_metadata(license_url="https://example.org/license")
+    monkeypatch.setattr(models, "request", Mock(return_value={"model_files": [metadata]}))
+    result = models.catalog(models.HUB + UID)
+    assert result["license_url"] == "https://example.org/license"
+    plain = models._metadata(catalog_metadata(), UID)
+    assert "license_url" not in plain
+    assert models.fingerprint(result) != models.fingerprint(plain)
+    metadata.pop("license_url")
+    assert models._metadata(metadata, UID) == plain
+
+
+@pytest.mark.parametrize("license_url", ["http://example.org", "", 1, True, "javascript:alert(1)"])
+def test_catalog_rejects_invalid_license_url(monkeypatch, license_url):
+    metadata = catalog_metadata(license_url=license_url)
+    monkeypatch.setattr(models, "request", Mock(return_value={"model_files": [metadata]}))
+    with pytest.raises(AudioError) as error:
+        models.catalog(models.HUB + UID)
+    assert error.value.kind == "model"
+
+
+def test_onnx_manifest_skips_graph_and_checks_metadata_boundaries(tmp_path):
+    path = tmp_path / "voice.aivmx"
+    data = {"uuid": UID, "version": "1.0.0"}
+    payload = json.dumps(data).encode()
+    entry = b"\x0a\x0daivm_manifest\x12" + bytes([len(payload)]) + payload
+    metadata = b"\x72" + bytes([len(entry)]) + entry
+    graph = (
+        b"\x08\x08\x3a\x80\x01"
+        + metadata.ljust(128, b"\0")
+        + b"\x39"
+        + b"\0" * 8
+        + b"\x3d"
+        + b"\0" * 4
+    )
+    path.write_bytes(graph + b"\x72\x06\x0a\x01x\x12\x01y" + metadata)
+    assert models.manifest(path) == data
+    for invalid in (
+        graph,
+        graph + metadata[:-1],
+        graph + b"\x72\x04\x0a\x00\x0a\x00",
+        b"\x08\x01" * 65536 + metadata,
+        graph + metadata + metadata,
+        graph + b"\x72\x01\x12",
+        graph + b"\x72\x02\x0a\x7f",
+        graph + b"\x72" + b"\x80" * 10,
+        graph + b"\x0f\x01",
+    ):
+        path.write_bytes(invalid)
+        with pytest.raises(AudioError, match="манифест AIVMX"):
+            models.manifest(path)
+
+
 def test_manifest_reads_valid_header(tmp_path):
     path = write_aivmx(tmp_path / "voice.aivmx")
     assert models.manifest(path) == {"uuid": UID, "version": "1.0.0"}
@@ -171,6 +225,21 @@ def test_prepare_snapshots_local_model(tmp_path):
         assert path.read_bytes() == source.read_bytes()
         assert info == {"uuid": UID, "version": "1.0.0"}
         assert label == str(source)
+
+
+def test_prepare_rejects_changed_hub_metadata(monkeypatch):
+    metadata = catalog_metadata()
+    monkeypatch.setattr(models, "request", Mock(return_value={"model_files": [metadata]}))
+    expected = models.fingerprint(models.catalog(models.HUB + UID))
+    download = Mock(side_effect=AssertionError("скачивание не должно начинаться"))
+    monkeypatch.setattr(models, "download", download)
+    metadata["license_type"] = "Proprietary"
+    with (
+        pytest.raises(AudioError, match="изменились"),
+        models.prepare(models.HUB + UID, Mock(), expected=expected),
+    ):
+        pass
+    download.assert_not_called()
 
 
 def test_model_maps_valid_engine_response():
@@ -346,6 +415,8 @@ def test_manage_add_installs_prepared_tuple(monkeypatch, tmp_path):
         check_engine=check,
         before_mutation=before,
         after_mutation=after,
+        request_started=None,
+        cancel=None,
     )
 
 
@@ -353,11 +424,11 @@ def test_install_prepared_callback_order(monkeypatch, tmp_path):
     events: list[str] = []
     installed_results = [{}, {UID: stored_model()}]
 
-    def fake_installed(endpoint):
+    def fake_installed(endpoint, *, cancel=None):
         events.append("installed")
         return installed_results.pop(0)
 
-    def fake_upload(endpoint, path, notify):
+    def fake_upload(endpoint, path, notify, *, cancel=None, on_start=None):
         events.append("upload")
 
     def fake_check():
@@ -388,6 +459,25 @@ def test_install_prepared_callback_order(monkeypatch, tmp_path):
     assert result["changed"][0]["version"] == "1.0.0"
 
 
+def test_install_prepared_cancel_after_preflight_skips_upload(monkeypatch, tmp_path):
+    cancel = Event()
+    upload = Mock()
+    monkeypatch.setattr(models, "installed", lambda endpoint, *, cancel=None: {})
+    monkeypatch.setattr(models, "upload", upload)
+    with pytest.raises(AudioError) as error:
+        models.install_prepared(
+            "http://127.0.0.1:1",
+            tmp_path / "model.aivmx",
+            {"uuid": UID, "version": "1.0.0"},
+            "источник",
+            Mock(),
+            before_mutation=cancel.set,
+            cancel=cancel,
+        )
+    upload.assert_not_called()
+    assert error.value.kind == "closed"
+
+
 @pytest.mark.parametrize(
     ("failure", "expected"),
     [
@@ -416,7 +506,7 @@ def test_install_prepared_callback_failures(monkeypatch, tmp_path, failure, expe
     events: list[str] = []
     installed_count = 0
 
-    def fake_installed(endpoint):
+    def fake_installed(endpoint, *, cancel=None):
         nonlocal installed_count
         installed_count += 1
         events.append("installed")
@@ -426,7 +516,7 @@ def test_install_prepared_callback_failures(monkeypatch, tmp_path, failure, expe
             return {}
         return {UID: stored_model("9.9.9" if failure == "verification" else "1.0.0")}
 
-    def fake_upload(endpoint, path, notify):
+    def fake_upload(endpoint, path, notify, *, cancel=None, on_start=None):
         events.append("upload")
         if failure == "upload":
             raise AudioError("model", "сбой")
@@ -472,7 +562,7 @@ def test_manage_update_and_delete_callback_order(monkeypatch, action):
     responses = [engine_data(), None]
     if action == "update":
         responses.append(updated)
-    installed = Mock(side_effect=lambda endpoint: events.append("installed") or {})
+    installed = Mock(side_effect=lambda endpoint, *, cancel=None: events.append("installed") or {})
     monkeypatch.setattr(models, "request", record_request(events, *responses))
     monkeypatch.setattr(models, "installed", installed)
     before = Mock(side_effect=lambda: events.append("before_mutation"))
@@ -536,7 +626,7 @@ def test_manage_mutation_callback_failures(monkeypatch, action, stage, expected)
         responses = [engine_data(), error]
     else:
         responses = [engine_data(), None]
-    installed = Mock(side_effect=lambda endpoint: events.append("installed") or {})
+    installed = Mock(side_effect=lambda endpoint, *, cancel=None: events.append("installed") or {})
     monkeypatch.setattr(models, "request", record_request(events, *responses))
     monkeypatch.setattr(models, "installed", installed)
 
@@ -591,3 +681,76 @@ def test_manage_non_mutation_actions_do_not_call_callbacks(monkeypatch, action):
     assert outcome["models" if action == "list" else "uuid"] == ([] if action == "list" else UID)
     before.assert_not_called()
     after.assert_not_called()
+
+
+def test_catalog_cancel_reaches_transport(monkeypatch):
+    cancel = Event()
+    request = Mock(return_value={"model_files": [catalog_metadata()]})
+    monkeypatch.setattr(models, "request", request)
+    assert models.catalog(models.HUB + UID, cancel=cancel)["uuid"] == UID
+    assert request.call_args.kwargs["cancel"] is cancel
+
+
+def test_installed_cancel_reaches_transport(monkeypatch):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    request = Mock(return_value={UID: engine_data()})
+    observe = Mock()
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "request", request)
+    monkeypatch.setattr(models.cache, "observe_models", observe)
+    assert UID in models.installed(endpoint, cancel=cancel)
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    assert request.call_args.kwargs["cancel"] is cancel
+    assert observe.call_args.kwargs["cancel"] is cancel
+
+
+@pytest.mark.parametrize("action", ["info", "check"])
+def test_manage_read_cancel_reaches_transport(monkeypatch, action):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    request = Mock(return_value=engine_data())
+    observe = Mock()
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "request", request)
+    monkeypatch.setattr(models.cache, "observe_models", observe)
+    result = models.manage(endpoint, action, UID, Mock(), cancel=cancel)
+    assert result["uuid"] == UID
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    assert request.call_args.kwargs["cancel"] is cancel
+    assert observe.call_args.kwargs["cancel"] is cancel
+
+
+def test_manage_list_cancel_reaches_installed(monkeypatch):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    installed = Mock(return_value={})
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "installed", installed)
+    assert models.manage(endpoint, "list", "", Mock(), cancel=cancel) == {"models": []}
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    installed.assert_called_once_with("http://127.0.0.1:10101", cancel=cancel)
+
+
+def test_install_prepared_cancel_reaches_preflight_transport(monkeypatch, tmp_path):
+    cancel = Event()
+    endpoint = "http://localhost:10101"
+    canonical = Mock(return_value="http://127.0.0.1:10101")
+    installed = Mock(side_effect=[{}, {UID: stored_model()}])
+    monkeypatch.setattr(models, "canonical_endpoint", canonical)
+    monkeypatch.setattr(models, "installed", installed)
+    monkeypatch.setattr(models, "upload", Mock())
+    monkeypatch.setattr(models.cache, "invalidate", Mock())
+    models.install_prepared(
+        endpoint,
+        tmp_path / "model.aivmx",
+        {"uuid": UID, "version": "1.0.0"},
+        "источник",
+        Mock(),
+        cancel=cancel,
+    )
+    canonical.assert_called_once_with(endpoint, cancel=cancel)
+    assert [call.kwargs["cancel"] for call in installed.call_args_list] == [cancel, cancel]

@@ -1,27 +1,36 @@
 """Действия в настоящем собранном интерфейсе, без локальных данных владельца."""
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 from collections.abc import Iterator
 from io import BytesIO
+from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("playwright")
 
 from PIL import Image, ImageChops
-from playwright.sync_api import Browser, Page, expect, sync_playwright
+from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 
 from anki_toolkit.anki.card_pitch import CardPitch, pending_field
+from anki_toolkit.audio.service import _status_value
 from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.core.paths import resources_dir
 from anki_toolkit.dictionaries import DictionaryError, DictionaryService, ErrorKind
 from anki_toolkit.dictionaries.storage import INDEX_NAME
 from tests.e2e.visual_browser import (
+    _VOICE,
+    _VOICE_ENDPOINT_INVALID,
+    _VOICE_ENDPOINT_LONG,
+    _VOICE_OTHER,
     URL,
     ChromiumSurface,
     Transport,
@@ -47,6 +56,35 @@ from .dictionary_fixtures import index as dictionary_index
 pytestmark = pytest.mark.skipif(
     os.environ.get("ANKI_TOOLKIT_BROWSER_CHECK") != "1", reason="Отдельный прогон Chromium."
 )
+
+
+def eq_gain_db(bands: list[tuple[float, float, float]], rate: int, hz: float) -> float:
+    w = 2 * math.pi * hz / rate
+    total = 0.0
+    for center_hz, gain_db, q in bands:
+        center = 2 * math.pi * center_hz / rate
+        alpha = math.sin(center) / (2 * q)
+        gain = 10 ** (gain_db / 40)
+        real = math.cos(w) - math.cos(center)
+        imag = math.sin(w) * alpha
+        total += 10 * math.log10((real**2 + (imag * gain) ** 2) / (real**2 + (imag / gain) ** 2))
+    return total
+
+
+def graph_db(curve: Locator, hz: float) -> float:
+    points = curve.evaluate("p => Array.from(p.points, v => [v.x, v.y])")
+    top_attr = curve.get_attribute("data-eq-top")
+    limit_attr = curve.get_attribute("data-eq-limit")
+    assert top_attr is not None
+    assert limit_attr is not None
+    top = float(top_attr)
+    limit = float(limit_attr)
+    x = 100 * math.log(hz / 20) / math.log(top / 20)
+    for (x1, y1), (x2, y2) in pairwise(points):
+        if x1 <= x <= x2:
+            y = y1 if x2 == x1 else y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+            return (50 - y) * limit / 50
+    raise AssertionError(f"На графике нет амплитуды на частоте {hz} Гц")
 
 
 @pytest.fixture(scope="module")
@@ -288,6 +326,1204 @@ def test_card_scrolls_long_reading_inside_its_container(
     contour.evaluate("(el) => { el.scrollLeft = el.scrollWidth; }")
     expect(contour.locator(".atk-contour-glyph").last).to_be_in_viewport()
     card.screenshot(path=tmp_path / "card-long.png")
+
+
+def test_audio_waits_for_card_fade_before_deciding_visibility(
+    visual_page: tuple[Page, Transport], tmp_path: Path
+) -> None:
+    from anki_toolkit.anki import card_audio
+
+    page, _ = visual_page
+    card = page.context.new_page()
+    front = card_audio.Button(("雨", "word"), True, 0)
+    hidden = card_audio.Button(("雪", "word"), False, 0)
+    card.set_content(
+        f'<main id="qa" style="opacity:0">{front.html()}<div hidden>{hidden.html()}</div></main>'
+    )
+    timer = Mock()
+    audio = card_audio.CardAudio(tmp_path, Mock(), timer)
+    web = SimpleNamespace(
+        eval=card.evaluate,
+        evalWithCallback=lambda script, callback: callback(card.evaluate(script)),
+    )
+    show = card_audio.Show(None, True, web, [front, hidden])
+    audio.shows[None] = show
+    audio.start = Mock()
+    audio.inspect(show, 1)
+    assert front.active
+    assert hidden.active
+    audio.start.assert_not_called()
+    card.locator("#qa").evaluate("qa => qa.style.opacity = '1'")
+    timer.singleShot.call_args.args[1]()
+    audio.start.assert_called_once_with(show, front)
+    assert show.visible == [front]
+    assert not hidden.active
+    card.close()
+
+
+def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, _ = visual_page
+    from anki_toolkit.anki import card_audio
+
+    assets = resources_dir() / "card-pitch"
+    replay = card_audio.Button(("雨", "word"), False, 0, state="ready")
+    ready = replay.html()
+    waiting = card_audio.Button(("雨", "word"), False, 1).html()
+    generated = card_audio.Button(("雨", "word"), False, 2, state="generating").html()
+    playing = card_audio.Button(("雨", "word"), False, 3, state="playing").html()
+    error = card_audio.Button(("雨", "word"), False, 4, state="error").html()
+    card = page.context.new_page()
+    card.set_content(
+        "<style>button{background:rgb(100,100,100);border:2px solid red;"
+        "padding:8px 10px;margin:1em .5em}</style>"
+        f'<main id="qa">{ready}{waiting}{generated}{playing}{error}</main>'
+    )
+    card.add_style_tag(path=assets / "card-pitch.css")
+    buttons = card.locator("#qa button.atk-audio")
+    expect(buttons).to_have_count(5)
+    assert buttons.nth(0).evaluate("b => b.matches('button.replay-button.atk-audio')")
+    assert buttons.nth(0).evaluate("b => b.className.includes('soundLink')") is False
+    assert buttons.nth(0).evaluate("b => Math.round(b.getBoundingClientRect().width)") == 40
+    assert buttons.nth(0).evaluate("b => Math.round(b.getBoundingClientRect().height)") == 40
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b.querySelector('svg')).width") == "40px"
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).backgroundColor") == "rgba(0, 0, 0, 0)"
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).borderTopWidth") == "0px"
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).paddingLeft") == "0px"
+    buttons.nth(0).hover()
+    assert buttons.nth(0).evaluate("b => getComputedStyle(b).backgroundColor") == "rgba(0, 0, 0, 0)"
+    assert (
+        buttons.nth(0).evaluate("b => getComputedStyle(b.querySelector('svg circle')).fill")
+        == "rgb(255, 255, 255)"
+    )
+    assert (
+        buttons.nth(0).evaluate("b => getComputedStyle(b.querySelector('svg path')).fill")
+        == "rgb(65, 65, 65)"
+    )
+    for index in (1, 2, 3, 4):
+        button = buttons.nth(index)
+        expect(button.locator("svg")).to_have_count(0)
+        assert button.evaluate("b => getComputedStyle(b, '::before').content") not in ("none", "")
+        assert button.evaluate("b => Math.round(b.getBoundingClientRect().width)") == 40
+        assert button.evaluate("b => getComputedStyle(b).cursor") != "progress"
+    assert (
+        buttons.nth(1).evaluate("b => getComputedStyle(b, '::before').borderTopStyle") == "dotted"
+    )
+    card.close()
+
+    custom = page.context.new_page()
+    custom.set_content(
+        "<style>.fancy button,.fancy button:hover{box-shadow:0 2px 3px black}"
+        ".replay-button{width:48px;height:48px;background:rgb(10,20,30);"
+        "border-radius:12px}.replay-button svg{width:32px;height:32px}"
+        ".replay-button svg circle{fill:rgb(1,2,3)}</style>"
+        f'<main id="qa" class="fancy">{ready}</main>'
+    )
+    custom.add_style_tag(path=assets / "card-pitch.css")
+    button = custom.locator("#qa button.atk-audio")
+    assert button.evaluate("b => Math.round(b.getBoundingClientRect().width)") == 48
+    assert button.evaluate("b => Math.round(b.getBoundingClientRect().height)") == 48
+    assert button.evaluate("b => getComputedStyle(b).backgroundColor") == "rgb(10, 20, 30)"
+    assert button.evaluate("b => getComputedStyle(b).borderRadius") == "12px"
+    assert button.evaluate("b => getComputedStyle(b.querySelector('svg')).width") == "32px"
+    assert (
+        button.evaluate("b => getComputedStyle(b.querySelector('svg circle')).fill")
+        == "rgb(1, 2, 3)"
+    )
+    expect(button).to_have_css("box-shadow", "none")
+    button.hover()
+    expect(button).to_have_css("box-shadow", "none")
+    custom.add_style_tag(content=".vocab-front .audio-row .replay-button svg{display:block}")
+    custom.evaluate("() => {window.commands = []; window.pycmd = value => commands.push(value)}")
+    custom.add_script_tag(path=assets / "card-pitch.js")
+    custom.locator("#qa").evaluate(
+        """(qa, states) => {
+            qa.className = 'vocab-front';
+            const row = document.createElement('div');
+            row.className = 'audio-row';
+            row.innerHTML = qa.innerHTML + states;
+            qa.replaceChildren(row);
+        }""",
+        waiting + generated + playing + error,
+    )
+    for index in range(5):
+        current = button.nth(index)
+        expect(current.locator("svg")).to_have_count(int(index == 0))
+        assert current.evaluate("b => getComputedStyle(b,'::before').content !== 'none'") == (
+            index != 0
+        )
+    custom.locator(".audio-row").evaluate("row => {row.innerHTML = row.innerHTML}")
+    button.first.locator("svg").click()
+    key = button.first.get_attribute("data-atk-audio")
+    assert custom.evaluate("window.commands") == [f"atk-audio:{key}"]
+    show = card_audio.Show(None, True, SimpleNamespace(eval=custom.evaluate), [replay])
+    for state in ("playing", "ready", "error", "waiting", "generating", "ready"):
+        show.update(replay, state)
+        expect(button.first.locator("svg.playImage")).to_have_count(int(state == "ready"))
+        assert button.first.evaluate("b => getComputedStyle(b,'::before').content !== 'none'") == (
+            state != "ready"
+        )
+    show.update(replay, "cancelled")
+    expect(custom.locator(f'[data-atk-audio="{key}"]')).to_be_hidden()
+    custom.close()
+
+
+def test_speech_profiles(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.locator('[data-section="speech"]').click()
+    page.locator('.speech [role="switch"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+
+    def edit(action: str, name: str) -> None:
+        page.locator(f'[data-profile="{action}"]').click()
+        page.locator("[data-profile-name]").fill(name)
+        page.locator("[data-profile-submit]").click()
+
+    edit("spNew", "A")
+    page.locator('[data-field="voice"]').select_option(index=1)
+    edit("spCopy", "B")
+    page.locator('[data-audio-tab="settings"]').click()
+    word_assignment = page.locator('[data-field="word_profile"]')
+    sentence_assignment = page.locator('[data-field="sentence_profile"]')
+    word_assignment.select_option(label="A")
+    sentence_assignment.select_option(label="B")
+    page.locator('[data-audio-tab="profiles"]').click()
+    edit("spRename", "C")
+    page.locator('[data-section="appearance"]').click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.get_by_role("status")).to_contain_text("Настройки сохранены")
+    audio = transport.config.audio
+    assert not audio.enabled
+    assert transport.config.pitch_accent.enabled
+    assert audio.word_profile == "C"
+    assert audio.sentence_profile == "B"
+    assert audio.profile("word").style_id == 7
+    page.reload()
+    page.locator('[data-section="speech"]').click()
+    expect(word_assignment).to_have_value("C")
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator('[data-profile="delete"]').click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Удалить").click()
+    page.locator('[data-audio-tab="settings"]').click()
+    expect(sentence_assignment.locator("option:checked")).to_have_text("Не назначен")
+    assert transport.config.audio.sentence_profile == "B"
+    page.get_by_role("button", name="Отменить правки").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Отменить правки").click()
+    expect(sentence_assignment).to_have_value("B")
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-20")
+    page.locator("[data-listen]").click()
+    expect(page.locator(".speech svg line").first).to_be_attached()
+    page.get_by_role("button", name="Исходная запись", exact=True).click()
+    expect(page.locator(".speech")).to_contain_text("-24,0 LUFS")
+    expect(page.locator('[data-track="source"]')).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-19")
+    expect(page.locator(".speech")).to_contain_text("Нужна повторная обработка")
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-20")
+    expect(page.locator(".speech")).to_contain_text("Запись актуальна")
+    page.get_by_role("spinbutton", name="Скорость речи, точное значение").fill("1.2")
+    expect(page.locator(".speech")).to_contain_text("Запись устарела")
+    expect(page.locator(".speech")).to_contain_text("Нужен новый синтез")
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.args.operation !== 'preview') return send(request, receive);
+            send(request, reply => { window.finishPreview = () => receive(reply); });
+        };
+    }""")
+    page.locator("[data-listen]").click()
+    page.wait_for_function("() => !!window.finishPreview")
+    page.locator("[data-profile-select]").select_option(label="C")
+    page.evaluate("window.finishPreview()")
+    ready_frame(page)
+    expect(page.locator("[data-wave] svg")).to_have_count(0)
+    expect(page.locator("[data-listen]")).to_have_attribute("data-state", "idle")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    compressor = transport.config.audio.profile("sentence").compressor
+    assert compressor is not None
+    assert compressor.threshold == pytest.approx(0.1)
+
+
+def test_speech_profile_copy_and_rename_keep_source(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+
+    def submit(action: str, name: str) -> None:
+        page.locator(f'[data-profile="{action}"]').click()
+        page.locator("[data-profile-name]").fill(name)
+        page.locator("[data-profile-submit]").click()
+
+    submit("spNew", "A")
+    speed = page.get_by_role("spinbutton", name="Скорость речи, точное значение")
+    speed.fill("1.2")
+    submit("spCopy", "B")
+    page.locator("[data-profile-select]").select_option("A")
+    speed.fill("1.4")
+    page.locator("[data-profile-select]").select_option("B")
+    submit("spRename", "C")
+    page.locator("[data-profile-select]").select_option("A")
+    page.locator('[data-profile="spRename"]').click()
+    page.locator("[data-profile-select]").select_option("C")
+    page.locator("[data-profile-name]").fill("D")
+    page.locator("[data-profile-submit]").click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    profiles = transport.config.audio.profiles
+    assert profiles is not None
+    assert profiles["C"].speed == pytest.approx(1.2)
+    assert profiles["D"].speed == pytest.approx(1.4)
+    assert "A" not in profiles
+    assert "B" not in profiles
+
+
+def test_speech_discover_does_not_overwrite_manual_path(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.locator('[data-section="speech"]').click()
+    page.locator("[data-configure]").click()
+    path = page.locator("#engine-path")
+    path.fill("/manual/start.exe")
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.args.operation !== 'discover') return send(request, receive);
+            window.finishDiscover = () => receive({
+                ok: true, value: {details: {executable: '/auto/found.exe'}}
+            });
+        };
+    }""")
+    page.get_by_role("button", name="Найти автоматически").click()
+    page.wait_for_function("() => !!window.finishDiscover")
+    path.fill("/manual/changed.exe")
+    page.evaluate("window.finishDiscover()")
+    find = page.get_by_role("button", name="Найти автоматически")
+    expect(find).to_be_enabled()
+    expect(path).to_have_value("/manual/changed.exe")
+
+
+def test_speech_engine_server_change_reloads_catalog(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-catalog"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="models"]').click()
+    expect(page.locator("[data-model]")).to_have_count(2)
+    page.locator('[data-audio-tab="settings"]').click()
+    page.locator("[data-configure]").click()
+    page.get_by_label("Подключение").select_option("api")
+    page.get_by_label("Адрес сервера").fill("https://voice.example.org")
+    page.locator('[data-audio-tab="cache"]').click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    transport.inputs["scenario"] = "speech-empty"
+    page.locator('[data-audio-tab="models"]').click()
+    expect(page.locator("[data-model]")).to_have_count(0)
+    expect(page.locator(".speech")).to_contain_text("Нет установленных моделей")
+
+
+def test_speech_server_change_closes_stale_confirmation(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-catalog"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="settings"]').click()
+    page.locator("[data-configure]").click()
+    page.get_by_label("Подключение").select_option("api")
+    page.get_by_label("Адрес сервера").fill("https://voice.example.org")
+    page.locator('[data-audio-tab="models"]').click()
+    expect(page.locator("[data-model]")).to_have_count(2)
+    other = page.locator(f'[data-model="{_VOICE_OTHER}"]')
+    other.locator("summary").click()
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.speechDeleted = false;
+        window.releaseSave = null;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'delete')
+                window.speechDeleted = true;
+            if (request.action !== 'saveConfig') return send(request, receive);
+            window.releaseSave = () => send(request, receive);
+        };
+    }""")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    page.wait_for_function("() => !!window.releaseSave")
+    other.locator("[data-delete]").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_be_visible()
+    page.evaluate("window.releaseSave()")
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    expect(dialog).to_have_count(0)
+    assert not page.evaluate("window.speechDeleted")
+
+
+def test_speech_add_failure_allows_rechecking_metadata(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-rejected"
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="models"]').click()
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    form.locator("input").fill("voice")
+    form.get_by_role("button", name="Проверить").click()
+    expect(form).to_contain_text("テスト音声")
+    form.get_by_role("button", name="Установить").click()
+    dialog = page.get_by_role("alertdialog")
+    dialog.get_by_role("button", name="Установить").click()
+    expect(page.get_by_role("alert")).to_contain_text("Не удалось установить голосовую модель")
+    expect(page.get_by_role("alert")).to_contain_text("SHA-256")
+    expect(dialog).to_have_count(0)
+    expect(form.get_by_role("button", name="Проверить")).to_be_visible()
+    expect(form.locator("input")).to_have_value("voice")
+
+
+def test_speech_unresponsive_engine_can_be_stopped(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-unresponsive"
+    page.locator('[data-section="speech"]').click()
+    expect(page.get_by_role("button", name="Остановить")).to_be_visible()
+    expect(page.get_by_role("button", name="Перезапустить")).to_be_visible()
+    expect(page.get_by_role("button", name="Запустить", exact=True)).to_have_count(0)
+
+
+def test_speech_self_contained_error_does_not_repeat_operation_context(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-stopped"
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    detail = "Не удалось запустить движок на GPU. Выберите CPU или проверьте драйверы."
+    page.evaluate(
+        """(detail) => {
+        const send = window.ankiToolkitTransport;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'start') {
+                receive({ok: false, error: {kind: 'audio.gpu_unavailable', message: detail}});
+                return;
+            }
+            return send(request, receive);
+        };
+    }""",
+        detail,
+    )
+    page.locator('[data-section="speech"]').click()
+    page.get_by_role("button", name="Запустить", exact=True).click()
+    expect(page.get_by_role("alert")).to_have_text(detail)
+
+
+def test_speech_selection_and_response(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    tabs = page.locator("[data-audio-tab]")
+    expect(tabs).to_have_count(4)
+    for tab in tabs.all():
+        tab.focus()
+        tab.press("Enter")
+        expect(tab).to_be_focused()
+        expect(tab).to_have_attribute("aria-pressed", "true")
+        tab.hover()
+        expect(tab).to_have_css("box-shadow", re.compile("inset"))
+        expect(tab).to_have_css("outline-style", "solid")
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator('[data-profile="spNew"]').click()
+    page.locator("[data-profile-name]").fill("音声")
+    page.locator("[data-profile-submit]").click()
+    page.locator('[data-effects="synth"] details summary').click()
+    source_rate = page.locator('[data-effects="synth"] [data-field="source_rate"]')
+    rate = page.locator('[data-effects="output"] [data-field="rate"]')
+    source_rate.select_option("44100")
+    rate.select_option("44100")
+    expect(source_rate).to_have_value("44100")
+    expect(rate).to_have_value("44100")
+    bands = page.locator("[data-band-row]")
+    if bands.count() == 0:
+        page.get_by_role("switch", name="Эквалайзер").click()
+        if bands.count() == 0:
+            page.get_by_role("button", name="Добавить полосу").click()
+    while bands.count() > 1:
+        page.locator(f'[data-band-row="{bands.count()}"]').get_by_role("button").click()
+    expect(bands).to_have_count(1)
+    band = page.locator('[data-band-row="1"]')
+    band.locator('[data-band="hz"]').fill("650")
+    band.locator('[data-band="db"]').fill("12")
+    band.locator('[data-band="q"]').fill("0.9")
+    curve = page.locator("[data-eq-curve]")
+    points = curve.evaluate("p => Array.from(p.points, v => [v.x,v.y])")
+    # В центре одиночного фильтра усиление равно заданному, независимо от Q.
+    x, y = min(points, key=lambda pair: pair[1])
+    assert x == pytest.approx(100 * math.log(650 / 20, 1000))
+    assert y == pytest.approx(0, abs=1e-5)
+    band.locator('[data-band="hz"]').fill("1000")
+    expect(curve).not_to_have_attribute("points", "")
+    peak = curve.evaluate("p => Array.from(p.points).reduce((a,b) => a.y < b.y ? a : b).x")
+    assert peak == pytest.approx(100 * math.log(1000 / 20, 1000))
+    band.locator('[data-band="hz"]').fill("650")
+    assert graph_db(curve, 400) == pytest.approx(eq_gain_db([(650, 12, 0.9)], 44100, 400), abs=0.05)
+    band.locator('[data-band="q"]').fill("30")
+    assert graph_db(curve, 400) == pytest.approx(eq_gain_db([(650, 12, 30)], 44100, 400), abs=0.05)
+    assert graph_db(curve, 650) == pytest.approx(12, abs=0.05)
+    page.get_by_role("button", name="Добавить полосу").click()
+    expect(page.locator("[data-band-row]")).to_have_count(2)
+    page.get_by_role("switch", name="Эквалайзер").click()
+    expect(curve).to_have_count(0)
+
+
+def test_speech_model_and_cache_actions(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-catalog"
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="models"]').click()
+    expect(page.locator("[data-model]")).to_have_count(2)
+    other = page.locator(f'[data-model="{_VOICE_OTHER}"]')
+    expect(other).to_contain_text("Не загружена в память")
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    form.locator("select").select_option("https")
+    form.locator("input").fill("https://example.org/voice.aivmx")
+    form.get_by_role("button", name="Установить").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("UUID")
+    dialog.get_by_role("button", name="Отмена").click()
+    form.get_by_role("button", name="Отмена").click()
+    expect(form).to_have_count(0)
+    other.locator("summary").click()
+    other.locator("[data-delete]").click()
+    expect(dialog).to_contain_text("Удалить голосовую модель?")
+    expect(dialog).not_to_contain_text("В профилях")
+    dialog.get_by_role("button", name="Отмена").click()
+    page.locator('[data-audio-tab="cache"]').click()
+    expect(page.locator(".speech")).to_contain_text("72 записи")
+    cache_limit = page.locator('[data-field="cache_mib"]')
+    cache_limit.fill("64")
+    expect(page.locator("[data-prune]")).to_be_disabled()
+    page.locator("[data-clear]").click()
+    expect(dialog).to_contain_text("Используемые файлы сохранятся")
+    dialog.get_by_role("button", name="Очистить").click()
+    expect(page.locator(".speech")).to_contain_text("Использовано 0 МиБ из 512 МиБ")
+    expect(cache_limit).to_have_value("64")
+
+
+def test_speech_preview_volume(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator('[data-profile="spNew"]').click()
+    page.locator("[data-profile-name]").fill("A")
+    page.locator("[data-profile-submit]").click()
+    page.locator('[data-field="voice"]').select_option(index=1)
+    volume = page.get_by_role("spinbutton", name="Громкость предпрослушивания, точное значение")
+    expect(volume).to_have_value("50")
+    slider = page.get_by_role("slider", name="Громкость предпрослушивания")
+    slider.focus()
+    slider.press("ArrowRight")
+    expect(volume).to_have_value("51")
+    volume.fill("50")
+    page.evaluate("""() => {
+        const original = AudioContext.prototype.createGain;
+        AudioContext.prototype.createGain = function() {
+            const node = original.call(this);
+            (window.gains ??= []).push(node);
+            return node;
+        };
+    }""")
+    volume.fill("25")
+    page.locator("[data-listen]").click()
+    page.wait_for_function(
+        "() => window.gains?.length && Math.abs(window.gains[0].gain.value - 0.25) < 1e-6"
+    )
+    volume.fill("80")
+    page.wait_for_function("() => Math.abs(window.gains[0].gain.value - 0.8) < 1e-6")
+    assert page.evaluate("localStorage.getItem('anki-toolkit:preview-volume')") == "0.8"
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    expect(volume).to_have_value("80")
+    page.evaluate("localStorage.setItem('anki-toolkit:preview-volume', '2')")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    expect(volume).to_have_value("100")
+
+
+def test_speech_preview_stale_warning_and_first_screen_metrics(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    page.set_viewport_size({"width": 1100, "height": 760})
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator('[data-profile="spNew"]').click()
+    page.locator("[data-profile-name]").fill("例")
+    page.locator("[data-profile-submit]").click()
+    page.locator('[data-field="voice"]').select_option(index=1)
+    listen = page.locator("[data-listen]")
+    listen.click()
+    status = page.locator(".speech [role=status]")
+    expect(status).to_have_text("Запись актуальна")
+    metrics = page.locator("[data-metrics]")
+    expect(metrics).to_be_in_viewport(ratio=1)
+    assert page.locator("main").evaluate("main => main.scrollTop") == 0
+    text = page.get_by_label("Текст для проверки")
+    text.fill("おはよう")
+    expect(status).to_contain_text("Нужен новый синтез")
+    expect(listen).to_be_enabled()
+    page.locator('[data-track="source"]').click()
+    expect(status).to_contain_text("Запись устарела")
+    page.get_by_role("button", name="Создать заново").click()
+    expect(status).to_have_text("Запись актуальна")
+    page.locator('[data-band="db"]').first.fill("3")
+    expect(status).to_contain_text("Нужна повторная обработка")
+    page.set_viewport_size({"width": 430, "height": 390})
+    status.scroll_into_view_if_needed()
+    expect(status).to_be_in_viewport(ratio=1)
+    assert_window_width(ChromiumSurface(page))
+
+
+def open_speech_config(
+    page: Page,
+    transport: Transport,
+    audio: dict,
+    scenario: str = "speech-ready",
+) -> None:
+    transport.inputs["scenario"] = scenario
+    transport.config = Config.from_mapping({"audio": audio})
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    page.locator('[data-section="speech"]').click()
+
+
+def test_new_profile_is_independent_until_confirmed(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    page.set_viewport_size({"width": 1100, "height": 760})
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"А": {"style_id": 7, "speed": 1.4}}, "word_profile": "А"},
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    new = page.locator('[data-profile="spNew"]')
+    name = page.locator("[data-profile-name]")
+    submit = page.locator("[data-profile-submit]")
+    speed = page.get_by_role("spinbutton", name="Скорость речи, точное значение")
+    voice = page.locator('[data-field="voice"]')
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    new.click()
+    expect(page.locator("[data-profile-select]")).to_have_count(0)
+    expect(new).to_have_count(0)
+    page.set_viewport_size({"width": 430, "height": 390})
+    assert submit.evaluate(
+        "b => b.offsetTop === b.form.querySelector('button[type=button]').offsetTop"
+    )
+    page.set_viewport_size({"width": 1100, "height": 760})
+    expect(speed).to_have_value("1")
+    expect(voice).to_have_value("")
+    expect(submit).to_be_disabled()
+    name.fill(" А ")
+    expect(submit).to_be_disabled()
+    speed.fill("1.2")
+    voice.select_option(_VOICE)
+    expect(save).to_have_count(0)
+    page.locator('[data-section="appearance"]').click()
+    page.locator("[data-confirm-cancel]").click()
+    expect(speed).to_have_value("1.2")
+    page.evaluate("window.dispatchEvent(new Event('anki-toolkit:closeRequested'))")
+    page.locator("[data-confirm-cancel]").click()
+    expect(speed).to_have_value("1.2")
+    page.locator(".speech form button[type=button]").click()
+    expect(speed).to_have_value("1.4")
+    speed.fill("1.3")
+    new.click()
+    expect(save).to_be_disabled()
+    expect(speed).to_have_value("1")
+    expect(voice).to_have_value("")
+    name.fill(" Б ")
+    voice.select_option(_VOICE)
+    speed.fill("0.8")
+    page.get_by_role("spinbutton", name="Порог, точное значение").fill("-19")
+    page.locator('[data-field="format"]').select_option("wav")
+    page.locator("[data-listen]").click()
+    expect(page.locator("[data-wave] svg")).to_be_visible()
+    submit.click()
+    expect(page.locator("[data-profile-select]")).to_have_value("Б")
+    expect(page.locator("[data-listen]")).to_be_enabled()
+    page.locator('[data-audio-tab="settings"]').click()
+    page.locator('[data-field="sentence_profile"]').select_option("Б")
+    save.click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    audio = transport.config.audio
+    first, second = audio.profile("word"), audio.profile("sentence")
+    assert first.speed == 1.3
+    assert first.model is None
+    assert second.speed == 0.8
+    assert second.model == _VOICE
+    assert second.style_id == 7
+    assert second.format == "wav"
+    assert first.compressor is not None
+    assert second.compressor is not None
+    assert first.compressor.threshold != second.compressor.threshold
+    page.reload()
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator("[data-profile-select]").select_option("Б")
+    expect(speed).to_have_value("0.8")
+    expect(voice).to_have_value(_VOICE)
+    new.click()
+    name.fill("В")
+    page.locator('[data-audio-tab="settings"]').click()
+    page.locator("[data-confirm-confirm]").click()
+    expect(page.locator('[data-field="sentence_profile"]')).to_have_value("Б")
+    page.locator('[data-audio-tab="profiles"]').click()
+    expect(name).to_have_count(0)
+    expect(save).to_have_count(0)
+
+
+def test_speech_style_only_profile_resolves_voice(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"old": {"style_id": 7}}, "word_profile": "old"},
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    expect(page.locator('[data-field="voice"]')).to_have_value(_VOICE)
+    expect(page.locator('[data-field="style"]')).to_have_value("7")
+    expect(page.locator("[data-listen]")).to_be_enabled()
+    expect(page.locator(".speech")).not_to_contain_text("Недоступно")
+    page.locator('[data-audio-tab="settings"]').click()
+    page.get_by_role("switch", name="Динамическая озвучка").click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    assert transport.config.audio.profile("word").model is None
+    assert transport.config.audio.profile("word").style_id == 7
+
+
+def test_speech_style_only_profile_is_listed_in_delete_warning(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"old": {"style_id": 7}}, "word_profile": "old"},
+    )
+    page.locator('[data-audio-tab="models"]').click()
+    model = page.locator(f'[data-model="{_VOICE}"]')
+    expect(model).to_contain_text("В профилях")
+    expect(model).to_contain_text("old")
+    model.locator("summary").click()
+    model.locator("[data-delete]").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("old")
+    expect(dialog).to_contain_text("Слова и словосочетания")
+
+
+def test_speech_catalog_preview_uses_first_unambiguous_style(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {}, scenario="speech-mixed")
+    page.locator('[data-audio-tab="models"]').click()
+    model = page.locator(f'[data-model="{_VOICE}"]')
+    model.get_by_role("button", name="Прослушать").click()
+    expect(model.locator("[data-listen]")).to_be_enabled()
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.previewProfiles = [];
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'preview')
+                window.previewProfiles.push(request.args.profile);
+            return send(request, receive);
+        };
+    }""")
+    model.locator("[data-listen]").click()
+    expect(page.locator("[data-wave] svg")).to_be_visible()
+    assert page.evaluate("window.previewProfiles[0]?.style_id") == 8
+
+
+def test_speech_ambiguous_style_disables_preview_but_keeps_dependency(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {
+            "profiles": {"old": {"style_id": 7, "model": _VOICE}},
+            "word_profile": "old",
+        },
+        scenario="speech-ambiguous",
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    expect(page.locator("[data-voice-warning]")).to_contain_text("неоднозначен")
+    expect(page.locator("[data-listen]")).to_be_disabled()
+    page.locator('[data-audio-tab="models"]').click()
+    model = page.locator(f'[data-model="{_VOICE}"]')
+    expect(model).to_contain_text("В профилях")
+    expect(model).to_contain_text("old")
+    model.get_by_role("button", name="Прослушать").click()
+    expect(model.locator("[data-voice-warning]")).to_contain_text("неоднозначен")
+    expect(model.locator("[data-listen]")).to_have_count(0)
+
+
+def test_speech_profile_restore_keeps_selected_voice(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {
+            "profiles": {"old": {"style_id": 7, "model": _VOICE, "speed": 1.5}},
+            "word_profile": "old",
+        },
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    speed = page.get_by_role("spinbutton", name="Скорость речи, точное значение")
+    expect(speed).to_have_value("1.5")
+    page.locator('[data-profile="spRestore"]').click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("Голос сохранится")
+    dialog.get_by_role("button", name="Восстановить параметры").click()
+    expect(speed).to_have_value("1")
+    expect(page.locator('[data-field="voice"]')).to_have_value(_VOICE)
+    expect(page.locator('[data-field="style"]')).to_have_value("7")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    restored = transport.config.audio.profile("word")
+    assert restored.speed == 1
+    assert restored.model == _VOICE
+    assert restored.style_id == 7
+
+
+def test_speech_required_numeric_fields_block_save(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator("[data-configure]").click()
+    port = page.locator('[data-field="port"]')
+    port.fill("10102")
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    expect(save).to_be_enabled()
+    port.fill("")
+    expect(save).to_be_disabled()
+    expect(port).to_have_attribute("aria-invalid", "true")
+    expect(port).to_have_css("height", "35px")
+    expect(port).not_to_have_css("border-top-color", "rgba(0, 0, 0, 0)")
+    expect(page.locator("footer [role=alert]")).to_have_text("Проверьте настройки озвучки")
+    port.fill("10102.5")
+    expect(save).to_be_disabled()
+    port.fill("10102")
+    expect(save).to_be_enabled()
+    expect(port).to_have_attribute("aria-invalid", "false")
+    expect(page.locator("footer [role=alert]")).to_have_count(0)
+    page.locator('[data-audio-tab="cache"]').click()
+    limit = page.locator('[data-field="cache_mib"]')
+    limit.fill("")
+    expect(save).to_be_disabled()
+    limit.fill("64.5")
+    expect(save).to_be_disabled()
+    limit.fill("64")
+    expect(save).to_be_enabled()
+
+
+def test_display_validation_has_its_own_footer_reason(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator("[data-configure]").click()
+    port = page.locator('[data-field="port"]')
+    port.fill("")
+    expect(page.locator("footer [role=alert]")).to_have_text("Проверьте настройки озвучки")
+    port.fill("10101")
+    page.locator('[data-section="appearance"]').click()
+    color = page.get_by_label("HEX: Высокий тон", exact=True)
+    color.fill("#12")
+    expect(page.get_by_role("button", name="Сохранить", exact=True)).to_be_disabled()
+    expect(page.locator("footer [role=alert]")).to_have_text("Проверьте настройки оформления")
+
+
+def test_speech_empty_profile_field_blocks_save(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"old": {"style_id": 7, "model": _VOICE}}},
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator('[data-band="db"]').first.fill("")
+    expect(page.get_by_role("button", name="Сохранить", exact=True)).to_be_disabled()
+
+
+def test_speech_refresh_forces_new_preview(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"old": {"style_id": 7, "model": _VOICE}}},
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    text = page.locator("[data-sample-text]")
+    expect(text).to_have_value("さくら{桜}")
+    page.locator("[data-sample-mode]").select_option("sentence")
+    expect(text).to_have_value("桜が咲きました。")
+    page.locator("[data-sample-mode]").select_option("word")
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.previewForces = [];
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'preview')
+                window.previewForces.push(request.args.force);
+            return send(request, receive);
+        };
+    }""")
+    listen = page.locator("[data-listen]")
+    listen.click()
+    page.wait_for_function("() => window.previewForces?.length === 1")
+    expect(listen).to_have_attribute("data-state", "idle")
+    page.get_by_role("button", name="Создать заново").click()
+    page.wait_for_function("() => window.previewForces?.length === 2")
+    expect(listen).to_have_attribute("data-state", "idle")
+    assert page.evaluate("window.previewForces") == [False, True]
+
+
+def test_speech_preview_error_keeps_problem_text(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"old": {"style_id": 7, "model": _VOICE}}},
+        scenario="speech-failed",
+    )
+    page.locator('[data-audio-tab="profiles"]').click()
+    text = page.locator("[data-sample-text]")
+    text.fill("もうすこし{もう少し}")
+    page.locator("[data-listen]").click()
+    expect(page.locator("[data-notice][role=alert]")).to_contain_text(
+        "Не удалось подготовить запись"
+    )
+    expect(text).to_have_value("もうすこし{もう少し}")
+
+
+def test_speech_number_controls_have_single_frame_and_show_error(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {"profiles": {"old": {"style_id": 7, "model": _VOICE}}})
+    page.locator('[data-audio-tab="profiles"]').click()
+    speed = page.get_by_role("spinbutton", name="Скорость речи, точное значение")
+    label = speed.locator("xpath=ancestor::label[contains(@class,'number-control')]")
+    expect(label).to_have_count(1)
+    assert label.evaluate("e => getComputedStyle(e).borderTopWidth") == "1px"
+    assert speed.evaluate("e => getComputedStyle(e).borderTopWidth") == "0px"
+    before = label.evaluate("e => getComputedStyle(e).borderTopColor")
+    speed.fill("999")
+    expect(speed).to_have_attribute("aria-invalid", "true")
+    expect(label).not_to_have_css("border-top-color", before)
+    expect(page.locator("#audio-speed-input-error")).to_be_visible()
+
+
+def test_saved_notice_is_fixed_auto_hides_and_ignores_stale_timer(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator(".speech .notice.toast").wait_for(state="hidden")
+    page.clock.install()
+    page.locator("[data-configure]").click()
+    heading = page.locator(".content h1").first
+    box = heading.bounding_box()
+    assert box is not None
+    top = box["y"]
+    page.locator('[data-field="port"]').fill("10102")
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    save.click()
+    toast = page.locator("main .content > .notice.toast[role=status]")
+    expect(toast).to_have_text("Настройки сохранены.")
+    expect(toast).to_have_css("position", "fixed")
+    page.evaluate("document.querySelector('main').scrollTop = 0")
+    moved = heading.bounding_box()
+    assert moved is not None
+    assert abs(moved["y"] - top) <= 1
+    page.clock.fast_forward(2500)
+    expect(toast).to_have_count(1)
+    page.locator('[data-field="port"]').fill("10103")
+    save.click()
+    expect(toast).to_have_text("Настройки сохранены.")
+    page.clock.fast_forward(1000)
+    expect(toast).to_have_count(1)
+    page.clock.fast_forward(2100)
+    expect(toast).to_have_count(0)
+
+
+def test_speech_hub_license_modal_actions(visual_page: tuple[Page, Transport]) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator('[data-audio-tab="models"]').click()
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    form.locator("input").fill(_VOICE)
+    form.locator("[data-install-check]").click()
+    panel = form.locator("[data-license]")
+    expect(panel).to_contain_text("Лицензия · CC0")
+    expect(panel).not_to_contain_text("No Copyright")
+    panel.locator("[data-license-terms]").click()
+    dialog = page.get_by_role("alertdialog")
+    text = dialog.locator("[data-license-text]")
+    expect(text).to_contain_text("No Copyright")
+    dialog.locator("[data-license-copy]").click()
+    expect(dialog.locator("[data-license-note]")).to_have_text("Текст лицензии скопирован.")
+    copied = transport.inputs["copiedText"]
+    assert copied.startswith("CC0 1.0 Universal")
+    dialog.locator("[data-license-save]").click()
+    expect(dialog.locator("[data-license-note]")).to_have_text("Лицензия сохранена.")
+    assert transport.inputs["savedText"] == ["テスト音声.txt", copied]
+    dialog.locator("[data-license-source]").click()
+    assert transport.inputs["openedUrl"] == f"https://hub.aivis-project.com/aivm-models/{_VOICE}"
+    dialog.get_by_role("button", name="Закрыть", exact=True).click()
+    expect(dialog).to_have_count(0)
+    transport.inputs["scenario"] = "speech-license-url"
+    form.locator("input").fill("voice-2")
+    form.locator("[data-install-check]").click()
+    expect(form.locator("[data-license-url]")).to_be_visible()
+    form.locator("[data-license-url]").click()
+    assert transport.inputs["openedUrl"] == "https://example.org/license"
+
+
+def test_speech_model_license_summary_and_modal(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {"profiles": {"old": {"style_id": 7, "model": _VOICE}}})
+    page.locator('[data-audio-tab="models"]').click()
+    card = page.locator(f'[data-model="{_VOICE}"]')
+    card.locator("summary").click()
+    expect(card).to_contain_text("CC-BY-4.0")
+    expect(card.locator("[data-model-license]")).to_have_count(0)
+    card.locator("[data-model-source]").click()
+    assert transport.inputs["openedUrl"] == f"https://hub.aivis-project.com/aivm-models/{_VOICE}"
+    open_speech_config(
+        page,
+        transport,
+        {"profiles": {"old": {"style_id": 7, "model": _VOICE}}},
+        scenario="speech-long-license",
+    )
+    page.locator('[data-audio-tab="models"]').click()
+    card.locator("summary").click()
+    expect(card).to_contain_text("Пользовательская лицензия")
+    expect(card).not_to_contain_text("Attribution is required")
+    card.locator("[data-model-license]").click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog.locator("[data-license-text]")).to_contain_text("Attribution is required")
+    dialog.get_by_role("button", name="Закрыть", exact=True).click()
+    expect(dialog).to_have_count(0)
+
+
+def test_speech_late_hub_result_is_ignored_after_connection_change(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(page, transport, {})
+    page.locator('[data-audio-tab="models"]').click()
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    form.locator("input").fill("voice")
+    page.evaluate("""() => {
+        const send = window.ankiToolkitTransport;
+        window.finishHub = null;
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio' && request.args.operation === 'hub') {
+                send(request, reply => { window.finishHub = () => receive(reply); });
+                return;
+            }
+            return send(request, receive);
+        };
+    }""")
+    form.get_by_role("button", name="Проверить").click()
+    page.wait_for_function("() => !!window.finishHub")
+    page.locator('[data-audio-tab="settings"]').click()
+    page.locator("[data-configure]").click()
+    page.locator('[data-field="port"]').fill("10102")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    assert transport.config.audio.port == 10102
+    page.evaluate("window.finishHub()")
+    page.locator(".speech [role=status]").wait_for(state="hidden")
+    page.locator('[data-audio-tab="models"]').click()
+    expect(page.locator("[data-license]")).to_have_count(0)
+    expect(form.get_by_role("button", name="Проверить")).to_be_visible()
+    expect(form.get_by_role("button", name="Установить")).to_have_count(0)
+
+
+@pytest.mark.parametrize("state", ["ready", "stopped", "missing"])
+def test_speech_support_clears_missing_flag(
+    visual_page: tuple[Page, Transport],
+    state: str,
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-ready"
+    engines = {
+        "ready": _status_value(
+            {
+                "state": "ready",
+                "restart_required": False,
+                "devices": {"cpu": True, "cuda": False},
+                "version": "1.0.0",
+                "device": "cpu",
+                "endpoint": "http://127.0.0.1:10101",
+                "pid": 4242,
+                "executable": "C:/Program Files/AivisSpeech/run.exe",
+                "port": 10101,
+                "threads": 4,
+            }
+        ),
+        "stopped": _status_value(
+            {
+                "state": "stopped",
+                "version": "1.0.0",
+                "executable": "C:/Program Files/AivisSpeech/run.exe",
+                "installation": "managed",
+            }
+        ),
+        "missing": _status_value({"state": "missing"}),
+    }
+    page.evaluate(
+        """({state, engines}) => {
+        const send = window.ankiToolkitTransport;
+        window.audioCalls = [];
+        window.ankiToolkitTransport = (request, receive) => {
+            if (request.action === 'audio') {
+                window.audioCalls.push(request.args.operation);
+                if (request.args.operation === 'status' && !window.psutilReady) {
+                    receive({ok: false, error: {
+                        kind: 'audio.psutil', message: 'Требуется psutil'
+                    }});
+                    return;
+                }
+                if (request.args.operation === 'support') {
+                    window.psutilReady = true;
+                    receive({ok: true, value: {
+                        engine: engines[state],
+                        missing: [],
+                    }});
+                    return;
+                }
+            }
+            return send(request, receive);
+        };
+    }""",
+        {"state": state, "engines": engines},
+    )
+    page.locator('[data-section="speech"]').click()
+    install = page.get_by_role("button", name="Установить psutil")
+    expect(install).to_be_visible()
+    install.click()
+    expect(page.get_by_role("button", name="Установить psutil")).to_have_count(0)
+    if state == "ready":
+        expect(page.locator("[data-engine]")).to_contain_text("Готов")
+    elif state == "stopped":
+        expect(page.get_by_role("button", name="Запустить", exact=True)).to_be_enabled()
+    else:
+        expect(page.get_by_role("button", name="Установить", exact=True)).to_be_enabled()
+    calls = page.evaluate("window.audioCalls")
+    assert calls.count("status") == 1
+    assert calls.count("support") == 1
+
+
+def test_speech_long_valid_endpoint_saves_and_invalid_is_rejected(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    open_speech_config(
+        page,
+        transport,
+        {"endpoint": "https://voice.example.org"},
+        scenario="speech-external-long",
+    )
+    page.locator("[data-configure]").click()
+    endpoint = page.locator('[data-field="endpoint"]')
+    endpoint.fill(_VOICE_ENDPOINT_LONG)
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.locator("main")).to_contain_text("Настройки сохранены")
+    assert transport.config.audio.endpoint == _VOICE_ENDPOINT_LONG
+    endpoint.fill(_VOICE_ENDPOINT_INVALID)
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    expect(save).to_be_disabled()
+    expect(endpoint).to_have_attribute("aria-invalid", "true")
+    assert transport.config.audio.endpoint == _VOICE_ENDPOINT_LONG
+    for address in (
+        "http://[::ffff:127.0.0.1]:10101",
+        "http://[0:0:0:0:0:0:0:1]:10101",
+    ):
+        endpoint.fill(address)
+        expect(save).to_be_enabled()
+    endpoint.fill("http://127.evil.example")
+    expect(save).to_be_disabled()
+    endpoint.fill("https://127.evil.example")
+    expect(save).to_be_enabled()
+
+
+def test_profile_delete_confirmation_keeps_description_visible_for_long_name(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    name = "Очень длинное имя профиля " * 12
+    transport.inputs["scenario"] = "speech-ready"
+    transport.config = Config.from_mapping(
+        {"audio": {"profiles": {name: {"style_id": 7, "model": _VOICE}}}}
+    )
+    page.set_viewport_size({"width": 430, "height": 390})
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-ready]")
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="profiles"]').click()
+    page.locator('[data-profile="delete"]').click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_be_visible()
+    title = dialog.locator("[data-confirm-title]")
+    body = dialog.locator("[data-confirm-body]")
+    title_box = title.bounding_box()
+    body_box = body.bounding_box()
+    assert title_box is not None
+    assert body_box is not None
+    assert title_box["height"] <= 390 * 0.3 + 1
+    assert body_box["height"] > 20
+    expect(dialog).to_contain_text("Назначения этого профиля будут сняты")
+    assert dialog.get_by_role("button", name="Удалить").is_visible()
 
 
 def test_configuration_crud_and_appearance(visual_page: tuple[Page, Transport]) -> None:
@@ -1107,14 +2343,23 @@ def test_long_stored_entry_can_be_edited_and_removed_in_a_compact_window(
     page.locator('button[aria-label^="Действия: 来客"]').click()
     page.get_by_role("menuitem", name="Удалить запись…").click()
     dialog = page.get_by_role("alertdialog")
-    text = dialog.locator('[data-slot="alert-dialog-header"]')
+    text = dialog.locator("[data-confirm-body]")
     page.wait_for_function(
         """() => {
-            const el = document.querySelector('[data-slot=alert-dialog-header]');
+            const el = document.querySelector('[data-confirm-body]');
             return el && el.scrollHeight > el.clientHeight;
         }"""
     )
     expect(text).to_contain_text(entry.reading)
+    expect(dialog.get_by_text("Прокрутите текст, чтобы прочитать его целиком.")).to_be_visible()
+    text.focus()
+    expect(text).to_be_focused()
+    text.press("End")
+    page.wait_for_function("""() => {
+        const el = document.querySelector('[data-confirm-body]');
+        return el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+    }""")
+    expect(dialog.get_by_role("heading")).to_be_in_viewport(ratio=1)
     for label in ("Отмена", "Удалить"):
         expect(dialog.get_by_role("button", name=label, exact=True)).to_be_in_viewport()
     assert_window_width(ChromiumSurface(page))

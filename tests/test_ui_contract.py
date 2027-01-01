@@ -8,7 +8,18 @@ import subprocess
 from pathlib import Path
 from typing import get_args, get_type_hints
 
-from anki_toolkit.core.config import DISPLAY_RANGES
+import pytest
+
+from anki_toolkit.core.config import AUDIO_RANGES, DISPLAY_RANGES
+from anki_toolkit.core.speech import (
+    BAND_RANGES,
+    BITRATES,
+    COMPRESSOR_RANGES,
+    FORMATS,
+    PROFILE_RANGES,
+    SAMPLE_CHANNELS,
+    SAMPLE_RATES,
+)
 from anki_toolkit.dictionaries.model import Progress
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +66,7 @@ def test_bridge_actions_have_one_dispatch_path() -> None:
     assert not local & background.keys()
     assert batch == {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
     assert not batch & (local | background.keys())
-    assert actions == local | background.keys() | batch | {"import"}
+    assert actions == local | background.keys() | batch | {"import", "audio"}
     assert {action for action, group in background.items() if group == "mutation"} == {
         "priority",
         "saveEntry",
@@ -117,3 +128,39 @@ def test_frontend_display_ranges_match_config_validation() -> None:
         key: (float(low), float(high))
         for key, low, high in re.findall(r"(\w+): \[([\d.]+), ([\d.]+)\]", table)
     } == DISPLAY_RANGES
+
+
+def test_frontend_audio_limits_match_profile_validation() -> None:
+    node = shutil.which("node")
+    assert node, "Для проверки контракта нужен Node.js."
+    completed = subprocess.run(
+        [node, str(Path(__file__).with_name("audio_contract.mjs"))],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    contract = json.loads(completed.stdout)
+    assert {key: tuple(value) for key, value in contract["profile"].items()} == {
+        key: (float(low), float(high)) for key, (low, high) in PROFILE_RANGES.items()
+    }
+    for key, (low, high) in COMPRESSOR_RANGES.items():
+        assert tuple(contract["compressor"][key]) == pytest.approx((low, high), rel=0, abs=1e-6)
+    assert {key: tuple(value) for key, value in contract["band"].items()} == {
+        key: (float(low), float(high)) for key, (low, high) in BAND_RANGES.items()
+    }
+    assert {key: tuple(value) for key, value in contract["audio"].items()} == {
+        key: (float(low), float(high)) for key, (low, high) in AUDIO_RANGES.items()
+    }
+    assert tuple(contract["sample_rates"]) == SAMPLE_RATES
+    assert tuple(contract["sample_channels"]) == SAMPLE_CHANNELS
+    assert tuple(contract["bitrates"]) == BITRATES
+    assert tuple(contract["formats"]) == FORMATS
+
+
+def test_frontend_audio_validation_contract() -> None:
+    node = shutil.which("node")
+    assert node, "Для проверки валидации нужен Node.js."
+    subprocess.run(
+        [node, str(Path(__file__).with_name("audio_validation.mjs"))],
+        check=True,
+    )

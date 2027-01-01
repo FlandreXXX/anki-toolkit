@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 import psutil
 import pytest
 
-from anki_toolkit.anki import card_audio
+from anki_toolkit.anki import audio_ui, card_audio
 from anki_toolkit.audio import cache, dsp, runtime, service, speech, transport
 from anki_toolkit.audio import generation as generation_module
 from anki_toolkit.audio.dsp import Processing, Processor, Track, pcm
@@ -241,6 +241,17 @@ def test_profiles(tmp_path, capsys):
         config.audio.profile("word", "другой")
     with pytest.raises(ConfigError):
         Config.from_mapping({"audio": {"profiles": []}})
+
+
+def test_voice_errors_keep_concrete_reasons(monkeypatch):
+    endpoint = "http://127.0.0.1:10101"
+    with pytest.raises(AudioError) as error:
+        speech._voice(endpoint, Profile(style_id=None))
+    assert error.value.reason == "audioStyleMissing"
+    monkeypatch.setattr(speech.models, "installed", lambda endpoint, cancel=None: {})
+    with pytest.raises(AudioError) as error:
+        speech._voice(endpoint, Profile(style_id=7))
+    assert error.value.reason == "audioVoiceUnavailable"
 
 
 def test_dictionary_choices(tmp_path, capsys):
@@ -917,6 +928,346 @@ def generation(engine, tmp_path):
     return config, requests, CountingProcessor()
 
 
+def test_audio_support(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    stream = io.BytesIO()
+    with ZipFile(stream, "w") as archive_file:
+        archive_file.writestr("psutil/__init__.py", "")
+    payload = stream.getvalue()
+    monkeypatch.setattr(audio_ui.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(audio_ui.sys, "platform", "win32")
+    monkeypatch.setattr(audio_ui.sysconfig, "get_config_var", lambda _: 0)
+    monkeypatch.setattr(
+        audio_ui.PublicTransport, "fetch", lambda self, url, out, size, op: out.write(payload)
+    )
+    with pytest.raises(AudioError, match="сумма"):
+        audio_ui._install_support(tmp_path, Event())
+    assert not (tmp_path / "psutil").exists()
+    monkeypatch.setitem(
+        audio_ui._WHEELS,
+        "win32",
+        ("https://example.org", hashlib.sha256(payload).hexdigest(), len(payload)),
+    )
+    audio_ui._install_support(tmp_path, Event())
+    assert (tmp_path / "psutil/__init__.py").is_file()
+    with pytest.raises(AudioError, match="перезапустите"):
+        audio_ui._install_support(tmp_path, Event())
+
+
+def test_load_psutil_invalidates_import_cache(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(card_audio, "invalidate_caches", lambda: calls.append("invalidate"))
+    monkeypatch.setattr(card_audio, "import_module", lambda name: calls.append(name))
+    card_audio.load_psutil(tmp_path)
+    assert calls == ["invalidate", "psutil"]
+
+
+def test_audio_window_operations(generation, tmp_path, monkeypatch):
+    config, _, _ = generation
+    assert config.audio.enabled
+    with pytest.raises(ConfigValueError):
+        Config.from_mapping({"audio": {"enabled": 1}})
+    assert not Config.from_mapping({"audio": {"enabled": False}}).audio.enabled
+
+    def run(action, **args):
+        return audio_ui.run(config, tmp_path, {"operation": action, **args}, Event())
+
+    assert run("status")["engine"]["state"] == "external"
+    assert run("list")["models"][0]["uuid"] == UID
+    source = f"https://hub.aivis-project.com/aivm-models/{UID}"
+    assert run("list")["models"][0]["source_url"] == source
+    assert run("check", value=UID)["model"]["uuid"] == UID
+    assert run("check", value=UID)["model"]["source_url"] == source
+    assert run("stats")["cache"]["limit"] == 512 * 1024**2
+    for invalid in ("recover", "remove", 1):
+        with pytest.raises(ValueError):
+            run(invalid)
+    with pytest.raises(ValueError):
+        run("preview", profile={}, text="", mode="word")
+    with pytest.raises(AudioError, match="Внешним"):
+        run("stop")
+    monkeypatch.setattr(service, "execute", lambda *a, **kw: {"uuid": UID})
+    assert run("hub", value=UID)["hub"]["uuid"] == UID
+    assert run("load", value=UID)["details"]["uuid"] == UID
+
+
+def test_audio_window_add_cancel_interrupts_prepare(generation, tmp_path, monkeypatch):
+    config, _, _ = generation
+    entered, cancel = Event(), Event()
+
+    def slow_prepare(source, notify, *, cancel=None, expected=None):
+        entered.set()
+        assert cancel is not None
+        assert cancel.wait(5)
+        raise AudioError("closed", "Операция отменена")
+
+    monkeypatch.setattr(audio_ui.models, "prepare", slow_prepare)
+    errors = []
+
+    def call():
+        try:
+            audio_ui.run(
+                config,
+                tmp_path,
+                {"operation": "add", "value": audio_ui.models.HUB + UID},
+                cancel,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=call)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        started = time.monotonic()
+        cancel.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert time.monotonic() - started < 2
+    finally:
+        cancel.set()
+        worker.join(2)
+    assert len(errors) == 1
+    assert errors[0].kind == "closed"
+
+
+def test_audio_window_add_passes_expected_catalog(generation, tmp_path, monkeypatch):
+    config, _, _ = generation
+    seen = {}
+
+    def execute(audio, action, value="", *, cancel=None, expected=None):
+        seen.update(action=action, value=value, expected=expected)
+        return {"installed": []}
+
+    monkeypatch.setattr(service, "execute", execute)
+    audio_ui.run(
+        config, tmp_path, {"operation": "add", "value": UID, "expected": "digest"}, Event()
+    )
+    assert seen == {"action": "add", "value": UID, "expected": "digest"}
+    with pytest.raises(ValueError):
+        audio_ui.run(config, tmp_path, {"operation": "add", "value": UID, "expected": ""}, Event())
+
+
+def test_stop_engines_waits_for_synthesis(monkeypatch):
+    stopped = Event()
+    errors = []
+
+    def stop(audio, action, value="", *, engines=None, timeout=None, **kwargs):
+        stopped.set()
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", stop)
+    assert generation_module._try_acquire_synthesis()
+
+    def run():
+        try:
+            generation_module.stop_engines(default_config().audio, {"token"})
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = Thread(target=run)
+    try:
+        worker.start()
+        assert not stopped.wait(0.2)
+    finally:
+        generation_module._release_synthesis()
+    worker.join(2)
+    assert not worker.is_alive()
+    assert not errors
+    assert stopped.is_set()
+
+
+def test_stop_engines_respects_timeout(monkeypatch):
+    stopped = Mock()
+    audio = default_config().audio
+    monkeypatch.setattr(service, "execute", stopped)
+    assert generation_module._try_acquire_synthesis()
+    try:
+        with pytest.raises(AudioError) as error:
+            generation_module.stop_engines(audio, {"token"}, timeout=0.05)
+    finally:
+        generation_module._release_synthesis()
+    stopped.assert_not_called()
+    assert error.value.kind == "busy"
+
+
+def test_stop_engines_cancel_while_synthesis_running(monkeypatch):
+    audio = default_config().audio
+    cancel = Event()
+    results = []
+    calls = []
+    done = Event()
+
+    def execute(
+        audio_arg,
+        action,
+        value="",
+        *,
+        engines: set[str] | None = None,
+        timeout=None,
+        **kwargs,
+    ):
+        calls.append((audio_arg, action, set(engines or ()), timeout))
+        done.set()
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", execute)
+    assert generation_module._try_acquire_synthesis()
+
+    def run():
+        results.append(generation_module.stop_engines(audio, {"token"}, cancel=cancel))
+
+    worker = Thread(target=run)
+    try:
+        worker.start()
+        time.sleep(0.1)
+        cancel.set()
+        worker.join(2)
+        assert not worker.is_alive()
+        assert results == [{"state": "unowned"}]
+        assert not done.is_set()
+    finally:
+        generation_module._release_synthesis()
+        cancel.set()
+        worker.join(2)
+    assert done.wait(2)
+    assert len(calls) == 1
+    assert calls[0][:3] == (audio, "stop", {"token"})
+    assert 0 < calls[0][3] <= 5.0
+    assert generation_module.shutdown_stops(2)
+
+
+def test_deferred_stop_retries_and_logs_failure(monkeypatch, caplog):
+    audio = default_config().audio
+    calls = []
+    done = Event()
+
+    def execute(
+        audio_arg,
+        action,
+        value="",
+        *,
+        engines: set[str] | None = None,
+        timeout=None,
+        **kwargs,
+    ):
+        calls.append((action, set(engines or ())))
+        if len(calls) == 1:
+            raise AudioError("busy", "Занято")
+        done.set()
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", execute)
+    caplog.set_level("ERROR")
+    generation_module._schedule_stop(audio, {"token"})
+    assert done.wait(3)
+    assert calls == [("stop", {"token"}), ("stop", {"token"})]
+    assert "Не удалось остановить движок" in caplog.text
+    assert generation_module.shutdown_stops(2)
+
+
+def test_shutdown_stops_reports_pending(monkeypatch):
+    audio = default_config().audio
+    execute = Mock(return_value={"state": "stopped"})
+    monkeypatch.setattr(service, "execute", execute)
+    assert generation_module._try_acquire_synthesis()
+    cancel = Event()
+    cancel.set()
+    try:
+        assert generation_module.stop_engines(audio, {"token"}, cancel=cancel) == {
+            "state": "unowned"
+        }
+        assert not generation_module.shutdown_stops(0.05)
+    finally:
+        generation_module._release_synthesis()
+    assert generation_module.shutdown_stops(2)
+    execute.assert_called_once()
+    assert execute.call_args.args == (audio, "stop")
+    assert execute.call_args.kwargs["engines"] == {"token"}
+    assert 0 < execute.call_args.kwargs["timeout"] <= 5.0
+
+
+@tools
+def test_audio_window_preview(generation, tmp_path):
+    config, requests, _ = generation
+    args = {
+        "operation": "preview",
+        "text": "雨です。",
+        "mode": "sentence",
+        "profile": {"style_id": 13, "format": "wav"},
+    }
+    original = audio_ui.run(config, tmp_path, args, Event())
+    assert original["source"]["media"] != original["output"]["media"]
+    assert original["output"]["envelope"]
+    requests.clear()
+    args["profile"]["lufs"] = -24
+    changed = audio_ui.run(config, tmp_path, args, Event())
+    assert not requests
+    assert original["source"] == changed["source"]
+    assert original["output"]["media"] != changed["output"]["media"]
+    assert config.audio.profile("sentence").lufs == -19
+    assert cache.maintain(0)["source_bytes"] == len(tone())
+    assert audio_ui.run(config, tmp_path, {"operation": "clear"}, Event())["cache"]["entries"] == 0
+
+
+def test_preview_stops_engine_it_started(tmp_path, monkeypatch):
+    config = Config.from_mapping(
+        {
+            "audio": {
+                "profiles": {"a": {"style_id": 13}},
+                "word_profile": "a",
+            }
+        }
+    )
+    stopped = []
+
+    class FakeQueue:
+        def __init__(self, config, *, engines: set[str] | None = None, cancel=None, **kwargs):
+            assert engines is not None
+            self.engines = engines
+            self.owner = "owner"
+            self.processor = SimpleNamespace(
+                listenable=lambda path, *, cancel=None: (
+                    Track("wav", 16000, 1, 1.0, -20.0, -2.0, []),
+                    b"mp3",
+                )
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def submit(self, request):
+            self.engines.add("token")
+            recording = SimpleNamespace(source="source", path=tmp_path / "output.wav")
+            return SimpleNamespace(result=lambda: recording)
+
+    @contextmanager
+    def transaction(*args, **kwargs):
+        yield None
+
+    monkeypatch.setattr(generation_module, "GenerationQueue", FakeQueue)
+    monkeypatch.setattr(audio_ui.cache, "transaction", transaction)
+    monkeypatch.setattr(audio_ui.cache, "lookup", lambda *args: (tmp_path / "source.wav", {}))
+
+    def execute(audio, action, value="", *, engines=None, **kwargs):
+        stopped.append((action, set(engines) if engines is not None else None))
+        return {"state": "stopped"}
+
+    monkeypatch.setattr(service, "execute", execute)
+    result = audio_ui._preview(
+        config,
+        {"text": "雨", "mode": "word", "profile": {"style_id": 13}},
+        Event(),
+    )
+    assert result["source"]["media"]
+    assert result["output"]["media"]
+    assert stopped == [("stop", {"token"})]
+
+
 def test_cache_effective_inputs(generation, monkeypatch, tmp_path):
     config, requests, processor = generation
     request = Request("あめ{雨}", accent=1)
@@ -1004,6 +1355,181 @@ def test_cache_recovery_and_budget(generation, tmp_path, monkeypatch):
                 operation.result(5)
         assert cache.maintain(0)["entries"] == 0
         assert queue.submit(request).result(5).origin == "generated"
+
+
+def test_cache_maintenance_cancel_interrupts_lock_wait(generation):
+    cache.directory().mkdir(parents=True, exist_ok=True)
+    lock = sqlite3.connect(cache.directory() / "index.sqlite")
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        cancel = Event()
+        errors = []
+
+        def call():
+            try:
+                cache.maintain(0, clear=True, cancel=cancel)
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = Thread(target=call)
+        worker.start()
+        try:
+            time.sleep(0.1)
+            started = time.monotonic()
+            cancel.set()
+            worker.join(5)
+            assert not worker.is_alive()
+            assert time.monotonic() - started < 2
+        finally:
+            cancel.set()
+            worker.join(2)
+        assert len(errors) == 1
+        assert errors[0].kind == "closed"
+    finally:
+        lock.rollback()
+        lock.close()
+
+
+def _fill_cache(count):
+    keys = []
+    with cache.transaction() as db:
+        for number in range(count):
+            key = hashlib.sha256(f"cache-clip-{number}".encode()).hexdigest()
+            cache.publish(db, key, key, "wav", f"clip {number}".encode(), {}, "0" * 32)
+            keys.append(key)
+    return keys
+
+
+@pytest.mark.parametrize("clear", [True, False])
+def test_cache_maintenance_cancel_mid_delete_keeps_index_consistent(generation, monkeypatch, clear):
+    keys = _fill_cache(cache._PRUNE_BATCH + 5)
+    cancel = Event()
+    deleted = []
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        result = real_unlink(self, *args, **kwargs)
+        if self.parent == cache.directory() and self.suffix in (".wav", ".mp3"):
+            deleted.append(self)
+            if len(deleted) == 2:
+                cancel.set()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        with pytest.raises(AudioError) as captured:
+            cache.maintain(0, clear=clear, prune=not clear, cancel=cancel)
+    assert captured.value.kind == "closed"
+    assert len(deleted) == 2
+    with cache.transaction() as db:
+        rows = db.execute("SELECT key,format FROM clips").fetchall()
+    indexed = {f"{key}.{fmt}" for key, fmt in rows}
+    files = {
+        path.name
+        for path in cache.directory().iterdir()
+        if path.suffix in (".wav", ".mp3", ".part")
+    }
+    assert indexed <= files
+    assert all(path.name not in indexed for path in deleted)
+    assert len(indexed) == len(keys) - cache._PRUNE_BATCH
+    assert len(files) == len(indexed) + cache._PRUNE_BATCH - len(deleted)
+    with cache.transaction() as db:
+        for key, _ in rows:
+            assert cache.lookup(db, key, "0" * 32)
+    stats = cache.maintain(0, clear=clear, prune=not clear)
+    assert stats["entries"] == 0
+    assert stats["removed"] == len(indexed)
+    assert not any(path.suffix in (".wav", ".mp3", ".part") for path in cache.directory().iterdir())
+
+
+def test_cache_reopen_after_interrupted_clear(generation, monkeypatch):
+    config, _, processor = generation
+    request = Request("雨")
+    _fill_cache(cache._PRUNE_BATCH)
+    with cache.transaction() as db:
+        db.execute("UPDATE clips SET used=0")
+    with GenerationQueue(config, processor=processor) as queue:
+        result = queue.submit(request).result(5)
+        assert result.origin == "generated"
+    cancel = Event()
+    deleted = []
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        result = real_unlink(self, *args, **kwargs)
+        if self.parent == cache.directory() and self.suffix in (".wav", ".mp3"):
+            deleted.append(self)
+            if len(deleted) == 2:
+                cancel.set()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        with pytest.raises(AudioError) as captured:
+            cache.maintain(0, clear=True, cancel=cancel)
+    assert captured.value.kind == "closed"
+    assert len(deleted) == 2
+    with cache.transaction() as db:
+        rows = db.execute("SELECT key,format FROM clips").fetchall()
+    assert len(rows) == 2
+    indexed = {f"{key}.{fmt}" for key, fmt in rows}
+    assert all(cache._path(key, fmt).is_file() for key, fmt in rows)
+    orphans = [
+        path
+        for path in cache.directory().iterdir()
+        if path.suffix in (".wav", ".mp3") and path.name not in indexed
+    ]
+    assert orphans
+    with GenerationQueue(config, processor=processor) as queue:
+        assert queue.submit(request).result(5).origin == "hit"
+    cache._mark_stale()
+    assert cache.stale()
+    cache.repair_stale()
+    assert not cache.stale()
+    stats = cache.maintain(0, clear=True)
+    assert stats["entries"] == 0
+    assert stats["removed"] == 2
+    assert not any(path.suffix in (".wav", ".mp3", ".part") for path in cache.directory().iterdir())
+    with cache.transaction() as db:
+        assert db.execute("SELECT count(*) FROM bindings").fetchone()[0] == 0
+
+
+def test_concurrent_prune_recomputes_excess(generation, monkeypatch):
+    size = 1024 * 1024
+    with cache.transaction() as db:
+        for number in range(10):
+            key = hashlib.sha256(f"concurrent-{number}".encode()).hexdigest()
+            cache.publish(db, key, key, "wav", b"x" * size, {}, "0" * 32)
+    limit = 8 * size
+    barrier = threading.Barrier(2)
+    real_prune = cache._prune
+
+    def synchronized_prune(*args, **kwargs):
+        barrier.wait(timeout=5)
+        return real_prune(*args, **kwargs)
+
+    errors: list[BaseException] = []
+    results: list[dict[str, int]] = []
+
+    def prune() -> None:
+        try:
+            results.append(cache.maintain(limit, prune=True))
+        except BaseException as exc:
+            errors.append(exc)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "_prune", synchronized_prune)
+        workers = [Thread(target=prune) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(10)
+        assert not any(worker.is_alive() for worker in workers)
+    assert not errors
+    assert len(results) == 2
+    assert sum(item["removed"] for item in results) == 2
+    stats = cache.maintain(limit)
+    assert stats["bytes"] == limit
 
 
 def test_queue_order_failure_and_cancellation(generation, monkeypatch):
@@ -1518,8 +2044,10 @@ def test_processor_run_cancels_subprocess(monkeypatch):
     cancel = Event()
     real_popen = dsp.subprocess.Popen
     processes = []
+    flags = []
 
     def record_popen(*args, **kwargs):
+        flags.append(kwargs.get("creationflags"))
         process = real_popen(*args, **kwargs)
         processes.append(process)
         return process
@@ -1544,6 +2072,7 @@ def test_processor_run_cancels_subprocess(monkeypatch):
         assert captured.value.kind == "closed"
         assert time.monotonic() - started < 5
         assert processes
+        assert flags == [runtime.FLAGS]
         assert processes[0].poll() is not None
     finally:
         cancel.set()
@@ -1552,6 +2081,27 @@ def test_processor_run_cancels_subprocess(monkeypatch):
             if process.poll() is None:
                 process.kill()
                 process.wait(5)
+
+
+def test_processor_run_hides_console_without_cancellation(monkeypatch):
+    calls = []
+
+    def fake_run(*args, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, b"out", b"")
+
+    monkeypatch.setattr("anki_toolkit.audio.dsp.shutil.which", lambda _: sys.executable)
+    monkeypatch.setattr(dsp.subprocess, "run", fake_run)
+    assert Processor._run(sys.executable, ["-version"]) == (b"out", "")
+    assert calls == [
+        {
+            "input": b"",
+            "capture_output": True,
+            "timeout": dsp.FFMPEG_TIMEOUT,
+            "check": False,
+            "creationflags": runtime.FLAGS,
+        }
+    ]
 
 
 def test_kill_tree_falls_back_without_psutil(monkeypatch):
@@ -1714,7 +2264,7 @@ def test_missing_style_and_local_start(generation, monkeypatch):
     monkeypatch.setattr(speech.service, "execute", start)
     with GenerationQueue(local, processor=processor) as queue:
         operation = queue.submit(Request("雨", profile=Profile()))
-        with pytest.raises(AudioError, match="style_id"):
+        with pytest.raises(AudioError, match="настройках профиля"):
             operation.result(5)
         assert not calls
         operation = queue.submit(Request("雨"))
@@ -2306,19 +2856,6 @@ def test_queue_close_can_keep_pins_and_claim_for_started_playback(generation):
             cache.release(queue.owner, claim)
 
 
-class ObservedLock:
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.waiting = Event()
-
-    def acquire(self, timeout=-1):
-        self.waiting.set()
-        return self._lock.acquire(timeout=timeout)
-
-    def release(self):
-        self._lock.release()
-
-
 @pytest.mark.parametrize("reverse", [False, True])
 def test_session_close_cancels_all_queues_before_waiting(
     generation, monkeypatch, tmp_path, reverse
@@ -2327,8 +2864,16 @@ def test_session_close_cancels_all_queues_before_waiting(
     config_b = replace(config, audio=replace(config.audio, word_profile="b"))
     with GenerationQueue(config, processor=processor) as seeded:
         seeded.submit(Request("雨")).result(5)
-    observed = ObservedLock()
-    monkeypatch.setattr("anki_toolkit.audio.generation._SYNTHESIS", observed)
+    waiting = Event()
+    acquire = generation_module._try_acquire_synthesis
+
+    def observed():
+        acquired = acquire()
+        if not acquired:
+            waiting.set()
+        return acquired
+
+    monkeypatch.setattr(generation_module, "_try_acquire_synthesis", observed)
     entered = Event()
     original = speech.synthesize
 
@@ -2361,10 +2906,10 @@ def test_session_close_cancels_all_queues_before_waiting(
         assert len(session.queues) == 2
         queue_b = session.queues[1]
         queues.append(queue_b)
-        observed.waiting.clear()
+        waiting.clear()
         third = card_audio.Button(("雪", "word"), False, 0)
         session.submit(third, config)
-        assert observed.waiting.wait(5)
+        assert waiting.wait(5)
         if reverse:
             session.queues.reverse()
         started_at = time.monotonic()

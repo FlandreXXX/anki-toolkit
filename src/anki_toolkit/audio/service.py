@@ -113,7 +113,18 @@ class StartingStatus(TypedDict):
     state: Literal["starting"]
 
 
-type Status = ReadyStatus | ExternalStatus | StoppedStatus | MissingStatus | StartingStatus
+class UnresponsiveStatus(TypedDict):
+    state: Literal["unresponsive"]
+
+
+type Status = (
+    ReadyStatus
+    | ExternalStatus
+    | StoppedStatus
+    | MissingStatus
+    | StartingStatus
+    | UnresponsiveStatus
+)
 
 CONTROLS = ("start", "restart", "stop", "install", "update-engine", "remove")
 VOICES = ("list", "add", "check", "info", "load", "unload", "update", "delete")
@@ -357,6 +368,11 @@ def _raise_audio_error(exc: AudioError, deadline: float | None, cancel: Event | 
     if deadline is not None and exc.kind == "closed" and (cancel is None or not cancel.is_set()):
         raise AudioError("busy", "Операция не уложилась в отведённый срок") from exc
     raise exc
+
+
+def _check_cancel(cancel: Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
 
 
 def _should_retry(exc: sqlite3.OperationalError, deadline: float) -> bool:
@@ -690,10 +706,14 @@ def _file_signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _installed_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int, ...] | None:
+def _installed_baseline_stat(
+    endpoint: str, uid: str, expected: str, cancel: Event | None = None
+) -> tuple[int, ...] | None:
     try:
-        path = _installed_model_file_path(endpoint, uid, expected)
-    except AudioError:
+        path = _installed_model_file_path(endpoint, uid, expected, cancel=cancel)
+    except AudioError as exc:
+        if exc.kind == "closed":
+            raise
         return None
     if path is None:
         return None
@@ -703,8 +723,10 @@ def _installed_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[in
         return None
 
 
-def _required_baseline_stat(endpoint: str, uid: str, expected: str) -> tuple[int, ...]:
-    stat = _installed_baseline_stat(endpoint, uid, expected)
+def _required_baseline_stat(
+    endpoint: str, uid: str, expected: str, cancel: Event | None = None
+) -> tuple[int, ...]:
+    stat = _installed_baseline_stat(endpoint, uid, expected, cancel=cancel)
     if stat is None:
         raise AudioError(
             "model",
@@ -775,11 +797,13 @@ def _file_matches(
         return False
 
 
-def _snapshot_confirmation(path: Path) -> tuple[int, str]:
+def _snapshot_confirmation(path: Path, cancel: Event | None = None) -> tuple[int, str]:
     digest = hashlib.sha256()
     size = 0
     with path.open("rb") as stream:
         while chunk := stream.read(CHUNK):
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
             digest.update(chunk)
             size += len(chunk)
     return size, digest.hexdigest()
@@ -858,7 +882,7 @@ def _settle_pending(
 
 def _ensure_no_pending(cancel: Event | None = None) -> None:
     if _settle_pending(allow_file=False, cancel=cancel):
-        raise AudioError("busy", PENDING_MESSAGE)
+        raise AudioError("busy", PENDING_MESSAGE, reason="audioPendingModel")
 
 
 def _pending_diagnostic(entry: ModelOperation) -> dict[str, Any]:
@@ -907,9 +931,11 @@ def _finish_pending(
     *,
     completed: bool = False,
     responded: bool = False,
+    request_started: bool = True,
 ) -> None:
     if (
-        completed
+        not request_started
+        or completed
         or responded
         or (error is not None and _server_responded(error))
         or (error is not None and _request_not_sent(error))
@@ -927,6 +953,7 @@ def _guarded_add(
     check: Callable[[], object],
     timeout: float,
     confirmation: SnapshotConfirmation | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     if prepared is None:
         raise AudioError("model", "Модель не подготовлена к установке")
@@ -936,15 +963,17 @@ def _guarded_add(
     baseline: str | None = None
     entry: ModelOperation | None = None
     responded = False
+    request_started = False
 
     def check_engine() -> object:
         nonlocal baseline
         result = check()
-        baseline = _model_state(endpoint, timeout=timeout).get(uid)
+        baseline = _model_state(endpoint, timeout=timeout, cancel=cancel).get(uid)
         return result
 
     def before_mutation() -> None:
         nonlocal entry
+        _check_cancel(cancel)
         size: int | None = None
         digest: str | None = None
         baseline_stat: tuple[int, ...] | None = None
@@ -952,7 +981,7 @@ def _guarded_add(
             if confirmation is None:
                 raise AudioError("model", "Не подготовлено подтверждение снимка модели")
             size, digest = confirmation
-            baseline_stat = _required_baseline_stat(endpoint, uid, expected)
+            baseline_stat = _required_baseline_stat(endpoint, uid, expected, cancel=cancel)
         created = ModelOperation(
             "add",
             uid,
@@ -971,6 +1000,10 @@ def _guarded_add(
         nonlocal responded
         responded = True
 
+    def mark_request_started() -> None:
+        nonlocal request_started
+        request_started = True
+
     try:
         result = models.manage(
             endpoint,
@@ -981,10 +1014,12 @@ def _guarded_add(
             prepared=prepared,
             before_mutation=before_mutation,
             after_mutation=after_mutation,
+            request_started=mark_request_started,
+            cancel=cancel,
         )
     except Exception as exc:
         if entry is not None:
-            _finish_pending(entry, exc, responded=responded)
+            _finish_pending(entry, exc, responded=responded, request_started=request_started)
         raise
     if entry is not None:
         _finish_pending(entry, completed=True)
@@ -992,18 +1027,25 @@ def _guarded_add(
 
 
 def _guarded_mutation(
-    run: Running, action: str, value: str, notify: Notify, endpoint: str
+    run: Running,
+    action: str,
+    value: str,
+    notify: Notify,
+    endpoint: str,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     uid = models.identifier(value)
     baseline: str | None = None
     if action == "update":
-        current = models.manage(endpoint, "info", uid, notify)
+        current = models.manage(endpoint, "info", uid, notify, cancel=cancel)
         baseline = current["version"]
     entry: ModelOperation | None = None
     responded = False
+    request_started = False
 
     def before_mutation() -> None:
         nonlocal entry
+        _check_cancel(cancel)
         created = ModelOperation(action, uid, endpoint, run, baseline=baseline)
         _journal_save([*_journal_read(), created])
         entry = created
@@ -1011,6 +1053,10 @@ def _guarded_mutation(
     def after_mutation() -> None:
         nonlocal responded
         responded = True
+
+    def mark_request_started() -> None:
+        nonlocal request_started
+        request_started = True
 
     try:
         result = models.manage(
@@ -1020,10 +1066,12 @@ def _guarded_mutation(
             notify,
             before_mutation=before_mutation,
             after_mutation=after_mutation,
+            request_started=mark_request_started,
+            cancel=cancel,
         )
     except Exception as exc:
         if entry is not None:
-            _finish_pending(entry, exc, responded=responded)
+            _finish_pending(entry, exc, responded=responded, request_started=request_started)
         raise
     if entry is not None:
         _finish_pending(entry, completed=True)
@@ -1091,7 +1139,9 @@ def check_port(port: int) -> None:
         try:
             sock.bind((LOOPBACK_HOST, port))
         except OSError as exc:
-            raise AudioError("port_busy", "Измените audio.port или задайте audio.endpoint") from exc
+            raise AudioError(
+                "port_busy", "Измените порт или укажите адрес внешнего сервера"
+            ) from exc
 
 
 def _log_identity_matches(run: Running, info: os.stat_result) -> bool:
@@ -1454,7 +1504,14 @@ def _managed_status(config: AudioConfig, cancel: Event | None = None) -> dict[st
     if run and not run.pid:
         return {"state": "starting"}
     if run and process:
-        return _live(config, run, process, "status", cancel)
+        try:
+            return _live(config, run, process, "status", cancel)
+        except AudioError as exc:
+            if cancel is not None and cancel.is_set():
+                raise
+            if exc.kind in ("starting", "unavailable"):
+                return {"state": "unresponsive"}
+            raise
     return _idle(config, run)
 
 
@@ -1521,14 +1578,15 @@ def _run_voice(
     endpoint: str,
     prepared: models.Prepared | None = None,
     configured: str | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     configured = configured or endpoint
-    endpoint = canonical_endpoint(endpoint)
+    endpoint = canonical_endpoint(endpoint, cancel=cancel)
 
     def check_engine() -> dict[str, Any]:
         if configured == endpoint:
-            return probe(endpoint, config.timeout)
-        return probe(endpoint, config.timeout, configured=configured)
+            return probe(endpoint, config.timeout, cancel=cancel)
+        return probe(endpoint, config.timeout, configured=configured, cancel=cancel)
 
     if action == "add":
         return models.manage(
@@ -1538,9 +1596,10 @@ def _run_voice(
             notify,
             check_engine=check_engine,
             prepared=prepared,
+            cancel=cancel,
         )
     check_engine()
-    return models.manage(endpoint, action, value, notify)
+    return models.manage(endpoint, action, value, notify, cancel=cancel)
 
 
 def _own_voice(
@@ -1553,13 +1612,14 @@ def _own_voice(
     prepared: models.Prepared | None,
     confirmation: SnapshotConfirmation | None = None,
     configured: str | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     configured = configured or endpoint
 
     def check_engine() -> dict[str, Any]:
         if configured == endpoint:
-            return probe(endpoint, config.timeout)
-        return probe(endpoint, config.timeout, configured=configured)
+            return probe(endpoint, config.timeout, cancel=cancel)
+        return probe(endpoint, config.timeout, configured=configured, cancel=cancel)
 
     if action == "add":
         return _guarded_add(
@@ -1571,9 +1631,10 @@ def _own_voice(
             check_engine,
             config.timeout,
             confirmation,
+            cancel,
         )
     check_engine()
-    return _guarded_mutation(run, action, value, notify, endpoint)
+    return _guarded_mutation(run, action, value, notify, endpoint, cancel)
 
 
 def _managed_voice(
@@ -1585,10 +1646,11 @@ def _managed_voice(
     protected: bool,
     prepared: models.Prepared | None = None,
     confirmation: SnapshotConfirmation | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     run = _owned_state() if protected else _snapshot()
     if protected:
-        _ensure_no_pending()
+        _ensure_no_pending(cancel)
     process = run.process() if run and run.pid else None
     if run and not run.pid:
         info: dict[str, Any] = {"state": "starting"}
@@ -1601,18 +1663,19 @@ def _managed_voice(
                     notify,
                     run.endpoint,
                     prepared,
-                    lambda: _live(config, run, process, action),
+                    lambda: _live(config, run, process, action, cancel=cancel),
                     config.timeout,
                     confirmation,
+                    cancel,
                 )
-            _live(config, run, process, action)
-            return _guarded_mutation(run, action, value, notify, run.endpoint)
-        info = _live(config, run, process, action)
+            _live(config, run, process, action, cancel=cancel)
+            return _guarded_mutation(run, action, value, notify, run.endpoint, cancel)
+        info = _live(config, run, process, action, cancel=cancel)
     else:
         info = _idle(config, run)
     if "endpoint" not in info:
-        raise AudioError("stopped", "Сначала выполните audio start")
-    return models.manage(info["endpoint"], action, value, notify, prepared=prepared)
+        raise AudioError("stopped", "Запустите движок повторно")
+    return models.manage(info["endpoint"], action, value, notify, prepared=prepared, cancel=cancel)
 
 
 def _dispatch_endpoint_voice(
@@ -1623,14 +1686,16 @@ def _dispatch_endpoint_voice(
     notify: Notify,
     prepared: models.Prepared | None,
     confirmation: SnapshotConfirmation | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     reserved: sqlite3.Connection | None = None
-    with _lock(CONTROL_DB):
+    with _lock(CONTROL_DB, cancel):
+        _check_cancel(cancel)
         run = _owned_state()
-        peer = _endpoint_peer(endpoint)
+        peer = _endpoint_peer(endpoint, cancel=cancel)
         target = _pinned_endpoint(endpoint, peer)
         if run is not None and _target_is_own(peer, run):
-            _ensure_no_pending()
+            _ensure_no_pending(cancel)
             return _own_voice(
                 config,
                 run,
@@ -1641,11 +1706,14 @@ def _dispatch_endpoint_voice(
                 prepared,
                 confirmation,
                 configured=endpoint,
+                cancel=cancel,
             )
         if peer is not None and peer[0] == LOOPBACK_HOST:
             reserved = _reserve_port(peer[1])
     try:
-        return _run_voice(config, action, value, notify, target, prepared, configured=endpoint)
+        return _run_voice(
+            config, action, value, notify, target, prepared, configured=endpoint, cancel=cancel
+        )
     finally:
         if reserved is not None:
             _release_port(reserved)
@@ -1658,13 +1726,22 @@ def _dispatch_voice(
     notify: Notify,
     prepared: models.Prepared | None,
     confirmation: SnapshotConfirmation | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     if action in DANGEROUS_VOICES:
         if config.endpoint:
             return _dispatch_endpoint_voice(
-                config, config.endpoint, action, value, notify, prepared, confirmation
+                config,
+                config.endpoint,
+                action,
+                value,
+                notify,
+                prepared,
+                confirmation,
+                cancel,
             )
-        with _lock(CONTROL_DB):
+        with _lock(CONTROL_DB, cancel):
+            _check_cancel(cancel)
             return _managed_voice(
                 config,
                 action,
@@ -1673,9 +1750,10 @@ def _dispatch_voice(
                 protected=True,
                 prepared=prepared,
                 confirmation=confirmation,
+                cancel=cancel,
             )
     if config.endpoint:
-        return _run_voice(config, action, value, notify, config.endpoint, prepared)
+        return _run_voice(config, action, value, notify, config.endpoint, prepared, cancel=cancel)
     return _managed_voice(
         config,
         action,
@@ -1684,6 +1762,7 @@ def _dispatch_voice(
         protected=False,
         prepared=prepared,
         confirmation=confirmation,
+        cancel=cancel,
     )
 
 
@@ -1694,23 +1773,39 @@ def _voices_locked(
     notify: Notify,
     prepared: models.Prepared | None,
     confirmation: SnapshotConfirmation | None = None,
+    cancel: Event | None = None,
 ) -> dict[str, Any]:
     if action in READ_ONLY_VOICES:
-        return _dispatch_voice(config, action, value, notify, prepared, confirmation)
+        return _dispatch_voice(config, action, value, notify, prepared, confirmation, cancel)
     if action in DANGEROUS_VOICES:
         endpoint = config.endpoint
-        if endpoint is None or _target_is_own(_endpoint_peer(endpoint), _snapshot()):
-            _preflight_pending()
-    with _lock(VOICES_DB):
-        return _dispatch_voice(config, action, value, notify, prepared, confirmation)
+        if endpoint is None or _target_is_own(_endpoint_peer(endpoint, cancel=cancel), _snapshot()):
+            _preflight_pending(cancel)
+    with _lock(VOICES_DB, cancel):
+        if cancel is not None and cancel.is_set():
+            raise AudioError("closed", CANCELLED_MESSAGE)
+        return _dispatch_voice(config, action, value, notify, prepared, confirmation, cancel)
 
 
-def _voices(config: AudioConfig, action: str, value: str, notify: Notify) -> dict[str, Any]:
+def _voices(
+    config: AudioConfig,
+    action: str,
+    value: str,
+    notify: Notify,
+    cancel: Event | None = None,
+    expected: str | None = None,
+) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        raise AudioError("closed", CANCELLED_MESSAGE)
     if action == "add":
-        with models.prepare(value, notify) as prepared:
-            confirmation = _snapshot_confirmation(prepared[0])
-            return _voices_locked(config, action, value, notify, prepared, confirmation)
-    return _voices_locked(config, action, value, notify, None, None)
+        with models.prepare(value, notify, cancel=cancel, expected=expected) as prepared:
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
+            confirmation = _snapshot_confirmation(prepared[0], cancel)
+            if cancel is not None and cancel.is_set():
+                raise AudioError("closed", CANCELLED_MESSAGE)
+            return _voices_locked(config, action, value, notify, prepared, confirmation, cancel)
+    return _voices_locked(config, action, value, notify, None, None, cancel)
 
 
 def _cleanup_previous() -> None:
@@ -1794,7 +1889,9 @@ def _live(
 def _idle(config: AudioConfig, run: Running | None) -> dict[str, Any]:
     check_port(config.port)
     if run:
-        raise AudioError("crashed", "Процесс завершился или запись устарела. Выполните audio start")
+        raise AudioError(
+            "crashed", "Процесс завершился или запись устарела. Запустите движок повторно"
+        )
     path = runtime.discover(config.executable)
     if not path or not path.is_file():
         return {"state": "missing"}
@@ -1856,7 +1953,7 @@ def _managed_action(
         return _stop_or_restart(config, action, notify, run, timeout)
     if action in ("install", "update-engine", "remove"):
         if process:
-            raise AudioError("running", "Сначала выполните audio stop")
+            raise AudioError("running", "Сначала остановите движок")
         return installation(action, notify)
     return _live_or_start(config, action, notify, run, process, engines, cancel)
 
@@ -1868,7 +1965,7 @@ def _execute_unlocked(
     cancel: Event | None = None,
 ) -> dict[str, Any]:
     if action == "hub":
-        return models.catalog(value)
+        return models.catalog(value, cancel=cancel)
     if action in ("discover", "verify"):
         return runtime.inspect(
             runtime.discover(config.executable),
@@ -1908,6 +2005,7 @@ def _status_value(data: Any) -> Status:
     schemas: dict[str, dict[str, Callable[[Any], bool]]] = {
         "missing": {"state": is_text},
         "starting": {"state": is_text},
+        "unresponsive": {"state": is_text},
         "external": {
             "state": is_text,
             "version": is_text,
@@ -1955,6 +2053,7 @@ def execute(
     engines: set[str] | None = None,
     cancel: Event | None = None,
     timeout: float | None = None,
+    expected: str | None = None,
 ) -> dict[str, Any]:
     deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
     effective_cancel = _DeadlineEvent(deadline, cancel) if deadline is not None else cancel
@@ -1981,7 +2080,7 @@ def execute(
         if action in CONTROLS:
             _preflight_pending(effective_cancel)
         if action in VOICES:
-            return _voices(config, action, value, notify)
+            return _voices(config, action, value, notify, effective_cancel, expected)
         if effective_cancel is not None and effective_cancel.is_set():
             raise AudioError("closed", CANCELLED_MESSAGE)
         with _lock(CONTROL_DB, effective_cancel):

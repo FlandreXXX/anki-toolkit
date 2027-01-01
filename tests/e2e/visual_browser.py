@@ -1,8 +1,13 @@
 """Захват собранного интерфейса в Chromium с изолированным тестовым транспортом."""
 
+import io
 import json
+import math
 import platform
 import sys
+import wave
+from array import array
+from base64 import b64encode
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from hashlib import file_digest, sha256
@@ -19,13 +24,17 @@ from playwright.sync_api import BrowserContext, Page, Route, sync_playwright
 from anki_toolkit import __version__, default_config
 from anki_toolkit.anki.localization import locale_for, localize
 from anki_toolkit.anki.ui_model import UiModel, segmentation
+from anki_toolkit.audio.transport import UNREACHABLE, AudioError
 from anki_toolkit.core.config import Config
+from anki_toolkit.core.errors import ConfigError
+from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation
 from anki_toolkit.dictionaries.user import UserEntry
 
 from .user_reference import main as load_words
 from .visual_scenarios import (
+    BROWSER_SCENARIOS,
     ISOLATED_SCENARIOS,
     assert_window_width,
     frame_metrics,
@@ -121,9 +130,19 @@ class Transport:
         action, args = request["action"], request["args"]
         try:
             match action:
+                case "canPreview":
+                    value = True
+                case "audio":
+                    scenario = self.inputs.get("scenario", "")
+                    value = _audio_reply(scenario, args["operation"])
+                    if args["operation"] == "add":
+                        self.inputs["installed"] = True
+                    elif args["operation"] == "list" and self.inputs.get("installed"):
+                        value["models"][0]["version"] = "1.1"
                 case "initialize":
                     value = {
                         "config": self.config.to_mapping(),
+                        "profile": asdict(Profile()),
                         "defaults": default_config().to_mapping(),
                         "dark": self.inputs.get("dark", False),
                         "version": __version__,
@@ -167,6 +186,15 @@ class Transport:
                     value = segmentation(args.get("reading"))
                 case "close" | "cancel" | "openDirectory" | "import" | "importDecision":
                     value = None
+                case "copyText":
+                    self.inputs["copiedText"] = args["text"]
+                    value = None
+                case "saveText":
+                    self.inputs["savedText"] = [args["name"], args["text"]]
+                    value = "license.txt"
+                case "openUrl":
+                    self.inputs["openedUrl"] = args["url"]
+                    value = None
                 case "install" | "update" | "check":
                     # Автономный стенд без сети воспроизводит настоящее сетевое
                     # сообщение продукта, не расширяя каталог ради теста.
@@ -176,6 +204,15 @@ class Transport:
                     }
                 case _:
                     value = self.model.run(action, args, Operation())
+        except AudioError as error:
+            return {"ok": False, "error": {"kind": "audio." + error.kind, "message": str(error)}}
+        except ConfigError as error:
+            return {"ok": False, "error": error.to_json()}
+        except PermissionError:
+            return {
+                "ok": False,
+                "error": {"kind": "unexpected", "message": "Не удалось выполнить операцию."},
+            }
         except DictionaryError as error:
             return {"ok": False, "error": error.to_json()}
         except ValueError as error:
@@ -183,10 +220,438 @@ class Transport:
         return {"ok": True, "value": asdict(value) if isinstance(value, Config) else value}
 
 
+_VOICE = "c552b328-3cb8-4a05-8830-c9c993197001"
+_VOICE_OTHER = _VOICE[:-1] + "2"
+_VOICE_ENDPOINT = "https://voice.example.org"
+_VOICE_ENDPOINT_LONG = (
+    "https://long-lived-japanese-speech-reading-and-dialogue-endpoint.production."
+    "voice-testing.example.org"
+)
+_VOICE_ENDPOINT_INVALID = _VOICE_ENDPOINT + "/api/speech/japanese/reading/long-lived-endpoint/v1"
+_FAILURES = {
+    "speech-error": "audio.unavailable",
+    "speech-failed": "audio.voice",
+    "speech-rejected": "audio.checksum",
+    "speech-denied": "unexpected",
+}
+
+
+def _speech_transport(work: Path, inputs: dict, language: str, scenario: str) -> Transport:
+    active = Transport(
+        work,
+        {
+            "dark": inputs.get("dark", False),
+            "empty": True,
+            "language": language,
+            "scenario": scenario,
+        },
+    )
+    name = "日本語 · Подробный профиль разговорной речи для изучения длинных выражений"
+    style = {"model": _VOICE, "style_id": 7}
+    profiles = {name: style}
+    if scenario in ("speech-delete-many", "speech-delete-end"):
+        profiles.update({f"{name} · {i}": style for i in range(1, 6)})
+    active.config = Config.from_mapping(
+        {
+            "audio": {
+                "endpoint": _VOICE_ENDPOINT
+                if scenario
+                in ("speech-external", "speech-external-long", "speech-external-invalid")
+                else None,
+                "cache_mib": 100 if scenario in ("speech-pinned", "speech-pruned") else 512,
+                "profiles": profiles,
+                "word_profile": name,
+                "sentence_profile": name,
+            }
+        }
+    )
+    return active
+
+
+def _signal(gain: float) -> dict:
+    samples = array(
+        "f", (gain * math.sin(i * 0.14) * math.sin(i * 0.001) ** 2 for i in range(16000))
+    )
+    blocks = [samples[i : i + 125] for i in range(0, len(samples), 125)]
+    pcm = array("h", (int(max(-1, min(1, value)) * 32767) for value in samples))
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(16000)
+        output.writeframes(pcm.tobytes())
+    return {
+        "rate": 16000,
+        "channels": 1,
+        "seconds": 1,
+        "media": b64encode(buffer.getvalue()).decode(),
+        "envelope": [(min(b), max(b)) for b in blocks],
+        "lufs": -18 if gain > 0.5 else -24,
+        "peak_dbtp": 20 * math.log10(gain),
+    }
+
+
+def _audio_reply(scenario: str, action: str) -> dict:
+    if (scenario, action) == ("speech-error", "status"):
+        raise AudioError("unavailable", UNREACHABLE)
+    if (scenario, action) == ("speech-failed", "preview"):
+        raise AudioError("voice", "Выбранный стиль не найден в движке")
+    if (scenario, action) == ("speech-rejected", "add"):
+        raise AudioError("checksum", "Не совпадает SHA-256")
+    if (scenario, action) == ("speech-denied", "clear"):
+        raise PermissionError
+    if action == "hub":
+        hub = {
+            "name": "テスト音声",
+            "version": "1.1",
+            "uuid": _VOICE,
+            "license_type": "CC0",
+            "license_text": (
+                "CC0 1.0 Universal\n\nNo Copyright - the person who associated a work "
+                "with this deed has dedicated the work to the public domain."
+            ),
+            "source": f"https://hub.aivis-project.com/aivm-models/{_VOICE}",
+            "fingerprint": "stub",
+        }
+        if scenario == "speech-license-url":
+            hub["license_url"] = "https://example.org/license"
+        return {"hub": hub}
+    if action == "add":
+        return {"details": {}}
+    if action == "status":
+        from anki_toolkit.audio.service import _status_value
+
+        if scenario == "speech-stopped":
+            return {
+                "engine": _status_value(
+                    {
+                        "state": "stopped",
+                        "executable": "C:/Program Files/AivisSpeech/run.exe",
+                        "version": "1.3.1",
+                        "installation": "managed",
+                    }
+                )
+            }
+        if scenario in ("speech-starting", "speech-unresponsive"):
+            return {"engine": _status_value({"state": scenario.removeprefix("speech-")})}
+        if scenario in ("speech-external", "speech-external-long", "speech-external-invalid"):
+            return {
+                "engine": _status_value(
+                    {
+                        "state": "external",
+                        "version": "1.0.0",
+                        "devices": {"cpu": True, "cuda": False},
+                        "endpoint": _VOICE_ENDPOINT,
+                    }
+                )
+            }
+        if not scenario or scenario == "speech":
+            return {"engine": _status_value({"state": "missing"})}
+        return {
+            "engine": _status_value(
+                {
+                    "state": "ready",
+                    "restart_required": scenario == "speech-diagnostics",
+                    "devices": {"cpu": True, "cuda": True},
+                    "version": "1.0.0",
+                    "device": "cpu",
+                    "endpoint": "http://127.0.0.1:10101",
+                    "pid": 4242,
+                    "executable": "C:/Program Files/AivisSpeech/run.exe",
+                    "port": 10101,
+                    "threads": 4,
+                }
+            )
+        }
+    if action == "list":
+        voice = {
+            "name": "テスト音声 · Японский голос для чтения предложений и диалогов",
+            "uuid": _VOICE,
+            "version": "1.0",
+            "architecture": "Style-Bert-VITS2",
+            "license": "CC-BY-4.0",
+            "source_url": f"https://hub.aivis-project.com/aivm-models/{_VOICE}",
+            "loaded": True,
+            "speakers": [
+                {
+                    "uuid": _VOICE,
+                    "name": "テスト",
+                    "styles": [{"name": "通常", "type": "talk", "id": 7}],
+                    "languages": ["ja"],
+                }
+            ],
+        }
+        if scenario in ("speech-catalog", "speech-unused"):
+            other = dict(
+                voice,
+                uuid=_VOICE_OTHER,
+                name="あかり",
+                loaded=False,
+                license="CC0",
+                source_url=f"https://hub.aivis-project.com/aivm-models/{_VOICE_OTHER}",
+                update_available=True,
+                latest_version="1.1",
+            )
+            return {"models": [voice, other]}
+        if scenario == "speech-long-license":
+            voice["license"] = (
+                "Custom Voice License\n\nAttribution is required; redistribution "
+                "must keep this notice."
+            )
+        if scenario == "speech-ambiguous":
+            other_speaker = dict(
+                voice["speakers"][0],
+                uuid=_VOICE[:-1] + "3",
+                name="Другой говорящий",
+            )
+            voice = dict(voice, speakers=[voice["speakers"][0], other_speaker])
+        if scenario == "speech-mixed":
+            other_speaker = dict(
+                voice["speakers"][0],
+                uuid=_VOICE[:-1] + "3",
+                name="Другой говорящий",
+                styles=[
+                    {"name": "通常", "type": "talk", "id": 7},
+                    {"name": "Другой", "type": "talk", "id": 8},
+                ],
+            )
+            voice = dict(voice, speakers=[voice["speakers"][0], other_speaker])
+        return {"models": [] if scenario == "speech-empty" else [voice]}
+    if action == "preview":
+        return {"source": _signal(0.4), "output": _signal(0.8)}
+    if action in ("clear", "prune"):
+        pinned = scenario == "speech-pinned"
+        remaining = 80 if pinned else 56 if action == "prune" else 0
+        return {
+            "cache": {
+                "entries": remaining,
+                "sources": 0,
+                "bytes": (120 if pinned else remaining) * 1048576,
+                "source_bytes": 0,
+                "limit": 100 * 1048576 if action == "prune" else 512 * 1048576,
+                "removed": 156 - remaining,
+            }
+        }
+    if action == "stats":
+        return {
+            "cache": {
+                "entries": 156,
+                "sources": 72,
+                "bytes": 350 * 1048576,
+                "source_bytes": 212 * 1048576,
+                "limit": (100 if scenario in ("speech-pinned", "speech-pruned") else 512) * 1048576,
+                "removed": 0,
+            }
+        }
+    raise ValueError(action)
+
+
+def _profile_page(page: Page, state: str) -> None:
+    page.locator('[data-audio-tab="profiles"]').click()
+    if state in ("rename", "restore"):
+        page.locator(f'[data-profile="sp{state.title()}"]').click()
+        if state == "restore":
+            page.get_by_role("alertdialog").wait_for()
+        return
+    if state in ("signal", "limits", "bypass", "wav"):
+        _effects_page(page, state)
+        return
+    if state == "sentence":
+        page.locator("[data-sample-mode]").select_option("sentence")
+    listen = page.locator("[data-listen]")
+    listen.click()
+    if state == "failed":
+        page.locator("[data-notice][role=alert]").wait_for()
+        return
+    if state == "waiting":
+        page.locator('[data-listen][data-state="busy"]').wait_for()
+        return
+    page.locator("[data-wave] svg").wait_for()
+    if state == "playing":
+        page.wait_for_function("""() => parseFloat(
+          document.querySelector('[data-wave] span').style.left) > 10""")
+        return
+    page.locator('[data-listen][data-state="idle"]').wait_for()
+    if state == "original":
+        page.locator('[data-track="source"]').click()
+    elif state == "metrics":
+        page.locator("[data-metrics]").evaluate("e=>e.scrollIntoView({block:'end'})")
+    elif state in ("stale", "refreshed"):
+        page.locator("[data-sample-text]").fill("おはよう")
+        if state == "refreshed":
+            page.get_by_role("button", name=ui(ChromiumSurface(page), "spAgain")).click()
+            page.locator('[data-listen][data-state="busy"]').wait_for()
+            page.locator('[data-listen][data-state="idle"]').wait_for()
+    elif state == "processing":
+        page.locator('[data-band="db"]').first.fill("3")
+        listen.scroll_into_view_if_needed()
+    elif state in ("output", "dsp"):
+        _effects_page(page, state)
+
+
+def _effects_page(page: Page, state: str) -> None:
+    if state == "signal":
+        target = page.locator('[data-effects="synth"] details summary')
+        target.click()
+    elif state in ("output", "wav"):
+        if state == "output":
+            page.locator('[data-effects="dsp"] details summary').click()
+        else:
+            page.locator('[data-field="format"]').select_option("wav")
+        target = page.locator('[data-effects="output"]')
+    elif state == "bypass":
+        target = page.get_by_role("switch", name=ui(ChromiumSurface(page), "spEq"))
+        target.click()
+    else:
+        if state == "limits":
+            rows = page.locator("[data-band-row]").all()
+            for row, values in zip(
+                rows, [("20", "24", "30"), ("20000", "-24", "0.1")], strict=True
+            ):
+                for name, value in zip(("hz", "db", "q"), values, strict=True):
+                    row.locator(f'[data-band="{name}"]').fill(value)
+        target = page.locator("[data-eq-curve]")
+    target.evaluate("e=>e.scrollIntoView({block:'center'})")
+
+
+def _confirm(page: Page) -> None:
+    dialog = page.get_by_role("alertdialog")
+    dialog.locator("[data-confirm-confirm]").click()
+    dialog.wait_for(state="hidden")
+
+
+def _model_page(page: Page, state: str) -> None:
+    page.locator('[data-audio-tab="models"]').click()
+    if state in ("models", "delete", "delete-many", "delete-end", "unused", "catalog"):
+        card_id = _VOICE_OTHER if state in ("unused", "catalog") else _VOICE
+        card = page.locator(f'[data-model="{card_id}"]')
+        card.locator("summary").click()
+        if state in ("delete", "delete-many", "delete-end", "unused"):
+            card.locator("[data-delete]").click()
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for()
+            if state == "delete-end":
+                body = dialog.locator("[data-confirm-body]")
+                body.evaluate("node => { node.scrollTop = node.scrollHeight; }")
+        return
+    if state == "empty":
+        return
+    page.locator("[data-add]").click()
+    form = page.locator("[data-install]")
+    if state in ("file", "https"):
+        form.locator("select").select_option(state)
+        if state == "https":
+            form.locator("input").fill("https://example.org/voice.aivmx")
+    elif state != "add":
+        form.locator("input").fill(_VOICE)
+        form.locator("[data-install-check]").click()
+        form.locator("[data-license]").wait_for()
+        if state != "hub":
+            form.locator("[data-install-confirm]").click()
+            if state == "replace":
+                page.get_by_role("alertdialog").wait_for()
+                return
+            _confirm(page)
+            if state != "install":
+                page.locator("[data-notice]").wait_for()
+    if state in ("file", "https", "hub"):
+        form.evaluate("e=>e.scrollIntoView({block:'center'})")
+
+
+def _cache_page(page: Page, state: str) -> None:
+    page.locator('[data-audio-tab="cache"]').click()
+    page.locator("[data-clear]:enabled").wait_for()
+    if state == "budget":
+        budget = page.locator('[data-field="cache_mib"]')
+        budget.fill("128")
+        budget.evaluate("e=>e.scrollIntoView({block:'end'})")
+        return
+    if state in ("pinned", "pruned"):
+        page.locator("[data-prune]").click()
+    elif state != "cache":
+        page.locator("[data-clear]").click()
+        if state == "clear":
+            page.get_by_role("alertdialog").wait_for()
+            return
+        _confirm(page)
+    if state != "cache":
+        page.locator("[data-notice]").wait_for()
+
+
+def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
+    state = scenario.removeprefix("speech-")
+    if state in ("waiting", "install"):
+        page.evaluate(
+            """operation => {
+            const send = window.ankiToolkitTransport;
+            window.ankiToolkitTransport = (request, receive) => {
+                if (request.args.operation !== operation) send(request, receive);
+            };
+        }""",
+            "preview" if state == "waiting" else "add",
+        )
+    section(surface, "speech")
+    page.locator("[data-configure]").wait_for()
+    page.locator(".speech [role=status]").wait_for(state="hidden")
+    if state in ("settings", "external", "external-long", "external-invalid", "path"):
+        page.locator("[data-configure]").click()
+        if state == "path":
+            page.locator("#engine-path").fill(
+                "C:/Program Files/AivisSpeech/AivisSpeech-Engine/run.exe"
+            )
+        if state == "external-long":
+            address = page.locator('[data-field="endpoint"]')
+            address.fill(_VOICE_ENDPOINT_LONG)
+            address.locator("..").evaluate("node => node.scrollIntoView({block:'center'})")
+            address.press("End")
+        if state == "external-invalid":
+            address = page.locator('[data-field="endpoint"]')
+            address.fill(_VOICE_ENDPOINT_INVALID)
+            address.press("End")
+    elif state == "diagnostics":
+        page.locator("[data-diagnostics]").click()
+    elif state == "focus":
+        page.locator('[data-audio-tab="profiles"]').focus()
+        page.keyboard.press("Shift+Tab")
+        page.locator('[data-audio-tab="models"]').hover()
+    elif state == "draft":
+        page.locator(".speech [role=switch]").click()
+        section(surface, "appearance")
+        page.locator(".footer-actions button").first.wait_for()
+    elif state in ("cache", "clear", "cleared", "pinned", "pruned", "denied", "budget"):
+        _cache_page(page, state)
+    elif state in (
+        "models",
+        "empty",
+        "add",
+        "delete",
+        "delete-many",
+        "delete-end",
+        "unused",
+        "catalog",
+        "file",
+        "https",
+        "hub",
+        "install",
+        "installed",
+        "rejected",
+        "replace",
+    ):
+        _model_page(page, state)
+    elif state not in ("ready", "stopped", "starting", "unresponsive", "error"):
+        _profile_page(page, state)
+    requested = {"state": state}
+    if scenario in _FAILURES:
+        requested["response"] = _FAILURES[scenario]
+    return requested
+
+
 def scenario_transport(
     work: Path, scenario: str, inputs: dict[str, Any], language: str
 ) -> Transport | None:
     """Собственный транспорт сценария: загрузка и изолированные данные ему не нужны общие."""
+    if scenario in BROWSER_SCENARIOS and scenario.startswith("speech-"):
+        return _speech_transport(work / scenario, inputs, language, scenario)
     if scenario not in ISOLATED_SCENARIOS and scenario != "progress":
         return None
     root = work / scenario
@@ -402,7 +867,9 @@ def capture(
                 assert loaded == ASSETS.keys(), f"Не загружены ресурсы: {ASSETS.keys() - loaded}"
                 ready = perf_counter() - started
                 started = perf_counter()
-                if scenario == "progress":
+                if scenario in BROWSER_SCENARIOS and scenario.startswith("speech-"):
+                    requested = _speech_page(page, surface, scenario)
+                elif scenario == "progress":
                     _progress(page, surface)
                     requested = {"phase": "download", "completed": 4096, "total": 8192}
                 else:

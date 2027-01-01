@@ -4,12 +4,13 @@ import json
 import logging
 import os
 import re
+import sys
 from collections.abc import Callable
 from concurrent.futures import Future, wait
 from contextlib import suppress
 from contextvars import copy_context
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 from hashlib import sha256
 from importlib import import_module
@@ -18,20 +19,23 @@ from tempfile import NamedTemporaryFile
 from threading import Event, Lock, current_thread, main_thread
 from time import monotonic
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from anki_toolkit import __version__
+from anki_toolkit.audio import cache
+from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.core.diagnostics import Trace
 from anki_toolkit.core.diagnostics import current as active_trace
 from anki_toolkit.core.diagnostics import operation as trace_operation
 from anki_toolkit.core.errors import ConfigError
 from anki_toolkit.core.paths import resources_dir
+from anki_toolkit.core.speech import Profile
 from anki_toolkit.dictionaries import DictionaryError, ErrorKind
 from anki_toolkit.dictionaries.model import Operation, Progress
 
-from . import batch, card_pitch, dictionary_directory, morphology, resolution
+from . import audio_ui, batch, card_pitch, dictionary_directory, morphology, resolution
 from .lifetime import lifetime
 from .localization import host_locale, label, localize, translate
 from .ui_model import UiModel, segmentation, source_id
@@ -114,6 +118,15 @@ def _config_for_window(get_config: Callable[[], Config]) -> Config | None:
     return config
 
 
+def _ensure_engine_stops(hook: Any, retry: Callable[[Any, str], None]) -> None:
+    generation = sys.modules.get("anki_toolkit.audio.generation")
+    if generation is not None and not generation.shutdown_stops(_INSTALL_STOP_TIMEOUT):
+        hook.append(retry)
+        raise TimeoutError(
+            "Не удалось дождаться остановки движка. Повторите установку и перезапустите Anki."
+        )
+
+
 def _guard_install(
     manager: Any,
     addon: str,
@@ -147,6 +160,7 @@ def _guard_install(
             # Anki удаляет обработчик, прервавший установку исключением.
             hook.append(before_install)
             raise TimeoutError("Anki Toolkit остановлен. Повторите установку и перезапустите Anki.")
+        _ensure_engine_stops(hook, before_install)
 
     hook.append(before_install)
 
@@ -191,6 +205,12 @@ def _answer(pending: Future[bool], operation: Operation) -> bool:
         except TimeoutError:
             continue
     return pending.result()
+
+
+def _bounded_text(value: object, purpose: str) -> str:
+    if not isinstance(value, str) or len(value) > 200_000:
+        raise ValueError(f"Недопустимый текст для {purpose}.")
+    return value
 
 
 def _request(command: str, last_id: int) -> tuple[int, str, dict[str, Any]]:
@@ -331,6 +351,11 @@ def register(module: str) -> None:
 
 
 def _failure(error: Exception) -> dict[str, Any]:
+    if isinstance(error, AudioError):
+        payload: dict[str, Any] = {"kind": "audio." + error.kind, "message": str(error)}
+        if error.reason is not None:
+            payload["reason"] = error.reason
+        return {"ok": False, "error": payload}
     if isinstance(error, ConfigError | DictionaryError):
         return {"ok": False, "error": error.to_json()}
     if isinstance(error, ValueError | RecursionError):
@@ -453,6 +478,11 @@ class ConfigDialog(_qt.QDialog):
         )
 
         _aqt.gui_hooks.theme_did_change.append(self._theme_changed)
+        if hasattr(_aqt.gui_hooks, "av_player_will_play"):
+            _aqt.gui_hooks.av_player_will_play.append(self._interrupt_preview)
+
+    def _interrupt_preview(self, _tag: Any) -> None:
+        self._send("interruptPreview", None)
 
     def _apply_theme(self) -> str:
         theme = "dark" if _theme.theme_manager.night_mode else "light"
@@ -477,6 +507,8 @@ class ConfigDialog(_qt.QDialog):
         if not self.alive:
             return
         _aqt.gui_hooks.theme_did_change.remove(self._theme_changed)
+        if hasattr(_aqt.gui_hooks, "av_player_will_play"):
+            _aqt.gui_hooks.av_player_will_play.remove(self._interrupt_preview)
         self.alive = False
         if trace := active_trace.get():
             trace.event(
@@ -529,6 +561,13 @@ class ConfigDialog(_qt.QDialog):
                 or action
                 in {
                     "initialize",
+                    "audio",
+                    "audioFile",
+                    "canPreview",
+                    "copyText",
+                    "saveText",
+                    "openUrl",
+                    "openCache",
                     "noteTypes",
                     "saveConfig",
                     "segment",
@@ -549,6 +588,9 @@ class ConfigDialog(_qt.QDialog):
             rid, action, args = _request(command, self.last_id)
             self.last_id = rid
             self._trace_request(rid, action)
+            if action == "audio":
+                self._audio(rid, args)
+                return None
             if action in _BATCH:
                 return self._batch(rid, action, args)
             if action in _BACKGROUND:
@@ -580,6 +622,19 @@ class ConfigDialog(_qt.QDialog):
             return {"ok": True, "value": self._local(action, args)}
         except Exception as error:
             return self._localized(_failure(error))
+
+    def _audio(self, rid: int, args: dict[str, Any]) -> None:
+        folder = Path(_aqt.mw.addonManager.addonsFolder(self.addon))
+        config = replace(
+            self.config, dictionaries=replace(self.config.dictionaries, data_dir=str(self.path))
+        )
+        cancelled = Event()
+        self._start(
+            rid,
+            "audio",
+            lambda _: audio_ui.run(config, folder / "user_files" / "audio", args, cancelled),
+            cancelled,
+        )
 
     def _forget(self) -> None:
         if self.plan:
@@ -753,6 +808,7 @@ class ConfigDialog(_qt.QDialog):
                 return {
                     "config": self.config.to_mapping(),
                     "defaults": default,
+                    "profile": asdict(Profile()),
                     "dark": bool(_theme.theme_manager.night_mode),
                     "version": __version__,
                     "directory": str(self.path),
@@ -765,12 +821,10 @@ class ConfigDialog(_qt.QDialog):
                 return segmentation(args.get("reading"))
             case "claimCheck":
                 return self.config.dictionaries.check_for_updates and self.claim_check()
-            case "openDirectory":
-                if not self.path.is_dir():
-                    raise ValueError("Каталог появится после установки словаря.")
-                if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(self.path))):
-                    raise ValueError("Не удалось открыть каталог словарей.")
-                return None
+            case "canPreview":
+                return import_module("aqt.sound").av_player.current_player is None
+            case "audioFile" | "copyText" | "saveText" | "openUrl" | "openCache" | "openDirectory":
+                return self._local_ui(action, args)
             case "importDecision":
                 return self._confirm_import(args)
             case "cancel":
@@ -780,6 +834,86 @@ class ConfigDialog(_qt.QDialog):
                 return None
             case _:
                 raise ValueError("Неизвестная операция.")
+
+    def _local_ui(self, action: str, args: dict[str, Any]) -> Any:
+        match action:
+            case "audioFile":
+                return self._pick_audio_file(args)
+            case "copyText":
+                return self._copy_text(args)
+            case "saveText":
+                return self._save_text(args)
+            case "openUrl":
+                return self._open_url(args)
+            case "openCache":
+                return self._open_cache()
+            case "openDirectory":
+                return self._open_directory()
+            case _:
+                raise ValueError("Неизвестная операция.")
+
+    def _pick_audio_file(self, args: dict[str, Any]) -> str:
+        if args.get("model") is True:
+            title = label("spPickModelFile", self.locale)
+            return _qt.QFileDialog.getOpenFileName(self, title, "", "*.aivmx")[0]
+        return _qt.QFileDialog.getOpenFileName(self, label("spPickEngineFile", self.locale))[0]
+
+    @staticmethod
+    def _copy_text(args: dict[str, Any]) -> None:
+        _qt.QApplication.clipboard().setText(_bounded_text(args.get("text"), "копирования"))
+
+    def _save_text(self, args: dict[str, Any]) -> str | None:
+        text = _bounded_text(args.get("text"), "сохранения")
+        name = args.get("name", "license.txt")
+        if not isinstance(name, str):
+            raise ValueError("Недопустимый текст для сохранения.")
+        title = label("spSaveTextTitle", self.locale)
+        path, _ = _qt.QFileDialog.getSaveFileName(
+            self,
+            title,
+            Path(name).name or "license.txt",
+            label("spLicenseFile", self.locale),
+        )
+        if not path:
+            return None
+        target = Path(path)
+        if target.suffix.lower() != ".txt":
+            target = target.with_name(target.name + ".txt")
+            if target.exists() and not self._confirm_overwrite(title, target.name):
+                return None
+        target.write_text(text, encoding="utf-8")
+        return str(target)
+
+    def _confirm_overwrite(self, title: str, name: str) -> bool:
+        box = _qt.QMessageBox
+        answer = box.question(
+            self,
+            title,
+            f"{label('spOverwriteText', self.locale)}\n{name}",
+            box.StandardButton.Yes | box.StandardButton.No,
+            box.StandardButton.No,
+        )
+        return answer == box.StandardButton.Yes
+
+    @staticmethod
+    def _open_url(args: dict[str, Any]) -> None:
+        url = args.get("url")
+        parts = urlsplit(url) if isinstance(url, str) and len(url) <= 2048 else None
+        if parts is None or parts.scheme != "https" or not parts.netloc:
+            raise ValueError("Недопустимая ссылка.")
+        if not _qt.QDesktopServices.openUrl(_qt.QUrl(url)):
+            raise ValueError("Не удалось открыть ссылку.")
+
+    @staticmethod
+    def _open_cache() -> None:
+        if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(cache.directory()))):
+            raise ValueError("Не удалось открыть каталог кэша.")
+
+    def _open_directory(self) -> None:
+        if not self.path.is_dir():
+            raise ValueError("Каталог появится после установки словаря.")
+        if not _qt.QDesktopServices.openUrl(_qt.QUrl.fromLocalFile(str(self.path))):
+            raise ValueError("Не удалось открыть каталог словарей.")
 
     def _save_config(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._plan_busy():
@@ -851,7 +985,13 @@ class ConfigDialog(_qt.QDialog):
 
         return progress
 
-    def _start(self, rid: int, group: str, execute: Callable[[Operation], Any]) -> None:
+    def _start(
+        self,
+        rid: int,
+        group: str,
+        execute: Callable[[Operation], Any],
+        cancelled: Event | None = None,
+    ) -> None:
         # Частые запросы чтения применяются на странице только при совпадении их номера.
         if group in {"mutation", "updates"} and self._busy(group):
             raise ValueError(_WAIT)
@@ -859,7 +999,7 @@ class ConfigDialog(_qt.QDialog):
             if self._plan_busy():
                 raise ValueError(_WAIT)
             self._forget()
-        cancelled = Event()
+        cancelled = cancelled or Event()
         self.jobs[rid] = (group, cancelled)
         trace = active_trace.get()
         if trace:
