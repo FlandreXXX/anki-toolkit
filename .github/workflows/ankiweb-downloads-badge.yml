@@ -34,13 +34,24 @@ jobs:
 
   publish:
     needs: read
-    # Частичный повтор не должен записать число из предыдущей попытки.
-    if: needs.read.outputs.attempt == github.run_attempt
+    # Частичный повтор должен явно упасть, а не пропустить публикацию.
+    if: >-
+      always() && github.repository == 'FlandreXXX/anki-toolkit' &&
+      github.ref == 'refs/heads/main' &&
+      needs.read.result != 'failure' && needs.read.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
+      - name: Проверка свежести чтения
+        env:
+          READ_ATTEMPT: ${{ needs.read.outputs.attempt }}
+        run: |
+          if [ "$READ_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::Число прочитано в предыдущей попытке. Повторите весь запуск (Re-run all jobs)."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false

@@ -38,7 +38,7 @@ def varint(stream: BytesIO) -> int:
     raise ValueError
 
 
-def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
+def fields(data: bytes) -> Iterator[tuple[int, int, int | bytes]]:
     # Поля фиксированной ширины тоже отдаём как bytes: иначе известное поле
     # с неверным типом выглядело бы отсутствующим.
     stream = BytesIO(data)
@@ -50,28 +50,28 @@ def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
             size = 8 if wire == 1 else 4
             if len(data) - stream.tell() < size:
                 raise ValueError
-            yield number, stream.read(size)
+            yield number, wire, stream.read(size)
             continue
         value = varint(stream)
         if wire == 0:
-            yield number, value
+            yield number, wire, value
         else:
             if value > len(data) - stream.tell():
                 raise ValueError
-            yield number, stream.read(value)
+            yield number, wire, stream.read(value)
 
 
 def downloads(data: bytes, addon: int) -> int:
     matches = []
-    for number, item in fields(data):
+    for number, wire, item in fields(data):
         if number != 1:
             continue
-        if not isinstance(item, bytes):
+        if wire != 2 or not isinstance(item, bytes):
             raise ValueError
         record = list(fields(item))
-        (item_id,) = [v for k, v in record if k == 1]
+        (item_id,) = [v for k, _, v in record if k == 1]
         if item_id == addon:
-            counts = [v for k, v in record if k == 6]
+            counts = [v for k, _, v in record if k == 6]
             if len(counts) > 1:
                 raise ValueError
             count = counts[0] if counts else 0
@@ -112,7 +112,7 @@ def fetch() -> int:
     with closing(HTTPSConnection("ankiweb.net", timeout=30)) as client:
         client.request("POST", "/svc/account/login", body, headers)
         with client.getresponse() as response:
-            if [v for k, v in fields(read_message(response, 64 * 1024)) if k == 1] != [1]:
+            if [v for k, _, v in fields(read_message(response, 64 * 1024)) if k == 1] != [1]:
                 raise ValueError
             cookies = SimpleCookie()
             for key, value in response.getheaders():

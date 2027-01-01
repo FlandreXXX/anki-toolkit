@@ -8,6 +8,13 @@ import yaml
 from tests.sonar.properties import ROOT
 
 
+def condition(value: str) -> str:
+    value = value.strip()
+    if value.startswith("${{") and value.endswith("}}"):
+        value = value[3:-2].strip()
+    return value
+
+
 def test_badge_permissions() -> None:
     text = (ROOT / ".github/workflows/ankiweb-downloads-badge.yml").read_text("utf-8")
     workflow = yaml.safe_load(text)
@@ -26,12 +33,17 @@ def test_badge_permissions() -> None:
         "attempt": "${{ github.run_attempt }}",
     }
     assert publisher["needs"] == "read"
-    condition = publisher["if"].strip()
-    if condition.startswith("${{") and condition.endswith("}}"):
-        condition = condition[3:-2].strip()
-    assert condition == "needs.read.outputs.attempt == github.run_attempt"
+    assert condition(publisher["if"]) == (
+        "always() && github.repository == 'FlandreXXX/anki-toolkit' && "
+        "github.ref == 'refs/heads/main' && needs.read.result != 'failure' && "
+        "needs.read.result != 'cancelled'"
+    )
     assert publisher["permissions"] == {"contents": "write"}
     assert "secrets" not in str(publisher)
+    guard = publisher["steps"][0]
+    assert guard["env"]["READ_ATTEMPT"] == "${{ needs.read.outputs.attempt }}"
+    assert "GITHUB_RUN_ATTEMPT" in guard["run"]
+    assert "Повторите весь запуск" in guard["run"]
     assert publisher["steps"][-1]["env"]["DOWNLOADS"] == "${{ needs.read.outputs.downloads }}"
 
 

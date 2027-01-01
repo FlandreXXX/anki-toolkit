@@ -11,9 +11,9 @@ from unittest.mock import MagicMock, patch
 import ankiweb_downloads
 from publish_badge import git, publish
 
-ROOT = Path(__file__).resolve().parents[2]
 OTHER = bytes.fromhex("0a 04 08 01 30 63")
-TARGET_ID = int(json.loads((ROOT / "docs" / "ankiweb.json").read_text("utf-8"))["addon-id"])
+TARGET_ID = 2104278619
+TARGET = bytes.fromhex("08 db fc b2 eb 07")
 
 
 def encode_varint(value: int) -> bytes:
@@ -25,11 +25,8 @@ def encode_varint(value: int) -> bytes:
     return bytes(result)
 
 
-TARGET = b"\x08" + encode_varint(TARGET_ID)
-
-
-def listing(value: bytes) -> bytes:
-    item = TARGET + value
+def listing(value: bytes, target: bytes = TARGET) -> bytes:
+    item = target + value
     return OTHER + bytes([10, len(item)]) + item
 
 
@@ -45,7 +42,8 @@ class BadgeTests(unittest.TestCase):
             login.length = items.length = 0
             login.getheaders.return_value = [("Set-Cookie", "ankiweb=session; Secure; HttpOnly")]
             login.read.return_value = b"\x08\x01"
-            items.read.return_value = listing(b"\x30\xac\x02")
+            target = b"\x08" + encode_varint(ankiweb_downloads.configured_addon())
+            items.read.return_value = listing(b"\x30\xac\x02", target)
             client.getresponse.side_effect = [login, items]
             env = {"USERNAME": "u", "PASSWORD": "p", "GITHUB_OUTPUT": str(output)}
             with patch.dict(os.environ, env):
@@ -106,6 +104,7 @@ class BadgeTests(unittest.TestCase):
             listing(b"\x30\x80\x80\x80\x80\x10"),
             listing(b"\x35\x01\x02\x03\x04"),
             listing(b"\x31" + b"\x00" * 8),
+            b"\x09" + TARGET + b"\x30\x00",
             b"\x3d\x01\x02",
         ):
             with self.subTest(data=data), self.assertRaises(ValueError):
