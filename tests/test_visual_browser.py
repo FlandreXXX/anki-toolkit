@@ -350,12 +350,14 @@ def test_audio_waits_for_card_fade_before_deciding_visibility(
     audio.shows[None] = show
     audio.start = Mock()
     audio.inspect(show, 1)
-    assert front.active and hidden.active
+    assert front.active
+    assert hidden.active
     audio.start.assert_not_called()
     card.locator("#qa").evaluate("qa => qa.style.opacity = '1'")
     timer.singleShot.call_args.args[1]()
     audio.start.assert_called_once_with(show, front)
-    assert show.visible == [front] and not hidden.active
+    assert show.visible == [front]
+    assert not hidden.active
     card.close()
 
 
@@ -412,10 +414,11 @@ def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
 
     custom = page.context.new_page()
     custom.set_content(
-        "<style>.replay-button{width:48px;height:48px;background:rgb(10,20,30);"
+        "<style>.fancy button,.fancy button:hover{box-shadow:0 2px 3px black}"
+        ".replay-button{width:48px;height:48px;background:rgb(10,20,30);"
         "border-radius:12px}.replay-button svg{width:32px;height:32px}"
         ".replay-button svg circle{fill:rgb(1,2,3)}</style>"
-        f'<main id="qa">{ready}</main>'
+        f'<main id="qa" class="fancy">{ready}</main>'
     )
     custom.add_style_tag(path=assets / "card-pitch.css")
     button = custom.locator("#qa button.atk-audio")
@@ -428,6 +431,9 @@ def test_audio_button_uses_replay_button_style_and_allows_card_overrides(
         button.evaluate("b => getComputedStyle(b.querySelector('svg circle')).fill")
         == "rgb(1, 2, 3)"
     )
+    expect(button).to_have_css("box-shadow", "none")
+    button.hover()
+    expect(button).to_have_css("box-shadow", "none")
     custom.add_style_tag(content=".vocab-front .audio-row .replay-button svg{display:block}")
     custom.evaluate("() => {window.commands = []; window.pycmd = value => commands.push(value)}")
     custom.add_script_tag(path=assets / "card-pitch.js")
@@ -929,6 +935,11 @@ def test_new_profile_is_independent_until_confirmed(visual_page: tuple[Page, Tra
     new.click()
     expect(page.locator("[data-profile-select]")).to_have_count(0)
     expect(new).to_have_count(0)
+    page.set_viewport_size({"width": 430, "height": 390})
+    assert submit.evaluate(
+        "b => b.offsetTop === b.form.querySelector('button[type=button]').offsetTop"
+    )
+    page.set_viewport_size({"width": 1100, "height": 760})
     expect(speed).to_have_value("1")
     expect(voice).to_have_value("")
     expect(submit).to_be_disabled()
@@ -966,10 +977,14 @@ def test_new_profile_is_independent_until_confirmed(visual_page: tuple[Page, Tra
     expect(page.locator("main")).to_contain_text("Настройки сохранены")
     audio = transport.config.audio
     first, second = audio.profile("word"), audio.profile("sentence")
-    assert first.speed == 1.3 and first.model is None
-    assert second.speed == 0.8 and second.model == _VOICE and second.style_id == 7
+    assert first.speed == 1.3
+    assert first.model is None
+    assert second.speed == 0.8
+    assert second.model == _VOICE
+    assert second.style_id == 7
     assert second.format == "wav"
-    assert first.compressor and second.compressor
+    assert first.compressor is not None
+    assert second.compressor is not None
     assert first.compressor.threshold != second.compressor.threshold
     page.reload()
     page.locator('[data-section="speech"]').click()

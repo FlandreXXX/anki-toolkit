@@ -30,7 +30,6 @@ button:where(.atk-audio) {
   vertical-align: middle;
   border: 0;
   font: inherit;
-  box-shadow: none;
   color: inherit;
   background: transparent;
   cursor: pointer;
@@ -40,6 +39,12 @@ button:where(.atk-audio):hover,
 button:where(.atk-audio):active {
   border: 0;
   background: transparent;
+}
+
+/* В светлой теме Anki добавляет тень всем .fancy button; у штатной кнопки воспроизведения её нет. */
+button.atk-audio,
+button.atk-audio:hover,
+button.atk-audio:active {
   box-shadow: none;
 }
 

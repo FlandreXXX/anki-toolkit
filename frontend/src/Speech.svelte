@@ -584,6 +584,7 @@
   .fields.external > .fields {display:contents}
   @media(max-width:650px){.fields.external{grid-template-columns:minmax(0,1fr)}}
   .speech :global(.row > input.flex-1), .speech :global(.row > select.flex-1) {flex-basis:160px}
+  .speech :global(form.row > input[data-profile-name]) {flex-basis:0}
   .speech :global(input::placeholder) { color:var(--muted-foreground) }
   .speech :global(.fields label) { display:grid; gap:5px; min-width:0 }
   .speech :global(label:not(.number-control) > input),

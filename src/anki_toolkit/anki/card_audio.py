@@ -54,6 +54,12 @@ _DISCOVERY_ATTEMPTS = _VISIBILITY_WAIT_MS // _BUTTON_POLL_MS
 _SESSION_CLOSE_TIMEOUT = 8.0
 
 
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, AudioError):
+        return exc.reason or exc.kind
+    return "psutil" if isinstance(exc, ImportError) else "generation"
+
+
 def parse(raw: str) -> tuple[str, str] | None:
     value = unescape(raw.removesuffix("_audio"))
     if any(c in value for c in "<>\0"):
@@ -867,10 +873,7 @@ class CardAudio:
             if button.operation and button.operation.state == "running":
                 show.update(button, "generating")
         except Exception as exc:
-            if isinstance(exc, AudioError):
-                button.error = exc.reason or exc.kind
-            else:
-                button.error = "psutil" if isinstance(exc, ImportError) else "generation"
+            button.error = _error_code(exc)
             _LOG.warning("Ошибка озвучивания карточки (%s): %s", button.error, exc, exc_info=True)
             show.update(button, "error")
             if self.player.waiting is button:
