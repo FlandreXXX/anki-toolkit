@@ -4,6 +4,7 @@
 ankiweb_schema.py в athulkrishna2015/ankiweb-api@02e9dc54795978badd9b54d090152f7887a314e6.
 """
 
+import json
 import os
 import sys
 from collections.abc import Iterator
@@ -42,8 +43,14 @@ def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
     stream = BytesIO(data)
     while stream.tell() < len(data):
         number, wire = divmod(varint(stream), 8)
-        if not 0 < number < 2**29 or wire not in (0, 2):
+        if not 0 < number < 2**29 or wire not in (0, 1, 2, 5):
             raise ValueError
+        if wire in (1, 5):
+            size = 8 if wire == 1 else 4
+            if len(data) - stream.tell() < size:
+                raise ValueError
+            stream.seek(size, 1)
+            continue
         value = varint(stream)
         if wire == 0:
             yield number, value
@@ -53,7 +60,7 @@ def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
             yield number, stream.read(value)
 
 
-def downloads(data: bytes) -> int:
+def downloads(data: bytes, addon: int) -> int:
     matches = []
     for number, item in fields(data):
         if number != 1:
@@ -62,8 +69,11 @@ def downloads(data: bytes) -> int:
             raise ValueError
         record = list(fields(item))
         (item_id,) = [v for k, v in record if k == 1]
-        if item_id == 2104278619:
-            (count,) = [v for k, v in record if k == 6]
+        if item_id == addon:
+            counts = [v for k, v in record if k == 6]
+            if len(counts) > 1:
+                raise ValueError
+            count = counts[0] if counts else 0
             if not isinstance(count, int) or count >= 2**32:
                 raise ValueError
             matches.append(count)
@@ -74,10 +84,21 @@ def downloads(data: bytes) -> int:
 def read_message(response: HTTPResponse, limit: int) -> bytes:
     if response.status != 200:
         raise ValueError
+    if (
+        response.length is None
+        and not response.chunked
+        and response.headers.get("Content-Length") is not None
+    ):
+        raise ValueError
     data = response.read(limit + 1)
     if len(data) > limit or response.length:
         raise ValueError
     return data
+
+
+def configured_addon() -> int:
+    path = Path(__file__).resolve().parents[2] / "docs" / "ankiweb.json"
+    return int(json.loads(path.read_text("utf-8"))["addon-id"])
 
 
 def fetch() -> int:
@@ -109,7 +130,7 @@ def fetch() -> int:
         with client.getresponse() as response:
             data = read_message(response, 16 * 1024 * 1024)
         print("Проверка записи и числа скачиваний", file=sys.stderr)
-        return downloads(data)
+        return downloads(data, configured_addon())
 
 
 def main() -> None:

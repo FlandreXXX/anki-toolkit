@@ -1,5 +1,6 @@
 """Границы доступа к статистике и единый источник трёх бейджей."""
 
+import json
 from urllib.parse import quote
 
 import yaml
@@ -25,7 +26,10 @@ def test_badge_permissions() -> None:
         "attempt": "${{ github.run_attempt }}",
     }
     assert publisher["needs"] == "read"
-    assert publisher["if"] == "needs.read.outputs.attempt == github.run_attempt"
+    condition = publisher["if"].strip()
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2].strip()
+    assert condition == "needs.read.outputs.attempt == github.run_attempt"
     assert publisher["permissions"] == {"contents": "write"}
     assert "secrets" not in str(publisher)
     assert publisher["steps"][-1]["env"]["DOWNLOADS"] == "${{ needs.read.outputs.downloads }}"
@@ -35,6 +39,7 @@ def test_download_links() -> None:
     source = (
         "https://raw.githubusercontent.com/FlandreXXX/anki-toolkit/badges/ankiweb-downloads.json"
     )
+    addon_id = json.loads((ROOT / "docs/ankiweb.json").read_text("utf-8"))["addon-id"]
     for path, label in (
         ("README.md", "AnkiWeb downloads"),
         ("docs/i18n/README.ru.md", "Скачивания AnkiWeb"),
@@ -43,5 +48,5 @@ def test_download_links() -> None:
         text = (ROOT / path).read_text("utf-8")
         image = f"https://img.shields.io/endpoint?url={quote(source, safe='')}&label={quote(label)}"
         assert [line for line in text.splitlines() if "ankiweb-downloads.json" in line] == [
-            f"[![{label}]({image})](https://ankiweb.net/shared/info/2104278619)"
+            f"[![{label}]({image})](https://ankiweb.net/shared/info/{addon_id})"
         ]

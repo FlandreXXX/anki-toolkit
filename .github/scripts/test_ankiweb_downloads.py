@@ -12,6 +12,7 @@ import ankiweb_downloads
 from publish_badge import git, publish
 
 OTHER = bytes.fromhex("0a 04 08 01 30 63")
+TARGET_ID = 2104278619
 TARGET = bytes.fromhex("08 db fc b2 eb 07")
 
 
@@ -62,7 +63,7 @@ class BadgeTests(unittest.TestCase):
             self.assertEqual(client.request.call_count, 2)
 
     def test_invalid_response(self):
-        response = MagicMock(status=200, length=0)
+        response = MagicMock(status=200, length=0, chunked=False, headers={})
         response.read.return_value = b"abc"
         with self.assertRaises(ValueError):
             ankiweb_downloads.read_message(response, 2)
@@ -70,19 +71,31 @@ class BadgeTests(unittest.TestCase):
         response.length = 1
         with self.assertRaises(ValueError):
             ankiweb_downloads.read_message(response, 4)
+        response.length = None
+        response.headers = {"Content-Length": "abc"}
+        with self.assertRaises(ValueError):
+            ankiweb_downloads.read_message(response, 4)
+        response.headers = {}
+        self.assertEqual(ankiweb_downloads.read_message(response, 4), b"abc")
 
     def test_counter(self):
         zero = listing(b"\x30\x00")
-        self.assertEqual(ankiweb_downloads.downloads(zero), 0)
+        self.assertEqual(ankiweb_downloads.downloads(zero, TARGET_ID), 0)
+        self.assertEqual(ankiweb_downloads.downloads(listing(b""), TARGET_ID), 0)
+        fixed = b"\x3d\x01\x02\x03\x04" + b"\x39" + b"\x01" * 8
+        self.assertEqual(
+            ankiweb_downloads.downloads(fixed + listing(b"\x30\xac\x02"), TARGET_ID), 300
+        )
         for data in (
             OTHER,
-            listing(b""),
             zero + zero,
             zero[:-1],
+            listing(b"\x30\x00\x30\x00"),
             listing(b"\x30\x80\x80\x80\x80\x10"),
+            b"\x3d\x01\x02",
         ):
             with self.subTest(data=data), self.assertRaises(ValueError):
-                ankiweb_downloads.downloads(data)
+                ankiweb_downloads.downloads(data, TARGET_ID)
 
     def test_publication(self):
         with TemporaryDirectory() as directory, chdir(directory):
