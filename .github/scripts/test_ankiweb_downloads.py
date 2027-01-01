@@ -128,11 +128,11 @@ class BadgeTests(unittest.TestCase):
         env = {**os.environ, "READ_ATTEMPT": "1", "GITHUB_RUN_ATTEMPT": "2", "DOWNLOADS": "42"}
         with TemporaryDirectory() as directory:
             result = subprocess.run(
-                [sys.executable, "-I", str(script)],
+                [sys.executable, "-I", "-X", "utf8", str(script)],
                 cwd=directory,
                 env=env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 check=False,
             )
         self.assertNotEqual(result.returncode, 0)
