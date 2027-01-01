@@ -1,0 +1,113 @@
+"""Проверки счётчика без учётных данных и обращения к внешним сервисам."""
+
+import json
+import os
+import unittest
+from contextlib import chdir
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
+
+import ankiweb_downloads
+from publish_badge import git, publish
+
+OTHER = bytes.fromhex("0a 04 08 01 30 63")
+TARGET = bytes.fromhex("08 db fc b2 eb 07")
+
+
+def listing(value: bytes) -> bytes:
+    item = TARGET + value
+    return OTHER + bytes([10, len(item)]) + item
+
+
+class BadgeTests(unittest.TestCase):
+    def test_account(self):
+        with TemporaryDirectory() as directory, patch("ankiweb_downloads.HTTPSConnection") as https:
+            output = Path(directory) / "output"
+            client = https.return_value
+            login, items = MagicMock(), MagicMock()
+            login.__enter__.return_value = login
+            items.__enter__.return_value = items
+            login.status = items.status = 200
+            login.getheaders.return_value = [("Set-Cookie", "ankiweb=session; Secure; HttpOnly")]
+            login.read.return_value = b"\x08\x01"
+            items.read.return_value = listing(b"\x30\xac\x02")
+            client.getresponse.side_effect = [login, items]
+            env = {"USERNAME": "u", "PASSWORD": "p", "GITHUB_OUTPUT": str(output)}
+            with patch.dict(os.environ, env):
+                ankiweb_downloads.main()
+            https.assert_called_once_with("ankiweb.net", timeout=30)
+            first, second = client.request.call_args_list
+            self.assertEqual(first.args[:3], ("POST", "/svc/account/login", b"\x0a\x01u\x12\x01p"))
+            self.assertEqual(second.args[:3], ("POST", "/svc/shared/list-mine", b""))
+            self.assertEqual(second.args[3]["Cookie"], "has_auth=1; ankiweb=session")
+            self.assertEqual(output.read_text(), "downloads=300\n")
+
+    def test_failure_is_private(self):
+        with (
+            patch("ankiweb_downloads.HTTPSConnection") as https,
+            patch.dict(os.environ, USERNAME="u", PASSWORD="p"),
+        ):
+            client = https.return_value
+            response = client.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b"\x08\x03"
+            for error in (None, TimeoutError("session")):
+                client.request.side_effect = error
+                with self.assertRaises(SystemExit) as exc:
+                    ankiweb_downloads.main()
+                self.assertNotIn("session", str(exc.exception))
+            self.assertEqual(client.request.call_count, 2)
+
+    def test_counter(self):
+        zero = listing(b"\x30\x00")
+        self.assertEqual(ankiweb_downloads.downloads(zero), 0)
+        for data in (
+            OTHER,
+            listing(b""),
+            zero + zero,
+            zero[:-1],
+            listing(b"\x30\x80\x80\x80\x80\x10"),
+        ):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                ankiweb_downloads.downloads(data)
+
+    def test_publication(self):
+        with TemporaryDirectory() as directory, chdir(directory):
+            git("init", "--bare", "remote")
+            git("init", "-b", "main", "work")
+            with chdir("work"):
+                git("remote", "add", "origin", "../remote")
+                git(
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "База",
+                )
+                base = git("rev-parse", "HEAD")
+                publish("0")
+                first = git("ls-remote", "origin", "refs/heads/badges").split()[0]
+                self.assertEqual(git("rev-list", "--parents", "-1", first), first)
+                self.assertEqual(git("ls-tree", "--name-only", first), "ankiweb-downloads.json")
+                publish("0")
+                for invalid in ("", "-1", "1.5", "4294967296", "0\nx=1"):
+                    with self.assertRaises(ValueError):
+                        publish(invalid)
+                self.assertEqual(git("ls-remote", "origin").split()[0], first)
+                publish("42")
+                last = git("ls-remote", "origin").split()[0]
+                self.assertEqual(git("rev-parse", last + "^"), first)
+                self.assertEqual(
+                    json.loads(git("show", last + ":ankiweb-downloads.json")),
+                    {
+                        "schemaVersion": 1,
+                        "label": "AnkiWeb downloads",
+                        "message": "42",
+                        "color": "blue",
+                    },
+                )
+                self.assertEqual(git("rev-parse", "main"), base)

@@ -1,0 +1,50 @@
+name: Скачивания AnkiWeb
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ankiweb-downloads-badge
+  cancel-in-progress: false
+
+jobs:
+  read:
+    if: github.repository == 'FlandreXXX/anki-toolkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      downloads: ${{ steps.counter.outputs.downloads }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Чтение счётчика из кабинета владельца
+        id: counter
+        env:
+          USERNAME: ${{ secrets.ANKIWEB_USERNAME }}
+          PASSWORD: ${{ secrets.ANKIWEB_PASSWORD }}
+        run: python3 -I .github/scripts/ankiweb_downloads.py
+
+  publish:
+    needs: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Обновление JSON в ветке badges
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOWNLOADS: ${{ needs.read.outputs.downloads }}
+        run: |
+          git config --local credential.https://github.com.helper '!gh auth git-credential'
+          python3 -I .github/scripts/publish_badge.py

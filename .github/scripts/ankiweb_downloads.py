@@ -1,0 +1,114 @@
+"""Чтение Downloads без загрузки стороннего кода в процесс с секретами.
+
+Протокол входа и поля SharedListMineResponse сверены с ankiweb_auth.py и
+ankiweb_schema.py в athulkrishna2015/ankiweb-api@02e9dc54795978badd9b54d090152f7887a314e6.
+"""
+
+import os
+from collections.abc import Iterator
+from contextlib import closing
+from http.client import HTTPSConnection
+from http.cookies import SimpleCookie
+from io import BytesIO
+from pathlib import Path
+
+
+def login_field(tag: int, value: str) -> bytes:
+    if not value:
+        raise ValueError
+    data = value.encode()
+    size = len(data)
+    prefix = bytearray([tag])
+    while size >= 128:
+        prefix.append(128 | (size & 127))
+        size >>= 7
+    prefix.append(size)
+    return bytes(prefix) + data
+
+
+def varint(stream: BytesIO) -> int:
+    result = 0
+    for shift in range(0, 64, 7):
+        (byte,) = stream.read(1)
+        result |= (byte & 127) << shift
+        if byte < 128 and result < 2**64:
+            return result
+    raise ValueError
+
+
+def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
+    # В ответах входа, списка и его записей нужны только varint и поля с длиной.
+    stream = BytesIO(data)
+    while stream.tell() < len(data):
+        number, wire = divmod(varint(stream), 8)
+        if not 0 < number < 2**29 or wire not in (0, 2):
+            raise ValueError
+        value = varint(stream)
+        if wire == 0:
+            yield number, value
+        else:
+            if value > len(data) - stream.tell():
+                raise ValueError
+            yield number, stream.read(value)
+
+
+def downloads(data: bytes) -> int:
+    matches = []
+    for number, item in fields(data):
+        if number != 1:
+            continue
+        if not isinstance(item, bytes):
+            raise ValueError
+        record = list(fields(item))
+        (item_id,) = [v for k, v in record if k == 1]
+        if item_id == 2104278619:
+            (count,) = [v for k, v in record if k == 6]
+            if not isinstance(count, int) or count >= 2**32:
+                raise ValueError
+            matches.append(count)
+    (result,) = matches
+    return result
+
+
+def fetch() -> int:
+    body = login_field(10, os.environ["USERNAME"]) + login_field(18, os.environ["PASSWORD"])
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "Referer": "https://ankiweb.net/account/login",
+    }
+    with closing(HTTPSConnection("ankiweb.net", timeout=30)) as client:
+        client.request("POST", "/svc/account/login", body, headers)
+        with client.getresponse() as response:
+            if response.status != 200 or [v for k, v in fields(response.read()) if k == 1] != [1]:
+                raise ValueError
+            cookies = SimpleCookie()
+            for key, value in response.getheaders():
+                if key.lower() == "set-cookie":
+                    cookies.load(value)
+            session = cookies["ankiweb"].value
+            if not session:
+                raise ValueError
+        headers = {
+            **headers,
+            "Cookie": f"has_auth=1; ankiweb={session}",
+            "Referer": "https://ankiweb.net/shared/mine",
+        }
+        client.request("POST", "/svc/shared/list-mine", b"", headers)
+        with client.getresponse() as response:
+            if response.status != 200:
+                raise ValueError
+            return downloads(response.read())
+
+
+def main() -> None:
+    try:
+        count = fetch()
+    except Exception:
+        # Исключения HTTP и cookie могут содержать приватные данные.
+        raise SystemExit("Не удалось получить достоверное число скачиваний AnkiWeb.") from None
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        output.write(f"downloads={count}\n")
+
+
+if __name__ == "__main__":
+    main()

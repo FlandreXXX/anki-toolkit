@@ -1,0 +1,44 @@
+"""Публикация одного файла без переключения рабочего дерева на ветку badges."""
+
+import json
+import os
+import re
+import subprocess
+
+
+def git(*args: str, data: str | None = None) -> str:
+    payload = data.encode() if data is not None else None
+    return subprocess.check_output(["git", *args], input=payload).decode().strip()
+
+
+def publish(count: str) -> None:
+    if not re.fullmatch(r"0|[1-9][0-9]{0,9}", count) or int(count) >= 2**32:
+        raise ValueError("Некорректное число скачиваний.")
+    badge = {"schemaVersion": 1, "label": "AnkiWeb downloads", "message": count, "color": "blue"}
+    blob = git("hash-object", "-w", "--stdin", data=json.dumps(badge) + "\n")
+    tree = git("mktree", data=f"100644 blob {blob}\tankiweb-downloads.json\n")
+    ref = "refs/heads/badges"
+    parent = []
+    if git("ls-remote", "--refs", "origin", ref):
+        git("fetch", "--no-tags", "--depth=1", "origin", ref)
+        if git("ls-tree", "--name-only", "FETCH_HEAD") != "ankiweb-downloads.json":
+            raise ValueError("Неожиданное содержимое ветки badges.")
+        if git("rev-parse", "FETCH_HEAD^{tree}") == tree:
+            return
+        parent = ["-p", "FETCH_HEAD"]
+    commit = git(
+        "-c",
+        "user.name=github-actions[bot]",
+        "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "commit-tree",
+        tree,
+        *parent,
+        "-m",
+        f"chore(badges): {count} скачиваний AnkiWeb",
+    )
+    git("push", "origin", f"{commit}:{ref}")
+
+
+if __name__ == "__main__":
+    publish(os.environ["DOWNLOADS"])
