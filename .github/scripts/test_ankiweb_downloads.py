@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 import unittest
 from contextlib import chdir
 from pathlib import Path
@@ -120,6 +122,21 @@ class BadgeTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), self.assertRaises(SystemExit) as exc:
                 check_attempt()
             self.assertIn("Повторите весь запуск", str(exc.exception))
+
+    def test_entrypoint(self):
+        script = Path(__file__).resolve().parent / "publish_badge.py"
+        env = {**os.environ, "READ_ATTEMPT": "1", "GITHUB_RUN_ATTEMPT": "2", "DOWNLOADS": "42"}
+        with TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-I", str(script)],
+                cwd=directory,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Повторите весь запуск", result.stderr)
 
     def test_publication(self):
         with TemporaryDirectory() as directory, chdir(directory):
