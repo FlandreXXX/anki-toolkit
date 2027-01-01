@@ -39,7 +39,8 @@ def varint(stream: BytesIO) -> int:
 
 
 def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
-    # В ответах входа, списка и его записей нужны только varint и поля с длиной.
+    # Поля фиксированной ширины тоже отдаём как bytes: иначе известное поле
+    # с неверным типом выглядело бы отсутствующим.
     stream = BytesIO(data)
     while stream.tell() < len(data):
         number, wire = divmod(varint(stream), 8)
@@ -49,7 +50,7 @@ def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
             size = 8 if wire == 1 else 4
             if len(data) - stream.tell() < size:
                 raise ValueError
-            stream.seek(size, 1)
+            yield number, stream.read(size)
             continue
         value = varint(stream)
         if wire == 0:

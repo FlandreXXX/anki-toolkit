@@ -11,9 +11,21 @@ from unittest.mock import MagicMock, patch
 import ankiweb_downloads
 from publish_badge import git, publish
 
+ROOT = Path(__file__).resolve().parents[2]
 OTHER = bytes.fromhex("0a 04 08 01 30 63")
-TARGET_ID = 2104278619
-TARGET = bytes.fromhex("08 db fc b2 eb 07")
+TARGET_ID = int(json.loads((ROOT / "docs" / "ankiweb.json").read_text("utf-8"))["addon-id"])
+
+
+def encode_varint(value: int) -> bytes:
+    result = bytearray()
+    while value >= 128:
+        result.append(128 | (value & 127))
+        value >>= 7
+    result.append(value)
+    return bytes(result)
+
+
+TARGET = b"\x08" + encode_varint(TARGET_ID)
 
 
 def listing(value: bytes) -> bytes:
@@ -92,6 +104,8 @@ class BadgeTests(unittest.TestCase):
             zero[:-1],
             listing(b"\x30\x00\x30\x00"),
             listing(b"\x30\x80\x80\x80\x80\x10"),
+            listing(b"\x35\x01\x02\x03\x04"),
+            listing(b"\x31" + b"\x00" * 8),
             b"\x3d\x01\x02",
         ):
             with self.subTest(data=data), self.assertRaises(ValueError):
