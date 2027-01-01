@@ -41,5 +41,14 @@ def publish(count: str) -> None:
     git("push", "origin", f"{commit}:{ref}")
 
 
+def check_attempt() -> None:
+    attempt = os.environ.get("READ_ATTEMPT")
+    if not attempt or attempt != os.environ.get("GITHUB_RUN_ATTEMPT"):
+        raise SystemExit(
+            "Число прочитано в предыдущей попытке. Повторите весь запуск (Re-run all jobs)."
+        )
+
+
 if __name__ == "__main__":
+    check_attempt()
     publish(os.environ["DOWNLOADS"])

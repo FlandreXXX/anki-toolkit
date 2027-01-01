@@ -40,11 +40,9 @@ def test_badge_permissions() -> None:
     )
     assert publisher["permissions"] == {"contents": "write"}
     assert "secrets" not in str(publisher)
-    guard = publisher["steps"][0]
-    assert guard["env"]["READ_ATTEMPT"] == "${{ needs.read.outputs.attempt }}"
-    assert "GITHUB_RUN_ATTEMPT" in guard["run"]
-    assert "Повторите весь запуск" in guard["run"]
-    assert publisher["steps"][-1]["env"]["DOWNLOADS"] == "${{ needs.read.outputs.downloads }}"
+    publish_step = publisher["steps"][-1]
+    assert publish_step["env"]["READ_ATTEMPT"] == "${{ needs.read.outputs.attempt }}"
+    assert publish_step["env"]["DOWNLOADS"] == "${{ needs.read.outputs.downloads }}"
 
 
 def test_download_links() -> None:

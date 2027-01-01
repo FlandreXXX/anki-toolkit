@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 import ankiweb_downloads
-from publish_badge import git, publish
+from publish_badge import check_attempt, git, publish
 
 OTHER = bytes.fromhex("0a 04 08 01 30 63")
 TARGET_ID = 2104278619
@@ -109,6 +109,17 @@ class BadgeTests(unittest.TestCase):
         ):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 ankiweb_downloads.downloads(data, TARGET_ID)
+
+    def test_attempt(self):
+        with patch.dict(os.environ, {"READ_ATTEMPT": "1", "GITHUB_RUN_ATTEMPT": "1"}):
+            check_attempt()
+        for env in (
+            {"READ_ATTEMPT": "1", "GITHUB_RUN_ATTEMPT": "2"},
+            {"GITHUB_RUN_ATTEMPT": "1"},
+        ):
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(SystemExit) as exc:
+                check_attempt()
+            self.assertIn("Повторите весь запуск", str(exc.exception))
 
     def test_publication(self):
         with TemporaryDirectory() as directory, chdir(directory):
