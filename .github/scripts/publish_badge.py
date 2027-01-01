@@ -8,7 +8,7 @@ import subprocess
 
 def git(*args: str, data: str | None = None) -> str:
     payload = data.encode() if data is not None else None
-    return subprocess.check_output(["git", *args], input=payload).decode().strip()
+    return subprocess.check_output(["git", *args], input=payload).decode().rstrip("\r\n")
 
 
 def publish(count: str) -> None:
@@ -21,7 +21,8 @@ def publish(count: str) -> None:
     parent = []
     if git("ls-remote", "--refs", "origin", ref):
         git("fetch", "--no-tags", "--depth=1", "origin", ref)
-        if git("ls-tree", "--name-only", "FETCH_HEAD") != "ankiweb-downloads.json":
+        entry = git("ls-tree", "-z", "--format=%(objectmode) %(path)", "FETCH_HEAD")
+        if entry != "100644 ankiweb-downloads.json\0":
             raise ValueError("Неожиданное содержимое ветки badges.")
         if git("rev-parse", "FETCH_HEAD^{tree}") == tree:
             return

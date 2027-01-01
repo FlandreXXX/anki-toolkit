@@ -1,6 +1,5 @@
 """Границы доступа к статистике и единый источник трёх бейджей."""
 
-import re
 from urllib.parse import quote
 
 import yaml
@@ -43,6 +42,6 @@ def test_download_links() -> None:
     ):
         text = (ROOT / path).read_text("utf-8")
         image = f"https://img.shields.io/endpoint?url={quote(source, safe='')}&label={quote(label)}"
-        assert re.findall(r"^.*img\.shields\.io/endpoint.*$", text, re.MULTILINE) == [
+        assert [line for line in text.splitlines() if "ankiweb-downloads.json" in line] == [
             f"[![{label}]({image})](https://ankiweb.net/shared/info/2104278619)"
         ]

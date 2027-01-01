@@ -29,6 +29,7 @@ class BadgeTests(unittest.TestCase):
             login.__enter__.return_value = login
             items.__enter__.return_value = items
             login.status = items.status = 200
+            login.length = items.length = 0
             login.getheaders.return_value = [("Set-Cookie", "ankiweb=session; Secure; HttpOnly")]
             login.read.return_value = b"\x08\x01"
             items.read.return_value = listing(b"\x30\xac\x02")
@@ -51,6 +52,7 @@ class BadgeTests(unittest.TestCase):
             client = https.return_value
             response = client.getresponse.return_value.__enter__.return_value
             response.status = 200
+            response.length = 0
             response.read.return_value = b"\x08\x03"
             for error in (None, TimeoutError("session")):
                 client.request.side_effect = error
@@ -58,6 +60,16 @@ class BadgeTests(unittest.TestCase):
                     ankiweb_downloads.main()
                 self.assertNotIn("session", str(exc.exception))
             self.assertEqual(client.request.call_count, 2)
+
+    def test_invalid_response(self):
+        response = MagicMock(status=200, length=0)
+        response.read.return_value = b"abc"
+        with self.assertRaises(ValueError):
+            ankiweb_downloads.read_message(response, 2)
+        response.read.assert_called_once_with(3)
+        response.length = 1
+        with self.assertRaises(ValueError):
+            ankiweb_downloads.read_message(response, 4)
 
     def test_counter(self):
         zero = listing(b"\x30\x00")
@@ -111,3 +123,21 @@ class BadgeTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(git("rev-parse", "main"), base)
+                blob = git("rev-parse", last + ":ankiweb-downloads.json")
+                tree = git("mktree", data=f"100644 blob {blob}\tankiweb-downloads.json \n")
+                foreign = git(
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit-tree",
+                    tree,
+                    "-p",
+                    last,
+                    "-m",
+                    "Другой файл",
+                )
+                git("push", "origin", f"{foreign}:refs/heads/badges")
+                with self.assertRaises(ValueError):
+                    publish("43")
+                self.assertEqual(git("ls-remote", "origin").split()[0], foreign)

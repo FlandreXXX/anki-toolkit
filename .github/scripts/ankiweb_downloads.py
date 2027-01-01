@@ -5,9 +5,10 @@ ankiweb_schema.py в athulkrishna2015/ankiweb-api@02e9dc54795978badd9b54d090152f
 """
 
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import closing
-from http.client import HTTPSConnection
+from http.client import HTTPResponse, HTTPSConnection
 from http.cookies import SimpleCookie
 from io import BytesIO
 from pathlib import Path
@@ -70,7 +71,17 @@ def downloads(data: bytes) -> int:
     return result
 
 
+def read_message(response: HTTPResponse, limit: int) -> bytes:
+    if response.status != 200:
+        raise ValueError
+    data = response.read(limit + 1)
+    if len(data) > limit or response.length:
+        raise ValueError
+    return data
+
+
 def fetch() -> int:
+    print("Вход в AnkiWeb", file=sys.stderr)
     body = login_field(10, os.environ["USERNAME"]) + login_field(18, os.environ["PASSWORD"])
     headers = {
         "Content-Type": "application/octet-stream",
@@ -79,7 +90,7 @@ def fetch() -> int:
     with closing(HTTPSConnection("ankiweb.net", timeout=30)) as client:
         client.request("POST", "/svc/account/login", body, headers)
         with client.getresponse() as response:
-            if response.status != 200 or [v for k, v in fields(response.read()) if k == 1] != [1]:
+            if [v for k, v in fields(read_message(response, 64 * 1024)) if k == 1] != [1]:
                 raise ValueError
             cookies = SimpleCookie()
             for key, value in response.getheaders():
@@ -93,11 +104,12 @@ def fetch() -> int:
             "Cookie": f"has_auth=1; ankiweb={session}",
             "Referer": "https://ankiweb.net/shared/mine",
         }
+        print("Получение списка публикаций", file=sys.stderr)
         client.request("POST", "/svc/shared/list-mine", b"", headers)
         with client.getresponse() as response:
-            if response.status != 200:
-                raise ValueError
-            return downloads(response.read())
+            data = read_message(response, 16 * 1024 * 1024)
+        print("Проверка записи и числа скачиваний", file=sys.stderr)
+        return downloads(data)
 
 
 def main() -> None:
