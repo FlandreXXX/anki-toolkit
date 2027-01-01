@@ -21,8 +21,12 @@ def test_badge_permissions() -> None:
     reader, publisher = jobs["read"], jobs["publish"]
     assert "github.ref == 'refs/heads/main'" in reader["if"]
     assert reader["permissions"] == {"contents": "read"}
-    assert reader["outputs"] == {"downloads": "${{ steps.counter.outputs.downloads }}"}
+    assert reader["outputs"] == {
+        "downloads": "${{ steps.counter.outputs.downloads }}",
+        "attempt": "${{ github.run_attempt }}",
+    }
     assert publisher["needs"] == "read"
+    assert publisher["if"] == "needs.read.outputs.attempt == github.run_attempt"
     assert publisher["permissions"] == {"contents": "write"}
     assert "secrets" not in str(publisher)
     assert publisher["steps"][-1]["env"]["DOWNLOADS"] == "${{ needs.read.outputs.downloads }}"

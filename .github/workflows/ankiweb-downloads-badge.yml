@@ -20,6 +20,7 @@ jobs:
       contents: read
     outputs:
       downloads: ${{ steps.counter.outputs.downloads }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,6 +34,8 @@ jobs:
 
   publish:
     needs: read
+    # Частичный повтор не должен записать число из предыдущей попытки.
+    if: needs.read.outputs.attempt == github.run_attempt
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
