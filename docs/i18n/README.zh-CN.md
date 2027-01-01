@@ -21,6 +21,7 @@
 [![核心模块和 CLI 的 CI 测试平台](https://img.shields.io/badge/CLI%20CI-Windows%20%7C%20Linux-informational)](https://github.com/FlandreXXX/anki-toolkit/actions/workflows/ci.yml)
 [![许可证](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fmain%2Fpyproject.toml&query=%24.project.license&label=license&color=blue)](../../LICENSE)
 [![main 分支的最新提交](https://img.shields.io/github/last-commit/FlandreXXX/anki-toolkit/main)](https://github.com/FlandreXXX/anki-toolkit/commits/main)
+[![AnkiWeb 下载量](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FFlandreXXX%2Fanki-toolkit%2Fbadges%2Fankiweb-downloads.json&label=AnkiWeb%20%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://ankiweb.net/shared/info/2104278619)
 [<img src="https://devin.ai/assets/askdeepwiki.png" alt="Ask DeepWiki" height="20">](https://deepwiki.com/FlandreXXX/anki-toolkit)
 
 **[快速上手](#快速上手)** · [功能](#功能) · [界面](#界面) · [文档](#文档)
@@ -152,7 +153,7 @@ Anki Toolkit 是一套可扩展的 Anki 工具。日语音高重音是首个模�
 
 ## 文档
 
-俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/a923f0881ac227c6d1e862ef8a519793a8a6ac56/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本见[英文用户指南](en/README.md)，语言政策见 [AGENTS.md](../../AGENTS.md#language-and-style)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
+俄文文档是规范来源，并优先更新；英文翻译优先更新，简体中文可能滞后。本页已对照[当前俄文原文](README.ru.md)和[本次核对所用的不可变修订](https://github.com/FlandreXXX/anki-toolkit/blob/dee0a68e7f56ed1aef52ff17fa11493650f7ddfd/docs/i18n/README.ru.md)复核。下表中的用户指南链接仍指向俄文原文；英文版本见[英文用户指南](en/README.md)，语言政策见 [AGENTS.md](../../AGENTS.md#language-and-style)。架构和测试指南目前仅提供俄文。贡献指南提供英文、俄文和简体中文版本。
 
 | 用户指南 | 开发者指南 |
 | --- | --- |
