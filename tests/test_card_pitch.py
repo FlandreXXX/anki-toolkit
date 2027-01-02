@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from anki_toolkit.anki import card_pitch
+from anki_toolkit.anki import card_audio, card_pitch
 from anki_toolkit.core.config import Config, default_config
 from anki_toolkit.core.diagnostics import Trace
 from anki_toolkit.core.diagnostics import current as active_trace
@@ -645,6 +645,105 @@ def test_prepare_supports_legacy_template_delimiters() -> None:
 
     marked = card_pitch.pending_field(QUERY, QUERY)
     assert card._atk_fields == {False: (QUERY, marked), True: (QUERY, marked)}
+
+
+@pytest.mark.parametrize(
+    ("fields", "template"),
+    [
+        (
+            {"Ударение": QUERY, "Текст": f"<b>{QUERY}_audio</b> [文。]_audio [sound:a.mp3]"},
+            {
+                "qfmt": "{{Ударение}} {{audio:Ударение}} {{Текст}}",
+                "afmt": "{{FrontSide}}<hr id=answer>{{Текст}}",
+            },
+        ),
+        (
+            {"Текст": f"{QUERY}_audio"},
+            {"qfmt": "[sound:{{Текст}}]", "afmt": "{{Текст}}"},
+        ),
+        (
+            {"Текст": f"{QUERY}_audio"},
+            {"qfmt": "[sound:{{Текст}}]", "afmt": ""},
+        ),
+    ],
+)
+def test_batch_audio_sites_match_dynamic_projection(fields, template) -> None:
+    def av(text: str, question: bool) -> str:
+        side = "q" if question else "a"
+        index = 0
+
+        def replace(_match):
+            nonlocal index
+            marker = f"[anki:play:{side}:{index}]"
+            index += 1
+            return marker
+
+        return re.sub(r"\[sound:[^\]]+\]", replace, text)
+
+    def render(text: str) -> str:
+        return re.sub(
+            r"{{([^{}]+)}}",
+            lambda match: fields.get(match[1].removeprefix("text:").removeprefix("audio:"), ""),
+            text,
+        )
+
+    def side(answer: bool) -> str:
+        if not answer:
+            return av(render(template["qfmt"]), True)
+        body = template["afmt"]
+        front = ""
+        if "{{FrontSide}}" in body:
+            front = side(False)
+            body = body.replace("{{FrontSide}}", "")
+        return av(front + render(body), False)
+
+    card = SimpleNamespace(ord=0)
+    backend = SimpleNamespace(
+        extract_av_tags=lambda **kw: SimpleNamespace(text=av(kw["text"], kw["question_side"]))
+    )
+
+    class Context:
+        _template = template
+
+        def note(self):
+            return fields
+
+        def card(self):
+            return card
+
+        def col(self):
+            return SimpleNamespace(_backend=backend)
+
+        def _partially_render(self):
+            qfmt = render(self._template["qfmt"])
+            body = self._template["afmt"]
+            nodes = []
+            if body.startswith("{{FrontSide}}"):
+                nodes.append(SimpleNamespace(field_name="FrontSide", filters=[]))
+                body = body.removeprefix("{{FrontSide}}")
+            if body:
+                nodes.append(render(body))
+            return SimpleNamespace(qnodes=[qfmt], anodes=nodes)
+
+    context = Context()
+    output = SimpleNamespace(question_text=side(False), answer_text=side(True))
+    card_pitch._prepare(output, context)
+    dynamic = {
+        card_audio.parse(unescape(match[2]))
+        for marked in (
+            card._atk_fields.get(False, ("", ""))[1],
+            card._atk_fields.get(True, ("", ""))[1],
+        )
+        for match in card_pitch._FIELD.finditer(marked)
+        if match[1] in ("@audio", "@front")
+    }
+    dynamic.discard(None)
+    expected = {
+        card_audio.parse(raw)
+        for _name, _start, _end, raw, _filtered in card_pitch.audio_sites(context)
+    }
+    expected.discard(None)
+    assert expected == dynamic
 
 
 def test_unconfirmed_slots_leave_anki_output_untouched() -> None:

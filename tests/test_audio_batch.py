@@ -1,7 +1,11 @@
 """Сканирование и безопасный экспорт с настоящей очередью и изолированным кэшем."""
 
+import errno
+import logging
 import re
+import sqlite3
 from copy import deepcopy
+from dataclasses import asdict
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from anki_toolkit.anki import audio_batch as bulk
+from anki_toolkit.anki.localization import localize
 from anki_toolkit.audio import cache, dsp, runtime, speech
 from anki_toolkit.audio.generation import Recording
 from anki_toolkit.audio.transport import AudioError
@@ -55,6 +60,22 @@ class Context:
 
         return SimpleNamespace(qnodes=[render("qfmt")], anodes=[render("afmt")])
 
+    def col(self):
+        return SimpleNamespace(_backend=SimpleNamespace(extract_av_tags=_extract_av_tags))
+
+
+def _extract_av_tags(text: str, question_side: bool = True):
+    side = "q" if question_side else "a"
+    index = 0
+
+    def replace(_match):
+        nonlocal index
+        marker = f"[anki:play:{side}:{index}]"
+        index += 1
+        return marker
+
+    return SimpleNamespace(text=re.sub(r"\[sound:[^\]]+\]", replace, text))
+
 
 @pytest.fixture
 def collection(tmp_path, monkeypatch):
@@ -62,31 +83,25 @@ def collection(tmp_path, monkeypatch):
     module = SimpleNamespace(TemplateRenderContext=SimpleNamespace(from_card_layout=Context))
     monkeypatch.setattr(bulk, "import_module", lambda _: module)
     col = Mock()
+    col._backend = SimpleNamespace(extract_av_tags=_extract_av_tags)
     col.decks.all_names_and_ids.return_value = [
         SimpleNamespace(id=1, name="Колода"),
         SimpleNamespace(id=2, name="Колода::Дети"),
         SimpleNamespace(id=3, name="Колода2"),
     ]
-    cards = [(5, 7, 0, 2)]
-    col.cards = cards
+    db = sqlite3.connect(tmp_path / "cards.sqlite")
+    db.execute(
+        "CREATE TABLE cards (nid INTEGER, id INTEGER, ord INTEGER, did INTEGER, odid INTEGER)"
+    )
 
-    def rows(sql, *args):
-        if sql.startswith("SELECT count(DISTINCT nid)"):
-            scope = set(map(int, args))
-            return [(len({nid for nid, _, _, deck in cards if deck in scope}),)]
-        if sql.startswith("SELECT DISTINCT nid"):
-            after, limit = args[0], args[-1]
-            scope = set(map(int, args[1:-1]))
-            nids = sorted({nid for nid, _, _, deck in cards if nid > after and deck in scope})
-            return [(nid,) for nid in nids[:limit]]
-        if "WHERE nid=?" in sql:
-            return [row for row in cards if row[0] == args[0]]
-        if "WHERE nid IN" in sql:
-            wanted = set(args)
-            return [row for row in cards if row[0] in wanted]
-        raise AssertionError(f"Неожиданный запрос: {sql}")
+    def set_cards(rows):
+        db.execute("DELETE FROM cards")
+        db.executemany("INSERT INTO cards VALUES (?, ?, ?, ?, ?)", rows)
+        db.commit()
 
-    col.db.all.side_effect = rows
+    set_cards([(5, 7, 0, 2, 0)])
+    col.set_cards = set_cards
+    col.db.all.side_effect = lambda sql, *args: db.execute(sql, args).fetchall()
     col.get_note.return_value = Note()
     col.get_card.return_value = SimpleNamespace(ord=0)
     col.media.dir.return_value = str(tmp_path)
@@ -96,7 +111,8 @@ def collection(tmp_path, monkeypatch):
         return name
 
     col.media.write_data.side_effect = write
-    return col
+    yield col
+    db.close()
 
 
 @pytest.fixture
@@ -148,7 +164,7 @@ def test_scan_decks_templates_and_visibility(collection):
     note["Скрыто"] = "{雨}_audio"
     note.templates[0]["qfmt"] += '<i title="{{Скрыто}}"></i><script>{{Скрыто}}</script>'
     note.templates[1]["afmt"] = "{{Скрыто}}"
-    collection.cards.append((5, 8, 1, 3))
+    collection.set_cards([(5, 7, 0, 2, 0), (5, 8, 1, 3, 0)])
 
     def scan(deck, mode="all"):
         return bulk.scan(collection, deck, mode, Operation())
@@ -222,32 +238,32 @@ def test_generation_failures(prepare, monkeypatch, kind, count):
     monkeypatch.setattr(speech, "synthesize", synth)
     result = prepare("generate", prepare().token)
     assert result.errors == synth.call_count == count
-    assert result.reason == "Ошибка синтеза"
+    assert result.error == {"kind": f"audio.{kind}", "message": "Ошибка синтеза"}
 
 
 def test_invalid_profile_and_stale_write(collection):
     work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "scan", "", Event())
     result = work.run(Operation(), lambda f, *a: f(*a))
     assert result.skipped == 2
-    assert result.reason
+    assert result.error and result.error["message"]
     sources = bulk.scan(collection, "1", "all", Operation())
     links = {s.request: "ok.wav" for s in sources[5].sites}
     collection.get_note.return_value["Текст"] = "новый текст"
     with pytest.raises(ValueError, match="сканирование"):
-        bulk._write(collection, sources, links, result, Event())
-    collection.cards.clear()
+        bulk._write(collection, "1", sources, links, result, Event())
+    collection.set_cards([])
     with pytest.raises(ValueError, match="сканирование"):
-        bulk._write(collection, sources, links, result, Event())
+        bulk._write(collection, "1", sources, links, result, Event())
     collection.update_notes.assert_not_called()
 
 
 def test_missing_media_prevents_links(prepare, collection):
     prepare("generate", prepare().token)
     plan = prepare("preview", replace=True)
-    collection.media.write_data.side_effect = OSError("Нет места")
+    collection.media.write_data.side_effect = OSError(errno.ENOSPC, "Нет места")
     result = prepare("export", plan.token, True)
     assert result.errors == 1
-    assert result.reason == "Нет места"
+    assert result.error == {"kind": "audio.space", "message": "Недостаточно места на диске."}
     assert not result.changed
     collection.update_notes.assert_not_called()
 
@@ -263,8 +279,9 @@ def test_filtered_unsafe_and_invalid_slots(collection):
 
 def test_scan_pages_only_scoped_decks(collection):
     count = 2 * bulk.SCAN_PAGE + 5
-    collection.cards[:] = [(nid, 1000 + nid, 0, 2) for nid in range(1, count + 1)]
-    collection.cards.append((count + 1, 9000, 0, 3))
+    collection.set_cards(
+        [(nid, 1000 + nid, 0, 2, 0) for nid in range(1, count + 1)] + [(count + 1, 9000, 0, 3, 0)]
+    )
     sources = bulk.scan(collection, "1", "all", Operation())
     assert len(sources) == count
     assert count + 1 not in sources
@@ -272,7 +289,7 @@ def test_scan_pages_only_scoped_decks(collection):
 
 
 def test_scan_cancels_between_pages(collection):
-    collection.cards[:] = [(nid, 1000 + nid, 0, 2) for nid in range(1, 2 * bulk.SCAN_PAGE + 1)]
+    collection.set_cards([(nid, 1000 + nid, 0, 2, 0) for nid in range(1, 2 * bulk.SCAN_PAGE + 1)])
     cancel = Event()
     reports = []
 
@@ -292,6 +309,10 @@ def test_scan_keeps_independent_field_limits(collection):
     note["Б"] = " ".join(f"[話{i}。]_audio" for i in range(10))
     note.templates[0]["qfmt"] = "{{А}}"
     note.templates[0]["afmt"] = "{{Б}}"
+    sites = bulk.scan(collection, "1", "all", Operation())[5].sites
+    assert len(sites) == 20
+    note.templates[0]["qfmt"] = "{{А}} {{Б}}"
+    note.templates[0]["afmt"] = ""
     sites = bulk.scan(collection, "1", "all", Operation())[5].sites
     assert len(sites) == 20
 
@@ -319,3 +340,168 @@ def test_copy_uses_actual_media_name_on_conflict(collection, tmp_path):
     assert names == {planned: planned.removesuffix(".wav") + "-1.wav"}
     assert (tmp_path / planned).read_bytes() == b"foreign"
     assert (tmp_path / names[planned]).read_bytes() == data
+
+
+def test_native_av_construct_forbids_field_replacement(collection):
+    note = collection.get_note.return_value
+    note.clear()
+    note.update({"Текст": "まゆげ{眉毛}_audio"})
+    note.templates = [dict(ord=0, qfmt="{{Текст}}", afmt="[sound:{{Текст}}]")]
+    sites = bulk.scan(collection, "1", "all", Operation())[5].sites
+    assert len(sites) == 1
+    assert (sites[0].name, sites[0].request.text, sites[0].safe) == (
+        "Текст",
+        "まゆげ{眉毛}",
+        False,
+    )
+    note.templates[0]["qfmt"] = "[sound:{{Текст}}]"
+    note.templates[0]["afmt"] = ""
+    assert not bulk.scan(collection, "1", "all", Operation())
+
+
+def test_write_rechecks_deck_hierarchy(collection):
+    sources = bulk.scan(collection, "1", "all", Operation())
+    links = {s.request: "ok.wav" for s in sources[5].sites}
+    result = bulk.Result()
+    collection.decks.all_names_and_ids.return_value = [
+        SimpleNamespace(id=1, name="Колода"),
+        SimpleNamespace(id=2, name="Колода2::Дети"),
+        SimpleNamespace(id=3, name="Колода2"),
+    ]
+    with pytest.raises(ValueError, match="сканирование"):
+        bulk._write(collection, "1", sources, links, result, Event())
+    collection.update_notes.assert_not_called()
+
+
+def test_scan_serializes_collection_reads(collection):
+    calls = []
+
+    def run(fn, *args):
+        calls.append(getattr(fn, "__name__", str(fn)))
+        return fn(*args)
+
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "preview", "", Event())
+    work.run(Operation(), run)
+    assert "_decks" in calls
+    assert "_media_dir" in calls
+    assert "_count_scoped" in calls
+    assert "_read_page" in calls
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        ("ru", "Выберите стиль голоса в настройках профиля"),
+        ("en", "Select a voice style in the profile settings."),
+        ("zh-Hans", "配置设置中未选择声音风格。"),
+    ],
+)
+def test_missing_style_is_localized(collection, locale, expected):
+    config = Config.from_mapping(
+        {
+            "audio": {
+                "enabled": False,
+                "endpoint": "http://127.0.0.1:10101",
+                "profiles": {"a": {"format": "wav"}, "b": {"format": "mp3"}},
+                "word_profile": "a",
+                "sentence_profile": "b",
+            }
+        }
+    )
+    work = bulk.Work(collection, config, "1", "all", False, "scan", "", Event())
+    result = work.run(Operation(), lambda fn, *args: fn(*args))
+    assert result.error == {
+        "kind": "audio.voice",
+        "message": "Выберите стиль голоса в настройках профиля",
+        "reason": "audioStyleMissing",
+    }
+    value = localize({"ok": True, "value": asdict(result)}, locale)["value"]
+    assert value["error"]["message"] == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "message", "locale", "expected"),
+    [
+        ("unavailable", "Движок недоступен", "ru", "Движок недоступен"),
+        ("unavailable", "Движок недоступен", "en", "The AivisSpeech engine is unavailable."),
+        ("unavailable", "Движок недоступен", "zh-Hans", "AivisSpeech 引擎不可用。"),
+        ("processing", "Обработка не удалась", "ru", "Обработка не удалась"),
+        ("processing", "Обработка не удалась", "en", "Audio processing failed"),
+        ("processing", "Обработка не удалась", "zh-Hans", "音频处理失败"),
+    ],
+)
+def test_generation_error_is_localized(prepare, monkeypatch, kind, message, locale, expected):
+    synth = Mock(side_effect=AudioError(kind, message))
+    monkeypatch.setattr(speech, "synthesize", synth)
+    result = prepare("generate", prepare().token)
+    assert result.error and result.error["kind"] == f"audio.{kind}"
+    value = localize({"ok": True, "value": asdict(result)}, locale)["value"]
+    assert value["error"]["message"] == expected
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "messages"),
+    [
+        (
+            OSError(errno.ENOSPC, "No space left on device"),
+            "audio.space",
+            ("Недостаточно места на диске.", "Not enough disk space.", "磁盘空间不足。"),
+        ),
+        (
+            OSError(errno.EACCES, "Permission denied"),
+            "audio.access",
+            ("Нет доступа к файлу.", "Access to the file is denied.", "无法访问文件。"),
+        ),
+        (
+            OSError(errno.ENOENT, "No such file or directory"),
+            "audio.fileMissing",
+            (
+                "Файл исчез во время обработки.",
+                "The file disappeared during processing.",
+                "文件在处理过程中消失。",
+            ),
+        ),
+    ],
+)
+def test_copy_errors_are_localized_and_logged(collection, tmp_path, caplog, error, kind, messages):
+    data = b"our-audio"
+    source = tmp_path / "source.wav"
+    source.write_bytes(data)
+    recording = Recording(source, "key", "source", "source", {}, {}, {})
+    planned = bulk._stem(data) + ".wav"
+    collection.media.write_data.side_effect = error
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "export", "", Event())
+    with caplog.at_level(logging.WARNING, logger="anki_toolkit.anki.audio_batch"):
+        assert work._copy({planned: recording}, Operation(), lambda fn, *args: fn(*args)) == {}
+    assert work.result.error == {"kind": kind, "message": messages[0]}
+    for locale, expected in zip(("ru", "en", "zh-Hans"), messages, strict=True):
+        value = localize({"ok": True, "value": asdict(work.result)}, locale)["value"]
+        assert value["error"]["message"] == expected
+    assert error.strerror in caplog.text
+
+
+def test_copy_confirms_written_media(collection, tmp_path):
+    data = b"our-audio"
+    source = tmp_path / "source.wav"
+    source.write_bytes(data)
+    recording = Recording(source, "key", "source", "source", {}, {}, {})
+    planned = bulk._stem(data) + ".wav"
+
+    def write(name, payload):
+        (tmp_path / name).write_bytes(b"broken")
+        return name
+
+    collection.media.write_data.side_effect = write
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "export", "", Event())
+    assert work._copy({planned: recording}, Operation(), lambda fn, *args: fn(*args)) == {}
+    assert work.result.error == {
+        "kind": "audio.confirm",
+        "message": "Не удалось подтвердить запись медиафайла.",
+    }
+    for locale, expected in (
+        ("ru", "Не удалось подтвердить запись медиафайла."),
+        ("en", "Could not confirm the media file was written."),
+        ("zh-Hans", "无法确认媒体文件已写入。"),
+    ):
+        value = localize({"ok": True, "value": asdict(work.result)}, locale)["value"]
+        assert value["error"]["message"] == expected

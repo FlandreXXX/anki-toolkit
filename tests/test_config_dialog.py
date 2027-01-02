@@ -1085,6 +1085,20 @@ def test_note_types_dispatch_runs_in_background(dialog_module) -> None:
     assert started["group"] == "noteTypes"
 
 
+def test_decks_dispatch_runs_in_background(dialog_module) -> None:
+    dialog = object.__new__(dialog_module.ConfigDialog)
+    dialog.alive = True
+    dialog.last_id = 0
+    dialog.jobs = {}
+    started: dict[str, Any] = {}
+    dialog._start = lambda rid, group, execute: started.update(
+        rid=rid, group=group, execute=execute
+    )
+    assert dialog._dispatch('anki-toolkit:{"id":1,"action":"decks","args":{}}') is None
+    assert started["rid"] == 1
+    assert started["group"] == "decks"
+
+
 def test_batch_bridge_owns_write_plan(dialog_module, monkeypatch, tmp_path):
     from contextlib import nullcontext
 

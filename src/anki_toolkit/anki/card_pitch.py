@@ -62,6 +62,7 @@ _AUDIO_FILTER = "audio:"
 _PITCH_GROUP = re.compile(r"\{[^{}<>]+\}")
 _PITCH_READING = "ぁ-ゖァ-ヺーゝゞヽヾｦ-ﾟ,*"
 _PITCH_READING_CHAR = re.compile(f"[{_PITCH_READING}]")
+_AV_TAG = re.compile(r"\[sound:[^\]]+\]")
 
 
 def _check_size(field: str) -> None:
@@ -448,6 +449,24 @@ def _join_nodes(nodes: list[Any], front: str | None) -> str | None:
     return "".join(parts)
 
 
+def _sides(context: Any, template: dict[str, Any], front: Callable[[str], str]):
+    """Частичный рендер стороны с той же обработкой AV-тегов, что в карточке."""
+    probe = copy(context)
+    probe._template = template
+    template["ord"] = context.card().ord
+    partial = probe._partially_render()
+    front_text = None
+    for question, nodes in ((True, partial.qnodes), (False, partial.anodes)):
+        text = _join_nodes(nodes, front_text)
+        if text is None:
+            yield question, None
+            continue
+        text = context.col()._backend.extract_av_tags(text=text, question_side=question).text
+        if question:
+            front_text = front(text)
+        yield question, text
+
+
 def _mark_slot(match: re.Match[str], requests: set[str], token: str, audio_token: str) -> str:
     parsed = _slot_request(match)
     if not parsed or parsed[0] not in requests:
@@ -464,20 +483,25 @@ def _field_slots(template: Any, name: str):
         for match in _SLOT.finditer(text):
             value = (match[1] or match[2]).strip()
             if value.split(":")[-1].strip() == name:
-                yield text, match, value
+                yield side, text, match, value
 
 
-def replaceable(model: Any, name: str, filtered: bool, ordinal: int) -> bool:
+def replaceable(model: Any, name: str, filtered: bool, ordinal: int, col: Any) -> bool:
     expected = ("audio:" if filtered else "") + name
     marker = uuid4().hex
     for template in model["tmpls"]:
-        for text, match, value in _field_slots(template, name):
+        for side, text, match, value in _field_slots(template, name):
             if value != expected or model["type"] or template["ord"] != ordinal:
                 return False
             probe = text[: match.start()] + marker + text[match.end() :]
-            if not _Slots(probe, marker).positions:
+            rendered = col._backend.extract_av_tags(text=probe, question_side=side == "qfmt").text
+            if not _Slots(rendered, marker).positions:
                 return False
     return True
+
+
+def _marked_requests(marked: str) -> list[str]:
+    return [unescape(match[2]) for match in _FIELD.finditer(marked) if match[1] == "@audio"]
 
 
 def _audio_spans(value: str, filtered: bool, marked: str) -> list[tuple[int, int]]:
@@ -486,7 +510,19 @@ def _audio_spans(value: str, filtered: bool, marked: str) -> list[tuple[int, int
             return [(0, len(value))]
         return []
     spans: list[tuple[int, int]] = []
-    return spans if _mark_field(value, "audio", spans) == marked else []
+    if _mark_field(value, "audio", spans) == marked:
+        return spans
+    # Anki заменяет штатные звуковые теги до проекции, поэтому исходное
+    # значение поля и размеченная сторона различаются в этих местах.
+    tags = [match.span() for match in _AV_TAG.finditer(value)]
+    visible = [
+        (start, end)
+        for start, end in spans
+        if not any(start < tag_end and tag_start < end for tag_start, tag_end in tags)
+    ]
+    if [value[start:end] for start, end in visible] != _marked_requests(marked):
+        return []
+    return visible
 
 
 def _annotate_slot(
@@ -531,23 +567,16 @@ def audio_sites(context: Any) -> list[tuple[str, int, int, str, bool]]:
     counts = [template[k].count(marker) for k in ("qfmt", "afmt")]
     if _slot_outcome(counts) != "detected":
         return []
-    probe = copy(context)
-    probe._template = template
-    template["ord"] = context.card().ord
-    partial = probe._partially_render()
     found = []
-    front = None
-    for question, nodes in ((True, partial.qnodes), (False, partial.anodes)):
-        text = _join_nodes(nodes, front)
+    for _question, text in _sides(
+        context, template, lambda text: _strip_tokens(text, token, audio)
+    ):
         if text is None:
             continue
-        if question:
-            front = _strip_tokens(text, token, audio)
         raw = _strip_tokens(text, token, audio)
         marked = _project(text, raw, token, audio_token=audio)
-        if not _safe_slots(raw, 0, raw, marked):
-            continue
-        found.extend(_marked_sites(marked, marker, slots, note))
+        if _safe_slots(raw, 0, raw, marked):
+            found.extend(_marked_sites(marked, marker, slots, note))
     return found
 
 
@@ -586,7 +615,7 @@ def _prepare(output: Any, context: Any) -> None:
     if trace := active_trace.get():
         trace.event("card", "slots", outcome, source="anki", counts=[n // 2 for n in counts])
     if outcome == "detected":
-        _project_sides(output, context, probe, card, token, audio_token)
+        _project_sides(output, probe, card, token, audio_token)
 
 
 def _projection_event(side: str, outcome: str) -> None:
@@ -594,28 +623,21 @@ def _projection_event(side: str, outcome: str) -> None:
         trace.event("card", "projection", outcome, source="anki", side=side)
 
 
-def _project_sides(
-    output: Any, context: Any, probe: Any, card: Any, token: str, audio_token: str
-) -> None:
+def _project_sides(output: Any, probe: Any, card: Any, token: str, audio_token: str) -> None:
     # Повторный запуск чужих фильтров мог бы иметь побочные эффекты.
-    partial = probe._partially_render()
     prepared = {}
-    front = None
     front_token = uuid4().hex
     front_audio_token = uuid4().hex
-    for key, nodes in (("question_text", partial.qnodes), ("answer_text", partial.anodes)):
-        text = _join_nodes(nodes, front)
+    for question, text in _sides(
+        probe,
+        probe._template,
+        lambda text: text.replace(token, front_token).replace(audio_token, front_audio_token),
+    ):
+        key = "question_text" if question else "answer_text"
         if text is None:
             _projection_event(key, "filter")
             continue
-        text = (
-            context.col()
-            ._backend.extract_av_tags(text=text, question_side=key == "question_text")
-            .text
-        )
         # FrontSide собирается до card_did_render, без вставок обработчиков вопроса.
-        if key == "question_text":
-            front = text.replace(token, front_token).replace(audio_token, front_audio_token)
         raw = (
             text.replace(token, "")
             .replace(audio_token, "")

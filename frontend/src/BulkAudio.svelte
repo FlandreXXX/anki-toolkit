@@ -3,12 +3,12 @@
   import { AudioLines, FileOutput, Search } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { t } from '$lib/i18n';
-  import { call, message, start, type AudioResult, type BulkAction, type BulkResult, type Collection, type Progress } from './bridge';
+  import { call, message, start, type AudioResult, type BulkAction, type BulkResult, type Deck, type Progress } from './bridge';
 
   let { working = $bindable(), disabled, dirty, cache, refresh }: {
     working:boolean; disabled:boolean; dirty:boolean; cache:AudioResult['cache']; refresh:()=>void;
   } = $props();
-  let decks = $state<Collection['decks']>();
+  let decks = $state<Deck[]>();
   let deck = $state('');
   let target = $state('');
   let mode = $state('all');
@@ -38,7 +38,7 @@
   });
   onMount(() => {
     window.addEventListener('anki-toolkit:progress', update);
-    void call('noteTypes',{}).then(result => decks = result.decks).catch(e => error = message(e));
+    void call('decks',{}).then(result => decks = result.decks).catch(e => error = message(e));
     return () => window.removeEventListener('anki-toolkit:progress', update);
   });
   function stop() {
@@ -90,7 +90,7 @@
 
 {#snippet status(result?: BulkResult)}
   {#if result?.skipped}<p>{t('bulkSkipped',{skipped:result.skipped})}</p>{/if}
-  {#if result?.reason}<p class="wrap-anywhere text-destructive">{result.reason}</p>{/if}
+  {#if result?.error}<p class="wrap-anywhere text-destructive">{result.error.message}</p>{/if}
   {#if result?.cancelled}<p>{t('cancelled')}</p>{/if}
 {/snippet}
 
@@ -151,7 +151,7 @@
           <select disabled={working} title={decks?.find(d=>d.id===target)?.name} bind:value={target} onchange={reset}>{@render options()}</select>
         </label>
       </div>
-      <label class="flex items-center gap-2"><input class="accent-primary" style="height:16px;width:16px" type="checkbox" disabled={working} bind:checked={replace} onchange={reset}/>{t('bulkReplace')}</label>
+      <label class="flex items-center gap-2"><input class="accent-primary size-4" type="checkbox" disabled={working} bind:checked={replace} onchange={reset}/>{t('bulkReplace')}</label>
       {#if preview || exported}
         {const result = $derived(preview ?? exported!)}
         <div role="status" data-export-summary>

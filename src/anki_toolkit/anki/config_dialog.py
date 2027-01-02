@@ -421,6 +421,15 @@ def _note_types(*, discover: bool = True) -> dict[str, Any]:
     return {"collection": collection, "types": types, "decks": list(decks.values())}
 
 
+def _decks() -> dict[str, Any]:
+    return {
+        "decks": [
+            {"id": str(d.id), "name": d.name}
+            for d in _aqt.mw.col.decks.all_names_and_ids(include_filtered=False)
+        ]
+    }
+
+
 def _validate_rules(old: Config, new: Config) -> None:
     if old.frequency.rules == new.frequency.rules:
         return
@@ -588,6 +597,7 @@ class ConfigDialog(_qt.QDialog):
                     "openUrl",
                     "openCache",
                     "noteTypes",
+                    "decks",
                     "saveConfig",
                     "segment",
                     "claimCheck",
@@ -616,6 +626,9 @@ class ConfigDialog(_qt.QDialog):
                 return None
             if action == "noteTypes":
                 self._start(rid, "noteTypes", lambda op: _note_types())
+                return None
+            if action == "decks":
+                self._start(rid, "decks", lambda op: _decks())
                 return None
             if action == "import":
                 if self._busy("mutation"):
@@ -684,10 +697,7 @@ class ConfigDialog(_qt.QDialog):
         run = self._collection_runner(
             op, partial(self._bulk_check, work, config), writing=action == "export"
         )
-        result = work.run(op, run)
-        if result.reason and self.locale != "ru":
-            result.reason = translate(result.reason, self.locale, "audio.uiFailure")
-        return asdict(result)
+        return asdict(work.run(op, run))
 
     def _audio(self, rid: int, args: dict[str, Any]) -> None:
         folder = Path(_aqt.mw.addonManager.addonsFolder(self.addon))
@@ -886,8 +896,6 @@ class ConfigDialog(_qt.QDialog):
                     "version": __version__,
                     "directory": str(self.path),
                 }
-            case "noteTypes":
-                return _note_types()
             case "saveConfig":
                 return self._save_config(args)
             case "segment":
@@ -1219,7 +1227,7 @@ class ConfigDialog(_qt.QDialog):
             taskman.run_in_background(
                 partial(copy_context().run, work),
                 partial(self._finish, rid, cancelled, trace),
-                uses_collection=group in {"fill", "reviewPage", "noteTypes"},
+                uses_collection=group in {"fill", "reviewPage", "noteTypes", "decks"},
             )
 
         if group not in _EDITOR_JOBS:

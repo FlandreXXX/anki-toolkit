@@ -137,6 +137,8 @@ class Transport:
                     scenario = self.inputs.get("scenario", "")
                     request = {
                         "operation": args["operation"],
+                        "deck": args["deck"],
+                        "mode": args["mode"],
                         "replace": args["replace"],
                         "token": args["token"],
                     }
@@ -185,6 +187,13 @@ class Transport:
                                 "fields": ["Слово", "Частотность", "Заметка"],
                             },
                         ],
+                    }
+                case "decks":
+                    value = {
+                        "decks": [
+                            {"id": "7", "name": "日本語"},
+                            {"id": "8", "name": "日本語::語彙"},
+                        ]
                     }
                 case "morphology":
                     value = True

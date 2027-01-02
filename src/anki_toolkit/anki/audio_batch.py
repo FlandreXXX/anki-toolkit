@@ -1,5 +1,7 @@
 """Подготовка записей и перенос готовых дорожек в коллекцию Anki."""
 
+import errno
+import logging
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,10 +23,18 @@ from anki_toolkit.core.config import Config
 from anki_toolkit.dictionaries.model import Operation, Progress
 
 from . import batch, card_audio, card_pitch
+from .localization import label
 
 STALE = batch.STALE
 SCAN_PAGE = 128
+# Имя экспортированного файла — постоянный контракт для повторного
+# использования записей: 48 шестнадцатеричных символов (24 байта SHA-256)
+# дают достаточную уникальность и укладываются в короткое имя.
+_MEDIA_PREFIX = "atk-"
+_MEDIA_DIGEST_CHARS = 48
+_CONFIRM_WRITE = "Anki не подтвердила запись медиафайла."
 type Cards = tuple[tuple[int, int, int], ...]
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,7 @@ class Source:
     cards: Cards
     signature: str
     sites: list[Site]
+    scope: tuple[int, ...]
 
 
 @dataclass
@@ -50,7 +61,7 @@ class Result:
     ready: int = 0
     missing: int = 0
     skipped: int = 0
-    reason: str = ""
+    error: dict[str, Any] | None = None
     generated: int = 0
     source: int = 0
     hit: int = 0
@@ -78,6 +89,49 @@ def _group(rows: list[Any]) -> dict[int, Cards]:
     for note, cid, ordinal, deck in rows:
         grouped[note].append((cid, ordinal, deck))
     return {key: tuple(sorted(values)) for key, values in grouped.items()}
+
+
+def _decks(col: Any) -> list[dict[str, str]]:
+    return [
+        {"id": str(d.id), "name": d.name}
+        for d in col.decks.all_names_and_ids(include_filtered=False)
+    ]
+
+
+def _scope(decks: list[dict[str, str]], deck: str) -> tuple[int, ...]:
+    members = batch.deck_scopes(decks).get(deck) if deck else [d["id"] for d in decks]
+    if not members:
+        raise ValueError(STALE)
+    return tuple(sorted(set(map(int, members))))
+
+
+def _media_dir(col: Any) -> str:
+    return col.media.dir()
+
+
+def _error(exc: Exception, fallback: str) -> dict[str, Any]:
+    if isinstance(exc, AudioError):
+        payload: dict[str, Any] = {"kind": "audio." + exc.kind, "message": str(exc)}
+        if exc.reason is not None:
+            payload["reason"] = exc.reason
+        return payload
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOSPC:
+            key = "audio.space"
+        elif exc.errno in (errno.EACCES, errno.EPERM):
+            key = "audio.access"
+        elif exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            key = "audio.fileMissing"
+        else:
+            key = fallback
+        _LOG.warning("Техническая ошибка обработки аудиофайла (%s): %s", key, exc)
+        return {"kind": key, "message": label(key, "ru")}
+    if isinstance(exc, ValueError) and str(exc) == _CONFIRM_WRITE:
+        key = "audio.confirm"
+        _LOG.warning("Техническая ошибка записи медиафайла: %s", exc)
+        return {"kind": key, "message": label(key, "ru")}
+    _LOG.warning("Ошибка пакетной обработки аудио: %s", exc)
+    return {"kind": "invalid_input", "message": str(exc)}
 
 
 def _cards(col: Any, nid: int) -> dict[int, Cards]:
@@ -110,7 +164,7 @@ def _sites(col: Any, note: Any, cards: Cards, scope: set[int], mode: str) -> lis
             parsed = card_audio.parse(raw)
             if not parsed or mode not in ("all", parsed[1]):
                 continue
-            safe = not shared and card_pitch.replaceable(model, name, filtered, ordinal)
+            safe = not shared and card_pitch.replaceable(model, name, filtered, ordinal, col)
             site = Site(name, start, end, Request(*parsed), safe)
             sites[name, start, end, site.request] = site
     return list(sites.values())
@@ -162,7 +216,7 @@ def _read_page(
         note = col.get_note(nid)
         sites = _sites(col, note, cards, scope_set, mode)
         if sites:
-            sources[nid] = Source(cards, _signature(note), sites)
+            sources[nid] = Source(cards, _signature(note), sites, tuple(scope))
     return sources, nids[-1], len(nids)
 
 
@@ -173,16 +227,10 @@ def scan(
     op: Operation,
     run: Callable[..., Any] | None = None,
 ) -> dict[int, Source]:
-    decks = [
-        {"id": str(d.id), "name": d.name}
-        for d in col.decks.all_names_and_ids(include_filtered=False)
-    ]
-    members = batch.deck_scopes(decks).get(deck) if deck else [d["id"] for d in decks]
-    if not members:
-        raise ValueError(STALE)
-    scope = sorted(set(map(int, members)))
-    scope_set = set(scope)
     run = run or (lambda fn, *args: fn(*args))
+    decks = run(_decks, col)
+    scope = list(_scope(decks, deck))
+    scope_set = set(scope)
     total = run(_count_scoped, col, scope)
     sources = {}
     after = 0
@@ -200,7 +248,7 @@ def scan(
 
 
 def _stem(data: bytes) -> str:
-    return "atk-" + sha256(data).hexdigest()[:48]
+    return _MEDIA_PREFIX + sha256(data).hexdigest()[:_MEDIA_DIGEST_CHARS]
 
 
 def _media(folder: Path, recording: Recording) -> tuple[str, bool]:
@@ -218,8 +266,16 @@ def _media(folder: Path, recording: Recording) -> tuple[str, bool]:
 
 
 def _write(
-    col: Any, sources: dict[int, Source], links: dict[Request, str], result: Result, cancel: Event
+    col: Any,
+    deck: str,
+    sources: dict[int, Source],
+    links: dict[Request, str],
+    result: Result,
+    cancel: Event,
 ) -> Any:
+    expected = {source.scope for source in sources.values()}
+    if expected and expected != {_scope(_decks(col), deck)}:
+        raise ValueError(STALE)
     notes = []
     for nid, source in sources.items():
         if cancel.is_set():
@@ -268,7 +324,7 @@ class Work:
             except (AudioError, ValueError, OSError) as exc:
                 op.check()
                 self.result.skipped += 1
-                self.result.reason = self.result.reason or str(exc)
+                self.result.error = self.result.error or _error(exc, "audio.cache")
                 continue
             if recording:
                 ready[request] = recording
@@ -290,7 +346,7 @@ class Work:
                 if self.cancel.is_set():
                     break
                 result.errors += 1
-                result.reason = str(exc)
+                result.error = _error(exc, "audio.cache")
                 if not isinstance(exc, AudioError) or exc.kind not in (
                     "accent",
                     "input",
@@ -315,15 +371,20 @@ class Work:
                     )
                 )
 
-    def _plan_media(self, ready: dict[Request, Recording], op: Operation):
+    def _plan_media(self, ready: dict[Request, Recording], op: Operation, run: Callable):
         media: dict[Request, str] = {}
         files: dict[str, Recording] = {}
         if self.action not in ("preview", "export"):
             return media, files
-        folder = Path(self.col.media.dir())
+        folder = Path(run(_media_dir, self.col))
         for request, recording in ready.items():
             op.check()
-            name, exists = _media(folder, recording)
+            try:
+                name, exists = _media(folder, recording)
+            except (OSError, ValueError) as exc:
+                self.result.errors += 1
+                self.result.error = _error(exc, "audio.cache")
+                break
             media[request] = name
             if name not in files:
                 files[name] = recording
@@ -333,22 +394,29 @@ class Work:
 
     def _copy(self, files: dict[str, Recording], op: Operation, run: Callable) -> dict[str, str]:
         names = {}
-        folder = Path(self.col.media.dir())
+        folder = Path(run(_media_dir, self.col))
         for i, (name, recording) in enumerate(files.items(), 1):
             if self.cancel.is_set():
                 break
             try:
                 data = recording.path.read_bytes()
-                if not name.startswith(_stem(data)):
-                    raise ValueError(STALE)
+            except OSError as exc:
+                self.result.errors += 1
+                self.result.error = _error(exc, "audio.cache")
+                break
+            if not name.startswith(_stem(data)):
+                self.result.errors += 1
+                self.result.error = _error(ValueError(STALE), "audio.file")
+                break
+            try:
                 actual = name
                 if not (folder / name).exists() or (folder / name).read_bytes() != data:
                     actual = run(self.col.media.write_data, name, data)
                 if (folder / actual).read_bytes() != data:
-                    raise ValueError("Anki не подтвердила запись медиафайла.")
+                    raise ValueError(_CONFIRM_WRITE)
             except (OSError, ValueError) as exc:
                 self.result.errors += 1
-                self.result.reason = str(exc)
+                self.result.error = _error(exc, "audio.write")
                 break
             names[name] = actual
             self.result.copied += 1
@@ -367,7 +435,9 @@ class Work:
         names = self._copy(files, op, run)
         if self.replace and not self.cancel.is_set() and not self.result.errors:
             links = {request: names[name] for request, name in media.items()}
-            self.changes = run(_write, self.col, sources, links, self.result, self.cancel)
+            self.changes = run(
+                _write, self.col, self.deck, sources, links, self.result, self.cancel
+            )
 
     def run(self, op: Operation, run: Callable) -> Result:
         sources = scan(self.col, self.deck, self.mode, op, run)
@@ -384,7 +454,7 @@ class Work:
         try:
             with GenerationQueue(self.config, engines=engines, cancel=self.cancel) as queue:
                 ready, missing = self._inspect(queue, requests, op)
-                media, files = self._plan_media(ready, op)
+                media, files = self._plan_media(ready, op, run)
                 if self.replace:
                     result.ambiguous = sum(not s.safe and s.request in ready for s in sites)
                     result.notes = sum(
@@ -410,7 +480,7 @@ class Work:
                     raise ValueError(STALE)
                 if self.action == "generate":
                     self._generate(queue, missing, op)
-                if self.action == "export" and files:
+                if self.action == "export" and files and not result.errors:
                     self._export(files, media, sources, op, run)
                 result.cancelled = self.cancel.is_set()
                 return result
