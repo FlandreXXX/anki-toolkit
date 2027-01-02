@@ -245,7 +245,8 @@ def test_invalid_profile_and_stale_write(collection):
     work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "scan", "", Event())
     result = work.run(Operation(), lambda f, *a: f(*a))
     assert result.skipped == 2
-    assert result.error and result.error["message"]
+    assert result.error is not None
+    assert result.error["message"]
     sources = bulk.scan(collection, "1", "all", Operation())
     links = {s.request: "ok.wav" for s in sources[5].sites}
     collection.get_note.return_value["Текст"] = "новый текст"
@@ -434,7 +435,8 @@ def test_generation_error_is_localized(prepare, monkeypatch, kind, message, loca
     synth = Mock(side_effect=AudioError(kind, message))
     monkeypatch.setattr(speech, "synthesize", synth)
     result = prepare("generate", prepare().token)
-    assert result.error and result.error["kind"] == f"audio.{kind}"
+    assert result.error is not None
+    assert result.error["kind"] == f"audio.{kind}"
     value = localize({"ok": True, "value": asdict(result)}, locale)["value"]
     assert value["error"]["message"] == expected
 

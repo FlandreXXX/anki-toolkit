@@ -32,6 +32,7 @@ SCAN_PAGE = 128
 # дают достаточную уникальность и укладываются в короткое имя.
 _MEDIA_PREFIX = "atk-"
 _MEDIA_DIGEST_CHARS = 48
+_CACHE_ERROR = "audio.cache"
 _CONFIRM_WRITE = "Anki не подтвердила запись медиафайла."
 type Cards = tuple[tuple[int, int, int], ...]
 _LOG = logging.getLogger(__name__)
@@ -265,6 +266,20 @@ def _media(folder: Path, recording: Recording) -> tuple[str, bool]:
         index += 1
 
 
+def _changed_note(
+    col: Any, nid: int, source: Source, sites: list[Site], links: dict[Request, str]
+) -> Any:
+    if _cards(col, nid).get(nid) != source.cards:
+        raise ValueError(STALE)
+    note = col.get_note(nid)
+    if _signature(note) != source.signature:
+        raise ValueError(STALE)
+    for site in sorted(sites, key=lambda s: s.start, reverse=True):
+        value = note[site.name]
+        note[site.name] = value[: site.start] + f"[sound:{links[site.request]}]" + value[site.end :]
+    return note
+
+
 def _write(
     col: Any,
     deck: str,
@@ -281,19 +296,8 @@ def _write(
         if cancel.is_set():
             return None
         sites = [s for s in source.sites if s.safe and s.request in links]
-        if not sites:
-            continue
-        if _cards(col, nid).get(nid) != source.cards:
-            raise ValueError(STALE)
-        note = col.get_note(nid)
-        if _signature(note) != source.signature:
-            raise ValueError(STALE)
-        for site in sorted(sites, key=lambda s: s.start, reverse=True):
-            value = note[site.name]
-            note[site.name] = (
-                value[: site.start] + f"[sound:{links[site.request]}]" + value[site.end :]
-            )
-        notes.append(note)
+        if sites:
+            notes.append(_changed_note(col, nid, source, sites, links))
     if not notes or cancel.is_set():
         return None
     changes = col.update_notes(notes)
@@ -324,7 +328,7 @@ class Work:
             except (AudioError, ValueError, OSError) as exc:
                 op.check()
                 self.result.skipped += 1
-                self.result.error = self.result.error or _error(exc, "audio.cache")
+                self.result.error = self.result.error or _error(exc, _CACHE_ERROR)
                 continue
             if recording:
                 ready[request] = recording
@@ -346,7 +350,7 @@ class Work:
                 if self.cancel.is_set():
                     break
                 result.errors += 1
-                result.error = _error(exc, "audio.cache")
+                result.error = _error(exc, _CACHE_ERROR)
                 if not isinstance(exc, AudioError) or exc.kind not in (
                     "accent",
                     "input",
@@ -383,7 +387,7 @@ class Work:
                 name, exists = _media(folder, recording)
             except (OSError, ValueError) as exc:
                 self.result.errors += 1
-                self.result.error = _error(exc, "audio.cache")
+                self.result.error = _error(exc, _CACHE_ERROR)
                 break
             media[request] = name
             if name not in files:
@@ -391,6 +395,14 @@ class Work:
                 self.result.existing += int(exists)
         self.result.files = len(files)
         return media, files
+
+    def _store_media(self, folder: Path, name: str, data: bytes, run: Callable) -> str:
+        actual = name
+        if not (folder / name).exists() or (folder / name).read_bytes() != data:
+            actual = run(self.col.media.write_data, name, data)
+        if (folder / actual).read_bytes() != data:
+            raise ValueError(_CONFIRM_WRITE)
+        return actual
 
     def _copy(self, files: dict[str, Recording], op: Operation, run: Callable) -> dict[str, str]:
         names = {}
@@ -402,18 +414,14 @@ class Work:
                 data = recording.path.read_bytes()
             except OSError as exc:
                 self.result.errors += 1
-                self.result.error = _error(exc, "audio.cache")
+                self.result.error = _error(exc, _CACHE_ERROR)
                 break
             if not name.startswith(_stem(data)):
                 self.result.errors += 1
                 self.result.error = _error(ValueError(STALE), "audio.file")
                 break
             try:
-                actual = name
-                if not (folder / name).exists() or (folder / name).read_bytes() != data:
-                    actual = run(self.col.media.write_data, name, data)
-                if (folder / actual).read_bytes() != data:
-                    raise ValueError(_CONFIRM_WRITE)
+                actual = self._store_media(folder, name, data, run)
             except (OSError, ValueError) as exc:
                 self.result.errors += 1
                 self.result.error = _error(exc, "audio.write")
