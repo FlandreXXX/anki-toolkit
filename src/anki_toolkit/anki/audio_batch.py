@@ -3,7 +3,7 @@
 import errno
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib import import_module
@@ -32,6 +32,7 @@ SCAN_PAGE = 128
 # дают достаточную уникальность и укладываются в короткое имя.
 _MEDIA_PREFIX = "atk-"
 _MEDIA_DIGEST_CHARS = 48
+_STEM_LENGTH = len(_MEDIA_PREFIX) + _MEDIA_DIGEST_CHARS
 _CACHE_ERROR = "audio.cache"
 _CONFIRM_WRITE = "Anki не подтвердила запись медиафайла."
 type Cards = tuple[tuple[int, int, int], ...]
@@ -52,7 +53,7 @@ class Source:
     cards: Cards
     signature: str
     sites: list[Site]
-    scope: tuple[int, ...]
+    scope: tuple[int, ...] = field(repr=False, compare=False)
 
 
 @dataclass
@@ -171,11 +172,11 @@ def _sites(col: Any, note: Any, cards: Cards, scope: set[int], mode: str) -> lis
     return list(sites.values())
 
 
-def _deck_marks(scope: list[int]) -> str:
+def _deck_marks(scope: Sequence[int]) -> str:
     return ",".join("?" * len(scope))
 
 
-def _count_scoped(col: Any, scope: list[int]) -> int:
+def _count_scoped(col: Any, scope: tuple[int, ...]) -> int:
     rows = col.db.all(
         "SELECT count(DISTINCT nid) FROM cards "
         f"WHERE coalesce(nullif(odid,0),did) IN ({_deck_marks(scope)})",
@@ -186,7 +187,7 @@ def _count_scoped(col: Any, scope: list[int]) -> int:
 
 def _read_page(
     col: Any,
-    scope: list[int],
+    scope: tuple[int, ...],
     scope_set: set[int],
     after: int,
     mode: str,
@@ -217,7 +218,7 @@ def _read_page(
         note = col.get_note(nid)
         sites = _sites(col, note, cards, scope_set, mode)
         if sites:
-            sources[nid] = Source(cards, _signature(note), sites, tuple(scope))
+            sources[nid] = Source(cards, _signature(note), sites, scope)
     return sources, nids[-1], len(nids)
 
 
@@ -230,7 +231,7 @@ def scan(
 ) -> dict[int, Source]:
     run = run or (lambda fn, *args: fn(*args))
     decks = run(_decks, col)
-    scope = list(_scope(decks, deck))
+    scope = _scope(decks, deck)
     scope_set = set(scope)
     total = run(_count_scoped, col, scope)
     sources = {}
@@ -252,17 +253,45 @@ def _stem(data: bytes) -> str:
     return _MEDIA_PREFIX + sha256(data).hexdigest()[:_MEDIA_DIGEST_CHARS]
 
 
-def _media(folder: Path, recording: Recording) -> tuple[str, bool]:
+def _candidate_index(name: str, stem: str, suffix: str) -> int | None:
+    if not name.startswith(stem) or not name.endswith(suffix):
+        return None
+    middle = name[len(stem) : len(name) - len(suffix)]
+    if not middle:
+        return 0
+    if middle.startswith("-") and middle[1:].isdigit() and not middle.startswith("-0"):
+        return int(middle[1:])
+    return None
+
+
+def _media(
+    folder: Path,
+    recording: Recording,
+    candidates: dict[str, list[str]] | None = None,
+) -> tuple[str, bool]:
     data = recording.path.read_bytes()
     stem = _stem(data)
+    suffix = recording.path.suffix
+    names = (
+        candidates.get(stem, [])
+        if candidates is not None
+        else [path.name for path in folder.iterdir()]
+    )
+    indexed = [
+        (index, name)
+        for name in names
+        if (index := _candidate_index(name, stem, suffix)) is not None
+    ]
+    for _, name in sorted(indexed):
+        path = folder / name
+        if not path.is_symlink() and path.is_file() and path.read_bytes() == data:
+            return name, True
     index = 0
     while True:
-        name = stem + (f"-{index}" if index else "") + recording.path.suffix
+        name = stem + (f"-{index}" if index else "") + suffix
         path = folder / name
         if not path.exists() and not path.is_symlink():
             return name, False
-        if path.is_file() and not path.is_symlink() and path.read_bytes() == data:
-            return name, True
         index += 1
 
 
@@ -288,9 +317,10 @@ def _write(
     result: Result,
     cancel: Event,
 ) -> Any:
-    expected = {source.scope for source in sources.values()}
-    if expected and expected != {_scope(_decks(col), deck)}:
-        raise ValueError(STALE)
+    if sources:
+        source = next(iter(sources.values()))
+        if source.scope != _scope(_decks(col), deck):
+            raise ValueError(STALE)
     notes = []
     for nid, source in sources.items():
         if cancel.is_set():
@@ -303,6 +333,15 @@ def _write(
     changes = col.update_notes(notes)
     result.changed = len(notes)
     return changes
+
+
+def _dictionary_stamp(config: Config) -> str | None:
+    try:
+        return pronunciation_stamp(config, "word")
+    except AudioError as exc:
+        if exc.kind != "dictionary":
+            raise
+        return None
 
 
 @dataclass
@@ -381,10 +420,18 @@ class Work:
         if self.action not in ("preview", "export"):
             return media, files
         folder = Path(run(_media_dir, self.col))
+        try:
+            names = [entry.name for entry in folder.iterdir()]
+        except OSError:
+            names = []
+        index: dict[str, list[str]] = defaultdict(list)
+        for name in names:
+            if name.startswith(_MEDIA_PREFIX) and len(name) >= _STEM_LENGTH:
+                index[name[:_STEM_LENGTH]].append(name)
         for request, recording in ready.items():
             op.check()
             try:
-                name, exists = _media(folder, recording)
+                name, exists = _media(folder, recording, index)
             except (OSError, ValueError) as exc:
                 self.result.errors += 1
                 self.result.error = _error(exc, _CACHE_ERROR)
@@ -396,11 +443,13 @@ class Work:
         self.result.files = len(files)
         return media, files
 
-    def _store_media(self, folder: Path, name: str, data: bytes, run: Callable) -> str:
+    def _store_media(self, folder: Path, name: str, data: bytes, run: Callable[..., str]) -> str:
         actual = name
-        if not (folder / name).exists() or (folder / name).read_bytes() != data:
+        existing = folder / name
+        if existing.is_symlink() or not existing.is_file() or existing.read_bytes() != data:
             actual = run(self.col.media.write_data, name, data)
-        if (folder / actual).read_bytes() != data:
+        written = folder / actual
+        if written.is_symlink() or not written.is_file() or written.read_bytes() != data:
             raise ValueError(_CONFIRM_WRITE)
         return actual
 
@@ -453,11 +502,8 @@ class Work:
         sites = [site for source in sources.values() for site in source.sites]
         result.found = len(sites)
         requests = list(dict.fromkeys(s.request for s in sites))
-        stamp = (
-            pronunciation_stamp(self.config, "word")
-            if any(r.mode == "word" for r in requests)
-            else ""
-        )
+        has_words = any(r.mode == "word" for r in requests)
+        stamp = _dictionary_stamp(self.config) if has_words else ""
         engines: set[str] = set()
         try:
             with GenerationQueue(self.config, engines=engines, cancel=self.cancel) as queue:
@@ -469,6 +515,7 @@ class Work:
                         any(s.safe and s.request in ready for s in src.sites)
                         for src in sources.values()
                     )
+                scope = next((source.scope for source in sources.values()), ())
                 state = (
                     id(self.col),
                     stamp,
@@ -477,6 +524,7 @@ class Work:
                     self.mode,
                     self.replace,
                     sources,
+                    scope,
                     media,
                     missing,
                     result,
@@ -484,7 +532,7 @@ class Work:
                 result.token = sha256(repr(state).encode()).hexdigest()
                 if self.action in ("generate", "export") and result.token != self.token:
                     raise ValueError(STALE)
-                if stamp and stamp != pronunciation_stamp(self.config, "word"):
+                if has_words and _dictionary_stamp(self.config) != stamp:
                     raise ValueError(STALE)
                 if self.action == "generate":
                     self._generate(queue, missing, op)

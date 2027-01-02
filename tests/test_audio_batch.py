@@ -14,7 +14,7 @@ import pytest
 
 from anki_toolkit.anki import audio_batch as bulk
 from anki_toolkit.anki.localization import localize
-from anki_toolkit.audio import cache, dsp, runtime, speech
+from anki_toolkit.audio import cache, dsp, generation, runtime, speech
 from anki_toolkit.audio.generation import Recording
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.core.config import Config
@@ -146,14 +146,14 @@ def prepare(monkeypatch, collection):
     )
     monkeypatch.setattr(dsp.Processor, "process", process)
 
-    def run(action="scan", token="", replace=False, stop=False):
+    def run(action="scan", token="", replace=False, stop=False, mode="all"):
         cancel = Event()
 
         def progress(event):
             if stop and event.phase == "fill":
                 cancel.set()
 
-        work = bulk.Work(collection, config, "1", "all", replace, action, token, cancel)
+        work = bulk.Work(collection, config, "1", mode, replace, action, token, cancel)
         return work.run(Operation(progress, cancel.is_set), lambda f, *a: f(*a))
 
     return run
@@ -289,6 +289,14 @@ def test_scan_pages_only_scoped_decks(collection):
     assert collection.get_note.call_count == count
 
 
+def test_scan_shares_scope_between_sources(collection):
+    collection.set_cards([(5, 7, 0, 2, 0), (6, 8, 0, 2, 0)])
+    sources = bulk.scan(collection, "1", "all", Operation())
+    assert len(sources) == 2
+    assert sources[5].scope == (1, 2)
+    assert sources[5].scope is sources[6].scope
+
+
 def test_scan_cancels_between_pages(collection):
     collection.set_cards([(nid, 1000 + nid, 0, 2, 0) for nid in range(1, 2 * bulk.SCAN_PAGE + 1)])
     cancel = Event()
@@ -343,6 +351,63 @@ def test_copy_uses_actual_media_name_on_conflict(collection, tmp_path):
     assert (tmp_path / names[planned]).read_bytes() == data
 
 
+def test_media_reuses_saved_copy_after_conflict_removed(prepare, collection, tmp_path):
+    plan = prepare()
+    prepare("generate", plan.token)
+    preview = prepare("preview")
+    prepare("export", preview.token)
+    first = sorted(tmp_path.glob("atk-*"))[0]
+    saved = first.with_name(first.stem + "-1" + first.suffix)
+    first.rename(saved)
+    first.write_bytes(b"foreign")
+    first.unlink()
+    again = prepare("preview")
+    assert (again.files, again.existing) == (2, 2)
+    prepare("export", again.token)
+    assert len(list(tmp_path.glob("atk-*"))) == 2
+
+
+def test_copy_rejects_symlink_media(collection, tmp_path):
+    data = b"our-audio"
+    source = tmp_path / "source.wav"
+    source.write_bytes(data)
+    recording = Recording(source, "key", "source", "source", {}, {}, {})
+    planned = bulk._stem(data) + ".wav"
+    target = tmp_path / "target.wav"
+    target.write_bytes(data)
+    link = tmp_path / planned
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("Символические ссылки недоступны")
+
+    def write(desired, payload):
+        name = desired
+        index = 1
+        while (tmp_path / name).exists() or (tmp_path / name).is_symlink():
+            name = desired.removesuffix(".wav") + f"-{index}.wav"
+            index += 1
+        (tmp_path / name).write_bytes(payload)
+        return name
+
+    collection.media.write_data.side_effect = write
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "export", "", Event())
+    names = work._copy({planned: recording}, Operation(), lambda fn, *args: fn(*args))
+    assert names == {planned: planned.removesuffix(".wav") + "-1.wav"}
+    assert link.is_symlink()
+    assert target.read_bytes() == data
+    assert (tmp_path / names[planned]).read_bytes() == data
+    assert not (tmp_path / names[planned]).is_symlink()
+    collection.media.write_data.side_effect = None
+    collection.media.write_data.return_value = planned
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "export", "", Event())
+    assert work._copy({planned: recording}, Operation(), lambda fn, *args: fn(*args)) == {}
+    assert work.result.error == {
+        "kind": "audio.confirm",
+        "message": "Не удалось подтвердить запись медиафайла.",
+    }
+
+
 def test_native_av_construct_forbids_field_replacement(collection):
     note = collection.get_note.return_value
     note.clear()
@@ -372,6 +437,17 @@ def test_write_rechecks_deck_hierarchy(collection):
     with pytest.raises(ValueError, match="сканирование"):
         bulk._write(collection, "1", sources, links, result, Event())
     collection.update_notes.assert_not_called()
+
+
+def test_token_detects_deck_hierarchy_change(prepare, collection):
+    preview = prepare("preview")
+    collection.decks.all_names_and_ids.return_value = [
+        SimpleNamespace(id=1, name="Колода"),
+        SimpleNamespace(id=2, name="Колода2::Дети"),
+        SimpleNamespace(id=3, name="Колода2"),
+    ]
+    with pytest.raises(ValueError, match="сканирование"):
+        prepare("export", preview.token, True)
 
 
 def test_scan_serializes_collection_reads(collection):
@@ -418,6 +494,31 @@ def test_missing_style_is_localized(collection, locale, expected):
     }
     value = localize({"ok": True, "value": asdict(result)}, locale)["value"]
     assert value["error"]["message"] == expected
+
+
+def test_dictionary_failure_does_not_block_sentence_export(prepare, collection, monkeypatch):
+    scan = prepare("scan", mode="sentence")
+    generated = prepare("generate", scan.token, mode="sentence")
+    assert generated.generated == 1
+    original = generation.pronunciation_stamp
+    message = "Ошибка словаря: хранилище недоступно"
+
+    def stamp(config, mode):
+        if mode == "word":
+            raise AudioError("dictionary", message)
+        return original(config, mode)
+
+    monkeypatch.setattr(generation, "pronunciation_stamp", stamp)
+    monkeypatch.setattr(bulk, "pronunciation_stamp", stamp)
+    preview = prepare("preview", replace=True)
+    assert preview.files == 1
+    assert preview.error == {"kind": "audio.dictionary", "message": message}
+    export = prepare("export", preview.token, True)
+    assert (export.copied, export.changed) == (1, 1)
+    note = collection.get_note.return_value
+    assert "[sound:" in note["Кнопка"]
+    assert "まゆげ{眉毛}_audio" in note["Текст"]
+    assert "[文。]_audio" not in note["Текст"]
 
 
 @pytest.mark.parametrize(
