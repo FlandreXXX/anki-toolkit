@@ -81,6 +81,7 @@ class Transport:
         self.deck_models = {"7": ["1", "2"], "8": ["1"]}
         self.input_hashes: dict[str, str] = {}
         self.origins: dict[str, str] = {}
+        self.bulk_requests: list[dict[str, Any]] = []
         if not inputs.get("empty", False):
             with TemporaryDirectory(dir=directory.parent) as work:
                 for name in ("kanjium", "jmdict", "words"):
@@ -133,10 +134,17 @@ class Transport:
                 case "canPreview":
                     value = True
                 case "bulkAudio":
-                    scenario = self.inputs["scenario"]
+                    scenario = self.inputs.get("scenario", "")
+                    request = {
+                        "operation": args["operation"],
+                        "replace": args["replace"],
+                        "token": args["token"],
+                    }
+                    self.bulk_requests.append(request)
                     if scenario == "speech-bulk-failure":
                         raise ValueError("Данные изменились. Выполните сканирование заново.")
-                    value = _bulk_reply(scenario, args["replace"])
+                    value = _bulk_reply(scenario, args["replace"], args["operation"])
+                    request["result_token"] = value["token"]
                 case "audio":
                     scenario = self.inputs.get("scenario", "")
                     value = _audio_reply(scenario, args["operation"])
@@ -563,10 +571,10 @@ def _model_page(page: Page, state: str) -> None:
         form.evaluate("e=>e.scrollIntoView({block:'center'})")
 
 
-def _bulk_reply(scenario: str, replace: bool) -> dict:
+def _bulk_reply(scenario: str, replace: bool, operation: str) -> dict:
     from anki_toolkit.anki.audio_batch import Result
 
-    result = Result(token="plan")
+    result = Result(token=f"{operation}-{int(replace)}-plan")
     if scenario != "speech-bulk-zero":
         result.found, result.unique, result.ready, result.missing = 230, 120, 83, 37
         result.files, result.existing = 83, 12

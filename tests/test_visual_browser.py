@@ -789,29 +789,57 @@ def test_speech_selection_and_response(visual_page: tuple[Page, Transport]) -> N
 def test_bulk_audio_plans_and_confirmation(visual_page: tuple[Page, Transport]) -> None:
     page, transport = visual_page
     transport.inputs["scenario"] = "speech-bulk-scan"
+
+    def requests(operation: str) -> list[dict[str, object]]:
+        return [item for item in transport.bulk_requests if item["operation"] == operation]
+
     page.locator('[data-section="speech"]').click()
     page.locator('[data-audio-tab="cache"]').click()
     generate = page.locator("[data-generate]")
     expect(generate).to_be_disabled()
     page.locator("[data-bulk-scan]").click()
     expect(generate).to_be_enabled()
+    scans = requests("scan")
+    assert len(scans) == 1
+    assert scans[0]["replace"] is False
     page.locator("[data-bulk] select").first.select_option("7")
     expect(generate).to_be_disabled()
     page.locator("[data-bulk-scan]").click()
     generate.click()
     expect(page.locator("[data-bulk-summary]")).to_contain_text("Синтезировано 34")
+    scans = requests("scan")
+    generated = requests("generate")
+    assert len(scans) == 2
+    assert len(generated) == 1
+    assert generated[0]["replace"] is False
+    assert generated[0]["token"] == scans[-1]["result_token"]
     page.locator("[data-setup]").click()
     export = page.locator("[data-export]")
     expect(export.locator("select")).to_have_value("")
     expect(export.locator("input")).not_to_be_checked()
     page.locator("[data-copy]").click()
     expect(export).to_contain_text("неиспользуемыми")
+    assert not requests("export")
     export.locator("input").check()
     expect(page.locator("[data-export-summary]")).to_have_count(0)
     page.locator("[data-copy]").click()
     expect(export).to_contain_text("Изменится содержимое заметок")
+    assert not requests("export")
     export.get_by_role("button", name="Отмена").click()
     expect(export.locator("input")).to_have_count(0)
+    assert not requests("export")
+    page.locator("[data-setup]").click()
+    export.locator("input").check()
+    page.locator("[data-copy]").click()
+    expect(export).to_contain_text("Изменится содержимое заметок")
+    assert not requests("export")
+    previews = requests("preview")
+    page.locator("[data-copy]").click()
+    expect(export).to_contain_text("Файлов в Anki")
+    exported = requests("export")
+    assert len(exported) == 1
+    assert exported[0]["replace"] is True
+    assert exported[0]["token"] == previews[-1]["result_token"]
 
 
 def test_speech_model_and_cache_actions(visual_page: tuple[Page, Transport]) -> None:

@@ -10,8 +10,10 @@ import pytest
 
 from anki_toolkit.anki import audio_batch as bulk
 from anki_toolkit.audio import cache, dsp, runtime, speech
+from anki_toolkit.audio.generation import Recording
 from anki_toolkit.audio.transport import AudioError
 from anki_toolkit.core.config import Config
+from anki_toolkit.dictionaries import DictionaryError
 from anki_toolkit.dictionaries.model import Operation
 
 
@@ -65,7 +67,26 @@ def collection(tmp_path, monkeypatch):
         SimpleNamespace(id=2, name="Колода::Дети"),
         SimpleNamespace(id=3, name="Колода2"),
     ]
-    col.db.all.return_value = [(5, 7, 0, 2)]
+    cards = [(5, 7, 0, 2)]
+    col.cards = cards
+
+    def rows(sql, *args):
+        if sql.startswith("SELECT count(DISTINCT nid)"):
+            scope = set(map(int, args))
+            return [(len({nid for nid, _, _, deck in cards if deck in scope}),)]
+        if sql.startswith("SELECT DISTINCT nid"):
+            after, limit = args[0], args[-1]
+            scope = set(map(int, args[1:-1]))
+            nids = sorted({nid for nid, _, _, deck in cards if nid > after and deck in scope})
+            return [(nid,) for nid in nids[:limit]]
+        if "WHERE nid=?" in sql:
+            return [row for row in cards if row[0] == args[0]]
+        if "WHERE nid IN" in sql:
+            wanted = set(args)
+            return [row for row in cards if row[0] in wanted]
+        raise AssertionError(f"Неожиданный запрос: {sql}")
+
+    col.db.all.side_effect = rows
     col.get_note.return_value = Note()
     col.get_card.return_value = SimpleNamespace(ord=0)
     col.media.dir.return_value = str(tmp_path)
@@ -127,7 +148,7 @@ def test_scan_decks_templates_and_visibility(collection):
     note["Скрыто"] = "{雨}_audio"
     note.templates[0]["qfmt"] += '<i title="{{Скрыто}}"></i><script>{{Скрыто}}</script>'
     note.templates[1]["afmt"] = "{{Скрыто}}"
-    collection.db.all.return_value.append((5, 8, 1, 3))
+    collection.cards.append((5, 8, 1, 3))
 
     def scan(deck, mode="all"):
         return bulk.scan(collection, deck, mode, Operation())
@@ -214,7 +235,7 @@ def test_invalid_profile_and_stale_write(collection):
     collection.get_note.return_value["Текст"] = "новый текст"
     with pytest.raises(ValueError, match="сканирование"):
         bulk._write(collection, sources, links, result, Event())
-    collection.db.all.return_value = []
+    collection.cards.clear()
     with pytest.raises(ValueError, match="сканирование"):
         bulk._write(collection, sources, links, result, Event())
     collection.update_notes.assert_not_called()
@@ -238,3 +259,63 @@ def test_filtered_unsafe_and_invalid_slots(collection):
     assert {s.name for s in sites if s.safe} == {"Кнопка"}
     note.templates[0]["afmt"] = "{{Текст}}" * 17
     assert not bulk.scan(collection, "1", "all", Operation())
+
+
+def test_scan_pages_only_scoped_decks(collection):
+    count = 2 * bulk.SCAN_PAGE + 5
+    collection.cards[:] = [(nid, 1000 + nid, 0, 2) for nid in range(1, count + 1)]
+    collection.cards.append((count + 1, 9000, 0, 3))
+    sources = bulk.scan(collection, "1", "all", Operation())
+    assert len(sources) == count
+    assert count + 1 not in sources
+    assert collection.get_note.call_count == count
+
+
+def test_scan_cancels_between_pages(collection):
+    collection.cards[:] = [(nid, 1000 + nid, 0, 2) for nid in range(1, 2 * bulk.SCAN_PAGE + 1)]
+    cancel = Event()
+    reports = []
+
+    def progress(event):
+        reports.append(event.completed)
+        cancel.set()
+
+    with pytest.raises(DictionaryError):
+        bulk.scan(collection, "1", "all", Operation(progress, cancel.is_set))
+    assert reports == [bulk.SCAN_PAGE]
+    assert collection.get_note.call_count == bulk.SCAN_PAGE
+
+
+def test_scan_keeps_independent_field_limits(collection):
+    note = collection.get_note.return_value
+    note["А"] = " ".join(f"[文{i}。]_audio" for i in range(10))
+    note["Б"] = " ".join(f"[話{i}。]_audio" for i in range(10))
+    note.templates[0]["qfmt"] = "{{А}}"
+    note.templates[0]["afmt"] = "{{Б}}"
+    sites = bulk.scan(collection, "1", "all", Operation())[5].sites
+    assert len(sites) == 20
+
+
+def test_copy_uses_actual_media_name_on_conflict(collection, tmp_path):
+    data = b"our-audio"
+    source = tmp_path / "source.wav"
+    source.write_bytes(data)
+    planned = bulk._stem(data) + ".wav"
+    (tmp_path / planned).write_bytes(b"foreign")
+
+    def write(desired, payload):
+        name = desired
+        index = 1
+        while (tmp_path / name).exists():
+            name = desired.removesuffix(".wav") + f"-{index}.wav"
+            index += 1
+        (tmp_path / name).write_bytes(payload)
+        return name
+
+    collection.media.write_data.side_effect = write
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", True, "export", "", Event())
+    recording = Recording(source, "key", "source", "source", {}, {}, {})
+    names = work._copy({planned: recording}, Operation(), lambda fn, *args: fn(*args))
+    assert names == {planned: planned.removesuffix(".wav") + "-1.wav"}
+    assert (tmp_path / planned).read_bytes() == b"foreign"
+    assert (tmp_path / names[planned]).read_bytes() == data

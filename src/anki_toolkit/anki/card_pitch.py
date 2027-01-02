@@ -545,7 +545,7 @@ def audio_sites(context: Any) -> list[tuple[str, int, int, str, bool]]:
             front = _strip_tokens(text, token, audio)
         raw = _strip_tokens(text, token, audio)
         marked = _project(text, raw, token, audio_token=audio)
-        if not _safe_slots(raw, 0, raw, marked) or len(_FIELD.findall(marked)) > _MAX_MARKED_FIELDS:
+        if not _safe_slots(raw, 0, raw, marked):
             continue
         found.extend(_marked_sites(marked, marker, slots, note))
     return found

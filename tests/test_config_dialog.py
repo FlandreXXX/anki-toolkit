@@ -168,7 +168,7 @@ def _top_level(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *windows: An
 
 
 def _pending_fill(
-    module: ModuleType, monkeypatch: pytest.MonkeyPatch, rid: int
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, rid: int, group: str = "fill"
 ) -> tuple[Any, _Window, _Window, list[Callable[[], None]], Any]:
     dialog = object.__new__(module.ConfigDialog)
     dialog.alive = True
@@ -190,7 +190,7 @@ def _pending_fill(
     taskman = SimpleNamespace(run_in_background=Mock())
     monkeypatch.setattr(module._aqt, "mw", SimpleNamespace(taskman=taskman), raising=False)
     dialog._send = Mock()
-    dialog._start(rid, "fill", lambda op: None)
+    dialog._start(rid, group, lambda op: None)
     assert not browser.enabled
     assert not other.enabled
     assert dialog.pending_fill == rid
@@ -2184,3 +2184,46 @@ def test_bulk_audio_bridge(dialog_module, monkeypatch, tmp_path):
     assert not send(3)["ok"]
     with pytest.raises(ValueError):
         dialog._save_config({})
+
+
+def test_bulk_audio_flushes_editors_and_unblocks_before_work(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 31, "bulkAudio")
+    assert dialog.pending_fill == 31
+    assert not browser.enabled
+    assert not other.enabled
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert dialog.pending_fill is None
+    assert browser.enabled
+    assert other.enabled
+
+
+def test_export_audio_keeps_windows_blocked_until_finish(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(
+        module, monkeypatch, 32, "exportAudio"
+    )
+    callbacks[0]()
+    taskman.run_in_background.assert_called_once()
+    assert not browser.enabled
+    assert not other.enabled
+    dialog.audio_work = SimpleNamespace(changes=None, col=None)
+    done: Future[Any] = Future()
+    done.set_result(None)
+    dialog._finish_job(32, done)
+    assert browser.enabled
+    assert other.enabled
+
+
+def test_cancel_bulk_audio_before_editors_saved(dialog_module, monkeypatch):
+    module = dialog_module
+    dialog, browser, other, callbacks, taskman = _pending_fill(module, monkeypatch, 33, "bulkAudio")
+    assert dialog._local("cancel", {"id": 33}) is None
+    assert browser.enabled
+    assert other.enabled
+    assert dialog.pending_fill is None
+    assert not dialog.jobs
+    taskman.run_in_background.assert_not_called()
+    callbacks[0]()
+    taskman.run_in_background.assert_not_called()

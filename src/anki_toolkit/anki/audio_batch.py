@@ -23,6 +23,7 @@ from anki_toolkit.dictionaries.model import Operation, Progress
 from . import batch, card_audio, card_pitch
 
 STALE = batch.STALE
+SCAN_PAGE = 128
 type Cards = tuple[tuple[int, int, int], ...]
 
 
@@ -72,13 +73,17 @@ class GenerationProgress(Progress):
     errors: int = 0
 
 
-def _cards(col: Any, nid: int | None = None) -> dict[int, Cards]:
-    sql = "SELECT nid,id,ord,coalesce(nullif(odid,0),did) FROM cards"
-    rows = col.db.all(sql + " WHERE nid=?", nid) if nid is not None else col.db.all(sql)
+def _group(rows: list[Any]) -> dict[int, Cards]:
     grouped = defaultdict(list)
     for note, cid, ordinal, deck in rows:
         grouped[note].append((cid, ordinal, deck))
     return {key: tuple(sorted(values)) for key, values in grouped.items()}
+
+
+def _cards(col: Any, nid: int) -> dict[int, Cards]:
+    return _group(
+        col.db.all("SELECT nid,id,ord,coalesce(nullif(odid,0),did) FROM cards WHERE nid=?", nid)
+    )
 
 
 def _signature(note: Any) -> str:
@@ -111,7 +116,63 @@ def _sites(col: Any, note: Any, cards: Cards, scope: set[int], mode: str) -> lis
     return list(sites.values())
 
 
-def scan(col: Any, deck: str, mode: str, op: Operation) -> dict[int, Source]:
+def _deck_marks(scope: list[int]) -> str:
+    return ",".join("?" * len(scope))
+
+
+def _count_scoped(col: Any, scope: list[int]) -> int:
+    rows = col.db.all(
+        "SELECT count(DISTINCT nid) FROM cards "
+        f"WHERE coalesce(nullif(odid,0),did) IN ({_deck_marks(scope)})",
+        *scope,
+    )
+    return int(rows[0][0]) if rows else 0
+
+
+def _read_page(
+    col: Any,
+    scope: list[int],
+    scope_set: set[int],
+    after: int,
+    mode: str,
+    op: Operation,
+) -> tuple[dict[int, Source], int | None, int]:
+    rows = col.db.all(
+        "SELECT DISTINCT nid FROM cards "
+        f"WHERE nid>? AND coalesce(nullif(odid,0),did) IN ({_deck_marks(scope)}) "
+        "ORDER BY nid LIMIT ?",
+        after,
+        *scope,
+        SCAN_PAGE,
+    )
+    nids = [row[0] for row in rows]
+    if not nids:
+        return {}, None, 0
+    groups = _group(
+        col.db.all(
+            "SELECT nid,id,ord,coalesce(nullif(odid,0),did) FROM cards "
+            f"WHERE nid IN ({_deck_marks(nids)})",
+            *nids,
+        )
+    )
+    sources = {}
+    for nid in nids:
+        op.check()
+        cards = groups.get(nid, ())
+        note = col.get_note(nid)
+        sites = _sites(col, note, cards, scope_set, mode)
+        if sites:
+            sources[nid] = Source(cards, _signature(note), sites)
+    return sources, nids[-1], len(nids)
+
+
+def scan(
+    col: Any,
+    deck: str,
+    mode: str,
+    op: Operation,
+    run: Callable[..., Any] | None = None,
+) -> dict[int, Source]:
     decks = [
         {"id": str(d.id), "name": d.name}
         for d in col.decks.all_names_and_ids(include_filtered=False)
@@ -119,16 +180,22 @@ def scan(col: Any, deck: str, mode: str, op: Operation) -> dict[int, Source]:
     members = batch.deck_scopes(decks).get(deck) if deck else [d["id"] for d in decks]
     if not members:
         raise ValueError(STALE)
-    scope = set(map(int, members))
-    groups = _cards(col)
+    scope = sorted(set(map(int, members)))
+    scope_set = set(scope)
+    run = run or (lambda fn, *args: fn(*args))
+    total = run(_count_scoped, col, scope)
     sources = {}
-    for i, (nid, cards) in enumerate(groups.items(), 1):
-        op.report(Progress("scan", i, len(groups), "notes"))
-        if any(did in scope for _, _, did in cards):
-            note = col.get_note(nid)
-            sites = _sites(col, note, cards, scope, mode)
-            if sites:
-                sources[nid] = Source(cards, _signature(note), sites)
+    after = 0
+    processed = 0
+    while True:
+        op.check()
+        page, last, count = run(_read_page, col, scope, scope_set, after, mode, op)
+        if last is None:
+            break
+        sources.update(page)
+        processed += count
+        after = last
+        op.report(Progress("scan", processed, total, "notes"))
     return sources
 
 
@@ -303,7 +370,7 @@ class Work:
             self.changes = run(_write, self.col, sources, links, self.result, self.cancel)
 
     def run(self, op: Operation, run: Callable) -> Result:
-        sources = run(scan, self.col, self.deck, self.mode, op)
+        sources = scan(self.col, self.deck, self.mode, op, run)
         result = self.result
         sites = [site for source in sources.values() for site in source.sites]
         result.found = len(sites)

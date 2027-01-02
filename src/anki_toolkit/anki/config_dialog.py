@@ -52,6 +52,7 @@ _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
 _INSTALL_STOP_TIMEOUT = 8.0
 _PLAN_JOBS = {"scan", "fill", "reviewPage", "exportAudio"}
+_EDITOR_JOBS = _PLAN_JOBS | {"bulkAudio"}
 _BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
     "sources": "sources",
@@ -1030,7 +1031,7 @@ class ConfigDialog(_qt.QDialog):
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
-            if item[0] in _PLAN_JOBS and self.pending_fill == rid:
+            if item[0] in _EDITOR_JOBS and self.pending_fill == rid:
                 self.pending_fill = None
                 failed: Future[Any] = Future()
                 failed.set_exception(
@@ -1082,7 +1083,7 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
-            if group in _PLAN_JOBS:
+            if group in _EDITOR_JOBS:
                 if self.pending_fill == rid:
                     self.pending_fill = None
                 self._unblock_windows()
@@ -1221,13 +1222,13 @@ class ConfigDialog(_qt.QDialog):
                 uses_collection=group in {"fill", "reviewPage", "noteTypes"},
             )
 
-        if group not in _PLAN_JOBS:
+        if group not in _EDITOR_JOBS:
             run()
             return
         # Перед записью и новым сканированием незавершённые правки открытых редакторов
         # ложатся в коллекцию раньше чтения, а ввод в другие окна закрыт на это время.
         editors = [editor for editor in self._note_editors() if self._editor_has_note(editor)]
-        if not editors and group == "reviewPage":
+        if not editors and group in {"reviewPage", "bulkAudio"}:
             run()
             return
         self._block_windows()
@@ -1269,7 +1270,7 @@ class ConfigDialog(_qt.QDialog):
                 if not self.alive or (job[0] == "scan" and task.exception()):
                     self._forget()
         finally:
-            if job and job[0] in _PLAN_JOBS:
+            if job and job[0] in _EDITOR_JOBS:
                 self._unblock_windows()
 
     def _apply_audio_changes(self, work: Any) -> None:
