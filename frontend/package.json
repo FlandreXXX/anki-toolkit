@@ -20,7 +20,7 @@
     "c8": "12.0.0",
     "cn": "0.5.2",
     "svelte-check": "4.8.2",
-    "tailwind-variants": "4.2.0",
+    "tailwind-variants": "4.2.1",
     "tailwindcss": "4.3.5",
     "tw-animate-css": "1.5.0",
     "typescript": "6.0.3",
