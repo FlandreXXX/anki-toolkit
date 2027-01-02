@@ -113,10 +113,15 @@ def _media_dir(col: Any) -> str:
 
 def _error(exc: Exception, fallback: str) -> dict[str, Any]:
     if isinstance(exc, AudioError):
-        payload: dict[str, Any] = {"kind": "audio." + exc.kind, "message": str(exc)}
-        if exc.reason is not None:
-            payload["reason"] = exc.reason
-        return payload
+        cause = exc.__cause__
+        # Очередь и кэш сохраняют исходный OSError в цепочке; причина важнее обёртки.
+        if exc.kind in ("generation", "cache") and isinstance(cause, OSError):
+            exc = cause
+        else:
+            payload: dict[str, Any] = {"kind": "audio." + exc.kind, "message": str(exc)}
+            if exc.reason is not None:
+                payload["reason"] = exc.reason
+            return payload
     if isinstance(exc, OSError):
         if exc.errno == errno.ENOSPC:
             key = "audio.space"
@@ -417,17 +422,20 @@ class Work:
     def _plan_media(self, ready: dict[Request, Recording], op: Operation, run: Callable):
         media: dict[Request, str] = {}
         files: dict[str, Recording] = {}
-        if self.action not in ("preview", "export"):
+        if self.action not in ("preview", "export") or not ready:
             return media, files
         folder = Path(run(_media_dir, self.col))
-        try:
-            names = [entry.name for entry in folder.iterdir()]
-        except OSError:
-            names = []
         index: dict[str, list[str]] = defaultdict(list)
-        for name in names:
-            if name.startswith(_MEDIA_PREFIX) and len(name) >= _STEM_LENGTH:
-                index[name[:_STEM_LENGTH]].append(name)
+        try:
+            for entry in folder.iterdir():
+                op.check()
+                name = entry.name
+                if name.startswith(_MEDIA_PREFIX) and len(name) >= _STEM_LENGTH:
+                    index[name[:_STEM_LENGTH]].append(name)
+        except OSError as exc:
+            self.result.errors += 1
+            self.result.error = _error(exc, _CACHE_ERROR)
+            return media, files
         for request, recording in ready.items():
             op.check()
             try:
@@ -509,7 +517,7 @@ class Work:
             with GenerationQueue(self.config, engines=engines, cancel=self.cancel) as queue:
                 ready, missing = self._inspect(queue, requests, op)
                 media, files = self._plan_media(ready, op, run)
-                if self.replace:
+                if self.replace and not result.errors:
                     result.ambiguous = sum(not s.safe and s.request in ready for s in sites)
                     result.notes = sum(
                         any(s.safe and s.request in ready for s in src.sites)

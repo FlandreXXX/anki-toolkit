@@ -837,7 +837,7 @@ def test_bulk_audio_plans_and_confirmation(visual_page: tuple[Page, Transport]) 
     expect(export).to_contain_text(text("bulkLinks", notes=72))
     expect(export).to_contain_text(text("bulkUnsafe", ambiguous=4))
     assert not requests("export")
-    export.get_by_role("button", name="Отмена").click()
+    export.get_by_role("button", name=text("cancel")).click()
     expect(export.locator("input")).to_have_count(0)
     assert not requests("export")
     page.locator("[data-setup]").click()
@@ -856,6 +856,44 @@ def test_bulk_audio_plans_and_confirmation(visual_page: tuple[Page, Transport]) 
     assert exported[0]["replace"] is True
     assert exported[0]["token"] == previews[-1]["result_token"]
     assert (generated[0]["deck"], generated[0]["mode"]) == ("7", "word")
+
+
+def test_bulk_audio_incomplete_preview_can_be_retried(
+    visual_page: tuple[Page, Transport],
+) -> None:
+    page, transport = visual_page
+    transport.inputs["scenario"] = "speech-bulk-plan-error"
+
+    def requests(operation: str) -> list[dict[str, object]]:
+        return [item for item in transport.bulk_requests if item["operation"] == operation]
+
+    def text(key: str, **values: object) -> str:
+        return localized(key, "ru").format(**values)
+
+    page.locator('[data-section="speech"]').click()
+    page.locator('[data-audio-tab="cache"]').click()
+    page.locator("[data-setup]").click()
+    export = page.locator("[data-export]")
+    export.locator("input").check()
+    page.locator("[data-copy]").click()
+    expect(export).to_contain_text(text("bulkFiles", files=50, existing=0, missing=37))
+    expect(export).to_contain_text("Недостаточно места на диске.")
+    expect(export).not_to_contain_text("Будет изменено заметок")
+    expect(export).not_to_contain_text("Пропущено замен")
+    copy = page.locator("[data-copy]")
+    expect(copy).to_be_enabled()
+    expect(copy).to_have_text(text("bulkCopy"))
+    assert not requests("export")
+    transport.inputs["scenario"] = "speech-bulk-scan"
+    copy.click()
+    expect(export).to_contain_text(text("bulkLinks", notes=72))
+    expect(export).to_contain_text(text("bulkUnsafe", ambiguous=4))
+    expect(copy).to_have_text(text("confirm"))
+    assert len(requests("preview")) == 2
+    assert not requests("export")
+    copy.click()
+    expect(export).to_contain_text(text("bulkCopied", copied=0, files=83, changed=0))
+    assert len(requests("export")) == 1
 
 
 def test_speech_model_and_cache_actions(visual_page: tuple[Page, Transport]) -> None:

@@ -590,6 +590,10 @@ def _bulk_reply(scenario: str, replace: bool, operation: str) -> dict:
         if replace:
             result.notes, result.ambiguous = 72, 4
         result.generated, result.source = 34, 3
+    if scenario == "speech-bulk-plan-error":
+        result.files, result.existing = 50, 0
+        result.errors = 1
+        result.error = {"kind": "audio.space", "message": "Недостаточно места на диске."}
     if scenario == "speech-bulk-partial":
         result.cancelled, result.copied = True, 34
     return asdict(result)

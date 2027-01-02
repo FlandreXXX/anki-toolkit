@@ -549,6 +549,9 @@ class GenerationQueue(AbstractContextManager):
                 if isinstance(exc, AudioError)
                 else AudioError("generation", f"Ошибка генерации: {exc}")
             )
+            if not isinstance(exc, AudioError):
+                # Исходная причина нужна потребителям для локализации системных ошибок.
+                error.__cause__ = exc
             self._finish(job, None, error)
 
     def _finish(self, job: _Job, result: Recording | None, error: AudioError | None) -> None:

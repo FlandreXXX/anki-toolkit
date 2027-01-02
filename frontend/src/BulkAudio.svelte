@@ -24,6 +24,7 @@
   let copying = $state(false);
   let progress = $state<Progress & Partial<BulkResult>>();
   let locked = $derived(disabled || working || dirty || !decks);
+  let ready = $derived(preview && !preview.errors ? preview : undefined);
   let job = 0;
   let disposed = false;
 
@@ -157,19 +158,21 @@
         <div role="status" data-export-summary>
           {#if preview}
             <p>{t('bulkFiles',{files:result.files,existing:result.existing,missing:result.missing})}</p>
-            {#if result.notes}<p>{t('bulkLinks',{notes:result.notes})}</p>
-            {:else if result.files}<p>{t('bulkUnused')}</p>{/if}
+            {#if !result.errors}
+              {#if result.notes}<p>{t('bulkLinks',{notes:result.notes})}</p>
+              {:else if result.files}<p>{t('bulkUnused')}</p>{/if}
+            {/if}
           {:else}
             <p>{t('bulkCopied',{copied:result.copied,files:result.files,changed:result.changed})}</p>
           {/if}
           {#if result.missing}<p>{t('bulkMissing')}</p>{/if}
-          {#if result.ambiguous}<p>{t('bulkUnsafe',{ambiguous:result.ambiguous})}</p>{/if}
+          {#if !result.errors && result.ambiguous}<p>{t('bulkUnsafe',{ambiguous:result.ambiguous})}</p>{/if}
           {@render status(result)}
         </div>
       {/if}
       {@render activity(true)}
       <div class="row">
-        <Button size="sm" disabled={locked || (!!preview && preview.files === preview.existing && !preview.notes)} data-copy onclick={() => run(preview ? 'export' : 'preview')}>{t(preview ? 'confirm' : 'bulkCopy')}</Button>
+        <Button size="sm" disabled={locked || (!!ready && ready.files === ready.existing && !ready.notes)} data-copy onclick={() => run(ready ? 'export' : 'preview')}>{t(ready ? 'confirm' : 'bulkCopy')}</Button>
         <Button size="sm" variant="outline" disabled={working} onclick={() => { opened = replace = false; reset(); }}>{t('cancel')}</Button>
       </div>
     </div>

@@ -460,9 +460,27 @@ def test_scan_serializes_collection_reads(collection):
     work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "preview", "", Event())
     work.run(Operation(), run)
     assert "_decks" in calls
-    assert "_media_dir" in calls
+    assert "_media_dir" not in calls
     assert "_count_scoped" in calls
     assert "_read_page" in calls
+
+
+def test_plan_media_serializes_directory_read(collection, tmp_path):
+    folder = tmp_path / "media"
+    folder.mkdir()
+    source = tmp_path / "recording.wav"
+    source.write_bytes(b"recording")
+    recording = Recording(source, "key", "source", "source", {}, {}, {})
+    collection.media.dir.return_value = str(folder)
+    calls = []
+
+    def run(fn, *args):
+        calls.append(getattr(fn, "__name__", str(fn)))
+        return fn(*args)
+
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "preview", "", Event())
+    work._plan_media({generation.Request("word"): recording}, Operation(), run)
+    assert calls == ["_media_dir"]
 
 
 @pytest.mark.parametrize(
@@ -512,6 +530,7 @@ def test_dictionary_failure_does_not_block_sentence_export(prepare, collection, 
     monkeypatch.setattr(bulk, "pronunciation_stamp", stamp)
     preview = prepare("preview", replace=True)
     assert preview.files == 1
+    assert (preview.skipped, preview.errors, preview.notes) == (1, 0, 1)
     assert preview.error == {"kind": "audio.dictionary", "message": message}
     export = prepare("export", preview.token, True)
     assert (export.copied, export.changed) == (1, 1)
@@ -540,6 +559,120 @@ def test_generation_error_is_localized(prepare, monkeypatch, kind, message, loca
     assert result.error["kind"] == f"audio.{kind}"
     value = localize({"ok": True, "value": asdict(result)}, locale)["value"]
     assert value["error"]["message"] == expected
+
+
+@pytest.mark.parametrize("stage", ["synthesis", "dsp", "publish"])
+def test_generation_system_error_is_localized_and_logged(prepare, monkeypatch, caplog, stage):
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if stage == "synthesis":
+        monkeypatch.setattr(speech, "synthesize", fail)
+    elif stage == "dsp":
+        monkeypatch.setattr(dsp.Processor, "process", fail)
+    else:
+        monkeypatch.setattr(cache, "publish", fail)
+    with caplog.at_level(logging.WARNING, logger="anki_toolkit.anki.audio_batch"):
+        result = prepare("generate", prepare().token)
+    assert result.errors == 1
+    assert result.generated == 0
+    assert result.error == {"kind": "audio.space", "message": "Недостаточно места на диске."}
+    assert "No space left on device" in caplog.text
+    for locale, expected in (
+        ("ru", "Недостаточно места на диске."),
+        ("en", "Not enough disk space."),
+        ("zh-Hans", "磁盘空间不足。"),
+    ):
+        value = localize({"ok": True, "value": asdict(result)}, locale)["value"]
+        assert value["error"]["message"] == expected
+
+
+def test_preview_partial_plan_error_blocks_changes_and_allows_retry(
+    prepare, collection, monkeypatch, tmp_path
+):
+    plan = prepare()
+    prepare("generate", plan.token)
+    original = bulk._media
+    calls = 0
+
+    def fail_second(folder, recording, candidates=None):
+        nonlocal calls
+        calls += 1
+        if calls % 2 == 0:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return original(folder, recording, candidates)
+
+    monkeypatch.setattr(bulk, "_media", fail_second)
+    preview = prepare("preview", replace=True)
+    assert (preview.errors, preview.files, preview.notes, preview.ambiguous) == (1, 1, 0, 0)
+    assert preview.error == {"kind": "audio.space", "message": "Недостаточно места на диске."}
+    blocked = prepare("export", preview.token, True)
+    assert (blocked.errors, blocked.copied, blocked.changed) == (1, 0, 0)
+    collection.update_notes.assert_not_called()
+    assert not list(tmp_path.glob("atk-*"))
+    monkeypatch.setattr(bulk, "_media", original)
+    retry = prepare("preview", replace=True)
+    assert (retry.errors, retry.files, retry.notes) == (0, 2, 1)
+    done = prepare("export", retry.token, True)
+    assert (done.copied, done.changed) == (2, 1)
+
+
+def test_plan_media_skips_index_without_ready(collection, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("Каталог не должен читаться без готовых записей")
+
+    monkeypatch.setattr(bulk, "_media_dir", fail)
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", True, "preview", "", Event())
+    assert work._plan_media({}, Operation(), lambda fn, *args: fn(*args)) == ({}, {})
+
+
+def test_plan_media_index_respects_cancellation(collection, tmp_path):
+    folder = tmp_path / "media"
+    folder.mkdir()
+    for index in range(3):
+        (folder / f"{bulk._MEDIA_PREFIX}{index:048d}.wav").write_bytes(b"media")
+    collection.media.dir.return_value = str(folder)
+    source = tmp_path / "recording.wav"
+    source.write_bytes(b"recording")
+    recording = Recording(source, "key", "source", "source", {}, {}, {})
+    checks = 0
+
+    def cancelled():
+        nonlocal checks
+        checks += 1
+        return checks >= 2
+
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", True, "preview", "", Event())
+    with pytest.raises(DictionaryError):
+        work._plan_media(
+            {generation.Request("word"): recording},
+            Operation(cancelled=cancelled),
+            lambda fn, *args: fn(*args),
+        )
+    assert checks == 2
+    assert work.result.errors == 0
+
+
+def test_plan_media_reports_directory_error(collection, tmp_path, caplog):
+    broken = tmp_path / "not-a-directory"
+    broken.write_bytes(b"file")
+    collection.media.dir.return_value = str(broken)
+    source = tmp_path / "recording.wav"
+    source.write_bytes(b"recording")
+    recording = Recording(source, "key", "source", "source", {}, {}, {})
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", True, "preview", "", Event())
+    with caplog.at_level(logging.WARNING, logger="anki_toolkit.anki.audio_batch"):
+        assert work._plan_media(
+            {generation.Request("word"): recording},
+            Operation(),
+            lambda fn, *args: fn(*args),
+        ) == ({}, {})
+    assert (work.result.errors, work.result.files) == (1, 0)
+    assert work.result.error == {
+        "kind": "audio.fileMissing",
+        "message": "Файл исчез во время обработки.",
+    }
+    assert "audio.fileMissing" in caplog.text
 
 
 @pytest.mark.parametrize(
