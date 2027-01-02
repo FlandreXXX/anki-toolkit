@@ -643,12 +643,14 @@ def test_plan_media_index_respects_cancellation(collection, tmp_path):
         return checks >= 2
 
     work = bulk.Work(collection, Config.from_mapping({}), "1", "all", True, "preview", "", Event())
+    request = generation.Request("word")
+    operation = Operation(cancelled=cancelled)
+
+    def run(fn, *args):
+        return fn(*args)
+
     with pytest.raises(DictionaryError):
-        work._plan_media(
-            {generation.Request("word"): recording},
-            Operation(cancelled=cancelled),
-            lambda fn, *args: fn(*args),
-        )
+        work._plan_media({request: recording}, operation, run)
     assert checks == 2
     assert work.result.errors == 0
 

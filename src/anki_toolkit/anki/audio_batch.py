@@ -111,17 +111,27 @@ def _media_dir(col: Any) -> str:
     return col.media.dir()
 
 
+def _wrapped_os_error(exc: AudioError) -> OSError | None:
+    # Очередь и кэш сохраняют исходный OSError в цепочке; причина важнее обёртки.
+    cause = exc.__cause__
+    if exc.kind in ("generation", "cache") and isinstance(cause, OSError):
+        return cause
+    return None
+
+
+def _audio_error(exc: AudioError) -> dict[str, Any]:
+    payload: dict[str, Any] = {"kind": "audio." + exc.kind, "message": str(exc)}
+    if exc.reason is not None:
+        payload["reason"] = exc.reason
+    return payload
+
+
 def _error(exc: Exception, fallback: str) -> dict[str, Any]:
     if isinstance(exc, AudioError):
-        cause = exc.__cause__
-        # Очередь и кэш сохраняют исходный OSError в цепочке; причина важнее обёртки.
-        if exc.kind in ("generation", "cache") and isinstance(cause, OSError):
-            exc = cause
-        else:
-            payload: dict[str, Any] = {"kind": "audio." + exc.kind, "message": str(exc)}
-            if exc.reason is not None:
-                payload["reason"] = exc.reason
-            return payload
+        system = _wrapped_os_error(exc)
+        if system is None:
+            return _audio_error(exc)
+        exc = system
     if isinstance(exc, OSError):
         if exc.errno == errno.ENOSPC:
             key = "audio.space"
