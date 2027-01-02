@@ -51,7 +51,8 @@ _ASSET_NAMES = ("configuration.css", "configuration.js")
 _PREFIX = "anki-toolkit:"
 _WAIT = "Дождитесь завершения текущей операции."
 _INSTALL_STOP_TIMEOUT = 8.0
-_PLAN_JOBS = {"scan", "fill", "reviewPage"}
+_PLAN_JOBS = {"scan", "fill", "reviewPage", "exportAudio"}
+_EDITOR_JOBS = _PLAN_JOBS | {"bulkAudio"}
 _BATCH = {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
 _BACKGROUND = {
     "sources": "sources",
@@ -241,6 +242,23 @@ def _web_exports(asset_dir: str, card_dir: str) -> str:
     )
 
 
+def _bulk_args(args: dict[str, Any]) -> tuple[str, str, str, bool, str]:
+    action, deck, mode, replace_fields, token = (
+        args.get(key) for key in ("operation", "deck", "mode", "replace", "token")
+    )
+    if (
+        action not in ("scan", "generate", "preview", "export")
+        or not isinstance(deck, str)
+        or not isinstance(token, str)
+        or mode not in ("all", "word", "sentence")
+        or type(replace_fields) is not bool
+        or (action in ("preview", "export") and mode != "all")
+        or (action in ("scan", "generate") and replace_fields)
+    ):
+        raise ValueError("Недопустимые параметры обработки аудио.")
+    return action, deck, mode, replace_fields, token
+
+
 def _stored_config(manager: Any, addon: str) -> Config:
     stored = manager.getConfig(addon)
     if stored is None:
@@ -403,6 +421,15 @@ def _note_types(*, discover: bool = True) -> dict[str, Any]:
     return {"collection": collection, "types": types, "decks": list(decks.values())}
 
 
+def _decks() -> dict[str, Any]:
+    return {
+        "decks": [
+            {"id": str(d.id), "name": d.name}
+            for d in _aqt.mw.col.decks.all_names_and_ids(include_filtered=False)
+        ]
+    }
+
+
 def _validate_rules(old: Config, new: Config) -> None:
     if old.frequency.rules == new.frequency.rules:
         return
@@ -562,6 +589,7 @@ class ConfigDialog(_qt.QDialog):
                 in {
                     "initialize",
                     "audio",
+                    "bulkAudio",
                     "audioFile",
                     "canPreview",
                     "copyText",
@@ -569,6 +597,7 @@ class ConfigDialog(_qt.QDialog):
                     "openUrl",
                     "openCache",
                     "noteTypes",
+                    "decks",
                     "saveConfig",
                     "segment",
                     "claimCheck",
@@ -588,8 +617,7 @@ class ConfigDialog(_qt.QDialog):
             rid, action, args = _request(command, self.last_id)
             self.last_id = rid
             self._trace_request(rid, action)
-            if action == "audio":
-                self._audio(rid, args)
+            if self._audio_action(rid, action, args):
                 return None
             if action in _BATCH:
                 return self._batch(rid, action, args)
@@ -598,6 +626,9 @@ class ConfigDialog(_qt.QDialog):
                 return None
             if action == "noteTypes":
                 self._start(rid, "noteTypes", lambda op: _note_types())
+                return None
+            if action == "decks":
+                self._start(rid, "decks", lambda op: _decks())
                 return None
             if action == "import":
                 if self._busy("mutation"):
@@ -622,6 +653,51 @@ class ConfigDialog(_qt.QDialog):
             return {"ok": True, "value": self._local(action, args)}
         except Exception as error:
             return self._localized(_failure(error))
+
+    def _audio_action(self, rid: int, action: str, args: dict[str, Any]) -> bool:
+        if action == "bulkAudio":
+            self._bulk_audio(rid, args)
+            return True
+        if action == "audio":
+            if self._busy("bulkAudio") or self._busy("exportAudio"):
+                raise ValueError(_WAIT)
+            self._audio(rid, args)
+            return True
+        return False
+
+    def _bulk_audio(self, rid: int, args: dict[str, Any]) -> None:
+        if self._plan_busy() or self._busy("audio") or self._busy("mutation"):
+            raise ValueError(_WAIT)
+        action, deck, mode, replace_fields, token = _bulk_args(args)
+        mw = _aqt.mw
+        config = replace(
+            self.config, dictionaries=replace(self.config.dictionaries, data_dir=str(self.path))
+        )
+        packages = Path(mw.addonManager.addonsFolder(self.addon)) / "user_files" / "audio"
+        try:
+            audio_ui.load_psutil(packages)
+        except ImportError as exc:
+            raise AudioError("psutil", "Установите psutil в user_files/audio") from exc
+        from . import audio_batch
+
+        work = audio_batch.Work(mw.col, config, deck, mode, replace_fields, action, token, Event())
+        self.audio_work = work
+        group = "exportAudio" if action == "export" and replace_fields else "bulkAudio"
+        self._start(rid, group, partial(self._bulk_execute, work, config, action), work.cancel)
+
+    def _bulk_check(self, work: Any, config: Config) -> None:
+        mw = _aqt.mw
+        if not self.alive or mw.col is not work.col:
+            raise ValueError(batch.STALE)
+        stored = Config.from_mapping(mw.addonManager.getConfig(self.addon) or {})
+        if stored.audio != config.audio or stored.dictionaries != self.config.dictionaries:
+            raise ValueError(batch.STALE)
+
+    def _bulk_execute(self, work: Any, config: Config, action: str, op: Operation) -> Any:
+        run = self._collection_runner(
+            op, partial(self._bulk_check, work, config), writing=action == "export"
+        )
+        return asdict(work.run(op, run))
 
     def _audio(self, rid: int, args: dict[str, Any]) -> None:
         folder = Path(_aqt.mw.addonManager.addonsFolder(self.addon))
@@ -650,7 +726,9 @@ class ConfigDialog(_qt.QDialog):
             raise ValueError(batch.STALE)
         plan.validate(_note_types(discover=False))
 
-    def _scan(self, plan: batch.Plan, op: Operation) -> Any:
+    def _collection_runner(
+        self, op: Operation, check: Callable[[], None], *, writing: bool = False
+    ) -> Callable:
         taskman = _aqt.mw.taskman
 
         def run(fn: Callable, *args: Any) -> Any:
@@ -658,7 +736,7 @@ class ConfigDialog(_qt.QDialog):
 
             def read() -> Any:
                 op.check()
-                self._check_plan(plan)
+                check()
                 return fn(*args)
 
             def submit() -> None:
@@ -669,10 +747,15 @@ class ConfigDialog(_qt.QDialog):
 
             taskman.run_on_main(submit)
             while not done.done():
-                op.check()
+                if not writing:
+                    op.check()
                 wait([done], timeout=0.1)
             return done.result().result()
 
+        return run
+
+    def _scan(self, plan: batch.Plan, op: Operation) -> Any:
+        run = self._collection_runner(op, lambda: self._check_plan(plan))
         with morphology.series(self.model.service, op) as analyzer:
             summary = plan.scan(analyzer, op, run)
             resolution.prepare(plan, analyzer, op)
@@ -813,8 +896,6 @@ class ConfigDialog(_qt.QDialog):
                     "version": __version__,
                     "directory": str(self.path),
                 }
-            case "noteTypes":
-                return _note_types()
             case "saveConfig":
                 return self._save_config(args)
             case "segment":
@@ -958,7 +1039,7 @@ class ConfigDialog(_qt.QDialog):
                 trace.event("bridge", "cancel", source="anki", window=self.window_id, rid=rid)
             if self.import_confirmation is not None and self.import_confirmation[0] == rid:
                 self._dismiss_import()
-            if item[0] in _PLAN_JOBS and self.pending_fill == rid:
+            if item[0] in _EDITOR_JOBS and self.pending_fill == rid:
                 self.pending_fill = None
                 failed: Future[Any] = Future()
                 failed.set_exception(
@@ -967,7 +1048,7 @@ class ConfigDialog(_qt.QDialog):
                 self._finish(rid, item[1], trace, failed)
 
     def _plan_busy(self) -> bool:
-        return any(group in _PLAN_JOBS for group, _ in self.jobs.values())
+        return any(group in _PLAN_JOBS or group == "bulkAudio" for group, _ in self.jobs.values())
 
     def _busy(self, group: str) -> bool:
         return any(current == group for current, _ in self.jobs.values())
@@ -1010,7 +1091,7 @@ class ConfigDialog(_qt.QDialog):
             self._submit(rid, execute, cancelled, trace)
         except Exception:
             self.jobs.pop(rid)
-            if group in _PLAN_JOBS:
+            if group in _EDITOR_JOBS:
                 if self.pending_fill == rid:
                     self.pending_fill = None
                 self._unblock_windows()
@@ -1086,7 +1167,7 @@ class ConfigDialog(_qt.QDialog):
             self._unblock_windows()
             return
         self.pending_fill = None
-        if self.jobs[rid][0] != "fill":
+        if self.jobs[rid][0] not in ("fill", "exportAudio"):
             self._unblock_windows()
         try:
             run()
@@ -1146,16 +1227,16 @@ class ConfigDialog(_qt.QDialog):
             taskman.run_in_background(
                 partial(copy_context().run, work),
                 partial(self._finish, rid, cancelled, trace),
-                uses_collection=group in {"fill", "reviewPage", "noteTypes"},
+                uses_collection=group in {"fill", "reviewPage", "noteTypes", "decks"},
             )
 
-        if group not in _PLAN_JOBS:
+        if group not in _EDITOR_JOBS:
             run()
             return
         # Перед записью и новым сканированием незавершённые правки открытых редакторов
         # ложатся в коллекцию раньше чтения, а ввод в другие окна закрыт на это время.
         editors = [editor for editor in self._note_editors() if self._editor_has_note(editor)]
-        if not editors and group == "reviewPage":
+        if not editors and group in {"reviewPage", "bulkAudio"}:
             run()
             return
         self._block_windows()
@@ -1186,7 +1267,9 @@ class ConfigDialog(_qt.QDialog):
         if getattr(self, "pending_fill", None) == rid:
             self.pending_fill = None
         try:
-            if job and job[0] in _PLAN_JOBS and self.plan:
+            if job and job[0] == "exportAudio":
+                self._apply_audio_changes(self.audio_work)
+            elif job and job[0] in _PLAN_JOBS and self.plan:
                 plan = self.plan
                 if plan.changes is not None and _aqt.mw.col is plan.col:
                     import_module("aqt.operations").on_op_finished(_aqt.mw, plan.changes, None)
@@ -1195,8 +1278,14 @@ class ConfigDialog(_qt.QDialog):
                 if not self.alive or (job[0] == "scan" and task.exception()):
                     self._forget()
         finally:
-            if job and job[0] in _PLAN_JOBS:
+            if job and job[0] in _EDITOR_JOBS:
                 self._unblock_windows()
+
+    def _apply_audio_changes(self, work: Any) -> None:
+        if work.changes is None or _aqt.mw.col is not work.col:
+            return
+        import_module("aqt.operations").on_op_finished(_aqt.mw, work.changes, None)
+        self._reload_note_editors()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self._finish_job(rid, task)

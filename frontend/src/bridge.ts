@@ -7,7 +7,8 @@ export type Tone = 'H' | 'L';
 export type Position = number | string;
 
 export type NoteType = { model: string; name: string; schema: string; fields: string[] };
-export type Collection = { collection: string; decks: {id:string; name:string; models:string[]}[]; types: NoteType[] };
+export type Deck = { id: string; name: string };
+export type Collection = { collection: string; decks: (Deck & { models: string[] })[]; types: NoteType[] };
 export type Rule = Omit<NoteType, 'fields'> & { collection: string; source: string; deck?: string | null; reading?: string | null; pos?: string | null; targets: string[]; prefix: string | null };
 export type Identity = { unit: 'word' | 'expression'; origin: string; lemma: string; reading: string | null; pos: string | null; sublemma: string | null };
 export type Frequency = {
@@ -120,6 +121,14 @@ export type Progress = {
   id: number; phase: Phase; completed: number; total: number | null; unit: Unit;
 };
 
+export type BulkAction = 'scan'|'generate'|'preview'|'export';
+export type BulkResult = {
+  token:string; found:number; unique:number; ready:number; missing:number; skipped:number;
+  error: Diagnostic | null;
+  generated:number; source:number; hit:number; errors:number; files:number; existing:number;
+  copied:number; ambiguous:number; notes:number; changed:number; cancelled:boolean;
+};
+
 type NoArgs = Record<string, never>;
 export type BatchCountKey =
   | 'total' | 'ready' | 'written' | 'writtenAssignments' | 'assignments' | 'replacements'
@@ -171,7 +180,9 @@ type Contract = {
   fill: [{ id: string; confirmed: true }, Batch];
   batchPage: [{ id: string; after?: number; limit?: number }, BatchPage];
   initialize: [NoArgs, Initial];
+  bulkAudio: [{operation:BulkAction; deck:string; mode:string; replace:boolean; token:string}, BulkResult];
   noteTypes: [NoArgs, Collection];
+  decks: [NoArgs, { decks: Deck[] }];
   morphology: [NoArgs, boolean];
   installMorphology: [NoArgs, null];
   frequency: [{ text: string; unit: string; reading: string | null; pos: string | null; sublemma: string | null; lemma?: string | null; exact_sublemma?: boolean }, Frequency];
