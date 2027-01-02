@@ -2175,7 +2175,8 @@ def test_bulk_audio_bridge(dialog_module, monkeypatch, tmp_path):
 
     assert send(1) is None
     reply = dialog._send.call_args.args[1]
-    assert reply["ok"] and not reply["value"]["found"]
+    assert reply["ok"]
+    assert not reply["value"]["found"]
     assert not dialog.jobs
     args["replace"] = "false"
     assert not send(2)["ok"]

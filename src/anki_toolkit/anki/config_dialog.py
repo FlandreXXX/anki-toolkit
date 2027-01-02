@@ -241,6 +241,23 @@ def _web_exports(asset_dir: str, card_dir: str) -> str:
     )
 
 
+def _bulk_args(args: dict[str, Any]) -> tuple[str, str, str, bool, str]:
+    action, deck, mode, replace_fields, token = (
+        args.get(key) for key in ("operation", "deck", "mode", "replace", "token")
+    )
+    if (
+        action not in ("scan", "generate", "preview", "export")
+        or not isinstance(deck, str)
+        or not isinstance(token, str)
+        or mode not in ("all", "word", "sentence")
+        or type(replace_fields) is not bool
+        or (action in ("preview", "export") and mode != "all")
+        or (action in ("scan", "generate") and replace_fields)
+    ):
+        raise ValueError("Недопустимые параметры обработки аудио.")
+    return action, deck, mode, replace_fields, token
+
+
 def _stored_config(manager: Any, addon: str) -> Config:
     stored = manager.getConfig(addon)
     if stored is None:
@@ -589,13 +606,7 @@ class ConfigDialog(_qt.QDialog):
             rid, action, args = _request(command, self.last_id)
             self.last_id = rid
             self._trace_request(rid, action)
-            if action == "bulkAudio":
-                self._bulk_audio(rid, args)
-                return None
-            if action == "audio":
-                if self._busy("bulkAudio") or self._busy("exportAudio"):
-                    raise ValueError(_WAIT)
-                self._audio(rid, args)
+            if self._audio_action(rid, action, args):
                 return None
             if action in _BATCH:
                 return self._batch(rid, action, args)
@@ -629,22 +640,21 @@ class ConfigDialog(_qt.QDialog):
         except Exception as error:
             return self._localized(_failure(error))
 
+    def _audio_action(self, rid: int, action: str, args: dict[str, Any]) -> bool:
+        if action == "bulkAudio":
+            self._bulk_audio(rid, args)
+            return True
+        if action == "audio":
+            if self._busy("bulkAudio") or self._busy("exportAudio"):
+                raise ValueError(_WAIT)
+            self._audio(rid, args)
+            return True
+        return False
+
     def _bulk_audio(self, rid: int, args: dict[str, Any]) -> None:
         if self._plan_busy() or self._busy("audio") or self._busy("mutation"):
             raise ValueError(_WAIT)
-        action, deck, mode, replace_fields, token = (
-            args.get(key) for key in ("operation", "deck", "mode", "replace", "token")
-        )
-        if (
-            action not in ("scan", "generate", "preview", "export")
-            or not isinstance(deck, str)
-            or not isinstance(token, str)
-            or mode not in ("all", "word", "sentence")
-            or type(replace_fields) is not bool
-            or (action in ("preview", "export") and mode != "all")
-            or (action in ("scan", "generate") and replace_fields)
-        ):
-            raise ValueError("Недопустимые параметры обработки аудио.")
+        action, deck, mode, replace_fields, token = _bulk_args(args)
         mw = _aqt.mw
         config = replace(
             self.config, dictionaries=replace(self.config.dictionaries, data_dir=str(self.path))
@@ -657,23 +667,26 @@ class ConfigDialog(_qt.QDialog):
         from . import audio_batch
 
         work = audio_batch.Work(mw.col, config, deck, mode, replace_fields, action, token, Event())
-
-        def check() -> None:
-            if not self.alive or mw.col is not work.col:
-                raise ValueError(audio_batch.STALE)
-            stored = Config.from_mapping(mw.addonManager.getConfig(self.addon) or {})
-            if stored.audio != config.audio or stored.dictionaries != self.config.dictionaries:
-                raise ValueError(audio_batch.STALE)
-
-        def execute(op: Operation) -> Any:
-            result = work.run(op, self._collection_runner(op, check, writing=action == "export"))
-            if result.reason and self.locale != "ru":
-                result.reason = translate(result.reason, self.locale, "audio.uiFailure")
-            return asdict(result)
-
         self.audio_work = work
         group = "exportAudio" if action == "export" and replace_fields else "bulkAudio"
-        self._start(rid, group, execute, work.cancel)
+        self._start(rid, group, partial(self._bulk_execute, work, config, action), work.cancel)
+
+    def _bulk_check(self, work: Any, config: Config) -> None:
+        mw = _aqt.mw
+        if not self.alive or mw.col is not work.col:
+            raise ValueError(batch.STALE)
+        stored = Config.from_mapping(mw.addonManager.getConfig(self.addon) or {})
+        if stored.audio != config.audio or stored.dictionaries != self.config.dictionaries:
+            raise ValueError(batch.STALE)
+
+    def _bulk_execute(self, work: Any, config: Config, action: str, op: Operation) -> Any:
+        run = self._collection_runner(
+            op, partial(self._bulk_check, work, config), writing=action == "export"
+        )
+        result = work.run(op, run)
+        if result.reason and self.locale != "ru":
+            result.reason = translate(result.reason, self.locale, "audio.uiFailure")
+        return asdict(result)
 
     def _audio(self, rid: int, args: dict[str, Any]) -> None:
         folder = Path(_aqt.mw.addonManager.addonsFolder(self.addon))
@@ -1246,10 +1259,7 @@ class ConfigDialog(_qt.QDialog):
             self.pending_fill = None
         try:
             if job and job[0] == "exportAudio":
-                work = self.audio_work
-                if work.changes is not None and _aqt.mw.col is work.col:
-                    import_module("aqt.operations").on_op_finished(_aqt.mw, work.changes, None)
-                    self._reload_note_editors()
+                self._apply_audio_changes(self.audio_work)
             elif job and job[0] in _PLAN_JOBS and self.plan:
                 plan = self.plan
                 if plan.changes is not None and _aqt.mw.col is plan.col:
@@ -1261,6 +1271,12 @@ class ConfigDialog(_qt.QDialog):
         finally:
             if job and job[0] in _PLAN_JOBS:
                 self._unblock_windows()
+
+    def _apply_audio_changes(self, work: Any) -> None:
+        if work.changes is None or _aqt.mw.col is not work.col:
+            return
+        import_module("aqt.operations").on_op_finished(_aqt.mw, work.changes, None)
+        self._reload_note_editors()
 
     def _finish(self, rid: int, cancelled: Event, trace: Trace | None, task: Future[Any]) -> None:
         self._finish_job(rid, task)

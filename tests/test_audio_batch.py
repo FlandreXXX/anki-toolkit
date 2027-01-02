@@ -177,7 +177,8 @@ def test_export_reuse_and_links(prepare, collection, tmp_path):
 def test_cancel_resume_and_stale(prepare, collection):
     plan = prepare()
     stopped = prepare("generate", plan.token, stop=True)
-    assert stopped.cancelled and stopped.generated == 1
+    assert stopped.cancelled
+    assert stopped.generated == 1
     with pytest.raises(ValueError, match="сканирование"):
         prepare("generate", plan.token)
     plan = prepare()
@@ -185,7 +186,8 @@ def test_cancel_resume_and_stale(prepare, collection):
     assert prepare("generate", plan.token).generated == 1
     preview = prepare("preview", replace=True)
     result = prepare("export", preview.token, True, True)
-    assert result.cancelled and result.copied == 1
+    assert result.cancelled
+    assert result.copied == 1
     collection.update_notes.assert_not_called()
     preview = prepare("preview", replace=True)
     collection.get_note.return_value["Текст"] = "правка"
@@ -205,7 +207,8 @@ def test_generation_failures(prepare, monkeypatch, kind, count):
 def test_invalid_profile_and_stale_write(collection):
     work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "scan", "", Event())
     result = work.run(Operation(), lambda f, *a: f(*a))
-    assert result.skipped == 2 and result.reason
+    assert result.skipped == 2
+    assert result.reason
     sources = bulk.scan(collection, "1", "all", Operation())
     links = {s.request: "ok.wav" for s in sources[5].sites}
     collection.get_note.return_value["Текст"] = "новый текст"
@@ -222,7 +225,9 @@ def test_missing_media_prevents_links(prepare, collection):
     plan = prepare("preview", replace=True)
     collection.media.write_data.side_effect = OSError("Нет места")
     result = prepare("export", plan.token, True)
-    assert result.errors == 1 and result.reason == "Нет места" and not result.changed
+    assert result.errors == 1
+    assert result.reason == "Нет места"
+    assert not result.changed
     collection.update_notes.assert_not_called()
 
 

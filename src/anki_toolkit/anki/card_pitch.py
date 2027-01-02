@@ -276,18 +276,27 @@ def _mark_field(value: str, origin: str, spans: list[tuple[int, int]] | None = N
     for (start, finish, kind, raw, valid), position in zip(entries, starts, strict=True):
         parts.append(value[end:start])
         if valid and position in positions:
-            if kind == "audio" and spans is not None:
-                spans.append((start, finish))
-            parts.append(
-                f'<span data-atk-pitch-field="@{origin}">{escape(raw)}</span>'
-                if kind == "audio"
-                else pending_field(raw, raw)
-            )
+            parts.append(_marked_field(kind, raw, origin, spans, start, finish))
         else:
             parts.append(raw)
         end = finish
     parts.append(value[end:])
     return "".join(parts)
+
+
+def _marked_field(
+    kind: str,
+    raw: str,
+    origin: str,
+    spans: list[tuple[int, int]] | None,
+    start: int,
+    finish: int,
+) -> str:
+    if kind != "audio":
+        return pending_field(raw, raw)
+    if spans is not None:
+        spans.append((start, finish))
+    return f'<span data-atk-pitch-field="@{origin}">{escape(raw)}</span>'
 
 
 def _slot_request(match: re.Match[str]) -> tuple[str, bool] | None:
@@ -480,23 +489,45 @@ def _audio_spans(value: str, filtered: bool, marked: str) -> list[tuple[int, int
     return spans if _mark_field(value, "audio", spans) == marked else []
 
 
+def _annotate_slot(
+    match: re.Match[str],
+    requests: set[str],
+    slots: list[tuple[str, bool]],
+    marker: str,
+    token: str,
+    audio: str,
+) -> str:
+    parsed = _slot_request(match)
+    if not parsed or parsed[0] not in requests:
+        return match[0]
+    slots.append(parsed)
+    return f"{marker}{len(slots) - 1}:" + _mark_slot(match, requests, token, audio) + marker
+
+
+def _marked_sites(
+    marked: str, marker: str, slots: list[tuple[str, bool]], note: Any
+) -> list[tuple[str, int, int, str, bool]]:
+    found = []
+    for match in re.finditer(marker + r"(\d+):(.*?)" + marker, marked, re.DOTALL):
+        name, filtered = slots[int(match[1])]
+        value = note[name]
+        for start, end in _audio_spans(value, filtered, match[2]):
+            found.append((name, start, end, value[start:end], filtered))
+    return found
+
+
 def audio_sites(context: Any) -> list[tuple[str, int, int, str, bool]]:
     """Сохранить привязку проекции Anki к исходным полям, не запуская чужие фильтры."""
     note = context.note()
     template = dict(context._template)
     requests = _requests(note, _template_audio_fields(template["qfmt"], template["afmt"]))
     token, audio, marker = uuid4().hex, uuid4().hex, uuid4().hex
-    slots = []
-
-    def annotate(match: re.Match[str]) -> str:
-        parsed = _slot_request(match)
-        if not parsed or parsed[0] not in requests:
-            return match[0]
-        slots.append(parsed)
-        return f"{marker}{len(slots) - 1}:" + _mark_slot(match, requests, token, audio) + marker
-
+    slots: list[tuple[str, bool]] = []
     for side in ("qfmt", "afmt"):
-        template[side] = _SLOT.sub(annotate, template[side])
+        template[side] = _SLOT.sub(
+            lambda match: _annotate_slot(match, requests, slots, marker, token, audio),
+            template[side],
+        )
     counts = [template[k].count(marker) for k in ("qfmt", "afmt")]
     if _slot_outcome(counts) != "detected":
         return []
@@ -516,11 +547,7 @@ def audio_sites(context: Any) -> list[tuple[str, int, int, str, bool]]:
         marked = _project(text, raw, token, audio_token=audio)
         if not _safe_slots(raw, 0, raw, marked) or len(_FIELD.findall(marked)) > _MAX_MARKED_FIELDS:
             continue
-        for match in re.finditer(marker + r"(\d+):(.*?)" + marker, marked, re.DOTALL):
-            name, filtered = slots[int(match[1])]
-            value = note[name]
-            for start, end in _audio_spans(value, filtered, match[2]):
-                found.append((name, start, end, value[start:end], filtered))
+        found.extend(_marked_sites(marked, marker, slots, note))
     return found
 
 
