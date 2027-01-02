@@ -66,7 +66,7 @@ def test_bridge_actions_have_one_dispatch_path() -> None:
     assert not local & background.keys()
     assert batch == {"scan", "fill", "batchPage", "reviewPage", "reviewApply", "reviewEdit"}
     assert not batch & (local | background.keys())
-    assert actions == local | background.keys() | batch | {"import", "audio"}
+    assert actions == local | background.keys() | batch | {"import", "audio", "bulkAudio"}
     assert {action for action, group in background.items() if group == "mutation"} == {
         "priority",
         "saveEntry",

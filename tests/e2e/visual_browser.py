@@ -132,6 +132,11 @@ class Transport:
             match action:
                 case "canPreview":
                     value = True
+                case "bulkAudio":
+                    scenario = self.inputs["scenario"]
+                    if scenario == "speech-bulk-failure":
+                        raise ValueError("Данные изменились. Выполните сканирование заново.")
+                    value = _bulk_reply(scenario, args["replace"])
                 case "audio":
                     scenario = self.inputs.get("scenario", "")
                     value = _audio_reply(scenario, args["operation"])
@@ -558,6 +563,62 @@ def _model_page(page: Page, state: str) -> None:
         form.evaluate("e=>e.scrollIntoView({block:'center'})")
 
 
+def _bulk_reply(scenario: str, replace: bool) -> dict:
+    from anki_toolkit.anki.audio_batch import Result
+
+    result = Result(token="plan")
+    if scenario != "speech-bulk-zero":
+        result.found, result.unique, result.ready, result.missing = 230, 120, 83, 37
+        result.files, result.existing = 83, 12
+        if replace:
+            result.notes, result.ambiguous = 72, 4
+        result.generated, result.source = 34, 3
+    if scenario == "speech-bulk-partial":
+        result.cancelled, result.copied = True, 34
+    return asdict(result)
+
+
+def _bulk_page(page: Page, state: str) -> None:
+    _cache_page(page, "cache")
+    generating = state in ("zero", "scan", "generating", "generated")
+    if state in ("generating", "copying"):
+        page.evaluate(
+            """operation => {
+                const send = window.ankiToolkitTransport;
+                window.ankiToolkitTransport = (request, receive) => {
+                    if (request.args.operation !== operation) return send(request, receive);
+                    setTimeout(() => window.dispatchEvent(new CustomEvent('anki-toolkit:progress',
+                        {detail:{id:request.id, phase:'fill', completed:18, total:37,
+                                 ready:83, generated:16, source:2, errors:0}})), 0);
+                };
+            }""",
+            "generate" if generating else "export",
+        )
+    if generating:
+        page.locator("[data-bulk-scan]").click()
+        page.locator("[data-bulk-summary]").wait_for()
+        if state.startswith("generat"):
+            page.locator("[data-generate]").click()
+    else:
+        page.locator("[data-setup]").click()
+        if state != "files":
+            page.locator("[data-export] input").check()
+        if state not in ("files", "links"):
+            page.locator("[data-copy]").click()
+            page.locator(
+                "[data-bulk-error]" if state == "failure" else "[data-export-summary]"
+            ).wait_for()
+        if state in ("copying", "partial"):
+            page.locator("[data-copy]").click()
+    if state in ("generating", "copying"):
+        page.locator("[data-bulk-progress] progress[value]").wait_for()
+    if state in ("generated", "partial"):
+        page.locator("[data-bulk-summary]" if generating else "[data-export-summary]").wait_for()
+    page.locator("[data-bulk]" if generating else "[data-export]").evaluate(
+        "e=>e.scrollIntoView({block:'end'})"
+    )
+
+
 def _cache_page(page: Page, state: str) -> None:
     page.locator('[data-audio-tab="cache"]').click()
     page.locator("[data-clear]:enabled").wait_for()
@@ -618,6 +679,8 @@ def _speech_page(page: Page, surface: ChromiumSurface, scenario: str) -> dict:
         page.locator(".speech [role=switch]").click()
         section(surface, "appearance")
         page.locator(".footer-actions button").first.wait_for()
+    elif state.startswith("bulk-"):
+        _bulk_page(page, state.removeprefix("bulk-"))
     elif state in ("cache", "clear", "cleared", "pinned", "pruned", "denied", "budget"):
         _cache_page(page, state)
     elif state in (

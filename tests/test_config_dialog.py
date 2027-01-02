@@ -2139,3 +2139,47 @@ def test_finish_scan_job_keeps_plan_on_success_and_forgets_on_error(
     dialog._finish_job(36, failed)
     assert dialog.plan is None
     assert window.enabled
+
+
+def test_bulk_audio_bridge(dialog_module, monkeypatch, tmp_path):
+    module = dialog_module
+    dialog, taskman = _scan_dialog(module, monkeypatch)
+    dialog.path = tmp_path
+    dialog.config = default_config()
+    dialog.addon = "toolkit"
+    dialog.last_id = 0
+    mw = module._aqt.mw
+    mw.addonManager = Mock()
+    mw.addonManager.addonsFolder.return_value = str(tmp_path)
+    mw.addonManager.getConfig.return_value = dialog.config.to_mapping()
+    mw.col = Mock()
+    mw.col.decks.all_names_and_ids.return_value = [SimpleNamespace(id=1, name="Колода")]
+    mw.col.db.all.return_value = []
+    taskman.run_on_main = lambda callback: callback()
+
+    def submit(task, done, uses_collection):
+        future = Future()
+        future.set_result(task())
+        done(future)
+
+    taskman.run_in_background.side_effect = submit
+    from anki_toolkit.audio import runtime
+
+    monkeypatch.setattr(runtime, "root", lambda: tmp_path / "audio")
+    args = dict(operation="scan", deck="1", mode="all", replace=False, token="")
+
+    def send(rid):
+        return dialog._dispatch(
+            module._PREFIX + json.dumps(dict(id=rid, action="bulkAudio", args=args))
+        )
+
+    assert send(1) is None
+    reply = dialog._send.call_args.args[1]
+    assert reply["ok"] and not reply["value"]["found"]
+    assert not dialog.jobs
+    args["replace"] = "false"
+    assert not send(2)["ok"]
+    dialog.jobs[84] = ("bulkAudio", Event())
+    assert not send(3)["ok"]
+    with pytest.raises(ValueError):
+        dialog._save_config({})

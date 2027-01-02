@@ -165,7 +165,7 @@ def _signature(path: Path) -> tuple[str, int, int, int]:
     return str(path.resolve()), info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _stamp(config: Config, mode: str) -> str:
+def pronunciation_stamp(config: Config, mode: str) -> str:
     directory = config.dictionaries.data_dir
     if mode == "sentence" or not directory:
         return ""
@@ -339,7 +339,7 @@ class _Job:
         try:
             self.check()
             self.key, self.effects = _keys(config, self.request, self.profile)
-            stamp = _stamp(config, self.request.mode)
+            stamp = pronunciation_stamp(config, self.request.mode)
             if self.stamp != stamp:
                 self.pronunciation = None
                 self.stamp = stamp
@@ -496,7 +496,16 @@ class GenerationQueue(AbstractContextManager):
                 job.state = "running"
             self._perform(job, True)
 
-    def _check(self, job: _Job) -> Recording | None:
+    def probe(self, request: Request) -> Recording | None:
+        """Проверить актуальность и удерживать готовый файл до закрытия очереди."""
+        profile = request.profile or self.config.audio.profile(request.mode)
+        job = _Job(request, profile, True, cancel=self._cancel)
+        result = self._lookup(job)
+        if result is None:
+            job.analyze(self.config)
+        return result
+
+    def _lookup(self, job: _Job) -> Recording | None:
         job.check()
         if job.profile.style_id is None:
             raise AudioError(
@@ -505,10 +514,13 @@ class GenerationQueue(AbstractContextManager):
                 reason="audioStyleMissing",
             )
         job.key, job.effects = _keys(self.config, job.request, job.profile)
-        job.stamp = _stamp(self.config, job.request.mode)
+        job.stamp = pronunciation_stamp(self.config, job.request.mode)
         job.check()
         result = job.find(self.config, self.owner)
-        if isinstance(result, Recording):
+        return result if isinstance(result, Recording) else None
+
+    def _check(self, job: _Job) -> Recording | None:
+        if result := self._lookup(job):
             return result
         with self._condition:
             job.state = "waiting"

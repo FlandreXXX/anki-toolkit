@@ -77,6 +77,8 @@ SCENARIOS = {
     "speech-new": "Новый профиль",
     "speech-offline": "Каталог при остановленном движке",
     "speech-storage": "Кэш без синтеза",
+    "speech-deck-scan": "Сканирование аудио коллекции",
+    "speech-export": "Настройки экспорта записей в Anki",
     "appearance": "Оформление",
     "appearance-disabled": "Отключённый модуль и длинное чтение",
     "appearance-custom": "Цвета и крайние значения",
@@ -165,6 +167,16 @@ BROWSER_SCENARIOS = {
     "speech-delete-many": "Подтверждение удаления с несколькими профилями",
     "speech-delete-end": "Последние строки подтверждения удаления",
     "speech-delete": "Удаление модели",
+    "speech-bulk-zero": "Пустая область",
+    "speech-bulk-scan": "План генерации",
+    "speech-bulk-generating": "Генерация аудио",
+    "speech-bulk-generated": "Итог генерации",
+    "speech-bulk-files": "Экспорт файлов",
+    "speech-bulk-links": "Экспорт с заменой",
+    "speech-bulk-confirm": "Подтверждение замены",
+    "speech-bulk-copying": "Копирование в Anki",
+    "speech-bulk-partial": "Остановленный экспорт",
+    "speech-bulk-failure": "Ошибка экспорта",
     "speech-cache": "Постоянный кэш",
     "speech-clear": "Очистка кэша",
     "speech-draft": "Переход с черновиком",
@@ -631,7 +643,14 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
 
     preview = '[data-testid="appearance-preview"] .atk-contour'
     match scenario:
-        case "speech" | "speech-new" | "speech-offline" | "speech-storage":
+        case (
+            "speech"
+            | "speech-new"
+            | "speech-offline"
+            | "speech-storage"
+            | "speech-export"
+            | "speech-deck-scan"
+        ):
             section(surface, "speech")
             shown(surface, "[data-configure]")
             surface.wait("!document.querySelector('.speech [role=status]')")
@@ -644,9 +663,19 @@ def perform(surface: Surface, scenario: str, theme: str, request: str) -> dict[s
             elif scenario == "speech-offline":
                 surface.click('[data-audio-tab="models"]')
                 shown(surface, "[data-add]:disabled")
-            elif scenario == "speech-storage":
+            elif scenario in ("speech-storage", "speech-export", "speech-deck-scan"):
                 surface.click('[data-audio-tab="cache"]')
                 shown(surface, ".speech section strong")
+                if scenario == "speech-deck-scan":
+                    shown(surface, "[data-bulk-scan]:enabled")
+                    surface.click("[data-bulk-scan]")
+                    shown(surface, "[data-bulk-summary]")
+                    surface.evaluate("document.querySelector('[data-bulk]').scrollIntoView()")
+                if scenario == "speech-export":
+                    surface.click("[data-setup]")
+                    shown(surface, "[data-copy]:enabled")
+                    surface.click("[data-export] input")
+                    surface.evaluate("document.querySelector('[data-export]').scrollIntoView()")
         case "appearance-disabled":
             sample("国際空港")
             surface.click('main button[role="switch"]')

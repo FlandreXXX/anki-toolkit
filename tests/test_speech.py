@@ -3288,7 +3288,7 @@ def test_old_cache_invalid_accent_is_revalidated(generation, tmp_path, monkeypat
     with GenerationQueue(config, processor=processor) as queue:
         old = queue.submit(old_rule).result(5)
     key, _ = generation_module._keys(config, request, profile)
-    stamp = generation_module._stamp(config, "word")
+    stamp = generation_module.pronunciation_stamp(config, "word")
     identity = dict(old.identity)
     identity.update(request=key, automatic=None, stamp=stamp)
     with cache.transaction() as db:
@@ -3338,7 +3338,7 @@ def test_old_cache_automatic_accent_invalid_accent_is_revalidated(
     with GenerationQueue(config, processor=processor) as queue:
         old = queue.submit(old_rule).result(5)
     key, _ = generation_module._keys(config, request, profile)
-    stamp = generation_module._stamp(config, "word")
+    stamp = generation_module.pronunciation_stamp(config, "word")
     identity = dict(old.identity)
     identity.update(request=key, automatic="accent", stamp=stamp)
     with sqlite3.connect(cache.directory() / "index.sqlite") as db:

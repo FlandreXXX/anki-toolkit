@@ -240,7 +240,7 @@ def _pitch_spans(value: str, audio: list[tuple[int, int]]) -> list[tuple[int, in
     return spans
 
 
-def _mark_field(value: str, origin: str) -> str:
+def _mark_field(value: str, origin: str, spans: list[tuple[int, int]] | None = None) -> str:
     matches = list(card_audio.REQUEST.finditer(value))
     if not matches:
         return pending_field(value, value)
@@ -276,6 +276,8 @@ def _mark_field(value: str, origin: str) -> str:
     for (start, finish, kind, raw, valid), position in zip(entries, starts, strict=True):
         parts.append(value[end:start])
         if valid and position in positions:
+            if kind == "audio" and spans is not None:
+                spans.append((start, finish))
             parts.append(
                 f'<span data-atk-pitch-field="@{origin}">{escape(raw)}</span>'
                 if kind == "audio"
@@ -445,6 +447,81 @@ def _mark_slot(match: re.Match[str], requests: set[str], token: str, audio_token
         plain = "{{" + parsed[0] + "}}" if match.group(1) is not None else "<%" + parsed[0] + "%>"
         return audio_token + plain + audio_token
     return token + match[0] + token
+
+
+def _field_slots(template: Any, name: str):
+    for side in ("qfmt", "afmt"):
+        text = template[side]
+        for match in _SLOT.finditer(text):
+            value = (match[1] or match[2]).strip()
+            if value.split(":")[-1].strip() == name:
+                yield text, match, value
+
+
+def replaceable(model: Any, name: str, filtered: bool, ordinal: int) -> bool:
+    expected = ("audio:" if filtered else "") + name
+    marker = uuid4().hex
+    for template in model["tmpls"]:
+        for text, match, value in _field_slots(template, name):
+            if value != expected or model["type"] or template["ord"] != ordinal:
+                return False
+            probe = text[: match.start()] + marker + text[match.end() :]
+            if not _Slots(probe, marker).positions:
+                return False
+    return True
+
+
+def _audio_spans(value: str, filtered: bool, marked: str) -> list[tuple[int, int]]:
+    if filtered:
+        if card_audio.parse(value) and _audio_slot(value, "audio") == marked:
+            return [(0, len(value))]
+        return []
+    spans: list[tuple[int, int]] = []
+    return spans if _mark_field(value, "audio", spans) == marked else []
+
+
+def audio_sites(context: Any) -> list[tuple[str, int, int, str, bool]]:
+    """Сохранить привязку проекции Anki к исходным полям, не запуская чужие фильтры."""
+    note = context.note()
+    template = dict(context._template)
+    requests = _requests(note, _template_audio_fields(template["qfmt"], template["afmt"]))
+    token, audio, marker = uuid4().hex, uuid4().hex, uuid4().hex
+    slots = []
+
+    def annotate(match: re.Match[str]) -> str:
+        parsed = _slot_request(match)
+        if not parsed or parsed[0] not in requests:
+            return match[0]
+        slots.append(parsed)
+        return f"{marker}{len(slots) - 1}:" + _mark_slot(match, requests, token, audio) + marker
+
+    for side in ("qfmt", "afmt"):
+        template[side] = _SLOT.sub(annotate, template[side])
+    counts = [template[k].count(marker) for k in ("qfmt", "afmt")]
+    if _slot_outcome(counts) != "detected":
+        return []
+    probe = copy(context)
+    probe._template = template
+    template["ord"] = context.card().ord
+    partial = probe._partially_render()
+    found = []
+    front = None
+    for question, nodes in ((True, partial.qnodes), (False, partial.anodes)):
+        text = _join_nodes(nodes, front)
+        if text is None:
+            continue
+        if question:
+            front = _strip_tokens(text, token, audio)
+        raw = _strip_tokens(text, token, audio)
+        marked = _project(text, raw, token, audio_token=audio)
+        if not _safe_slots(raw, 0, raw, marked) or len(_FIELD.findall(marked)) > _MAX_MARKED_FIELDS:
+            continue
+        for match in re.finditer(marker + r"(\d+):(.*?)" + marker, marked, re.DOTALL):
+            name, filtered = slots[int(match[1])]
+            value = note[name]
+            for start, end in _audio_spans(value, filtered, match[2]):
+                found.append((name, start, end, value[start:end], filtered))
+    return found
 
 
 def _slot_outcome(counts: list[int]) -> str:

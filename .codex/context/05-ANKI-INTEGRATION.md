@@ -8,6 +8,8 @@
 
 ## Bridge and state owners
 
+[audio_batch.py](../../src/anki_toolkit/anki/audio_batch.py) plans deck audio from Anki partial renders, probes the generation queue without synthesis, and exports pinned files through the media manager. The bridge serializes collection access separately from generation and rechecks source fields and card membership before updating notes.
+
 [audio_ui.py](../../src/anki_toolkit/anki/audio_ui.py) runs audio operations with a snapshot of the saved connection and dictionary path. Only explicit previews supply a draft profile. GenerationQueue pins both tracks until decoding completes, and the preview stops any engine launched by its own queue when the operation ends. The window owns native file pickers and cache folder navigation. CardAudio checks audio.enabled before constructing dynamic tags.
 
 [config_dialog.py](../../src/anki_toolkit/anki/config_dialog.py) owns native `AnkiWebView`, request dispatch and side effects. [ui_model.py](../../src/anki_toolkit/anki/ui_model.py) owns `UiModel`, `analysis_view`, `entry_view`, `segmentation`, validation of UI-facing inputs and snapshot/page projections; it delegates to `DictionaryService` and `analyze_request`. It is not an alternative linguistic engine. [bridge.ts](../../frontend/src/bridge.ts) is the other side of the same protocol; change it together with affected Python contracts.

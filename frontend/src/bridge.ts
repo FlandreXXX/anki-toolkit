@@ -120,6 +120,13 @@ export type Progress = {
   id: number; phase: Phase; completed: number; total: number | null; unit: Unit;
 };
 
+export type BulkAction = 'scan'|'generate'|'preview'|'export';
+export type BulkResult = {
+  token:string; found:number; unique:number; ready:number; missing:number; skipped:number; reason:string;
+  generated:number; source:number; hit:number; errors:number; files:number; existing:number;
+  copied:number; ambiguous:number; notes:number; changed:number; cancelled:boolean;
+};
+
 type NoArgs = Record<string, never>;
 export type BatchCountKey =
   | 'total' | 'ready' | 'written' | 'writtenAssignments' | 'assignments' | 'replacements'
@@ -171,6 +178,7 @@ type Contract = {
   fill: [{ id: string; confirmed: true }, Batch];
   batchPage: [{ id: string; after?: number; limit?: number }, BatchPage];
   initialize: [NoArgs, Initial];
+  bulkAudio: [{operation:BulkAction; deck:string; mode:string; replace:boolean; token:string}, BulkResult];
   noteTypes: [NoArgs, Collection];
   morphology: [NoArgs, boolean];
   installMorphology: [NoArgs, null];

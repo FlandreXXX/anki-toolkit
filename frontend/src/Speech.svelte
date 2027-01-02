@@ -10,6 +10,7 @@
   import { AUDIO_RANGES, numberIn, validEndpoint } from './audio-validation';
   import Confirm from './Confirm.svelte';
   import Profiles from './Profiles.svelte';
+  import BulkAudio from './BulkAudio.svelte';
   import Sample from './Sample.svelte';
 
   type Audio = Config['audio'];
@@ -38,6 +39,7 @@
   let cache = $state<AudioResult['cache']>();
   let hub = $state<AudioResult['hub']>();
   let busy = $state<AudioAction>();
+  let bulkBusy = $state(false);
   let job = 0;
   let error = $state('');
   let note = $state('');
@@ -281,11 +283,11 @@
   {#if value}<div class="min-w-0"><dt class="text-meta">{label}</dt><dd class="select-text">{value}</dd></div>{/if}
 {/snippet}
 
-<div class="speech grid min-w-0 gap-3">
+<div class={["speech grid min-w-0 gap-3", {storage:tab === 'cache'}]}>
   <h1 class="text-[23px] leading-tight font-semibold tracking-[-0.025em]">{t('speech')}</h1>
   <div class="row border-border border-b pb-2">
     {#each tabs as item (item.id)}
-      <Button size="sm" variant="ghost" data-audio-tab={item.id} aria-pressed={tab === item.id}
+      <Button size="sm" variant="ghost" disabled={bulkBusy} data-audio-tab={item.id} aria-pressed={tab === item.id}
         class="text-muted-foreground" onclick={() => change(item.id)}>{t(item.label)}</Button>
     {/each}
   </div>
@@ -504,7 +506,7 @@
   {:else}
     <section>
       <div class="row"><Database size={16}/><h2 class="mr-auto">{t('spCacheTitle')}</h2>
-        <Button size="sm" variant="ghost" disabled={!!busy} onclick={refresh}>{t('spRefreshStats')}</Button>
+        <Button size="sm" variant="ghost" disabled={bulkBusy || !!busy} onclick={refresh}>{t('spRefreshStats')}</Button>
       </div>
       {#if cache}
         <strong>{t('spUsage',{used:size(cache.bytes), limit:size(cache.limit)})}</strong>
@@ -520,12 +522,16 @@
       {/if}
       <div class="fields"><label>{t('spBudget')}<input type="number" min={AUDIO_RANGES.cache_mib[0]} max={AUDIO_RANGES.cache_mib[1]} aria-invalid={!numberIn(audio.cache_mib,...AUDIO_RANGES.cache_mib,true)} bind:value={audio.cache_mib} data-field="cache_mib"/></label></div>
       <div class="row">
-        <Button size="sm" variant="outline" disabled={!!busy || audio.cache_mib !== saved.cache_mib} data-prune onclick={() => run('prune')}>{t('spPrune')}</Button>
-        <Button size="sm" variant="outline" disabled={!!busy} data-clear onclick={() => ask('clear', '', t('spClearTitle'))}><Trash2 size={14}/>{t('spClear')}</Button>
+        <Button size="sm" variant="outline" disabled={bulkBusy || !!busy || audio.cache_mib !== saved.cache_mib} data-prune onclick={() => run('prune')}>{t('spPrune')}</Button>
+        <Button size="sm" variant="outline" disabled={bulkBusy || !!busy} data-clear onclick={() => ask('clear', '', t('spClearTitle'))}><Trash2 size={14}/>{t('spClear')}</Button>
         <Button size="sm" variant="ghost" onclick={() => call('openCache',{}).catch(e=>error=message(e))}>{t('spOpen')}</Button>
       </div>
       {#if saved.cache_mib !== audio.cache_mib}<p class="text-meta">{t('spSaveLimit')}</p>{/if}
     </section>
+    {#key JSON.stringify(saved)}
+      <BulkAudio bind:working={bulkBusy} disabled={!!busy} dirty={JSON.stringify(audio) !== JSON.stringify(saved)}
+        {cache} {refresh}/>
+    {/key}
   {/if}
 </div>
 {#if license}
@@ -576,6 +582,7 @@
   .speech :global(button[aria-pressed]:active) { transform:translateY(1px) }
   .speech :global(button:focus-visible) { outline:2px solid var(--primary); outline-offset:2px }
   .speech :global(section) { display:grid; gap:12px; min-width:0; padding:15px 16px; border:1px solid var(--border); background:var(--card); border-radius:14px }
+  .speech.storage :global(section) { gap:9px; padding-block:12px }
   .speech :global(h2) { font-weight:600; font-size:15px }
   .speech :global(.row) { display:flex; flex-wrap:wrap; gap:8px; align-items:center; min-width:0 }
   .speech :global(.fields) { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)) }

@@ -1,0 +1,235 @@
+"""Сканирование и безопасный экспорт с настоящей очередью и изолированным кэшем."""
+
+import re
+from copy import deepcopy
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from anki_toolkit.anki import audio_batch as bulk
+from anki_toolkit.audio import cache, dsp, runtime, speech
+from anki_toolkit.audio.transport import AudioError
+from anki_toolkit.core.config import Config
+from anki_toolkit.dictionaries.model import Operation
+
+
+class Note(dict):
+    mid = 1
+
+    def __init__(self):
+        super().__init__(
+            Ударение="まゆげ{眉毛}",
+            Кнопка="[文。]",
+            Текст="<b>眉毛 まゆげ{眉毛}_audio</b> [文。]_audio [sound:a.mp3]",
+        )
+        self.templates = [
+            dict(
+                ord=0,
+                qfmt="{{Ударение}} {{audio:Ударение}} {{audio:Кнопка}}",
+                afmt="{{FrontSide}} {{Текст}}",
+            ),
+            dict(ord=1, qfmt="другая сторона", afmt=""),
+        ]
+
+    @property
+    def fields(self):
+        return list(self.values())
+
+    def note_type(self):
+        return {"type": 0, "tmpls": self.templates}
+
+
+class Context:
+    def __init__(self, note, card, model, template, fill):
+        self.note = lambda: note
+        self.card = lambda: card
+        self._template = template
+
+    def _partially_render(self):
+        def render(key):
+            return re.sub(r"{{([^{}]+)}}", lambda m: self.note().get(m[1], ""), self._template[key])
+
+        return SimpleNamespace(qnodes=[render("qfmt")], anodes=[render("afmt")])
+
+
+@pytest.fixture
+def collection(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "root", lambda: tmp_path / "runtime")
+    module = SimpleNamespace(TemplateRenderContext=SimpleNamespace(from_card_layout=Context))
+    monkeypatch.setattr(bulk, "import_module", lambda _: module)
+    col = Mock()
+    col.decks.all_names_and_ids.return_value = [
+        SimpleNamespace(id=1, name="Колода"),
+        SimpleNamespace(id=2, name="Колода::Дети"),
+        SimpleNamespace(id=3, name="Колода2"),
+    ]
+    col.db.all.return_value = [(5, 7, 0, 2)]
+    col.get_note.return_value = Note()
+    col.get_card.return_value = SimpleNamespace(ord=0)
+    col.media.dir.return_value = str(tmp_path)
+
+    def write(name, data):
+        (tmp_path / name).write_bytes(data)
+        return name
+
+    col.media.write_data.side_effect = write
+    return col
+
+
+@pytest.fixture
+def prepare(monkeypatch, collection):
+    config = Config.from_mapping(
+        {
+            "audio": {
+                "enabled": False,
+                "endpoint": "http://127.0.0.1:10101",
+                "profiles": {
+                    "a": {"style_id": 1, "format": "wav"},
+                    "b": {"style_id": 2, "format": "mp3"},
+                },
+                "word_profile": "a",
+                "sentence_profile": "b",
+            }
+        }
+    )
+
+    def plan(config, pronunciation, profile, **kwargs):
+        voice = dict(model="voice", version="1", speaker="s", style={"id": profile.style_id})
+        return speech.Prepared(config.audio.endpoint, "1", voice, pronunciation, {}, profile, 10)
+
+    def process(self, data, profile, bins, **kwargs):
+        track = dsp.Track("wav", 44100, 1, 0.2, -19, -2, [])
+        return data, dsp.Processing(track, track, profile, 0, None, 1)
+
+    monkeypatch.setattr(speech, "prepare", plan)
+    monkeypatch.setattr(
+        speech, "synthesize", Mock(side_effect=lambda p, **kw: p.pronunciation.text.encode())
+    )
+    monkeypatch.setattr(dsp.Processor, "process", process)
+
+    def run(action="scan", token="", replace=False, stop=False):
+        cancel = Event()
+
+        def progress(event):
+            if stop and event.phase == "fill":
+                cancel.set()
+
+        work = bulk.Work(collection, config, "1", "all", replace, action, token, cancel)
+        return work.run(Operation(progress, cancel.is_set), lambda f, *a: f(*a))
+
+    return run
+
+
+def test_scan_decks_templates_and_visibility(collection):
+    note = collection.get_note.return_value
+    note["Скрыто"] = "{雨}_audio"
+    note.templates[0]["qfmt"] += '<i title="{{Скрыто}}"></i><script>{{Скрыто}}</script>'
+    note.templates[1]["afmt"] = "{{Скрыто}}"
+    collection.db.all.return_value.append((5, 8, 1, 3))
+
+    def scan(deck, mode="all"):
+        return bulk.scan(collection, deck, mode, Operation())
+
+    assert len(scan("1", "word")[5].sites) == 2
+    assert len(scan("2", "sentence")[5].sites) == 2
+    assert len(scan("")[5].sites) == 5
+    assert len(scan("3")[5].sites) == 1
+    assert not any(s.safe for s in scan("1")[5].sites)
+    with pytest.raises(ValueError, match="сканирование"):
+        scan("4")
+    note["Скрыто"] = "[sound:a.mp3]"
+    assert scan("3") == {}
+
+
+def test_export_reuse_and_links(prepare, collection, tmp_path):
+    note = collection.get_note.return_value
+    before = deepcopy(note)
+    plan = prepare()
+    assert (plan.found, plan.unique, plan.missing) == (4, 2, 2)
+    assert prepare("preview").files == 0
+    assert prepare("generate", plan.token).generated == 2
+    assert prepare().ready == 2
+    assert note == before
+    preview = prepare("preview")
+    assert prepare("export", preview.token).copied == 2
+    assert note == before
+    assert prepare("preview").existing == 2
+    foreign = next(tmp_path.glob("*.wav"))
+    foreign.write_bytes(b"other")
+    preview = prepare("preview", replace=True)
+    assert (preview.files, preview.existing, preview.ambiguous, preview.notes) == (2, 1, 1, 1)
+    done = prepare("export", preview.token, True)
+    assert done.changed == 1
+    assert foreign.read_bytes() == b"other"
+    assert note["Ударение"] == before["Ударение"]
+    assert re.fullmatch(r"\[sound:atk-[a-f0-9]+\.mp3\]", note["Кнопка"])
+    assert note["Текст"].startswith("<b>眉毛 [sound:")
+    assert note["Текст"].endswith("-1.wav]</b> " + note["Кнопка"] + " [sound:a.mp3]")
+    assert note.templates == before.templates
+    collection.update_notes.assert_called_once_with([note])
+    cache.maintain(0, clear=True)
+    assert len(list(tmp_path.glob("atk-*"))) == 3
+    assert prepare().missing == 1
+
+
+def test_cancel_resume_and_stale(prepare, collection):
+    plan = prepare()
+    stopped = prepare("generate", plan.token, stop=True)
+    assert stopped.cancelled and stopped.generated == 1
+    with pytest.raises(ValueError, match="сканирование"):
+        prepare("generate", plan.token)
+    plan = prepare()
+    assert (plan.ready, plan.missing) == (1, 1)
+    assert prepare("generate", plan.token).generated == 1
+    preview = prepare("preview", replace=True)
+    result = prepare("export", preview.token, True, True)
+    assert result.cancelled and result.copied == 1
+    collection.update_notes.assert_not_called()
+    preview = prepare("preview", replace=True)
+    collection.get_note.return_value["Текст"] = "правка"
+    with pytest.raises(ValueError, match="сканирование"):
+        prepare("export", preview.token, True)
+
+
+@pytest.mark.parametrize("kind,count", [("input", 2), ("unavailable", 1)])
+def test_generation_failures(prepare, monkeypatch, kind, count):
+    synth = Mock(side_effect=AudioError(kind, "Ошибка синтеза"))
+    monkeypatch.setattr(speech, "synthesize", synth)
+    result = prepare("generate", prepare().token)
+    assert result.errors == synth.call_count == count
+    assert result.reason == "Ошибка синтеза"
+
+
+def test_invalid_profile_and_stale_write(collection):
+    work = bulk.Work(collection, Config.from_mapping({}), "1", "all", False, "scan", "", Event())
+    result = work.run(Operation(), lambda f, *a: f(*a))
+    assert result.skipped == 2 and result.reason
+    sources = bulk.scan(collection, "1", "all", Operation())
+    links = {s.request: "ok.wav" for s in sources[5].sites}
+    collection.get_note.return_value["Текст"] = "новый текст"
+    with pytest.raises(ValueError, match="сканирование"):
+        bulk._write(collection, sources, links, result, Event())
+    collection.db.all.return_value = []
+    with pytest.raises(ValueError, match="сканирование"):
+        bulk._write(collection, sources, links, result, Event())
+    collection.update_notes.assert_not_called()
+
+
+def test_missing_media_prevents_links(prepare, collection):
+    prepare("generate", prepare().token)
+    plan = prepare("preview", replace=True)
+    collection.media.write_data.side_effect = OSError("Нет места")
+    result = prepare("export", plan.token, True)
+    assert result.errors == 1 and result.reason == "Нет места" and not result.changed
+    collection.update_notes.assert_not_called()
+
+
+def test_filtered_unsafe_and_invalid_slots(collection):
+    note = collection.get_note.return_value
+    note.templates[0]["afmt"] = "{{Текст}} <a title='{{Текст}}'>слово</a>"
+    sites = bulk.scan(collection, "1", "all", Operation())[5].sites
+    assert {s.name for s in sites if s.safe} == {"Кнопка"}
+    note.templates[0]["afmt"] = "{{Текст}}" * 17
+    assert not bulk.scan(collection, "1", "all", Operation())
